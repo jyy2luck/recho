@@ -730,6 +730,7 @@ fn edit_text(
                     egui::TextEdit::multiline(text)
                         .id(id)
                         .code_editor()
+                        .layouter(&mut super::syntax::layout)
                         .min_size(egui::vec2(0.0, slot))
                         .desired_width(f32::INFINITY)
                         .show(ui)
