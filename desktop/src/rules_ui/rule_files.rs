@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 use recho_core::native::{RuleFile, RuleWorkspace, SUPPORTED_OPERATIONS};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 #[derive(Clone)]
 struct FileDraft {
@@ -47,20 +48,26 @@ impl Draft {
         Self { base, rows }
     }
 
-    fn add_file(&mut self, name: &str, text: String, enabled: bool) -> usize {
+    fn add_file(&mut self, name: &str, text: String, enabled: bool, group: Option<&str>) -> usize {
         let name = unique_name(name, |name| {
             self.rows.iter().any(|row| row.file.name == name)
         });
-        self.rows.push(FileDraft {
-            original: None,
-            file: RuleFile {
-                name,
-                text,
-                enabled,
-                ..Default::default()
+        let position = group
+            .and_then(|group| self.rows.iter().rposition(|row| row.file.group == group))
+            .map_or(self.rows.len(), |i| i + 1);
+        self.rows.insert(
+            position,
+            FileDraft {
+                original: None,
+                file: RuleFile {
+                    name,
+                    text,
+                    enabled,
+                    group: group.unwrap_or_default().into(),
+                },
             },
-        });
-        self.rows.len() - 1
+        );
+        position
     }
 
     fn remote_index(&self, index: usize) -> Result<usize, String> {
@@ -87,11 +94,13 @@ impl Draft {
                 if row.original.is_some() {
                     next.files[self.remote_index(i)?] = row.file.clone();
                 } else {
-                    let position = self.rows[..i]
+                    let position = self.rows[i + 1..]
                         .iter()
-                        .filter(|r| r.original.is_some())
-                        .count()
-                        .min(next.files.len());
+                        .filter_map(|row| row.original.as_ref())
+                        .find_map(|original| {
+                            next.files.iter().position(|f| f.name == original.name)
+                        })
+                        .unwrap_or(next.files.len());
                     next.files.insert(position, row.file.clone());
                 }
             }
@@ -128,38 +137,46 @@ impl Draft {
         if self.base == active {
             return selected;
         }
-        // Reattach local edits by the saved name even when the edited name has changed.
+        let published: BTreeSet<_> = active.files.iter().map(|file| file.name.as_str()).collect();
         let mut saved_rows = std::collections::HashMap::new();
-        let mut remaining = Vec::new();
+        // Keep local-only drafts immediately before their next surviving published file.
+        let mut pending = Vec::new();
         for (index, row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
-            if let Some(original) = &row.original {
-                saved_rows.insert(original.name.clone(), (index, row));
-            } else {
-                remaining.push((index, row));
+            if let Some(original) = &row.original
+                && published.contains(original.name.as_str())
+            {
+                saved_rows.insert(
+                    original.name.clone(),
+                    (std::mem::take(&mut pending), index, row),
+                );
+            } else if row.dirty() {
+                pending.push((index, row));
             }
         }
         let mut selected_row = None;
-        for saved in &active.files {
-            if let Some((index, row)) = saved_rows.remove(&saved.name) {
-                if index == selected {
-                    selected_row = Some(self.rows.len());
-                }
-                self.rows.push(if row.dirty() && &row.file != saved {
-                    row
-                } else {
-                    FileDraft::saved(saved)
-                });
-            } else {
-                self.rows.push(FileDraft::saved(saved));
-            }
-        }
-        remaining.extend(saved_rows.into_values().filter(|(_, row)| row.dirty()));
-        remaining.sort_by_key(|(index, _)| *index);
-        for (index, row) in remaining {
-            if index == selected {
+        let mut append = |old_index: Option<usize>, row: FileDraft| {
+            if old_index == Some(selected) {
                 selected_row = Some(self.rows.len());
             }
             self.rows.push(row);
+        };
+        for saved in &active.files {
+            if let Some((before, index, row)) = saved_rows.remove(&saved.name) {
+                for (index, row) in before {
+                    append(Some(index), row);
+                }
+                let row = if row.dirty() && &row.file != saved {
+                    row
+                } else {
+                    FileDraft::saved(saved)
+                };
+                append(Some(index), row);
+            } else {
+                append(None, FileDraft::saved(saved));
+            }
+        }
+        for (index, row) in pending {
+            append(Some(index), row);
         }
         self.base = active;
         selected_row.unwrap_or_else(|| selected.min(self.rows.len().saturating_sub(1)))
@@ -311,7 +328,7 @@ impl FileEditor {
                 let text = format!(
                     "${url} resHeaders://({{\"x-recho-rule\":\"matched\"}}) includeFilter://m:{method}\n"
                 );
-                self.index = draft.add_file(&format!("{method}-{host}"), text, false);
+                self.index = draft.add_file(&format!("{method}-{host}"), text, false, None);
                 self.notice = Some("双击左侧文件名即可保存。".into());
             }
             Target::Source { file, line, text } => {
@@ -424,19 +441,42 @@ impl FileEditor {
         (double_clicked && self.can_save()).then_some(Change::Save(index))
     }
 
-    pub(super) fn list(&mut self, ui: &mut egui::Ui, worker: &Worker) {
-        let Some(draft) = &mut self.draft else { return };
+    pub(super) fn group_names(&self) -> impl Iterator<Item = &str> {
+        self.draft
+            .iter()
+            .flat_map(|draft| draft.rows.iter())
+            .map(|row| row.file.group.as_str())
+            .filter(|name| !name.is_empty())
+    }
+
+    pub(super) fn list(
+        &mut self,
+        ui: &mut egui::Ui,
+        worker: &Worker,
+        groups: &BTreeSet<String>,
+        can_create_group: bool,
+    ) -> bool {
+        let Some(draft) = &mut self.draft else {
+            return false;
+        };
+        let mut create_group = false;
+        let mut add_to = None;
         let mut change = None;
         let mut click = None;
         ui.add_enabled_ui(self.reply.is_none() && self.load_error.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("＋ 新建文件").clicked() {
-                    self.index = draft.add_file("新规则", String::new(), true);
-                    self.generation += 1;
-                    self.delete = false;
-                    self.discard = false;
-                    self.notice = None;
+                    add_to = Some(
+                        draft
+                            .rows
+                            .get(self.index)
+                            .map(|row| row.file.group.clone())
+                            .unwrap_or_default(),
+                    );
                 }
+                create_group = ui
+                    .add_enabled(can_create_group, egui::Button::new("＋ 新建分组"))
+                    .clicked();
                 let mut enabled = draft.base.enabled;
                 if ui.checkbox(&mut enabled, "启用文件规则").changed() {
                     change = Some(Change::Global(enabled));
@@ -447,15 +487,15 @@ impl FileEditor {
                 .id_salt("rule_files_list")
                 .show(ui, |ui| {
                     let mut group = None;
+                    let mut occupied = BTreeSet::new();
                     for (i, row) in draft.rows.iter().enumerate() {
                         let file = &row.file;
                         if group != Some(&file.group) {
                             group = Some(&file.group);
-                            ui.weak(if file.group.is_empty() {
-                                "未分组"
-                            } else {
-                                &file.group
-                            });
+                            occupied.insert(file.group.as_str());
+                            if group_header(ui, &file.group) {
+                                add_to = Some(file.group.clone());
+                            }
                         }
                         ui.push_id(i, |ui| {
                             ui.horizontal(|ui| {
@@ -482,14 +522,30 @@ impl FileEditor {
                             })
                         });
                     }
+                    for empty in groups
+                        .iter()
+                        .filter(|name| !occupied.contains(name.as_str()))
+                    {
+                        if group_header(ui, empty) {
+                            add_to = Some(empty.clone());
+                        }
+                    }
                 });
         });
+        if let Some(group) = add_to {
+            self.index = draft.add_file("新规则", String::new(), true, Some(&group));
+            self.generation += 1;
+            self.delete = false;
+            self.discard = false;
+            self.notice = None;
+        }
         if let Some((i, double)) = click {
             change = self.select_row(i, double);
         }
         if let Some(change) = change {
             self.submit(worker, change);
         }
+        create_group
     }
 
     pub(super) fn content(&mut self, ui: &mut egui::Ui, worker: &Worker) {
@@ -613,6 +669,27 @@ impl FileEditor {
         );
         change
     }
+}
+
+fn group_header(ui: &mut egui::Ui, group: &str) -> bool {
+    let title = if group.is_empty() { "未分组" } else { group };
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let action = format!("在「{title}」新建文件");
+            let button = ui.small_button("＋ 文件").on_hover_text(&action);
+            ui.ctx()
+                .accesskit_node_builder(button.id, |node| node.set_label(action));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(title).weak()).truncate())
+                    .on_hover_text(title);
+            });
+            button.clicked()
+        },
+    )
+    .inner
 }
 
 fn source_range(text: &str, line: usize, expected: &str) -> Option<std::ops::Range<usize>> {
@@ -823,6 +900,46 @@ mod tests {
     }
 
     #[test]
+    fn group_creation_places_only_the_saved_file_after_the_last_group_member() {
+        let active: RuleWorkspace = serde_json::from_value(json!({"files":[
+            {"name":"A", "group":"Team", "text":"A"},
+            {"name":"B", "group":"Other", "text":"B"},
+            {"name":"C", "group":"Team", "text":"C"},
+            {"name":"D", "text":"D"}
+        ]}))
+        .unwrap();
+        let mut draft = Draft::from_workspace(active.clone());
+        let empty = draft.add_file("Empty member", String::new(), true, Some("Empty"));
+        assert_eq!(empty, 4);
+        let i = draft.add_file("New", String::new(), true, Some("Team"));
+        assert_eq!(i, 3);
+        assert_eq!(draft.base, active);
+        assert!(draft.rows[i].dirty());
+        assert_eq!(draft.rows[i].file.group, "Team");
+        let mut external = active;
+        external.enabled = false;
+        let selected = draft.refresh(external, i);
+        assert_eq!(selected, i);
+        assert_eq!(draft.rows[selected].file.name, "New");
+        let one = draft.proposal(Change::Save(i)).unwrap();
+        assert_eq!(
+            one.files
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>(),
+            ["A", "B", "C", "New", "D"]
+        );
+        // An editor may delete a file while its dirty draft still occupies a row here.
+        draft.rows[1].file.text = "local B".into();
+        let mut external = draft.base.clone();
+        external.files.remove(1);
+        let selected = draft.refresh(external, selected);
+        let next = draft.proposal(Change::Save(selected)).unwrap();
+        assert_eq!(next.files[2].name, "New");
+        assert_eq!(next.files[3].name, "D");
+    }
+
+    #[test]
     fn discrete_operations_use_published_content_and_refresh_preserves_conflicts() {
         let active: RuleWorkspace = serde_json::from_value(
             json!({"files":[{"name":"A","text":"A"},{"name":"B","text":"B"}]}),
@@ -831,7 +948,7 @@ mod tests {
         let mut draft = Draft::from_workspace(active.clone());
         draft.rows[0].file.name = "A draft".into();
         draft.rows[0].file.text = "invalid".into();
-        draft.add_file("C", "new".into(), true);
+        draft.add_file("C", "new".into(), true, None);
         assert_eq!(
             draft.proposal(Change::Global(false)).unwrap().files,
             active.files

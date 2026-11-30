@@ -89,6 +89,21 @@ impl RuleCategory {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FolderTarget {
+    Category(RuleCategory),
+    RuleFiles,
+}
+
+impl FolderTarget {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Category(category) => category.folder_key(),
+            Self::RuleFiles => "files",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct RulesUi {
     workspace: workspace::Workspace,
@@ -103,7 +118,7 @@ pub(super) struct RulesUi {
     breakpoint: Option<Breakpoint>,
     editor: Option<RuleEditor>,
     delete: Option<Value>,
-    new_folder: Option<String>,
+    new_folder: Option<(FolderTarget, String)>,
     folder: String,
     search: String,
     selected: Option<String>,
@@ -434,7 +449,7 @@ impl RulesUi {
             && self.source_error.is_none()
             && self.file.is_none()
             && !self.sharing.is_open();
-        let folders = self.folders();
+        let folders = self.folders(FolderTarget::Category(self.category));
         let mut edit_index = None;
         let mut toggle = None;
         let mut action = None;
@@ -446,7 +461,8 @@ impl RulesUi {
                             Some(RuleEditor::new(new_rule(self.category, &self.folder), None));
                     }
                     if ui.button("新建文件夹").clicked() {
-                        self.new_folder = Some(String::new());
+                        self.new_folder =
+                            Some((FolderTarget::Category(self.category), String::new()));
                     }
                     let selected = self.selected.as_deref().and_then(|id| {
                         self.rules
@@ -677,26 +693,40 @@ impl RulesUi {
         }
     }
 
-    fn folders(&self) -> BTreeSet<String> {
-        let key = self.category.folder_key();
-        let configured = self
-            .settings
+    fn configured_folders(&self, target: FolderTarget) -> BTreeSet<String> {
+        self.settings
             .as_ref()
-            .and_then(|s| s["ruleFolders"][key].as_array());
-        configured
+            .and_then(|s| s["ruleFolders"][target.key()].as_array())
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .chain(
-                self.rules
-                    .iter()
-                    .flatten()
-                    .filter(|r| self.category.matches(r))
-                    .filter_map(|r| r["folder"].as_str()),
-            )
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .collect()
+    }
+
+    fn can_create_folder(&self) -> bool {
+        self.settings_reply.is_none()
+            && self.settings.as_ref().is_some_and(|s| s["error"].is_null())
+    }
+
+    fn folders(&self, target: FolderTarget) -> BTreeSet<String> {
+        let mut names = self.configured_folders(target);
+        match target {
+            FolderTarget::RuleFiles => {
+                names.extend(self.workspace.files.group_names().map(str::to_owned));
+            }
+            FolderTarget::Category(category) => names.extend(
+                self.rules
+                    .iter()
+                    .flatten()
+                    .filter(|r| category.matches(r))
+                    .filter_map(|r| r["folder"].as_str())
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+            ),
+        }
+        names
     }
 
     fn load_logs(&mut self, worker: &Worker) {
@@ -847,54 +877,68 @@ impl RulesUi {
     }
 
     fn folder_dialog(&mut self, ctx: &egui::Context, worker: &Worker) {
-        let Some(name) = &mut self.new_folder else {
+        let Some((target, mut name)) = self.new_folder.take() else {
             return;
         };
+        let file_group = matches!(target, FolderTarget::RuleFiles);
+        let (title, hint) = if file_group {
+            ("新建分组", "分组名称")
+        } else {
+            ("新建文件夹", "文件夹名称或子路径")
+        };
+        let names = self.folders(target);
+        let ready = self.can_create_folder();
         let colors = Theme::current_palette(ctx);
         let reply = Theme::modal(ctx, egui::Id::new("add_rule_folder")).show(ctx, |ui| {
             ui.set_width(340.0);
-            let close = dialog_header(ui, "新建文件夹", true);
+            let close = dialog_header(ui, title, true);
             let mut frame = colors.input_frame().begin(ui);
             let width = frame.content_ui.available_width();
-            let hint = "文件夹名称或子路径";
-            let field = frame.content_ui.add(input_text(name, hint, width));
+            let field = frame.content_ui.add(input_text(&mut name, hint, width));
             field
                 .ctx
                 .accesskit_node_builder(field.id, |node| node.set_label(hint));
             frame.frame.stroke = colors.input_stroke(&field);
             frame.end(ui);
+            let name = if file_group {
+                name.trim()
+            } else {
+                name.trim().trim_matches('/').trim()
+            };
+            let duplicate = file_group && (name == "未分组" || names.contains(name));
+            if duplicate {
+                ui.colored_label(ui.visuals().error_fg_color, "该分组已存在");
+            }
+            let valid = ready && !name.is_empty() && !duplicate;
             dialog_footer(ui, |ui| {
                 let create = ui
-                    .add_enabled(
-                        !name.trim_matches([' ', '/']).is_empty(),
-                        colors.dialog_action("创建", colors.accent),
-                    )
+                    .add_enabled(valid, colors.dialog_action("创建", colors.accent))
                     .clicked();
                 let cancel = ui.button("取消").clicked();
-                (close || cancel, create)
+                let enter =
+                    valid && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                (close || cancel, (create || enter).then(|| name.to_owned()))
             })
         });
-        if reply.inner.1 {
+        if let Some(name) = reply.inner.1 {
             if let Some(settings) = &self.settings {
-                let name = name.trim().trim_matches('/').trim().to_owned();
-                if name.is_empty() {
-                    return;
-                }
                 let old = settings["ruleFolders"].clone();
                 let mut folders = old.clone();
-                let key = self.category.folder_key();
-                let mut names = self.folders();
+                let mut names = if file_group {
+                    self.configured_folders(target)
+                } else {
+                    names
+                };
                 names.insert(name);
-                folders[key] = json!(names);
+                folders[target.key()] = json!(names);
                 self.send_settings(
                     worker,
                     "PATCH",
                     json!({"ruleFolders": folders, "_expected": {"ruleFolders": old}}),
                 );
             }
-            self.new_folder = None;
-        } else if reply.inner.0 || reply.should_close() {
-            self.new_folder = None;
+        } else if !reply.inner.0 && !reply.should_close() {
+            self.new_folder = Some((target, name));
         }
     }
 

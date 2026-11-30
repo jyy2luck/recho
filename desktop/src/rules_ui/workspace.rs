@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Workspace {
-    files: super::rule_files::FileEditor,
+    pub(super) files: super::rule_files::FileEditor,
     forms: bool,
     showing_values: bool,
     rule_search: String,
@@ -197,7 +197,15 @@ impl RulesUi {
                         if self.workspace.forms {
                             list_save = self.workspace_rule_list(ui, worker);
                         } else {
-                            self.workspace.files.list(ui, worker);
+                            let target = super::FolderTarget::RuleFiles;
+                            let groups = self.configured_folders(target);
+                            let ready = self.can_create_folder();
+                            if self.workspace.files.list(ui, worker, &groups, ready) {
+                                self.new_folder = Some((target, String::new()));
+                            }
+                            if let Some(error) = &self.settings_error {
+                                ui.colored_label(ui.visuals().error_fg_color, error);
+                            }
                         }
                     }
                 });
@@ -934,7 +942,10 @@ mod tests {
                 events,
                 ..Default::default()
             },
-            |ui| rules.workspace(ui, worker, true),
+            |ui| {
+                rules.workspace(ui, worker, true);
+                rules.folder_dialog(ui.ctx(), worker);
+            },
         );
         output.textures_delta.clear();
         output
@@ -1066,6 +1077,84 @@ mod tests {
                 assert!(rules.workspace.rule_drafts.contains_key("one"));
             }
         }
+    }
+
+    #[test]
+    fn empty_file_group_is_saved_without_publishing_the_open_file_draft() {
+        let ctx = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let worker = Worker::start(directory.path().into(), Some(0), ctx.clone());
+        let mut rules = RulesUi::default();
+        rules.file_for_capture("GET".into(), "https://draft.test/item".into());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let render = |rules: &mut RulesUi, events| {
+            rules.poll();
+            frame(&ctx, rules, &worker, events)
+        };
+        let ready = loop {
+            let output = render(&mut rules, vec![]);
+            if rules.settings.is_some() && !text_positions(&output, "GET-draft.test *").is_empty() {
+                break output;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "workspace did not load"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let open = text_positions(&ready, "＋ 新建分组")[0];
+        click(&mut |events| render(&mut rules, events), open);
+        rules.new_folder.as_mut().expect("group dialog").1 = "Fixtures".into();
+        render(&mut rules, vec![]);
+        let dialog = render(&mut rules, vec![]);
+        click(
+            &mut |events| render(&mut rules, events),
+            text_positions(&dialog, "创建")[0],
+        );
+        assert!(rules.new_folder.is_none());
+        let saved = loop {
+            let output = render(&mut rules, vec![]);
+            if rules.settings_reply.is_none() {
+                break output;
+            }
+            assert!(std::time::Instant::now() < deadline, "group save timed out");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(!text_positions(&saved, "Fixtures").is_empty());
+        assert!(!text_positions(&saved, "GET-draft.test *").is_empty());
+        let settings: Value =
+            serde_json::from_slice(&std::fs::read(directory.path().join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(settings["ruleFolders"]["files"], json!(["Fixtures"]));
+        let rules_path = directory.path().join("rules.json");
+        if rules_path.exists() {
+            let published: Value =
+                serde_json::from_slice(&std::fs::read(rules_path).unwrap()).unwrap();
+            assert!(
+                published
+                    .get("files")
+                    .is_none_or(|files| files == &json!([]))
+            );
+        }
+
+        click(
+            &mut |events| render(&mut rules, events),
+            text_positions(&saved, "＋ 新建分组")[0],
+        );
+        rules.new_folder.as_mut().unwrap().1 = "Fixtures".into();
+        render(&mut rules, vec![]);
+        let duplicate = render(&mut rules, vec![]);
+        assert!(!text_positions(&duplicate, "该分组已存在").is_empty());
+        click(
+            &mut |events| render(&mut rules, events),
+            text_positions(&duplicate, "创建")[0],
+        );
+        assert!(rules.new_folder.is_some() && rules.settings_reply.is_none());
+        click(
+            &mut |events| render(&mut rules, events),
+            text_positions(&duplicate, "取消")[0],
+        );
+        assert!(rules.new_folder.is_none());
     }
 
     #[test]
