@@ -635,6 +635,144 @@ test('optional MITM presents the local CA and records the decrypted HTTPS reques
   await api('/proxy', 'POST', { interceptTLS: false });
 });
 
+async function hostsFile(t, lines) {
+  const read = async () => {
+    const { enabled, files } = (await api('/rule-files')).value;
+    return { enabled, files };
+  };
+  const original = await read();
+  const apply = async files => {
+    const result = await api('/rule-files', 'PUT', { enabled: true, files, expected: await read() });
+    assert.equal(result.status, 200, JSON.stringify(result.value));
+  };
+  t.after(async () => {
+    const result = await api('/rule-files', 'PUT', { ...original, expected: await read() });
+    assert.equal(result.status, 200);
+  });
+  const file = { name: 'test-hosts', enabled: true, text: lines.join('\n') };
+  await apply([file]);
+  return () => apply([{ ...file, enabled: false }]);
+}
+
+test('hosts file retains Host and original port, records only used routes and respects file enablement', async t => {
+  const port = origin.address().port;
+  const supplied = 'overridden.invalid:1234';
+  const upstream = http.createServer((req, res) => {
+    res.end(JSON.stringify({ url: req.url, host: req.headers.host }));
+  });
+  const upstreamPort = await listen(upstream);
+  t.after(() => upstream.close());
+  const lines = [
+    '127.0.0.1 first.invalid second.invalid',
+    'overridden.invalid host://127.0.0.1:' + port,
+    'overridden.invalid/mock file://(mock)',
+    '127.0.0.1:' + port + '/origin-check host://127.0.0.1:' + upstreamPort,
+  ];
+  const disable = await hostsFile(t, lines);
+  const send = (host, pathname) => request({
+    host: '127.0.0.1', port: engine.proxyPort, path: 'http://' + host + pathname, headers: { host },
+  });
+  const source = line => ({ file: 'test-hosts', line, text: lines[line - 1] });
+  const hit = async (host, pathname) => {
+    const sessions = (await api('/state')).value.sessions;
+    const id = sessions.find(item => item.url === 'http://' + host + pathname)?.id;
+    assert.ok(id);
+    return (await api('/history/' + id)).value.ruleSources;
+  };
+  for (const name of ['first.invalid', 'second.invalid']) {
+    const host = name + ':' + port;
+    const result = await send(host, '/headers');
+    assert.equal(result.status, 200);
+    assert.equal(JSON.parse(result.body).host, host);
+    assert.deepEqual(await hit(host, '/headers'), [source(1)]);
+  }
+  const result = await send(supplied, '/headers');
+  assert.equal(result.status, 200);
+  assert.equal(JSON.parse(result.body).host, supplied);
+  assert.deepEqual(await hit(supplied, '/headers'), [source(2)]);
+  const before = originHits;
+  assert.equal((await send(supplied, '/mock')).body.toString(), 'mock');
+  assert.equal(originHits, before);
+  assert.deepEqual(await hit(supplied, '/mock'), [source(3)]);
+
+  const settings = (await api('/settings')).value;
+  t.after(() => api('/settings', 'PATCH', {
+    upstreamEnabled: settings.upstreamEnabled, upstreamProfiles: settings.upstreamProfiles,
+    activeUpstreamProfile: settings.activeUpstreamProfile,
+  }));
+  const profile = { id: 'hosts-upstream', name: 'local', host: '127.0.0.1', port: upstreamPort, mode: 'allow', patterns: ['*'] };
+  assert.equal((await api('/settings', 'PATCH', {
+    upstreamEnabled: true, activeUpstreamProfile: profile.id, upstreamProfiles: [profile],
+  })).status, 200);
+  const forwarded = await send(supplied, '/via-proxy');
+  assert.equal(forwarded.status, 200);
+  assert.deepEqual(JSON.parse(forwarded.body), { url: 'http://127.0.0.1:' + port + '/via-proxy', host: supplied });
+  await api('/settings', 'PATCH', { upstreamEnabled: false });
+
+  assert.equal((await api('/settings', 'PATCH', {
+    gatewayEnabled: true,
+    gateways: [{ id: 'mapped-ip', name: 'mapped IP', layer: 'l7', mode: 'blockRequest', patterns: ['127.0.0.0/8'] }],
+  })).status, 200);
+  try {
+    assert.equal((await send(supplied, '/blocked-mapped-host')).status, 403);
+  } finally {
+    await api('/settings', 'PATCH', { gatewayEnabled: settings.gatewayEnabled, gateways: settings.gateways });
+  }
+
+  const loopback = '127.0.0.1:' + port;
+  assert.deepEqual(JSON.parse((await send(loopback, '/origin-check')).body), { url: '/origin-check', host: loopback });
+  await disable();
+  assert.equal(JSON.parse((await send(loopback, '/origin-check')).body).path, '/origin-check');
+  assert.equal(await hit(loopback, '/origin-check'), undefined);
+});
+
+test('hosts file routes CONNECT and decrypted HTTPS while verifying the original TLS name', async t => {
+  const hostname = 'mapped-tls.invalid';
+  const wrong = 'mismatched-tls.invalid';
+  const authority = await createCertificateAuthority(directory);
+  const certificate = await authority.certificateForHost(hostname);
+  const seen = [];
+  const server = https.createServer(certificate, (req, res) => {
+    seen.push([req.headers.host, req.socket.servername]);
+    res.end('local mapped TLS');
+  });
+  const port = await listen(server);
+  t.after(() => server.close());
+  const lines = [hostname, wrong].map(name => name + ' host://127.0.0.1:' + port);
+  await hostsFile(t, lines);
+  const original = (await api('/state')).value.interceptTLS;
+  t.after(() => api('/proxy', 'POST', { interceptTLS: original }));
+  async function get(host) {
+    const raw = await tunnel(host + ':9443');
+    const socket = tls.connect({ socket: raw, servername: host, ca });
+    try {
+      await once(socket, 'secureConnect');
+      const chunks = [];
+      socket.on('data', chunk => chunks.push(chunk));
+      const end = once(socket, 'end');
+      socket.write('GET /mapped-tls HTTP/1.1\r\nHost: ' + host + ':9443\r\nConnection: close\r\n\r\n');
+      await end;
+      return Buffer.concat(chunks).toString();
+    } finally {
+      socket.destroy();
+    }
+  }
+  for (const interceptTLS of [false, true]) {
+    assert.equal((await api('/proxy', 'POST', { interceptTLS })).status, 200);
+    assert.match(await get(hostname), /^HTTP\/1\.1 200[\s\S]*local mapped TLS/);
+    assert.deepEqual(seen.at(-1), [hostname + ':9443', hostname]);
+    const method = interceptTLS ? 'GET' : 'CONNECT';
+    const row = (await api('/state')).value.sessions.find(s => s.method === method && s.url.includes(hostname));
+    assert.ok(row);
+    assert.deepEqual((await api('/history/' + row.id)).value.ruleSources, [
+      { file: 'test-hosts', line: 1, text: lines[0] },
+    ]);
+  }
+  const rejected = await get(wrong);
+  assert.match(rejected, /^HTTP\/1\.1 502/);
+  assert.equal(seen.length, 2);
+});
+
 test('invalid headers, URLs, setting types and oversized request bodies fail explicitly', async () => {
   const url = `http://127.0.0.1:${origin.address().port}/echo`;
   assert.equal((await api('/request', 'POST', { url, headers: 'broken' })).status, 400);
@@ -1227,22 +1365,29 @@ test('settings compare-and-set protects only touched fields from stale saves', a
   await api('/settings','PATCH',{rewriteEnabled:settings.rewriteEnabled});
 });
 
-test('WebSocket upgrades relay masked and unmasked frames and expose a live frame history', async t=>{
+test('WebSocket upgrades through a hosts file preserve Host, relay frames and expose live history', async t=>{
   const server=http.createServer();const sockets=new Set();server.on('connection',socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket));});
+  const host = 'mapped-ws.invalid:9555';
   server.on('upgrade',(req,socket)=>{
+    assert.equal(req.headers.host, host);
     const accept=createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     socket.write(Buffer.from([0x81,5,...Buffer.from('hello')]));
     socket.once('data',()=>{socket.write(Buffer.from([0x82,3,0,128,255]));});socket.on('end',()=>socket.end());
   });
   const port=await listen(server);t.after(async()=>{for(const socket of sockets)socket.destroy();await new Promise(resolve=>server.close(resolve));});
-  const req=http.request({host:'127.0.0.1',port:engine.proxyPort,path:`http://127.0.0.1:${port}/socket`,headers:{connection:'Upgrade',upgrade:'websocket','sec-websocket-version':'13','sec-websocket-key':'dGhlIHNhbXBsZSBub25jZQ=='}});
+  const rule = 'mapped-ws.invalid host://127.0.0.1:' + port;
+  await hostsFile(t, [rule]);
+  const url = 'http://' + host + '/socket';
+  const req=http.request({host:'127.0.0.1',port:engine.proxyPort,path:url,headers:{host,connection:'Upgrade',upgrade:'websocket','sec-websocket-version':'13','sec-websocket-key':'dGhlIHNhbXBsZSBub25jZQ=='}});
+  req.once('response', res => req.destroy(new Error('Expected WebSocket upgrade, received ' + res.statusCode)));
   const upgraded=once(req,'upgrade');req.end();const [response,socket,head]=await upgraded;assert.equal(response.statusCode,101);
   socket.on('data',()=>{});socket.write(Buffer.from([0x81,0x82,1,2,3,4,104^1,105^2].map(v=>typeof v==='string'?v.charCodeAt(0):v)));
   let recorded;
-  for(let i=0;i<100;i++){recorded=(await api('/state')).value.sessions.find(s=>s.url===`http://127.0.0.1:${port}/socket`);if(recorded?.websocketFrames?.length>=3)break;await new Promise(resolve=>setTimeout(resolve,10));}
+  for(let i=0;i<100;i++){recorded=(await api('/state')).value.sessions.find(s=>s.url===url);if(recorded?.websocketFrames?.length>=3)break;await new Promise(resolve=>setTimeout(resolve,10));}
   assert.equal(recorded.protocol,'WebSocket');assert.equal(recorded.status,101);assert.equal(recorded.websocketFrames.find(frame=>frame.direction==='request').text,'hi');
   assert.ok(recorded.websocketFrames.some(frame=>frame.opcode===2&&frame.payloadBase64==='AID/'));
+  assert.deepEqual((await api('/history/' + recorded.id)).value.ruleSources, [{ file: 'test-hosts', line: 1, text: rule }]);
   socket.end();await once(socket,'close');
 });
 

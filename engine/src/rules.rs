@@ -1152,11 +1152,14 @@ impl Rules {
     pub(crate) fn prepare_with_files(
         &self,
         req: RequestData,
-    ) -> Result<(RequestData, Vec<Rule>, Resolved)> {
+    ) -> Result<(RequestData, Vec<Rule>, Resolved, Arc<Compiled>)> {
         let (legacy, files) = self.snapshot();
         let resolved = files.resolve(&req);
         let (req, selected) = Self::prepare_legacy(legacy, req)?;
-        Ok((req, selected, resolved))
+        Ok((req, selected, resolved, files))
+    }
+    pub(crate) fn compiled_files(&self) -> Arc<Compiled> {
+        self.saved.lock().unwrap().compiled.clone()
     }
     #[cfg(test)]
     pub(crate) fn resolve_files(&self, req: &RequestData) -> Resolved {

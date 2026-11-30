@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, HashSet, btree_map::Entry};
 
-use std::{cell::OnceCell, sync::Arc};
+use std::{
+    cell::OnceCell,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,6 +16,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "reqHeaders",
     "resHeaders",
     "file",
+    "host",
     "statusCode",
     "replaceStatus",
     "includeFilter",
@@ -68,6 +73,7 @@ pub struct Source {
 
 #[derive(Debug, Default)]
 pub(crate) struct Resolved {
+    pub host: Option<HostRoute>,
     pub request_headers: Headers,
     pub response_headers: Headers,
     pub direct: Option<(u16, String)>,
@@ -86,7 +92,7 @@ pub(crate) struct Compiled {
 #[derive(Debug)]
 struct Line {
     source: Source,
-    pattern: Pattern,
+    patterns: Vec<Pattern>,
     actions: Vec<Action>,
     include: Vec<String>,
     exclude: Vec<String>,
@@ -95,11 +101,96 @@ struct Line {
 
 #[derive(Debug)]
 enum Action {
+    Host(HostTarget),
     RequestHeaders(Arc<Headers>),
     ResponseHeaders(Arc<Headers>),
     File { body: Arc<str>, key: Option<String> },
     Status(u16),
     ReplaceStatus(u16),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostRoute {
+    pub host: String,
+    pub port: Option<u16>,
+    pub source: Source,
+}
+
+#[derive(Debug)]
+struct HostTarget {
+    host: String,
+    port: Option<u16>,
+}
+
+impl HostTarget {
+    fn ip(text: &str) -> Option<Self> {
+        if let Ok(address) = text.parse::<SocketAddr>() {
+            return Some(Self {
+                host: address.ip().to_string(),
+                port: Some(address.port()),
+            });
+        }
+        let ip = text
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(text);
+        Some(Self {
+            host: ip.parse::<IpAddr>().ok()?.to_string(),
+            port: None,
+        })
+    }
+
+    fn parse(text: &str) -> Result<Self> {
+        let text = if text.is_empty() { "127.0.0.1" } else { text };
+        if let Some(target) = Self::ip(text) {
+            if target.port == Some(0) {
+                return Err(Error::bad("host 目标端口必须在 1–65535 之间"));
+            }
+            return Ok(target);
+        }
+        let (host, port) = if let Some((host, port)) = text.rsplit_once(':') {
+            let port = port
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p != 0)
+                .ok_or_else(|| {
+                    Error::bad("host 目标端口必须在 1–65535 之间；IPv6 带端口时使用 [地址]:端口")
+                })?;
+            (host, Some(port))
+        } else {
+            (text, None)
+        };
+        // Whistle's host://:port retains the original hostname.
+        if !host.is_empty()
+            && (host.trim_end_matches('.').split('.').any(|part| {
+                part.is_empty()
+                    || part.len() > 63
+                    || part.starts_with('-')
+                    || part.ends_with('-')
+                    || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            }) || host.len() > 254
+                || host.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
+        {
+            return Err(Error::bad("host 目标需要有效的 IP 或域名，可附带端口"));
+        }
+        Ok(Self {
+            host: host.to_ascii_lowercase(),
+            port,
+        })
+    }
+
+    fn route(&self, url: &Url, source: &Source) -> HostRoute {
+        let host = if self.host.is_empty() {
+            url.host_str().unwrap_or("").trim_matches(['[', ']'])
+        } else {
+            &self.host
+        };
+        HostRoute {
+            host: host.to_owned(),
+            port: self.port,
+            source: source.clone(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -112,6 +203,7 @@ enum Pattern {
         path: String,
         query: Option<String>,
         exact: bool,
+        authority_only: bool,
     },
 }
 impl Pattern {
@@ -123,12 +215,20 @@ impl Pattern {
         let rest = text.strip_prefix('$').unwrap_or(text);
         let (scheme, rest) = if let Some(host) = rest.strip_prefix("//") {
             (None, host)
-        } else if let Some(host) = rest.strip_prefix("http://") {
-            (Some("http".to_owned()), host)
-        } else if let Some(host) = rest.strip_prefix("https://") {
-            (Some("https".to_owned()), host)
+        } else if let Some((scheme, host)) = rest
+            .split_once("://")
+            .filter(|(scheme, _)| matches!(*scheme, "http" | "https" | "ws" | "wss" | "tunnel"))
+        {
+            (Some(scheme.to_owned()), host)
         } else {
             (None, rest)
+        };
+        let bracketed;
+        let rest = if rest.parse::<std::net::Ipv6Addr>().is_ok() {
+            bracketed = format!("[{rest}]");
+            &bracketed
+        } else {
+            rest
         };
         let authority = rest.split(['/', '?']).next().unwrap_or("");
         if authority.is_empty()
@@ -157,9 +257,10 @@ impl Pattern {
             path: parsed.path().to_owned(),
             query: parsed.query().map(str::to_owned),
             exact,
+            authority_only: !rest.contains(['/', '?']),
         })
     }
-    fn matches(&self, url: &Url) -> bool {
+    fn matches(&self, url: &Url, tunnel: bool) -> bool {
         let Self::Url {
             scheme,
             host,
@@ -167,15 +268,21 @@ impl Pattern {
             path,
             query,
             exact,
+            authority_only,
         } = self
         else {
             return true;
         };
-        if scheme.as_ref().is_some_and(|s| s != url.scheme())
+        let protocol = if tunnel { "tunnel" } else { url.scheme() };
+        if tunnel && !authority_only
+            || scheme.as_ref().is_some_and(|s| s != protocol)
             || Some(host.as_str()) != url.host_str()
             || port.is_some() && *port != url.port_or_known_default()
         {
             return false;
+        }
+        if tunnel {
+            return true;
         }
         if let Some(query) = query {
             return path == url.path()
@@ -300,6 +407,18 @@ impl Compiled {
         reply
     }
 
+    pub(crate) fn resolve_host(&self, url: &Url, method: &str) -> Option<HostRoute> {
+        self.lines
+            .iter()
+            .filter(|line| line.matches(url, method))
+            .find_map(|line| {
+                line.actions.iter().find_map(|action| match action {
+                    Action::Host(target) => Some(target.route(url, &line.source)),
+                    _ => None,
+                })
+            })
+    }
+
     pub(crate) fn resolve(&self, request: &RequestData) -> Resolved {
         let mut result = Resolved::default();
         if self.lines.is_empty() {
@@ -313,16 +432,16 @@ impl Compiled {
         }
         let mut file_type = None;
         for line in &self.lines {
-            if !line.pattern.matches(&url)
-                || !line.include.is_empty() && !line.include.contains(&request.method)
-                || line.exclude.contains(&request.method)
-            {
+            if !line.matches(&url, &request.method) {
                 continue;
             }
             let mut request_hit = false;
             let mut response_hit = false;
             for action in &line.actions {
                 match action {
+                    Action::Host(target) if result.host.is_none() => {
+                        result.host = Some(target.route(&url, &line.source));
+                    }
                     Action::RequestHeaders(patch) => {
                         request_hit |= fill_headers(&mut result.request_headers, patch)
                     }
@@ -356,6 +475,9 @@ impl Compiled {
             if request_hit || response_hit {
                 result.sources.push(line.source.clone());
             }
+        }
+        if result.direct.is_some() {
+            result.host = None;
         }
         if let Some(mime) = file_type {
             result
@@ -393,6 +515,15 @@ fn fill_headers(headers: &mut Headers, patch: &Headers) -> bool {
 }
 
 impl Line {
+    fn matches(&self, url: &Url, method: &str) -> bool {
+        (self.include.is_empty() || self.include.iter().any(|m| m == method))
+            && !self.exclude.iter().any(|m| m == method)
+            && self
+                .patterns
+                .iter()
+                .any(|pattern| pattern.matches(url, method == "CONNECT"))
+    }
+
     fn parse(
         source: Source,
         local: &BTreeMap<String, Operand>,
@@ -403,12 +534,43 @@ impl Line {
             .text
             .split_whitespace()
             .take_while(|token| !token.starts_with('#'));
-        let pattern = Pattern::parse(tokens.next().unwrap_or(""))?;
+        let first = tokens.next().unwrap_or("");
+        let pattern_token = |token: &str| {
+            !token.contains("://")
+                || ["http://", "https://", "ws://", "wss://", "tunnel://"]
+                    .iter()
+                    .any(|scheme| token.trim_start_matches('$').starts_with(scheme))
+        };
+        let reversed = first.starts_with("host://")
+            || HostTarget::ip(first).is_some()
+                && tokens
+                    .clone()
+                    .any(|token| pattern_token(token) && HostTarget::ip(token).is_none());
+        let mut patterns = vec![];
         let mut actions = vec![];
+        if reversed {
+            actions.push(Action::Host(HostTarget::parse(
+                first.strip_prefix("host://").unwrap_or(first),
+            )?));
+        } else {
+            patterns.push(Pattern::parse(first)?);
+        }
         let mut include = vec![];
         let mut exclude = vec![];
         let mut important = false;
         for token in tokens {
+            if reversed && pattern_token(token) {
+                patterns.push(Pattern::parse(token)?);
+                continue;
+            }
+            if let Some(target) = token.strip_prefix("host://") {
+                actions.push(Action::Host(HostTarget::parse(target)?));
+                continue;
+            }
+            if HostTarget::ip(token).is_some() {
+                actions.push(Action::Host(HostTarget::parse(token)?));
+                continue;
+            }
             let (name, raw) = token.split_once("://").ok_or_else(|| {
                 Error::bad(format!("不支持的操作 {token}，含空格的内容请放入 Values"))
             })?;
@@ -506,12 +668,19 @@ impl Line {
                 _ => unreachable!(),
             });
         }
+        if patterns.is_empty() {
+            return Err(Error::bad("host 操作需要至少一个匹配域名或 URL"));
+        }
+        if patterns.iter().any(|p| matches!(p,Pattern::Url{scheme:Some(s),..} if matches!(s.as_str(),"ws"|"wss"|"tunnel")))
+            && actions.iter().any(|a| !matches!(a,Action::Host(_))) {
+            return Err(Error::bad("ws、wss、tunnel 匹配目前仅支持 host 路由操作"));
+        }
         if actions.is_empty() {
             return Err(Error::bad("缺少规则操作"));
         }
         Ok(Self {
             source,
-            pattern,
+            patterns,
             actions,
             include,
             exclude,
@@ -624,7 +793,9 @@ mod tests {
             ("$example.com/v1?key", "http://example.com/v1?key", true),
         ] {
             assert_eq!(
-                Pattern::parse(pattern).unwrap().matches(&url(target)),
+                Pattern::parse(pattern)
+                    .unwrap()
+                    .matches(&url(target), false),
                 expected,
                 "{pattern} × {target}"
             );
@@ -734,9 +905,83 @@ mod tests {
     }
 
     #[test]
+    fn hosts_shorthand_maps_each_domain_without_changing_ports_or_claiming_an_unused_route() {
+        let input = "101.91.143.191 pan.xunlei.com downloads.test\nfiles.test host://[::1]:8040\ncdn.test 192.0.2.1:9100\n::1 ipv6.test\nexplicit.test host://backend.test:9090\npan.xunlei.com/mock file://(ok)";
+        let compiled = Compiled::compile(&workspace(input), []).unwrap();
+        for (url, host, port, line) in [
+            (
+                "https://pan.xunlei.com:9443/users",
+                "101.91.143.191",
+                None,
+                1,
+            ),
+            ("http://downloads.test/", "101.91.143.191", None, 1),
+            ("https://files.test/", "::1", Some(8040), 2),
+            ("http://cdn.test/", "192.0.2.1", Some(9100), 3),
+            ("http://ipv6.test/", "::1", None, 4),
+            ("https://explicit.test/", "backend.test", Some(9090), 5),
+        ] {
+            let result = compiled.resolve(&request(url, "GET"));
+            let route = result.host.unwrap();
+            assert_eq!(
+                (route.host.as_str(), route.port, route.source.line),
+                (host, port, line)
+            );
+            assert!(result.request_sources.is_empty());
+            assert!(result.sources.is_empty());
+        }
+        let direct = compiled.resolve(&request("https://pan.xunlei.com/mock", "GET"));
+        assert!(direct.host.is_none());
+        assert_eq!(direct.sources[0].line, 6);
+        assert!(
+            compiled
+                .resolve(&request("https://unrelated.test", "GET"))
+                .host
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn tunnel_and_websocket_host_routes_respect_method_scheme_path_and_priority() {
+        let input = "host://127.0.0.2:8999 tunnel://api.test:443 includeFilter://m:CONNECT\napi.test/api 127.0.0.3 lineProps://important\nwss://api.test/chat 127.0.0.4 lineProps://important\napi.test 127.0.0.1\napi.test 127.0.0.10";
+        let compiled = Compiled::compile(&workspace(input), []).unwrap();
+        for (url, method, host) in [
+            ("https://api.test/", "CONNECT", "127.0.0.2"),
+            ("tunnel://api.test:443", "CONNECT", "127.0.0.2"),
+            ("https://api.test:8443", "CONNECT", "127.0.0.1"),
+            ("https://api.test/api", "GET", "127.0.0.3"),
+            ("wss://api.test/chat", "GET", "127.0.0.4"),
+            ("ws://api.test/chat", "GET", "127.0.0.1"),
+            ("https://api.test/chat", "GET", "127.0.0.1"),
+        ] {
+            let route = compiled
+                .resolve_host(&Url::parse(url).unwrap(), method)
+                .unwrap();
+            assert_eq!(route.host, host, "{method} {url}");
+        }
+        let paths = Compiled::compile(
+            &workspace("api.test/ host://127.0.0.1\nhttps://api.test host://127.0.0.2"),
+            [],
+        )
+        .unwrap();
+        assert!(
+            paths
+                .resolve_host(&Url::parse("https://api.test").unwrap(), "CONNECT")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn unsupported_rules_report_source_and_keep_external_operands_inert() {
         for text in [
             "* proxy://127.0.0.1:8080",
+            "* host://bad.test:65536",
+            "* host://[::1]:bad",
+            "* host://127.0.0.1:0",
+            "* host://bad.test/path",
+            "host://127.0.0.1",
+            "* host://{shared}",
+            "* host://https://upstream.test",
             "* file:///tmp/test",
             "* file://https://example.com/data",
             "* file://{missing}",

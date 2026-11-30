@@ -48,16 +48,6 @@ enum ValueReply {
 }
 
 impl RulesUi {
-    pub(crate) fn with_draft_path(path: std::path::PathBuf) -> Self {
-        Self {
-            workspace: Workspace {
-                files: super::rule_files::FileEditor::new(path),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    }
-
     pub(crate) fn file_for_capture(&mut self, method: String, url: String) {
         self.workspace.showing_values = false;
         self.workspace.forms = false;
@@ -68,10 +58,6 @@ impl RulesUi {
         self.workspace.showing_values = false;
         self.workspace.forms = false;
         self.workspace.files.source(file, line, text);
-    }
-
-    pub(crate) fn persist_file_draft(&mut self, ctx: &egui::Context, flush: bool) {
-        self.workspace.files.persist(ctx, flush);
     }
 
     pub(crate) fn refresh_workspace(&mut self, worker: &Worker) {
@@ -190,6 +176,7 @@ impl RulesUi {
         });
         ui.separator();
 
+        let mut list_save = false;
         if sidebar_visible {
             let colors = Theme::current_palette(ui.ctx());
             egui::Panel::left(ui.make_persistent_id("workspace_list"))
@@ -200,7 +187,7 @@ impl RulesUi {
                 .frame(egui::Frame::new().fill(colors.side).inner_margin(10))
                 .show(ui, |ui| {
                     if self.workspace.showing_values {
-                        self.workspace.value_list(ui);
+                        list_save = self.workspace.value_list(ui);
                     } else {
                         ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut self.workspace.forms, false, "规则文件");
@@ -208,9 +195,9 @@ impl RulesUi {
                         });
                         ui.separator();
                         if self.workspace.forms {
-                            self.workspace_rule_list(ui, worker);
+                            list_save = self.workspace_rule_list(ui, worker);
                         } else {
-                            self.workspace.files.list(ui);
+                            self.workspace.files.list(ui, worker);
                         }
                     }
                 });
@@ -218,27 +205,23 @@ impl RulesUi {
         ui.add_space(5.0);
         self.workspace
             .sync_selection(self.rules.as_deref().unwrap_or_default());
-        let can_save = self.workspace_can_save();
-        let keyboard_save = can_save
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
-        let save = if self.workspace.showing_values {
-            self.workspace.value_content(
-                ui,
-                worker,
-                self.rules.as_deref().unwrap_or_default(),
-                can_save,
-            )
-        } else if !self.workspace.forms {
-            self.workspace.files.content(ui, worker, can_save)
+        if self.workspace.showing_values {
+            self.workspace
+                .value_content(ui, worker, self.rules.as_deref().unwrap_or_default());
+        } else if self.workspace.forms {
+            self.workspace_rule_content(ui, worker);
         } else {
-            self.workspace_rule_content(ui, worker, can_save)
-        };
-        if save || keyboard_save {
+            self.workspace.files.content(ui, worker);
+        }
+        let keyboard_save = self.workspace_can_save()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+        if list_save || keyboard_save {
             self.save_workspace(worker);
         }
     }
 
-    fn workspace_rule_list(&mut self, ui: &mut egui::Ui, worker: &Worker) {
+    fn workspace_rule_list(&mut self, ui: &mut egui::Ui, worker: &Worker) -> bool {
+        let mut save = false;
         let workspace = &mut self.workspace;
         ui.horizontal(|ui| {
             if ui
@@ -264,7 +247,7 @@ impl RulesUi {
             if self.rules_reply.is_some() {
                 ui.spinner();
             }
-            return;
+            return false;
         };
         let search = workspace.rule_search.to_lowercase();
         let mut groups = Vec::<(&str, Vec<&Value>)>::new();
@@ -290,14 +273,10 @@ impl RulesUi {
                 for (id, draft) in &workspace.rule_drafts {
                     if (draft.baseline.is_none() || !rules.iter().any(|rule| rule["id"] == *id))
                         && draft.workspace_name().to_lowercase().contains(&search)
-                        && crate::workbench::sidebar_row(
-                            ui,
-                            format!("{} *", draft.workspace_name()),
-                            Some(workspace.rule_id.as_ref() == Some(id)),
-                        )
-                        .clicked()
                     {
-                        workspace.rule_id = Some(id.clone());
+                        save |=
+                            draft_row(ui, id, draft.workspace_name(), true, &mut workspace.rule_id)
+                                .double_clicked();
                     }
                 }
                 for (folder, entries) in groups {
@@ -343,20 +322,18 @@ impl RulesUi {
                                             .rule_drafts
                                             .get(id)
                                             .is_some_and(RuleEditor::is_dirty);
-                                        let title = if dirty {
-                                            format!("{title} *")
-                                        } else {
-                                            title.to_owned()
-                                        };
-                                        if crate::workbench::sidebar_row(
+                                        let draft_title = workspace
+                                            .rule_drafts
+                                            .get(id)
+                                            .map_or(title, |draft| draft.workspace_name());
+                                        save |= draft_row(
                                             ui,
-                                            title,
-                                            Some(workspace.rule_id.as_deref() == Some(id)),
+                                            id,
+                                            draft_title,
+                                            dirty,
+                                            &mut workspace.rule_id,
                                         )
-                                        .clicked()
-                                        {
-                                            workspace.rule_id = Some(id.to_owned());
-                                        }
+                                        .double_clicked();
                                         let tags = rule_tags(rule);
                                         if !tags.is_empty() {
                                             ui.weak(tags);
@@ -371,14 +348,10 @@ impl RulesUi {
         if let Some((id, old, enabled)) = toggle {
             self.toggle_rule(worker, id, old, enabled);
         }
+        save
     }
 
-    fn workspace_rule_content(
-        &mut self,
-        ui: &mut egui::Ui,
-        worker: &Worker,
-        can_save: bool,
-    ) -> bool {
+    fn workspace_rule_content(&mut self, ui: &mut egui::Ui, worker: &Worker) {
         for error in [&self.source_error, &self.error].into_iter().flatten() {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -394,17 +367,15 @@ impl RulesUi {
             if self.rules.is_some() {
                 ui.weak("选择规则或新建规则");
             }
-            return false;
+            return;
         };
         let Some(editor) = self.workspace.rule_drafts.get_mut(&id) else {
-            return false;
+            return;
         };
         let saving = matches!(&self.rules_reply, Some((RuleReply::SaveWorkspace(active), _)) if active == &id);
         let mut discard = false;
-        let mut save = false;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                save = save_button(ui, can_save, saving);
                 if editor.is_dirty() || editor.baseline.is_none() || editor.error.is_some() {
                     discard = ui
                         .add_enabled(!saving, egui::Button::new("放弃草稿"))
@@ -447,7 +418,6 @@ impl RulesUi {
             self.workspace.value_search.clear();
             self.workspace.value_id = Some(value);
         }
-        save
     }
 }
 
@@ -565,7 +535,8 @@ impl Workspace {
         }
     }
 
-    fn value_list(&mut self, ui: &mut egui::Ui) {
+    fn value_list(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut save = false;
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
@@ -590,7 +561,7 @@ impl Workspace {
             if self.values_reply.is_some() {
                 ui.spinner();
             }
-            return;
+            return false;
         };
         let search = self.value_search.to_lowercase();
         let drafts = self
@@ -611,33 +582,18 @@ impl Workspace {
                     if !name.to_lowercase().contains(&search) {
                         continue;
                     }
-                    let text = if draft.is_some_and(|draft| draft.dirty || draft.baseline.is_none())
-                    {
-                        format!("{name} *")
-                    } else {
-                        name.to_owned()
-                    };
-                    if crate::workbench::sidebar_row(
-                        ui,
-                        text,
-                        Some(self.value_id.as_deref() == Some(id)),
-                    )
-                    .clicked()
-                    {
-                        self.value_id = Some(id.to_owned());
+                    let dirty = draft.is_some_and(|draft| draft.dirty || draft.baseline.is_none());
+                    let row = draft_row(ui, id, name, dirty, &mut self.value_id);
+                    if row.clicked() {
                         self.values_error = None;
                     }
+                    save |= row.double_clicked();
                 }
             });
+        save
     }
 
-    fn value_content(
-        &mut self,
-        ui: &mut egui::Ui,
-        worker: &Worker,
-        rules: &[Value],
-        can_save: bool,
-    ) -> bool {
+    fn value_content(&mut self, ui: &mut egui::Ui, worker: &Worker, rules: &[Value]) {
         if let Some(rule) = &self.return_rule
             && ui.link("← 返回规则").clicked()
         {
@@ -645,7 +601,7 @@ impl Workspace {
             self.forms = true;
             self.rule_id = Some(rule.clone());
             self.return_rule = None;
-            return false;
+            return;
         }
         for error in [&self.values_source_error, &self.values_error]
             .into_iter()
@@ -657,10 +613,10 @@ impl Workspace {
             if self.values.is_some() {
                 ui.weak("选择 Value 或新建 Value");
             }
-            return false;
+            return;
         };
         let Some(draft) = self.value_drafts.get_mut(&id) else {
-            return false;
+            return;
         };
         let saving = matches!(&self.values_reply, Some((ValueReply::Save(active) | ValueReply::Delete(active), _)) if active == &id);
         let refs = rules
@@ -680,7 +636,6 @@ impl Workspace {
             && refs.is_empty()
             && file_refs.is_empty();
         let mut file_target = None;
-        let mut save = false;
         let mut delete = false;
         let mut discard = false;
         ui.horizontal_wrapped(|ui| {
@@ -705,7 +660,6 @@ impl Workspace {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                save = save_button(ui, can_save, saving);
                 if draft.baseline.is_some()
                     && ui
                         .add_enabled(can_delete && !draft.delete, egui::Button::new("删除"))
@@ -787,7 +741,6 @@ impl Workspace {
         if delete {
             self.write_value(worker, true);
         }
-        save
     }
 
     fn write_value(&mut self, worker: &Worker, delete: bool) {
@@ -815,6 +768,33 @@ impl Workspace {
             json!({"values": next, "expected": current}),
             kind,
         );
+    }
+}
+
+fn draft_row(
+    ui: &mut egui::Ui,
+    id: &str,
+    name: &str,
+    dirty: bool,
+    selected: &mut Option<String>,
+) -> egui::Response {
+    let title = if dirty {
+        format!("{name} *")
+    } else {
+        name.to_owned()
+    };
+    let response = ui
+        .push_id(id, |ui| {
+            crate::workbench::sidebar_row(ui, title, Some(selected.as_deref() == Some(id)))
+        })
+        .inner;
+    if response.clicked() {
+        *selected = Some(id.to_owned());
+    }
+    if dirty {
+        response.on_hover_text("双击保存此项")
+    } else {
+        response
     }
 }
 
@@ -910,13 +890,6 @@ fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &'static str) {
     frame.end(ui);
 }
 
-fn save_button(ui: &mut egui::Ui, can_save: bool, saving: bool) -> bool {
-    let colors = Theme::current_palette(ui.ctx());
-    let label = if saving { "正在保存…" } else { "保存" };
-    ui.add_enabled(can_save, colors.dialog_action(label, colors.accent))
-        .clicked()
-}
-
 fn kind_name(kind: &str) -> &str {
     match kind {
         "text" => "文本",
@@ -931,23 +904,56 @@ fn kind_name(kind: &str) -> &str {
 mod tests {
     use super::*;
 
+    fn text_positions(output: &egui::FullOutput, expected: &str) -> Vec<egui::Pos2> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    return None;
+                };
+                let rect = text.visual_bounding_rect();
+                (text.galley.text() == expected && shape.clip_rect.intersects(rect))
+                    .then(|| rect.center())
+            })
+            .collect()
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        rules: &mut RulesUi,
+        worker: &Worker,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 1000.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| rules.workspace(ui, worker, true),
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    fn click(frame: &mut dyn FnMut(Vec<egui::Event>) -> egui::FullOutput, pos: egui::Pos2) {
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+    }
+
     #[test]
     fn rules_workspace_renders_and_follows_a_value_reference() {
-        fn text_positions(output: &egui::FullOutput, expected: &str) -> Vec<egui::Pos2> {
-            output
-                .shapes
-                .iter()
-                .filter_map(|shape| {
-                    let egui::Shape::Text(text) = &shape.shape else {
-                        return None;
-                    };
-                    let rect = text.visual_bounding_rect();
-                    (text.galley.text() == expected && shape.clip_rect.intersects(rect))
-                        .then(|| rect.center())
-                })
-                .collect()
-        }
-
         let ctx = egui::Context::default();
         Theme::default().apply(&ctx);
         let directory = tempfile::tempdir().unwrap();
@@ -969,33 +975,7 @@ mod tests {
         rules_ui.workspace.files.read_references(&mut json!({
             "valueReferences": {"Fixture Body":[{"file":"文件 A","line":2,"text":"* file://{Fixture Body}"}]}
         })).unwrap();
-        let mut frame = |events| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1000.0, 1000.0),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui| rules_ui.workspace(ui, &worker, true),
-            );
-            output.textures_delta.clear();
-            output
-        };
-        let click = |frame: &mut dyn FnMut(Vec<egui::Event>) -> egui::FullOutput, pos| {
-            frame(vec![egui::Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                frame(vec![egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                }]);
-            }
-        };
-
+        let mut frame = |events| frame(&ctx, &mut rules_ui, &worker, events);
         let opening = frame(vec![]);
         click(&mut frame, text_positions(&opening, "表单规则")[0]);
         let rules = frame(vec![]);
@@ -1012,6 +992,80 @@ mod tests {
         let rule_reference = text_positions(&values, "Example Rewrite")[0];
         click(&mut frame, rule_reference);
         assert!(!text_positions(&frame(vec![]), "https://example.test/fixture").is_empty());
+    }
+
+    #[test]
+    fn double_click_saves_only_the_selected_new_value_or_form() {
+        let ctx = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let worker = Worker::start(directory.path().into(), Some(0), ctx.clone());
+        for values in [true, false] {
+            let ctx = egui::Context::default();
+            let mut workspace = Workspace {
+                showing_values: values,
+                forms: true,
+                values: Some(vec![]),
+                ..Default::default()
+            };
+            for id in ["one", "two"] {
+                if values {
+                    workspace.value_drafts.insert(
+                        id.into(),
+                        ValueDraft::new(
+                            json!({"id":id, "name":id, "kind":"text", "text":id}),
+                            None,
+                        ),
+                    );
+                } else {
+                    let mut value = new_rule(RuleCategory::All, "");
+                    value["name"] = json!(id);
+                    value["id"] = json!(id);
+                    value["match"]["url"] = json!("*");
+                    workspace
+                        .rule_drafts
+                        .insert(id.into(), RuleEditor::new(value, None));
+                }
+            }
+            let mut rules = RulesUi {
+                workspace,
+                rules: Some(vec![]),
+                ..Default::default()
+            };
+            {
+                let mut frame = |events| frame(&ctx, &mut rules, &worker, events);
+                let initial = frame(vec![]);
+                assert!(text_positions(&initial, "保存").is_empty());
+                let position = text_positions(&initial, "two *")[0];
+                click(&mut frame, position);
+                click(&mut frame, position);
+            }
+            assert!(rules.rules_reply.is_some() || rules.workspace.values_reply.is_some());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while rules.rules_reply.is_some() || rules.workspace.values_reply.is_some() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                rules.poll();
+            }
+            let saved = if values {
+                &rules.workspace.values
+            } else {
+                &rules.rules
+            };
+            assert_eq!(
+                saved
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|r| label(&r["id"]))
+                    .collect::<Vec<_>>(),
+                ["two"]
+            );
+            if values {
+                assert!(rules.workspace.value_drafts.contains_key("one"));
+            } else {
+                assert!(rules.workspace.rule_drafts.contains_key("one"));
+            }
+        }
     }
 
     #[test]

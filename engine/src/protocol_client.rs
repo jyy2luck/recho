@@ -28,11 +28,12 @@ pub async fn send(
     tls: Arc<rustls::ClientConfig>,
     limit: usize,
     timeout: Duration,
+    destination: Option<(&str, u16)>,
 ) -> Result<(ResponseData, Bytes)> {
     tokio::time::timeout(timeout, async {
         match version {
-            "HTTP/2" => http2(req, body, tls, limit).await,
-            "HTTP/3" => http3(req, body, tls, limit).await,
+            "HTTP/2" => http2(req, body, tls, limit, destination).await,
+            "HTTP/3" => http3(req, body, tls, limit, destination).await,
             _ => Err(Error::bad("Expected HTTP/2 or HTTP/3")),
         }
     })
@@ -45,10 +46,12 @@ async fn http2(
     body: Bytes,
     tls: Arc<rustls::ClientConfig>,
     limit: usize,
+    destination: Option<(&str, u16)>,
 ) -> Result<(ResponseData, Bytes)> {
     let url = wire::parse_url(&req.url)?;
     let host = url.host_str().unwrap().trim_matches(['[', ']']);
-    let socket = TcpStream::connect((host, url.port_or_known_default().unwrap())).await?;
+    let (target, port) = destination.unwrap_or((host, url.port_or_known_default().unwrap()));
+    let socket = TcpStream::connect((target.trim_matches(['[', ']']), port)).await?;
     let transport: Box<dyn Io> = if url.scheme() == "https" {
         let mut config = (*tls).clone();
         config.alpn_protocols = vec![b"h2".to_vec()];
@@ -105,13 +108,15 @@ async fn http3(
     body: Bytes,
     tls: Arc<rustls::ClientConfig>,
     limit: usize,
+    destination: Option<(&str, u16)>,
 ) -> Result<(ResponseData, Bytes)> {
     let url = wire::parse_url(&req.url)?;
     if url.scheme() != "https" {
         return Err(Error::bad("HTTP/3 requires an HTTPS URL"));
     }
     let host = url.host_str().unwrap().trim_matches(['[', ']']);
-    let address = lookup_host((host, url.port_or_known_default().unwrap()))
+    let (target, port) = destination.unwrap_or((host, url.port_or_known_default().unwrap()));
+    let address = lookup_host((target.trim_matches(['[', ']']), port))
         .await?
         .next()
         .ok_or_else(|| Error::upstream("Host has no IP address"))?;
@@ -197,6 +202,7 @@ mod tests {
                     TokioIo::new(socket),
                     service_fn(|request: Request<hyper::body::Incoming>| async move {
                         assert_eq!(request.version(), hyper::Version::HTTP_2);
+                        assert_eq!(request.uri().authority().unwrap(), "mapped.test:8080");
                         assert_eq!(request.uri().path(), "/echo");
                         let bytes = request.into_body().collect().await.unwrap().to_bytes();
                         Ok::<_, Infallible>(
@@ -214,7 +220,7 @@ mod tests {
         let req = RequestData {
             binary_body: None,
             method: "POST".into(),
-            url: format!("http://{address}/echo"),
+            url: "http://mapped.test:8080/echo".into(),
             headers: Default::default(),
             body: None,
         };
@@ -225,6 +231,7 @@ mod tests {
             client_config(None).unwrap(),
             1024,
             Duration::from_secs(5),
+            Some(("127.0.0.1", address.port())),
         )
         .await
         .unwrap();
@@ -234,10 +241,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http3_uses_quic_and_verifies_local_certificate() {
+    async fn http3_hosts_mapping_preserves_authority_and_certificate_name() {
         let dir = tempfile::tempdir().unwrap();
         let authority = Authority::open(dir.path()).await.unwrap();
-        let mut tls = (*authority.certificate("127.0.0.1").await.unwrap()).clone();
+        let mut tls = (*authority.certificate("mapped.test").await.unwrap()).clone();
         tls.alpn_protocols = vec![b"h3".to_vec()];
         let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap();
         let endpoint = quinn::Endpoint::server(
@@ -256,6 +263,7 @@ mod tests {
                 tokio::spawn(async move {
                     let (request, mut stream) = request.resolve_request().await.unwrap();
                     assert_eq!(request.uri().path(), "/echo");
+                    assert_eq!(request.uri().authority().unwrap(), "mapped.test:8443");
                     let mut body = BytesMut::new();
                     while let Some(mut data) = stream.recv_data().await.unwrap() {
                         while data.has_remaining() {
@@ -282,7 +290,7 @@ mod tests {
         let request = RequestData {
             binary_body: None,
             method: "POST".into(),
-            url: format!("https://{address}/echo"),
+            url: "https://mapped.test:8443/echo".into(),
             headers: Default::default(),
             body: None,
         };
@@ -294,6 +302,7 @@ mod tests {
             tls,
             1024,
             Duration::from_secs(8),
+            Some(("127.0.0.1", address.port())),
         )
         .await
         .unwrap();

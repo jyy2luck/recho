@@ -39,14 +39,68 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::{
     certificates::{Authority, client_config},
     rules::{Rule, Rules},
-    settings::{GatewayDecision, Settings, SettingsStore},
+    settings::{GatewayDecision, Mirror, Settings, SettingsStore},
     storage::{History, Recording, private_dir},
+    whistle::HostRoute,
     wire::{self, Error, RequestData, ResponseData, Result, from_headers, header_text, parse_url},
 };
 
 type Body = UnsyncBoxBody<Bytes, Error>;
 type Reply = Response<Body>;
 type Record = Arc<Mutex<Recording>>;
+
+struct Destination {
+    host: String,
+    port: u16,
+    mirror: Option<Mirror>,
+}
+
+impl Destination {
+    fn for_url(settings: &Settings, url: &url::Url, route: Option<&HostRoute>) -> Result<Self> {
+        let host = url.host_str().unwrap();
+        let port = url.port_or_known_default().unwrap();
+        if let Some(route) = route {
+            let host = if route.host.contains(':') {
+                format!("[{}]", route.host)
+            } else {
+                route.host.clone()
+            };
+            return Ok(Self {
+                host,
+                port: route.port.unwrap_or(port),
+                mirror: None,
+            });
+        }
+        let mirror = settings.mirror(host.trim_matches(['[', ']']), port, url.scheme());
+        let target = mirror
+            .as_ref()
+            .map(|m| parse_url(&format!("{}://{}", url.scheme(), m.target)))
+            .transpose()?;
+        Ok(Self {
+            host: target
+                .as_ref()
+                .and_then(|u| u.host_str())
+                .unwrap_or(host)
+                .to_owned(),
+            port: target.as_ref().and_then(|u| u.port()).unwrap_or(port),
+            mirror,
+        })
+    }
+}
+
+fn mark_host_route(recording: &mut Recording, route: &HostRoute) {
+    if !recording.session.rule_sources.contains(&route.source) {
+        recording.session.rule_sources.push(route.source.clone());
+    }
+    recording.intercepted_by("规则文件");
+}
+
+fn websocket_url(url: &url::Url) -> url::Url {
+    let mut ws = url.clone();
+    ws.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
+        .unwrap();
+    ws
+}
 
 struct HttpRules {
     client_head: bool,
@@ -2144,6 +2198,7 @@ impl Engine {
             binary_body: None,
         };
         let original_url = req.url.clone();
+        let compiled = self.rules.compiled_files();
         let (req, selected) = self.rules.prepare(req)?;
         {
             let mut recording = record.lock().unwrap();
@@ -2171,19 +2226,17 @@ impl Engine {
         let url = parse_url(&req.url)?;
         let host = url.host_str().unwrap();
         let port = url.port_or_known_default().unwrap();
-        let mirror = settings.mirror(host, port, url.scheme());
+        let route = compiled.resolve_host(&websocket_url(&url), "GET");
+        let destination = Destination::for_url(&settings, &url, route.as_ref())?;
+        if let Some(route) = &route {
+            mark_host_route(&mut record.lock().unwrap(), route);
+        }
+        let mirror = &destination.mirror;
         if mirror.is_some() {
             record.lock().unwrap().intercepted_by("镜像");
         }
-        let destination = mirror
-            .as_ref()
-            .map(|m| parse_url(&format!("{}://{}", url.scheme(), m.target)))
-            .transpose()?;
-        let destination_host = destination
-            .as_ref()
-            .and_then(|u| u.host_str())
-            .unwrap_or(host);
-        let destination_port = destination.as_ref().and_then(|u| u.port()).unwrap_or(port);
+        let destination_host = destination.host.as_str();
+        let destination_port = destination.port;
         if mirror.as_ref().is_some_and(|m| m.host_policy == "target") {
             req.headers.insert(
                 "host".into(),
@@ -2608,12 +2661,25 @@ impl Engine {
     ) -> GatewayDecision {
         let mut addresses = vec![];
         if settings.needs_gateway_addresses() {
+            let route = if websocket {
+                self.rules
+                    .compiled_files()
+                    .resolve_host(&websocket_url(url), method)
+            } else {
+                self.rules.compiled_files().resolve_host(url, method)
+            };
+            let target_host = route
+                .as_ref()
+                .map(|r| r.host.as_str())
+                .unwrap_or_else(|| url.host_str().unwrap_or(""));
+            let target_port = route
+                .as_ref()
+                .and_then(|r| r.port)
+                .or_else(|| url.port_or_known_default())
+                .unwrap_or(80);
             if let Ok(Ok(resolved)) = tokio::time::timeout(
                 self.config.timeout,
-                tokio::net::lookup_host((
-                    url.host_str().unwrap_or("").trim_matches(['[', ']']),
-                    url.port_or_known_default().unwrap_or(80),
-                )),
+                tokio::net::lookup_host((target_host.trim_matches(['[', ']']), target_port)),
             )
             .await
             {
@@ -2739,7 +2805,8 @@ impl Engine {
         }
         let original_url = req.url.clone();
         let client_head = req.method == "HEAD";
-        let (prepared, legacy, files) = self.rules.prepare_with_files(req)?;
+        let original_method = req.method.clone();
+        let (prepared, legacy, files, compiled) = self.rules.prepare_with_files(req)?;
         let mut matched = HttpRules {
             client_head,
             legacy,
@@ -2861,17 +2928,34 @@ impl Engine {
                 .buffered_response(&req, mock, bytes, matched, record)
                 .await;
         }
-        if version == "HTTP/3" {
-            let settings = self.settings.snapshot();
-            let host = url.host_str().unwrap();
-            let port = url.port_or_known_default().unwrap();
-            if settings.upstream(host, port).is_some()
-                || settings.mirror(host, port, url.scheme()).is_some()
-            {
-                return Err(Error::bad(
-                    "HTTP/3 API requests require direct QUIC routing",
-                ));
+        let route = if req.url == original_url && req.method == original_method {
+            matched.files.host.take()
+        } else {
+            compiled.resolve_host(&url, &req.method)
+        };
+        let settings = self.settings.snapshot();
+        let host = url.host_str().unwrap();
+        let port = url.port_or_known_default().unwrap();
+        let destination = Destination::for_url(&settings, &url, route.as_ref())?;
+        let upstream = settings.upstream(host.trim_matches(['[', ']']), port);
+        if version == "HTTP/3" && (upstream.is_some() || destination.mirror.is_some()) {
+            return Err(Error::bad(
+                "HTTP/3 API requests require direct QUIC routing",
+            ));
+        }
+        if let Some(route) = &route {
+            mark_host_route(&mut record.lock().unwrap(), route);
+            if !matched.files.sources.contains(&route.source) {
+                matched.files.sources.push(route.source.clone());
             }
+        }
+        let mirror = &destination.mirror;
+        if mirror.is_some() {
+            record.lock().unwrap().intercepted_by("镜像");
+        }
+        let destination_host = destination.host.as_str();
+        let destination_port = destination.port;
+        if version == "HTTP/3" {
             let (response, bytes) = crate::protocol_client::send(
                 version,
                 &req,
@@ -2879,6 +2963,7 @@ impl Engine {
                 self.client_tls.clone(),
                 self.config.request,
                 self.config.timeout,
+                route.as_ref().map(|_| (destination_host, destination_port)),
             )
             .await?;
             return self
@@ -2903,22 +2988,6 @@ impl Engine {
         } else {
             full(Bytes::new())
         };
-        let settings = self.settings.snapshot();
-        let host = url.host_str().unwrap().trim_matches(['[', ']']);
-        let port = url.port_or_known_default().unwrap();
-        let mirror = settings.mirror(host, port, url.scheme());
-        if mirror.is_some() {
-            record.lock().unwrap().intercepted_by("镜像");
-        }
-        let destination = mirror
-            .as_ref()
-            .map(|m| parse_url(&format!("{}://{}", url.scheme(), m.target)))
-            .transpose()?;
-        let destination_host = destination
-            .as_ref()
-            .and_then(|u| u.host_str())
-            .unwrap_or(host);
-        let destination_port = destination.as_ref().and_then(|u| u.port()).unwrap_or(port);
         if mirror.as_ref().is_some_and(|m| m.host_policy == "target") {
             req.headers.insert(
                 "host".into(),
@@ -2934,7 +3003,6 @@ impl Engine {
                 json!(format_authority(host, port, url.scheme())),
             );
         }
-        let upstream = settings.upstream(host, port);
         let (transport, negotiated_h2, server_ip) = if version == "HTTP/2" && url.scheme() == "http"
         {
             let socket = self
@@ -3230,12 +3298,14 @@ impl Engine {
         if policy.matched {
             recording.intercepted_by("网关");
         }
-        if settings.mirror(host, port, "https").is_some() {
-            recording.intercepted_by("镜像");
-        }
         if policy.block_request {
             recording.finish(Some("Blocked by gateway L4 rule".into()));
             return Err(Error::new(403, "Blocked by gateway L4 rule"));
+        }
+        let route = self.rules.compiled_files().resolve_host(&target, "CONNECT");
+        let destination = Destination::for_url(&settings, &target, route.as_ref())?;
+        if destination.mirror.is_some() {
+            recording.intercepted_by("镜像");
         }
         let prepared = async {
             if intercept {
@@ -3243,33 +3313,28 @@ impl Engine {
                     Some(
                         self.authority
                             .certificate(
-                                &settings
-                                    .mirror(host, port, "https")
-                                    .filter(|m| m.cn_policy == "target")
-                                    .map(|m| {
-                                        parse_url(&format!("https://{}", m.target))
-                                            .map(|u| u.host_str().unwrap().to_string())
-                                    })
-                                    .transpose()?
-                                    .unwrap_or_else(|| host.to_string()),
+                                if destination
+                                    .mirror
+                                    .as_ref()
+                                    .is_some_and(|m| m.cn_policy == "target")
+                                {
+                                    &destination.host
+                                } else {
+                                    host
+                                },
                             )
                             .await?,
                     ),
                     None,
                 ))
             } else {
-                let mirror = settings.mirror(host, port, "https");
-                let destination = mirror
-                    .as_ref()
-                    .map(|m| parse_url(&format!("https://{}", m.target)))
-                    .transpose()?;
+                if let Some(route) = &route {
+                    mark_host_route(&mut recording, route);
+                }
                 let socket = self
                     .tunnel_transport(
-                        destination
-                            .as_ref()
-                            .and_then(|u| u.host_str())
-                            .unwrap_or(host),
-                        destination.as_ref().and_then(|u| u.port()).unwrap_or(port),
+                        &destination.host,
+                        destination.port,
                         settings.upstream(host, port).as_ref(),
                     )
                     .await?;

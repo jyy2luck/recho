@@ -5,38 +5,164 @@ use eframe::egui::{
     text::{CCursor, CCursorRange},
 };
 use recho_core::native::{RuleFile, RuleWorkspace, SUPPORTED_OPERATIONS};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
+struct FileDraft {
+    original: Option<RuleFile>,
+    file: RuleFile,
+}
+
+impl FileDraft {
+    fn saved(file: &RuleFile) -> Self {
+        Self {
+            original: Some(file.clone()),
+            file: file.clone(),
+        }
+    }
+    fn dirty(&self) -> bool {
+        self.original.as_ref() != Some(&self.file)
+    }
+}
+
+#[derive(Clone)]
 struct Draft {
     base: RuleWorkspace,
-    edited: RuleWorkspace,
+    rows: Vec<FileDraft>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Load,
+    Save(usize),
+    Delete(usize),
+    Move(usize, usize),
+    Toggle(usize, bool),
+    Global(bool),
 }
 
 impl Draft {
     fn from_workspace(base: RuleWorkspace) -> Self {
-        Self {
-            edited: base.clone(),
-            base,
-        }
+        let rows = base.files.iter().map(FileDraft::saved).collect();
+        Self { base, rows }
     }
 
     fn add_file(&mut self, name: &str, text: String, enabled: bool) -> usize {
         let name = unique_name(name, |name| {
-            self.edited.files.iter().any(|file| file.name == name)
+            self.rows.iter().any(|row| row.file.name == name)
         });
-        self.edited.files.push(RuleFile {
-            name,
-            text,
-            enabled,
-            ..Default::default()
+        self.rows.push(FileDraft {
+            original: None,
+            file: RuleFile {
+                name,
+                text,
+                enabled,
+                ..Default::default()
+            },
         });
-        self.edited.files.len() - 1
+        self.rows.len() - 1
+    }
+
+    fn remote_index(&self, index: usize) -> Result<usize, String> {
+        let original = self.rows[index].original.as_ref().ok_or("文件尚未保存")?;
+        self.base
+            .files
+            .iter()
+            .position(|file| file == original)
+            .ok_or_else(|| {
+                format!(
+                    "「{}」已被其他编辑器修改。可复制所需内容，或还原此项后重新编辑。",
+                    original.name
+                )
+            })
+    }
+
+    // Every PUT starts with the published version. Only its intended change crosses the API.
+    fn proposal(&self, change: Change) -> Result<RuleWorkspace, String> {
+        let mut next = self.base.clone();
+        match change {
+            Change::Load => return Err("读取操作无需保存".into()),
+            Change::Save(i) => {
+                let row = &self.rows[i];
+                if row.original.is_some() {
+                    next.files[self.remote_index(i)?] = row.file.clone();
+                } else {
+                    let position = self.rows[..i]
+                        .iter()
+                        .filter(|r| r.original.is_some())
+                        .count()
+                        .min(next.files.len());
+                    next.files.insert(position, row.file.clone());
+                }
+            }
+            Change::Delete(i) => {
+                next.files.remove(self.remote_index(i)?);
+            }
+            Change::Move(i, j) => next
+                .files
+                .swap(self.remote_index(i)?, self.remote_index(j)?),
+            Change::Toggle(i, state) => next.files[self.remote_index(i)?].enabled = state,
+            Change::Global(state) => next.enabled = state,
+        }
+        Ok(next)
+    }
+
+    fn apply(&mut self, change: Change) {
+        match change {
+            Change::Save(i) => self.rows[i].original = Some(self.rows[i].file.clone()),
+            Change::Delete(i) => {
+                self.rows.remove(i);
+            }
+            Change::Move(i, j) => self.rows.swap(i, j),
+            Change::Toggle(i, state) => {
+                self.rows[i].file.enabled = state;
+                if let Some(original) = &mut self.rows[i].original {
+                    original.enabled = state;
+                }
+            }
+            Change::Global(_) | Change::Load => {}
+        }
+    }
+
+    fn refresh(&mut self, active: RuleWorkspace, selected: usize) -> usize {
+        if self.base == active {
+            return selected;
+        }
+        // Reattach local edits by the saved name even when the edited name has changed.
+        let mut saved_rows = std::collections::HashMap::new();
+        let mut remaining = Vec::new();
+        for (index, row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
+            if let Some(original) = &row.original {
+                saved_rows.insert(original.name.clone(), (index, row));
+            } else {
+                remaining.push((index, row));
+            }
+        }
+        let mut selected_row = None;
+        for saved in &active.files {
+            if let Some((index, row)) = saved_rows.remove(&saved.name) {
+                if index == selected {
+                    selected_row = Some(self.rows.len());
+                }
+                self.rows.push(if row.dirty() && &row.file != saved {
+                    row
+                } else {
+                    FileDraft::saved(saved)
+                });
+            } else {
+                self.rows.push(FileDraft::saved(saved));
+            }
+        }
+        remaining.extend(saved_rows.into_values().filter(|(_, row)| row.dirty()));
+        remaining.sort_by_key(|(index, _)| *index);
+        for (index, row) in remaining {
+            if index == selected {
+                selected_row = Some(self.rows.len());
+            }
+            self.rows.push(row);
+        }
+        self.base = active;
+        selected_row.unwrap_or_else(|| selected.min(self.rows.len().saturating_sub(1)))
     }
 }
 
@@ -62,46 +188,22 @@ enum Target {
 #[derive(Default)]
 pub(super) struct FileEditor {
     load: bool,
-    dirty: bool,
-    path: PathBuf,
-    write_at: Option<Instant>,
     draft: Option<Draft>,
     pub(super) references: std::collections::BTreeMap<String, Vec<recho_core::native::RuleSource>>,
     index: usize,
-    reply: Option<(bool, RequestHandle)>,
+    reply: Option<(Change, RequestHandle)>,
     target: Option<Target>,
     highlight: Option<std::ops::Range<usize>>,
     current: bool,
     load_error: Option<String>,
     error: Option<String>,
-    draft_error: Option<String>,
     notice: Option<String>,
     discard: bool,
-    discard_on_load: bool,
     generation: u64,
     delete: bool,
 }
 
 impl FileEditor {
-    pub(super) fn new(path: PathBuf) -> Self {
-        let mut editor = Self {
-            path,
-            ..Self::default()
-        };
-        match std::fs::read(&editor.path) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(draft) => {
-                    editor.draft = Some(draft);
-                    editor.dirty = true;
-                }
-                Err(error) => editor.draft_error = Some(format!("读取本机草稿失败：{error}")),
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => editor.draft_error = Some(format!("读取本机草稿失败：{error}")),
-        }
-        editor
-    }
-
     pub(super) fn refresh(&mut self, worker: &Worker) {
         if self.reply.is_none() {
             self.load = false;
@@ -120,7 +222,14 @@ impl FileEditor {
     }
 
     pub(super) fn can_save(&self) -> bool {
-        self.reply.is_none() && self.current && self.dirty && self.load_error.is_none()
+        self.reply.is_none()
+            && self.current
+            && self.load_error.is_none()
+            && self
+                .draft
+                .as_ref()
+                .and_then(|d| d.rows.get(self.index))
+                .is_some_and(FileDraft::dirty)
     }
 
     pub(super) fn capture(&mut self, method: String, url: String) {
@@ -137,32 +246,6 @@ impl FileEditor {
         });
     }
 
-    fn edited(&mut self) {
-        self.dirty = true;
-        self.notice = None;
-        self.write_at = Some(Instant::now() + Duration::from_millis(400));
-    }
-
-    pub(super) fn persist(&mut self, ctx: &egui::Context, flush: bool) {
-        let Some(due) = self.write_at else { return };
-        if !flush && due > Instant::now() {
-            ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
-            return;
-        }
-        self.write_at = None;
-        let result = if self.dirty {
-            serde_json::to_vec(&self.draft)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| recho_core::native::write_local_file(&self.path, &bytes))
-        } else {
-            match std::fs::remove_file(&self.path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                result => result.map_err(|e| e.to_string()),
-            }
-        };
-        self.draft_error = result.err().map(|e| format!("保存本机草稿失败：{e}"));
-    }
-
     pub(super) fn read_references(&mut self, value: &mut Value) -> Result<(), String> {
         self.references = match value.get_mut("valueReferences") {
             Some(map) => serde_json::from_value(map.take()).map_err(|e| e.to_string())?,
@@ -171,42 +254,46 @@ impl FileEditor {
         Ok(())
     }
 
-    fn receive(&mut self, saved: bool, mut value: Value) -> Result<(), String> {
+    fn receive(&mut self, change: Change, mut value: Value) -> Result<(), String> {
         self.read_references(&mut value)?;
         self.load_error = value["error"].as_str().map(str::to_owned);
         let active: RuleWorkspace =
             serde_json::from_value(json!({"files":value["files"], "enabled":value["enabled"]}))
                 .map_err(|e| e.to_string())?;
-        self.error = None;
-        let discard = std::mem::take(&mut self.discard_on_load);
-        if saved || !self.dirty || discard {
-            self.generation += 1;
-            if self.dirty {
-                self.write_at = Some(Instant::now());
-            }
-            self.draft = Some(Draft::from_workspace(active.clone()));
-            self.dirty = false;
-            if saved {
-                self.notice = Some("已保存并应用".into());
-            }
-        } else if self.draft.as_ref().is_some_and(|d| d.base != active) {
-            if self.draft.as_ref().is_some_and(|d| d.edited == active) {
-                self.draft = Some(Draft::from_workspace(active.clone()));
-                self.dirty = false;
-                self.write_at = Some(Instant::now());
+        if let Some(draft) = &mut self.draft {
+            if change == Change::Load {
+                self.index = draft.refresh(active, self.index);
             } else {
-                self.error =
-                    Some("已生效的版本有更新。可先复制需要保留的内容，再重新载入。".into());
+                draft.apply(change);
+                draft.base = active;
+                self.after_change(change);
+                self.error = None;
             }
+        } else {
+            self.draft = Some(Draft::from_workspace(active));
+            self.error = None;
         }
-        self.current = self
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft.base == active);
+        self.current = true;
         if !self.load {
             self.select_target();
         }
         Ok(())
+    }
+
+    fn after_change(&mut self, change: Change) {
+        match change {
+            Change::Delete(i) => {
+                self.index = i.min(self.draft.as_ref().unwrap().rows.len().saturating_sub(1));
+                self.generation += 1;
+            }
+            Change::Move(_, j) => {
+                self.index = j;
+                self.generation += 1;
+            }
+            _ => {}
+        }
+        self.delete = false;
+        self.discard = false;
     }
 
     fn select_target(&mut self) {
@@ -225,14 +312,13 @@ impl FileEditor {
                     "${url} resHeaders://({{\"x-recho-rule\":\"matched\"}}) includeFilter://m:{method}\n"
                 );
                 self.index = draft.add_file(&format!("{method}-{host}"), text, false);
-                self.edited();
-                self.notice = Some("已生成停用的草稿，可编辑并勾选启用后应用。".into());
+                self.notice = Some("双击左侧文件名即可保存。".into());
             }
             Target::Source { file, line, text } => {
                 let mut candidates = draft
-                    .edited
-                    .files
+                    .rows
                     .iter()
+                    .map(|row| &row.file)
                     .enumerate()
                     .filter(|(_, item)| item.name == file);
                 let location = candidates.next().and_then(|(index, item)| {
@@ -255,57 +341,114 @@ impl FileEditor {
     }
 
     pub(super) fn poll(&mut self) {
-        let Some((saved, result)) = self
+        let Some((change, result)) = self
             .reply
             .as_mut()
-            .and_then(|(saved, handle)| finished(handle).map(|result| (*saved, result)))
+            .and_then(|(change, handle)| finished(handle).map(|r| (*change, r)))
         else {
             return;
         };
         self.reply = None;
-        if let Err(error) = result.and_then(|value| self.receive(saved, value)) {
-            self.discard_on_load = false;
+        if let Err(error) = result.and_then(|value| self.receive(change, value)) {
             self.error = Some(error);
-        }
-    }
-
-    pub(super) fn request(&mut self, worker: &Worker, saved: bool) {
-        let body = if saved {
-            let Some(draft) = &self.draft else { return };
-            json!({"files":draft.edited.files, "enabled":draft.edited.enabled, "expected":draft.base})
-        } else {
-            Value::Null
-        };
-        match worker.request(if saved { "PUT" } else { "GET" }, "/rule-files", body) {
-            Ok(handle) => self.reply = Some((saved, handle)),
-            Err(error) => {
-                self.discard_on_load = false;
-                self.error = Some(error);
+            if change != Change::Load {
+                self.load = true;
             }
         }
     }
 
-    pub(super) fn list(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn request(&mut self, worker: &Worker, save: bool) {
+        if save && !self.can_save() {
+            return;
+        }
+        self.submit(
+            worker,
+            if save {
+                Change::Save(self.index)
+            } else {
+                Change::Load
+            },
+        );
+    }
+
+    fn submit(&mut self, worker: &Worker, change: Change) {
+        if self.reply.is_some() {
+            return;
+        }
+        let body = if change == Change::Load {
+            Value::Null
+        } else {
+            let Some(draft) = self.draft.as_mut() else {
+                return;
+            };
+            let local = match change {
+                Change::Toggle(i, _) | Change::Delete(i) => draft.rows[i].original.is_none(),
+                Change::Move(i, j) => {
+                    draft.rows[i].original.is_none() || draft.rows[j].original.is_none()
+                }
+                _ => false,
+            };
+            if local {
+                draft.apply(change);
+                self.after_change(change);
+                return;
+            }
+            match draft.proposal(change) {
+                Ok(next) => {
+                    json!({"files":next.files,"enabled":next.enabled,"expected":draft.base})
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    return;
+                }
+            }
+        };
+        match worker.request(
+            if change == Change::Load { "GET" } else { "PUT" },
+            "/rule-files",
+            body,
+        ) {
+            Ok(handle) => self.reply = Some((change, handle)),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn select_row(&mut self, index: usize, double_clicked: bool) -> Option<Change> {
+        if self.index != index {
+            self.index = index;
+            self.generation += 1;
+            self.delete = false;
+            self.discard = false;
+            self.notice = None;
+        }
+        (double_clicked && self.can_save()).then_some(Change::Save(index))
+    }
+
+    pub(super) fn list(&mut self, ui: &mut egui::Ui, worker: &Worker) {
         let Some(draft) = &mut self.draft else { return };
-        let mut changed = false;
-        ui.add_enabled_ui(self.reply.is_none(), |ui| {
+        let mut change = None;
+        let mut click = None;
+        ui.add_enabled_ui(self.reply.is_none() && self.load_error.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("＋ 新建文件").clicked() {
                     self.index = draft.add_file("新规则", String::new(), true);
                     self.generation += 1;
                     self.delete = false;
-                    changed = true;
+                    self.discard = false;
+                    self.notice = None;
                 }
-                changed |= ui
-                    .checkbox(&mut draft.edited.enabled, "启用文件规则")
-                    .changed();
+                let mut enabled = draft.base.enabled;
+                if ui.checkbox(&mut enabled, "启用文件规则").changed() {
+                    change = Some(Change::Global(enabled));
+                }
             });
             ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt("rule_files_list")
                 .show(ui, |ui| {
                     let mut group = None;
-                    for (index, file) in draft.edited.files.iter_mut().enumerate() {
+                    for (i, row) in draft.rows.iter().enumerate() {
+                        let file = &row.file;
                         if group != Some(&file.group) {
                             group = Some(&file.group);
                             ui.weak(if file.group.is_empty() {
@@ -314,80 +457,59 @@ impl FileEditor {
                                 &file.group
                             });
                         }
-                        ui.push_id(index, |ui| {
+                        ui.push_id(i, |ui| {
                             ui.horizontal(|ui| {
+                                let mut enabled = file.enabled;
                                 let toggle =
-                                    ui.checkbox(&mut file.enabled, "").on_hover_text("启用文件");
+                                    ui.checkbox(&mut enabled, "").on_hover_text("启用文件");
                                 ui.ctx().accesskit_node_builder(toggle.id, |node| {
                                     node.set_label(format!("启用 {}", file.name))
                                 });
-                                changed |= toggle.changed();
-                                if crate::workbench::sidebar_row(
-                                    ui,
-                                    &file.name,
-                                    Some(index == self.index),
-                                )
-                                .clicked()
-                                    && self.index != index
-                                {
-                                    self.index = index;
-                                    self.generation += 1;
-                                    self.delete = false;
+                                if toggle.changed() {
+                                    change = Some(Change::Toggle(i, enabled));
+                                }
+                                let label = if row.dirty() {
+                                    format!("{} *", file.name)
+                                } else {
+                                    file.name.clone()
+                                };
+                                let response =
+                                    crate::workbench::sidebar_row(ui, label, Some(self.index == i))
+                                        .on_hover_text("双击保存此文件");
+                                if response.clicked() || response.double_clicked() {
+                                    click = Some((i, response.double_clicked()));
                                 }
                             })
                         });
                     }
                 });
         });
-        if changed {
-            self.edited();
+        if let Some((i, double)) = click {
+            change = self.select_row(i, double);
+        }
+        if let Some(change) = change {
+            self.submit(worker, change);
         }
     }
 
-    pub(super) fn content(&mut self, ui: &mut egui::Ui, worker: &Worker, can_save: bool) -> bool {
-        let mut save = false;
+    pub(super) fn content(&mut self, ui: &mut egui::Ui, worker: &Worker) {
         ui.horizontal_wrapped(|ui| {
             ui.strong("规则文件");
-            if self.dirty {
-                ui.weak("有未应用的草稿");
-            }
-            save = ui
-                .add_enabled(can_save, egui::Button::new("保存并应用"))
-                .clicked();
-            if self.dirty
-                && ui
-                    .add_enabled(self.reply.is_none(), egui::Button::new("放弃草稿"))
-                    .clicked()
-            {
-                self.discard = true;
-            }
             ui.menu_button("语法帮助", |ui| {
                 ui.set_max_width(400.0);
                 ui.label(
                     "按客户端原始 HTTP(S) URL 和方法匹配。每个阶段先执行表单规则，再应用文件规则。",
+                );
+                ui.monospace("127.0.0.1 api.example.test");
+                ui.label(
+                    "按「目标 IP 域名」写一行，双击左侧文件名保存后，访问该域名会连接到指定 IP。",
                 );
                 ui.monospace("example.com resHeaders://{headers}");
                 ui.label("{名称} 引用 Values 中的同名条目。# 注释，$ 精确匹配路径，Tab 补全操作。");
                 ui.label(SUPPORTED_OPERATIONS.join(" · "));
             });
         });
-        if self.discard {
-            ui.horizontal(|ui| {
-                ui.label("放弃本地草稿并载入已生效版本？");
-                if ui.button("确认放弃").clicked() {
-                    self.discard = false;
-                    self.discard_on_load = true;
-                    self.refresh(worker);
-                }
-                if ui.button("保留草稿").clicked() {
-                    self.discard = false;
-                }
-            });
-        }
-        for error in [&self.load_error, &self.error, &self.draft_error]
-            .into_iter()
-            .flatten()
-        {
+        for error in [&self.load_error, &self.error].into_iter().flatten() {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         if let Some(message) = &self.notice {
@@ -395,82 +517,101 @@ impl FileEditor {
         }
         ui.separator();
         if self.draft.is_some() {
-            let changed = ui
-                .add_enabled_ui(self.reply.is_none(), |ui| self.document(ui))
+            let change = ui
+                .add_enabled_ui(self.reply.is_none() && self.load_error.is_none(), |ui| {
+                    self.document(ui)
+                })
                 .inner;
-            if changed {
-                self.edited();
+            if let Some(change) = change {
+                self.submit(worker, change);
             }
         } else if self.reply.is_some() {
             ui.spinner();
         }
-        save
     }
 
-    fn document(&mut self, ui: &mut egui::Ui) -> bool {
+    fn document(&mut self, ui: &mut egui::Ui) -> Option<Change> {
         let draft = self.draft.as_mut().expect("workspace loaded");
-        let files = &mut draft.edited.files;
-        if files.is_empty() {
+        if draft.rows.is_empty() {
             ui.weak("新建文件，或从抓包列表创建规则草稿。");
-            return false;
+            return None;
         }
-        let index = self.index.min(files.len() - 1);
-        self.index = index;
-        let mut changed = false;
+        self.index = self.index.min(draft.rows.len() - 1);
+        let i = self.index;
+        let len = draft.rows.len();
+        let row = &mut draft.rows[i];
+        let mut change = None;
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("名称");
-            changed |= ui
-                .text_edit_singleline(&mut files[index].name)
-                .labelled_by(label.id)
-                .changed();
+            ui.text_edit_singleline(&mut row.file.name)
+                .labelled_by(label.id);
             let label = ui.label("分组");
-            changed |= ui
-                .text_edit_singleline(&mut files[index].group)
-                .labelled_by(label.id)
-                .changed();
-            if ui
-                .add_enabled(index > 0, egui::Button::new("上移"))
-                .clicked()
-            {
-                self.index -= 1;
+            ui.text_edit_singleline(&mut row.file.group)
+                .labelled_by(label.id);
+            if ui.add_enabled(i > 0, egui::Button::new("上移")).clicked() {
+                change = Some(Change::Move(i, i - 1));
             }
             if ui
-                .add_enabled(index + 1 < files.len(), egui::Button::new("下移"))
+                .add_enabled(i + 1 < len, egui::Button::new("下移"))
                 .clicked()
             {
-                self.index += 1;
+                change = Some(Change::Move(i, i + 1));
             }
             if ui.button("删除").clicked() {
                 self.delete = true;
+                self.discard = false;
+            }
+            if row.dirty() && ui.button("还原此项").clicked() {
+                self.discard = true;
+                self.delete = false;
             }
         });
-        if self.index != index {
-            files.swap(self.index, index);
-            changed = true;
-        }
-        if self.delete {
+        if self.delete || self.discard {
+            let discard = self.discard;
+            let mut confirmed = false;
             ui.horizontal(|ui| {
-                ui.label(format!("删除「{}」？", files[self.index].name));
-                if ui.button("确认删除").clicked() {
-                    files.remove(self.index);
-                    self.index = self.index.saturating_sub(1);
-                    self.generation += 1;
-                    self.delete = false;
-                    changed = true;
-                }
+                ui.label(format!(
+                    "{}「{}」？",
+                    if discard {
+                        "放弃编辑并还原"
+                    } else {
+                        "删除"
+                    },
+                    row.file.name
+                ));
+                confirmed = ui.button("确认").clicked();
                 if ui.button("取消").clicked() {
                     self.delete = false;
+                    self.discard = false;
                 }
             });
-            return changed;
+            if confirmed {
+                if discard {
+                    let original = row.original.as_ref().and_then(|original| {
+                        draft.base.files.iter().find(|f| f.name == original.name)
+                    });
+                    if let Some(file) = original {
+                        *row = FileDraft::saved(file);
+                    } else {
+                        draft.rows.remove(i);
+                        self.index = i.saturating_sub(1);
+                    }
+                    self.generation += 1;
+                    self.error = None;
+                    self.discard = false;
+                } else {
+                    change = Some(Change::Delete(i));
+                }
+            }
+            return change;
         }
-        changed |= edit_text(
+        edit_text(
             ui,
-            &mut files[self.index].text,
+            &mut row.file.text,
             self.generation,
             self.highlight.take(),
         );
-        changed
+        change
     }
 }
 
@@ -635,31 +776,84 @@ mod tests {
     }
 
     #[test]
-    fn invalid_draft_survives_restart_and_refresh_until_explicit_discard() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("draft.json");
-        let initial = RuleWorkspace::default();
-        let mut editor = FileEditor::new(path.clone());
-        editor.receive(false, reply(&initial)).unwrap();
+    fn double_click_saves_only_the_selected_file_and_failed_saves_leave_both_stars() {
+        let mut editor = FileEditor::default();
+        let mut active = RuleWorkspace::default();
+        for name in ["A", "B"] {
+            active.files.push(RuleFile {
+                name: name.into(),
+                text: "original".into(),
+                ..Default::default()
+            });
+        }
+        editor.receive(Change::Load, reply(&active)).unwrap();
         let draft = editor.draft.as_mut().unwrap();
-        draft.add_file("测试", "invalid!".into(), true);
-        editor.edited();
-        editor.persist(&egui::Context::default(), true);
-        let mut restored = FileEditor::new(path.clone());
-        let remote = RuleWorkspace {
-            enabled: false,
-            ..initial
-        };
-        restored.receive(false, reply(&remote)).unwrap();
-        assert!(restored.dirty && restored.error.is_some());
-        let draft = restored.draft.as_ref().unwrap();
-        assert_eq!(draft.edited.files[0].text, "invalid!");
-        assert_ne!(draft.base, remote);
-        restored.discard_on_load = true;
-        restored.receive(false, reply(&remote)).unwrap();
-        restored.persist(&egui::Context::default(), true);
-        assert!(!restored.dirty && !path.exists());
-        assert_eq!(restored.draft.unwrap().edited, remote);
+        draft.rows[0].file.text = "edited A".into();
+        draft.rows[1].file.text = "invalid B".into();
+        assert_eq!(editor.select_row(1, false), None);
+        assert_eq!(editor.select_row(0, true), Some(Change::Save(0)));
+        let proposal = editor
+            .draft
+            .as_ref()
+            .unwrap()
+            .proposal(Change::Save(0))
+            .unwrap();
+        assert_eq!(proposal.files[1], active.files[1]);
+        let (send, reply_handle) = tokio::sync::oneshot::channel();
+        editor.reply = Some((Change::Save(0), reply_handle));
+        send.send(Err("保存失败".into())).unwrap();
+        editor.poll();
+        assert_eq!(editor.error.as_deref(), Some("保存失败"));
+        assert!(
+            editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .all(FileDraft::dirty)
+        );
+        editor.receive(Change::Save(0), reply(&proposal)).unwrap();
+        let draft = editor.draft.as_ref().unwrap();
+        assert!(!draft.rows[0].dirty());
+        assert!(draft.rows[1].dirty());
+        assert_eq!(draft.rows[1].file.text, "invalid B");
+        assert_eq!(editor.select_row(0, true), None);
+    }
+
+    #[test]
+    fn discrete_operations_use_published_content_and_refresh_preserves_conflicts() {
+        let active: RuleWorkspace = serde_json::from_value(
+            json!({"files":[{"name":"A","text":"A"},{"name":"B","text":"B"}]}),
+        )
+        .unwrap();
+        let mut draft = Draft::from_workspace(active.clone());
+        draft.rows[0].file.name = "A draft".into();
+        draft.rows[0].file.text = "invalid".into();
+        draft.add_file("C", "new".into(), true);
+        assert_eq!(
+            draft.proposal(Change::Global(false)).unwrap().files,
+            active.files
+        );
+        assert_eq!(
+            draft.proposal(Change::Move(0, 1)).unwrap().files[1],
+            active.files[0]
+        );
+        assert_eq!(
+            draft.proposal(Change::Delete(1)).unwrap().files,
+            [active.files[0].clone()]
+        );
+        let toggled = draft.proposal(Change::Toggle(0, false)).unwrap();
+        assert_eq!(toggled.files[0].text, "A");
+        draft.apply(Change::Toggle(0, false));
+        draft.base = toggled.clone();
+        assert_eq!(draft.rows[0].file.text, "invalid");
+        let mut external = toggled;
+        external.files[0].text = "external".into();
+        draft.refresh(external, 0);
+        assert!(draft.proposal(Change::Save(0)).is_err());
+        assert_eq!(draft.rows[0].file.text, "invalid");
+        assert_eq!(draft.rows[2].file.name, "C");
     }
 
     #[test]
@@ -669,10 +863,10 @@ mod tests {
         editor.capture("GET".into(), url.into());
         editor.load = false;
         editor
-            .receive(false, reply(&RuleWorkspace::default()))
+            .receive(Change::Load, reply(&RuleWorkspace::default()))
             .unwrap();
         let draft = editor.draft.as_mut().unwrap();
-        let file = &mut draft.edited.files[0];
+        let file = &mut draft.rows[0].file;
         assert!(!file.enabled);
         assert!(file.text.starts_with(&format!("${url} ")));
         assert!(file.text.contains("includeFilter://m:GET"));
@@ -691,7 +885,7 @@ mod tests {
     fn editor_draws_a_number_for_each_logical_line() {
         let ctx = egui::Context::default();
         let mut editor = FileEditor::default();
-        editor.receive(false, json!({
+        editor.receive(Change::Load, json!({
             "enabled":true, "files":[{"name":"fixture", "text":"# first\n* statusCode://200\n# last"}]
         })).unwrap();
         let mut output = ctx.run_ui(

@@ -710,11 +710,11 @@ fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
     rules
         .set_files(json!({"files":[file],"enabled":true,"expected":empty}))
         .unwrap();
-    let (_, old_legacy, old_text) = rules.prepare_with_files(request()).unwrap();
+    let (_, old_legacy, old_text, _) = rules.prepare_with_files(request()).unwrap();
     let mut changed = values.clone();
     changed[0]["text"] = json!("second");
     rules.set_values(changed.clone(), &values).unwrap();
-    let (_, new_legacy, new_text) = rules.prepare_with_files(request()).unwrap();
+    let (_, new_legacy, new_text, _) = rules.prepare_with_files(request()).unwrap();
     assert_eq!(old_text.direct.unwrap().1, "first");
     assert_eq!(old_legacy[0].mock_body.as_deref(), Some("first"));
     assert_eq!(new_text.direct.unwrap().1, "second");
