@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Workspace {
+    files: super::rule_files::FileEditor,
+    forms: bool,
     showing_values: bool,
     rule_search: String,
     value_search: String,
@@ -46,8 +48,35 @@ enum ValueReply {
 }
 
 impl RulesUi {
+    pub(crate) fn with_draft_path(path: std::path::PathBuf) -> Self {
+        Self {
+            workspace: Workspace {
+                files: super::rule_files::FileEditor::new(path),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn file_for_capture(&mut self, method: String, url: String) {
+        self.workspace.showing_values = false;
+        self.workspace.forms = false;
+        self.workspace.files.capture(method, url);
+    }
+
+    pub(crate) fn open_source(&mut self, file: &str, line: usize, text: &str) {
+        self.workspace.showing_values = false;
+        self.workspace.forms = false;
+        self.workspace.files.source(file, line, text);
+    }
+
+    pub(crate) fn persist_file_draft(&mut self, ctx: &egui::Context, flush: bool) {
+        self.workspace.files.persist(ctx, flush);
+    }
+
     pub(crate) fn refresh_workspace(&mut self, worker: &Worker) {
         self.refresh(worker);
+        self.workspace.files.refresh(worker);
     }
 
     pub(crate) fn workspace_can_save(&self) -> bool {
@@ -70,6 +99,8 @@ impl RulesUi {
                     .as_ref()
                     .and_then(|id| workspace.value_drafts.get(id))
                     .is_some_and(|draft| !draft.delete && (draft.dirty || draft.baseline.is_none()))
+        } else if !workspace.forms {
+            workspace.files.can_save()
         } else {
             self.rules.is_some()
                 && self.rules_reply.is_none()
@@ -88,6 +119,10 @@ impl RulesUi {
         }
         if self.workspace.showing_values {
             self.workspace.write_value(worker, false);
+            return;
+        }
+        if !self.workspace.forms {
+            self.workspace.files.request(worker, true);
             return;
         }
         let Some(id) = self.workspace.rule_id.clone() else {
@@ -127,6 +162,9 @@ impl RulesUi {
         {
             self.workspace.refresh_values(worker);
         }
+        if !self.workspace.showing_values && !self.workspace.forms {
+            self.workspace.files.ensure_loaded(worker);
+        }
         control_row(ui);
         ui.horizontal(|ui| {
             if ui
@@ -139,11 +177,14 @@ impl RulesUi {
                 .selectable_label(self.workspace.showing_values, "Values")
                 .clicked()
             {
+                if !self.workspace.showing_values {
+                    self.workspace.refresh_values(worker);
+                }
                 self.workspace.showing_values = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("刷新").clicked() {
-                    self.refresh(worker);
+                    self.refresh_workspace(worker);
                 }
             });
         });
@@ -161,7 +202,16 @@ impl RulesUi {
                     if self.workspace.showing_values {
                         self.workspace.value_list(ui);
                     } else {
-                        self.workspace_rule_list(ui, worker);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut self.workspace.forms, false, "规则文件");
+                            ui.selectable_value(&mut self.workspace.forms, true, "表单规则");
+                        });
+                        ui.separator();
+                        if self.workspace.forms {
+                            self.workspace_rule_list(ui, worker);
+                        } else {
+                            self.workspace.files.list(ui);
+                        }
                     }
                 });
         }
@@ -178,6 +228,8 @@ impl RulesUi {
                 self.rules.as_deref().unwrap_or_default(),
                 can_save,
             )
+        } else if !self.workspace.forms {
+            self.workspace.files.content(ui, worker, can_save)
         } else {
             self.workspace_rule_content(ui, worker, can_save)
         };
@@ -391,6 +443,7 @@ impl RulesUi {
         if let Some(value) = jump {
             self.workspace.showing_values = true;
             self.workspace.return_rule = Some(id);
+            self.workspace.refresh_values(worker);
             self.workspace.value_search.clear();
             self.workspace.value_id = Some(value);
         }
@@ -427,13 +480,14 @@ impl Workspace {
     }
 
     pub(super) fn poll(&mut self) {
+        self.files.poll();
         if let Some((kind, result)) = self.values_reply.as_mut().and_then(|(kind, reply)| {
             finished(reply).map(|result| (std::mem::replace(kind, ValueReply::Load), result))
         }) {
             self.values_reply = None;
             match result {
                 Ok(mut reply) => {
-                    self.values_error = None;
+                    self.values_error = self.files.read_references(&mut reply).err();
                     self.values_source_error = reply["error"].as_str().map(str::to_owned);
                     self.values = Some(items(&mut reply, "values"));
                     match kind {
@@ -588,6 +642,7 @@ impl Workspace {
             && ui.link("← 返回规则").clicked()
         {
             self.showing_values = false;
+            self.forms = true;
             self.rule_id = Some(rule.clone());
             self.return_rule = None;
             return false;
@@ -612,6 +667,19 @@ impl Workspace {
             .iter()
             .filter(|rule| references_value(rule, &id))
             .collect::<Vec<_>>();
+        let file_refs = draft
+            .baseline
+            .as_ref()
+            .and_then(|value| value["name"].as_str())
+            .and_then(|name| self.files.references.get(name))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let can_delete = self.values_reply.is_none()
+            && self.values_error.is_none()
+            && self.values_source_error.is_none()
+            && refs.is_empty()
+            && file_refs.is_empty();
+        let mut file_target = None;
         let mut save = false;
         let mut delete = false;
         let mut discard = false;
@@ -638,9 +706,6 @@ impl Workspace {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 save = save_button(ui, can_save, saving);
-                let can_delete = self.values_reply.is_none()
-                    && self.values_source_error.is_none()
-                    && refs.is_empty();
                 if draft.baseline.is_some()
                     && ui
                         .add_enabled(can_delete && !draft.delete, egui::Button::new("删除"))
@@ -660,10 +725,7 @@ impl Workspace {
             ui.horizontal(|ui| {
                 ui.label(format!("删除「{}」？", label(&draft.value["name"])));
                 delete = ui
-                    .add_enabled(
-                        self.values_reply.is_none() && refs.is_empty(),
-                        egui::Button::new("确认删除"),
-                    )
+                    .add_enabled(can_delete, egui::Button::new("确认删除"))
                     .clicked();
                 if ui.button("取消").clicked() {
                     draft.delete = false;
@@ -672,14 +734,24 @@ impl Workspace {
         }
         ui.separator();
         egui::Panel::bottom(ui.make_persistent_id("workspace_value_refs")).show(ui, |ui| {
-            ui.strong(format!("被 {} 条规则引用", refs.len()));
+            ui.strong(format!("被 {} 条规则引用", refs.len() + file_refs.len()));
             egui::ScrollArea::vertical()
                 .max_height(95.0)
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
+                        for source in file_refs {
+                            if ui
+                                .link(format!("{} · 第 {} 行", source.file, source.line))
+                                .on_hover_text(&source.text)
+                                .clicked()
+                            {
+                                file_target = Some(source.clone());
+                            }
+                        }
                         for rule in refs {
                             if ui.link(label(&rule["name"])).clicked() {
                                 self.showing_values = false;
+                                self.forms = true;
                                 self.rule_search.clear();
                                 self.rule_id = rule["id"].as_str().map(str::to_owned);
                             }
@@ -687,6 +759,11 @@ impl Workspace {
                     });
                 });
         });
+        if let Some(source) = file_target {
+            self.showing_values = false;
+            self.forms = false;
+            self.files.source(&source.file, source.line, &source.text);
+        }
         if let Value::String(text) = &mut draft.value["text"] {
             let height = ui.available_height();
             egui::ScrollArea::vertical()
@@ -889,6 +966,9 @@ mod tests {
             },
             ..Default::default()
         };
+        rules_ui.workspace.files.read_references(&mut json!({
+            "valueReferences": {"Fixture Body":[{"file":"文件 A","line":2,"text":"* file://{Fixture Body}"}]}
+        })).unwrap();
         let mut frame = |events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -916,6 +996,8 @@ mod tests {
             }
         };
 
+        let opening = frame(vec![]);
+        click(&mut frame, text_positions(&opening, "表单规则")[0]);
         let rules = frame(vec![]);
         let folder = text_positions(&rules, "Fixtures")[0];
         let url = text_positions(&rules, "https://example.test/fixture")[0];
@@ -925,6 +1007,8 @@ mod tests {
 
         let values = frame(vec![]);
         assert!(!text_positions(&values, "shared fixture response").is_empty());
+        assert!(!text_positions(&values, "被 2 条规则引用").is_empty());
+        assert!(!text_positions(&values, "文件 A · 第 2 行").is_empty());
         let rule_reference = text_positions(&values, "Example Rewrite")[0];
         click(&mut frame, rule_reference);
         assert!(!text_positions(&frame(vec![]), "https://example.test/fixture").is_empty());

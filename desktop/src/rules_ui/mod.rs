@@ -1,5 +1,6 @@
 mod breakpoint;
 mod editor;
+mod rule_files;
 mod share;
 mod workspace;
 

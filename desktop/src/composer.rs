@@ -576,6 +576,7 @@ impl Composer {
             trailers: String::new(),
             bytes: vec![],
             notice: (!complete).then(|| "快照仅保留预览".into()),
+            rule_sources: Vec::new(),
         };
         request["url"] = record["url"].clone();
         request["method"] = record["method"].clone();
@@ -2496,6 +2497,7 @@ mod tests {
             trailers: String::new(),
             bytes: bytes.to_vec(),
             notice: None,
+            rule_sources: Vec::new(),
         };
         let command = capture_curl(&row, &detail, &detail.bytes).unwrap();
 

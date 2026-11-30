@@ -694,3 +694,156 @@ fn interceptor_kinds_distinguish_scripts_breakpoints_and_rewrites() {
     assert_eq!(selected[2].interceptors(), vec!["重写"]);
     assert_eq!(selected[3].interceptors(), vec!["重写", "断点", "脚本"]);
 }
+
+#[test]
+fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
+    let (dir, rules) = fixture(1000);
+    let values = json!([{"id":"body-id","name":"reply.txt","kind":"text","text":"first"}]);
+    rules.set_values(values.clone(), &json!([])).unwrap();
+    rules
+        .set(json!([{"id":"card","match":{"url":"*"},"mock":{"bodyValue":"body-id"}}]))
+        .unwrap();
+    let empty = json!({"files":[],"enabled":true});
+    let file =
+        json!({"name":"Demo","group":"","text":"# text file\n* file://{reply.txt}","enabled":true});
+    let current = json!({"files":[file],"enabled":true});
+    rules
+        .set_files(json!({"files":[file],"enabled":true,"expected":empty}))
+        .unwrap();
+    let (_, old_legacy, old_text) = rules.prepare_with_files(request()).unwrap();
+    let mut changed = values.clone();
+    changed[0]["text"] = json!("second");
+    rules.set_values(changed.clone(), &values).unwrap();
+    let (_, new_legacy, new_text) = rules.prepare_with_files(request()).unwrap();
+    assert_eq!(old_text.direct.unwrap().1, "first");
+    assert_eq!(old_legacy[0].mock_body.as_deref(), Some("first"));
+    assert_eq!(new_text.direct.unwrap().1, "second");
+    assert_eq!(new_legacy[0].mock_body.as_deref(), Some("second"));
+    let bytes = fs::read(dir.path().join("rules.json")).unwrap();
+    let mut renamed = changed.clone();
+    renamed[0]["name"] = json!("renamed");
+    let error = rules.set_values(renamed, &changed).unwrap_err();
+    assert!(error.message.contains("Demo:2"), "{error}");
+    let duplicate =
+        json!([changed[0], {"id":"other","name":"reply.txt","kind":"text","text":"third"}]);
+    assert!(
+        rules
+            .set_values(duplicate, &changed)
+            .unwrap_err()
+            .message
+            .contains("同名")
+    );
+    assert!(rules.set_values(json!([]), &changed).is_err());
+    assert_eq!(
+        rules
+            .set_files(json!({"files":[],"enabled":true,"expected":empty}))
+            .unwrap_err()
+            .status,
+        409
+    );
+    assert_eq!(fs::read(dir.path().join("rules.json")).unwrap(), bytes);
+    let reopened = Rules::open(dir.path(), 1000, 20);
+    assert_eq!(reopened.get_files()["files"], json!([file]));
+    assert_eq!(
+        reopened.resolve_files(&request()).direct.unwrap().1,
+        "second"
+    );
+    reopened
+        .set_files(json!({"files":[file],"enabled":false,"expected":current}))
+        .unwrap();
+    let disabled = Rules::open(dir.path(), 1000, 20);
+    assert!(disabled.resolve_files(&request()).direct.is_none());
+    assert_eq!(disabled.get_values()["values"], changed);
+    // Disabled files still need their shared names when switched back on.
+    disabled.set(json!([])).unwrap();
+    let error = disabled.set_values(json!([]), &changed).unwrap_err();
+    assert!(error.message.contains("Demo:2"), "{error}");
+    assert_eq!(disabled.get_values()["values"], changed);
+}
+
+#[test]
+fn legacy_files_and_unreferenced_duplicate_value_names_keep_their_old_format() {
+    let (dir, rules) = fixture(1000);
+    let path = dir.path().join("rules.json");
+    rules.set(json!([])).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+        json!({"rules":[]})
+    );
+    let values = json!([{"id":"1","name":"Existing name","kind":"text","text":"one"},{"id":"2","name":"Existing name","kind":"text","text":"two"}]);
+    rules.set_values(values.clone(), &json!([])).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+        json!({"rules":[],"values":values})
+    );
+    let reloaded = Rules::open(dir.path(), 1000, 20);
+    assert_eq!(
+        reloaded.get_files(),
+        json!({"files":[],"enabled":true,"error":null})
+    );
+    assert_eq!(reloaded.get_values()["values"], values);
+}
+
+#[test]
+fn competing_file_saves_commit_one_revision_and_keep_values_from_other_editors() {
+    let (_dir, rules) = fixture(1000);
+    let barrier = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        let save = |code| {
+            let barrier = &barrier;
+            let rules = &rules;
+            scope.spawn(move || {
+                barrier.wait();
+                rules.set_files(json!({"enabled":true,"files":[{"name":"Demo","text":format!("* statusCode://{code}")}],"expected":{"enabled":true,"files":[]}}))
+            })
+        };
+        let left = save(200);
+        let right = save(201);
+        barrier.wait();
+        let (l, r) = (left.join().unwrap(), right.join().unwrap());
+        assert!(matches!(
+            (l, r),
+            (Ok(_), Err(Error { status: 409, .. })) | (Err(Error { status: 409, .. }), Ok(_))
+        ));
+    });
+    let files = rules.get_files();
+    let values = json!([{"id":"id","name":"new","kind":"text","text":"x"}]);
+    rules.set_values(values.clone(), &json!([])).unwrap();
+    assert_eq!(rules.get_files(), files);
+    rules
+        .set_files(
+            json!({"files":[],"enabled":true,"expected":{"files":files["files"],"enabled":true}}),
+        )
+        .unwrap();
+    assert_eq!(rules.get_values()["values"], values);
+}
+
+#[test]
+fn text_value_usage_refers_to_shared_names_even_in_disabled_files() {
+    let (_dir, rules) = fixture(1000);
+    let values = json!([{"id":"v1","name":"reused","kind":"text","text":"x-name=yes"}]);
+    rules.set_values(values.clone(), &json!([])).unwrap();
+    let referenced = "* file://{reused} reqHeaders://{reused}";
+    let files = json!([
+        {"name":"Off","enabled":false,"text":format!("# * file://{{reused}}\n{referenced}\n* file://({{reused}})")},
+        {"name":"Shadow","text":"* file://{reused}\n``` reused\nlocal\n```"}
+    ]);
+    let reply = rules
+        .set_files(json!({"enabled":false,"files":files,"expected":{"enabled":true,"files":[]}}))
+        .unwrap();
+    let references = json!({"reused":[{"file":"Off","line":2,"text":referenced}]});
+    assert_eq!(reply["valueReferences"], references);
+    assert_eq!(rules.get_values()["valueReferences"], references);
+    assert_eq!(
+        rules.set_values(values.clone(), &values).unwrap()["valueReferences"],
+        references
+    );
+    assert!(rules.set_values(json!([]), &values).is_err());
+    rules
+        .set_files(
+            json!({"enabled":true,"files":[],"expected":{"enabled":false,"files":reply["files"]}}),
+        )
+        .unwrap();
+    assert!(rules.get_values().get("valueReferences").is_none());
+    rules.set_values(json!([]), &values).unwrap();
+}

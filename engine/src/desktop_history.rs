@@ -297,6 +297,12 @@ impl History {
         record
     }
 
+    pub(crate) fn capture_list_record(&self, session: &Session) -> Value {
+        let mut record = self.capture_record(session);
+        record.as_object_mut().unwrap().remove("ruleSources");
+        record
+    }
+
     pub(crate) fn find_capture(&self, id: &str, live_only: bool) -> Result<Option<Value>> {
         if id.bytes().all(|byte| byte.is_ascii_digit()) {
             let number = id
@@ -342,7 +348,7 @@ impl History {
         let mut records: Vec<_> = self
             .sessions
             .iter()
-            .map(|session| self.capture_record(session))
+            .map(|session| self.capture_list_record(session))
             .filter(|record| record.to_string().to_lowercase().contains(&folded))
             .collect();
         if self.desktop_updates.is_some() {
@@ -360,7 +366,7 @@ impl History {
                 let document = row.get_ref(0)?.as_str().map_err(crate::wire::Error::bad)?;
                 let session: Session = serde_json::from_str(document)?;
                 if seen.insert(session.id.clone()) {
-                    records.push(self.capture_record(&session));
+                    records.push(self.capture_list_record(&session));
                 }
             }
             records.sort_by(|a, b| b["startedAt"].as_str().cmp(&a["startedAt"].as_str()));

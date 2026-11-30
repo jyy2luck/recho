@@ -18,6 +18,7 @@ mod storage;
 mod system_proxy;
 mod ui_bridge;
 mod websocket;
+mod whistle;
 mod wire;
 
 mod android_vpn;

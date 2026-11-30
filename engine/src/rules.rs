@@ -20,6 +20,7 @@ pub use edits::preview as preview_edit;
 
 use crate::{
     storage::atomic_write,
+    whistle::{Compiled, Resolved, RuleFile, Workspace},
     wire::{
         Error, Headers, RequestData, ResponseData, Result, method, normalize_headers, parse_url,
     },
@@ -848,25 +849,47 @@ struct Entry {
     item: Pending,
     sender: oneshot::Sender<Result<PausedResult>>,
 }
+#[derive(Default)]
 struct Saved {
+    files: Workspace,
+    compiled: Arc<Compiled>,
     rules: Vec<Rule>,
     values: Vec<RuleValue>,
     error: Option<String>,
 }
 
+fn compile_files(files: &Workspace, values: &[RuleValue]) -> Result<Arc<Compiled>> {
+    Compiled::compile(
+        files,
+        values.iter().map(|v| (v.name.as_str(), v.text.as_str())),
+    )
+    .map(Arc::new)
+}
+
 impl Saved {
+    fn files_reply(&self) -> Value {
+        self.compiled.add_value_references(
+            json!({"files":self.files.files, "enabled":self.files.enabled, "error":self.error}),
+        )
+    }
+
     fn rules_reply(&self) -> Value {
         json!({"rules": self.rules, "error": self.error})
     }
 
     fn values_reply(&self) -> Value {
-        json!({"values": self.values, "error": self.error})
+        self.compiled
+            .add_value_references(json!({"values": self.values, "error": self.error}))
     }
 }
 
 #[derive(Serialize)]
 struct RulesFile<'a> {
     rules: &'a [Rule],
+    #[serde(skip_serializing_if = "<[RuleFile]>::is_empty")]
+    files: &'a [RuleFile],
+    #[serde(rename = "filesEnabled", skip_serializing_if = "Option::is_none")]
+    files_enabled: Option<bool>,
     #[serde(skip_serializing_if = "<[RuleValue]>::is_empty")]
     values: &'a [RuleValue],
 }
@@ -899,7 +922,7 @@ impl Rules {
                 .ok_or_else(|| Error::bad("Saved rules must be an object"))?;
             if object
                 .keys()
-                .any(|key| !matches!(key.as_str(), "rules" | "values"))
+                .any(|key| !matches!(key.as_str(), "rules" | "values" | "files" | "filesEnabled"))
             {
                 return Err(Error::bad("Saved rules: unknown field"));
             }
@@ -914,7 +937,24 @@ impl Rules {
             for rule in &mut rules {
                 rule.resolve(&sources)?;
             }
+            let files = Workspace {
+                files: data
+                    .get("files")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?
+                    .unwrap_or_default(),
+                enabled: data
+                    .get("filesEnabled")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?
+                    .unwrap_or(true),
+            };
+            let compiled = compile_files(&files, &values)?;
             Ok(Saved {
+                files,
+                compiled,
                 rules,
                 values,
                 error: None,
@@ -922,18 +962,13 @@ impl Rules {
         })();
         let saved = match loaded {
             Ok(saved) => saved,
-            Err(_) if !path.exists() => Saved {
-                rules: vec![],
-                values: vec![],
-                error: None,
-            },
+            Err(_) if !path.exists() => Saved::default(),
             Err(error) => Saved {
-                rules: vec![],
-                values: vec![],
                 error: Some(format!(
                     "Cannot load {}: {error}. The file has been preserved.",
                     path.display()
                 )),
+                ..Saved::default()
             },
         };
         Arc::new(Self {
@@ -951,10 +986,48 @@ impl Rules {
     pub fn get_values(&self) -> Value {
         self.saved.lock().unwrap().values_reply()
     }
-    fn store(&self, rules: &[Rule], values: &[RuleValue]) -> Result<()> {
+    pub fn get_files(&self) -> Value {
+        self.saved.lock().unwrap().files_reply()
+    }
+    pub fn set_files(&self, input: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Update {
+            files: Vec<RuleFile>,
+            enabled: bool,
+            expected: Value,
+        }
+        let Update {
+            files,
+            enabled,
+            expected,
+        } = serde_json::from_value(input)?;
+        let files = Workspace { files, enabled };
+        let mut saved = self.saved.lock().unwrap();
+        if let Some(error) = &saved.error {
+            return Err(Error::new(409, error));
+        }
+        if expected != serde_json::to_value(&saved.files)? {
+            return Err(Error::new(
+                409,
+                "规则文件已被其他编辑器修改，请重新加载后保存",
+            ));
+        }
+        let compiled = compile_files(&files, &saved.values)?;
+        self.store(&saved.rules, &saved.values, &files)?;
+        saved.files = files;
+        saved.compiled = compiled;
+        Ok(saved.files_reply())
+    }
+    fn store(&self, rules: &[Rule], values: &[RuleValue], workspace: &Workspace) -> Result<()> {
         atomic_write(
             &self.path,
-            &serde_json::to_vec_pretty(&RulesFile { rules, values })?,
+            &serde_json::to_vec_pretty(&RulesFile {
+                rules,
+                values,
+                files: &workspace.files,
+                files_enabled: (!workspace.enabled).then_some(false),
+            })?,
         )
     }
     #[cfg(test)]
@@ -976,7 +1049,7 @@ impl Rules {
         for rule in &mut rules {
             rule.resolve(&sources)?;
         }
-        self.store(&rules, &saved.values)?;
+        self.store(&rules, &saved.values, &saved.files)?;
         saved.rules = rules;
         saved.error = None;
         Ok(saved.rules_reply())
@@ -998,7 +1071,9 @@ impl Rules {
         for rule in &mut rules {
             rule.resolve(&sources)?;
         }
-        self.store(&rules, &values)?;
+        let compiled = compile_files(&saved.files, &values)?;
+        self.store(&rules, &values, &saved.files)?;
+        saved.compiled = compiled;
         saved.rules = rules;
         saved.values = values;
         Ok(saved.values_reply())
@@ -1023,18 +1098,17 @@ impl Rules {
         // script and regex in the table, nor send all sources over the API.
         let mut rules = saved.rules.clone();
         rules[index].enabled = enabled;
-        self.store(&rules, &saved.values)?;
+        self.store(&rules, &saved.values, &saved.files)?;
         saved.rules = rules;
         Ok(json!({"id":id,"enabled":enabled}))
     }
     pub fn configure(&self, settings: &crate::settings::Settings) {
         *self.settings.lock().unwrap() = settings.clone();
     }
-    fn snapshot(&self) -> Vec<Rule> {
+    fn snapshot(&self) -> (Vec<Rule>, Arc<Compiled>) {
         let settings = self.settings.lock().unwrap().clone();
-        self.saved
-            .lock()
-            .unwrap()
+        let saved = self.saved.lock().unwrap();
+        let legacy = saved
             .rules
             .iter()
             .cloned()
@@ -1072,17 +1146,38 @@ impl Rules {
                 }
                 rule
             })
-            .collect()
+            .collect();
+        (legacy, saved.compiled.clone())
+    }
+    pub(crate) fn prepare_with_files(
+        &self,
+        req: RequestData,
+    ) -> Result<(RequestData, Vec<Rule>, Resolved)> {
+        let (legacy, files) = self.snapshot();
+        let resolved = files.resolve(&req);
+        let (req, selected) = Self::prepare_legacy(legacy, req)?;
+        Ok((req, selected, resolved))
+    }
+    #[cfg(test)]
+    pub(crate) fn resolve_files(&self, req: &RequestData) -> Resolved {
+        let compiled = self.saved.lock().unwrap().compiled.clone();
+        compiled.resolve(req)
     }
     #[cfg(test)]
     pub fn matching(&self, request: &RequestData) -> Vec<Rule> {
         self.snapshot()
+            .0
             .into_iter()
             .filter(|r| r.matches(request))
             .collect()
     }
-    pub fn prepare(&self, mut req: RequestData) -> Result<(RequestData, Vec<Rule>)> {
-        let snapshot = self.snapshot();
+    pub fn prepare(&self, req: RequestData) -> Result<(RequestData, Vec<Rule>)> {
+        Self::prepare_legacy(self.snapshot().0, req)
+    }
+    fn prepare_legacy(
+        snapshot: Vec<Rule>,
+        mut req: RequestData,
+    ) -> Result<(RequestData, Vec<Rule>)> {
         let redirect = snapshot.iter().find(|rule| {
             rule.matches(&req) && rule.request.as_ref().is_some_and(|a| a.redirect.is_some())
         });

@@ -33,6 +33,91 @@ async function fixture(t) {
 }
 async function listen(server) { server.listen(0, '127.0.0.1'); await once(server, 'listening'); return server.address().port; }
 
+test('rule files apply atomically to real traffic and retain capture provenance', async t => {
+  const { engine, api, restart } = await fixture(t);
+  let upstreamHits = 0;
+  const origin = http.createServer((req, res) => {
+    upstreamHits++;
+    res.writeHead(201, { 'x-origin-saw': req.headers['x-marker'] || 'none' });
+    res.end('upstream');
+  });
+  const authority = '127.0.0.1:' + await listen(origin);
+  t.after(() => origin.close());
+  const send = (path, method = 'GET') => fetch('http://127.0.0.1:' + engine.proxyPort, {
+    method, path: 'http://' + authority + path, headers: { host: authority },
+  });
+  const lines = [
+    '# 本地开发',
+    authority + '/v1/users file://{users.json} includeFilter://m:GET',
+    authority + '/direct statusCode://503',
+    authority + '/forward replaceStatus://503 reqHeaders://x-marker=file resHeaders://x-test=hit',
+    authority + '/empty replaceStatus://204',
+    authority + '/head file://{users.json}',
+  ];
+  const { files, enabled } = (await api('/rule-files')).value;
+  const initial = { files, enabled };
+  const values = [{ id: 'users', name: 'users.json', kind: 'json', text: '{"id":42}' }];
+  assert.equal((await api('/rules/values', 'PUT', { values, expected: [] })).status, 200);
+  const workspace = {
+    enabled: true,
+    files: [{ name: 'dev', group: 'local', text: lines.join('\n'), enabled: true }],
+  };
+  const publish = (expected, workspace) => api('/rule-files', 'PUT', { expected, ...workspace });
+  const published = await publish(initial, workspace);
+  assert.equal(published.status, 200);
+  assert.deepEqual(published.value.files, workspace.files);
+  assert.deepEqual(published.value.valueReferences['users.json'].map(ref => ref.line), [2, 6]);
+
+  const mock = await send('/v1/users/42');
+  assert.equal(mock.status, 200);
+  assert.deepEqual(await mock.json(), { id: 42 });
+  assert.equal(upstreamHits, 0);
+  const session = (await api('/state')).value.sessions[0];
+  assert.equal(session.ruleSources, undefined);
+  const hit = { file: 'dev', line: 2, text: lines[1] };
+  assert.deepEqual((await api('/history/' + session.id)).value.ruleSources, [hit]);
+  assert.equal((await send('/v1/users-old')).status, 201);
+  assert.equal((await send('/v1/users/42', 'POST')).status, 201);
+  assert.equal(upstreamHits, 2);
+  assert.equal((await send('/direct')).status, 503);
+  assert.equal(upstreamHits, 2);
+  const forwarded = await send('/forward');
+  assert.equal(forwarded.status, 503);
+  assert.equal(await forwarded.text(), 'upstream');
+  assert.equal(forwarded.headers.get('x-origin-saw'), 'file');
+  assert.equal(forwarded.headers.get('x-test'), 'hit');
+  assert.equal(upstreamHits, 3);
+
+  const broken = structuredClone(workspace);
+  broken.files[0].text += '\n* unsupported://broken';
+  const invalid = await publish(workspace, broken);
+  assert.equal(invalid.status, 400);
+  assert.match(invalid.value.error, /dev:7/);
+  assert.equal((await publish(initial, workspace)).status, 409);
+  assert.equal((await send('/direct')).status, 503);
+  assert.equal(upstreamHits, 3);
+  const newValues = [{ ...values[0], text: '{"id":43}' }];
+  assert.equal((await api('/rules/values', 'PUT', { values: newValues, expected: values })).status, 200);
+  assert.deepEqual(await (await send('/v1/users/42')).json(), { id: 43 });
+  for (const [path, method, status] of [['/empty', 'GET', 204], ['/head', 'HEAD', 200]]) {
+    const response = await send(path, method);
+    assert.equal(response.status, status);
+    assert.equal(await response.text(), '');
+    const capture = (await api('/state')).value.sessions[0];
+    assert.equal(capture.responseBytes, 0);
+    assert.equal(capture.error, null);
+  }
+  const disabled = { ...workspace, enabled: false };
+  assert.equal((await publish(workspace, disabled)).status, 200);
+  assert.equal((await send('/direct')).status, 201);
+  await restart();
+  const reopened = (await api('/rule-files')).value;
+  assert.equal(reopened.enabled, false);
+  assert.deepEqual(reopened.files, disabled.files);
+  assert.deepEqual(reopened.valueReferences, published.value.valueReferences);
+  assert.deepEqual((await api('/history/' + session.id)).value.ruleSources, [hit]);
+});
+
 test('shared Values update rewritten and local responses without editing their rules', async t => {
   const { engine, api, restart } = await fixture(t);
   let upstreamHits = 0;

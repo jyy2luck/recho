@@ -408,6 +408,7 @@ impl Recho {
             search_presets: search_presets::SearchPresets::new(
                 directory.join("desktop-search-presets.json"),
             ),
+            rules: rules_ui::RulesUi::with_draft_path(directory.join("desktop-rule-draft.json")),
             worker: Worker::start(directory, port, cc.egui_ctx.clone()),
             capture_positions: BTreeMap::new(),
             capture_filters: Vec::new(),
@@ -420,7 +421,6 @@ impl Recho {
             workspace_ops: Vec::new(),
             active_workspace_op: None,
             composer: composer::Composer::default(),
-            rules: rules_ui::RulesUi::default(),
             library: library_ui::LibraryUi::default(),
             certificates: certificate_ui::CertificateUi::default(),
             system_proxy: (false, false),
@@ -1132,6 +1132,7 @@ impl eframe::App for Recho {
         self.poll_workspace_operations();
         let close = ctx.input(|input| input.viewport().close_requested());
         self.spaces.persist(ctx, close);
+        self.rules.persist_file_draft(ctx, close);
         if close && self.system_proxy.1 {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.closing_proxy.is_none() {

@@ -11,6 +11,9 @@ pub use crate::local_network::proxy_addresses;
 pub use crate::storage::desktop_history::{
     CaptureBatch, HistoryDay, HistoryDeletePlan, HistoryDeletion, HistoryPage,
 };
+pub use crate::whistle::{
+    RuleFile, SUPPORTED_OPERATIONS, Source as RuleSource, Workspace as RuleWorkspace,
+};
 pub use capture_conditions::{CaptureMatches, Condition, ConditionSet, Field, Operator};
 
 pub fn write_local_file(path: &std::path::Path, bytes: &[u8]) -> std::result::Result<(), String> {
@@ -213,6 +216,7 @@ pub struct Detail {
     pub trailers: String,
     pub bytes: Vec<u8>,
     pub notice: Option<String>,
+    pub rule_sources: Vec<RuleSource>,
 }
 
 pub struct DesktopEngine {
@@ -524,6 +528,7 @@ impl DesktopEngine {
                 trailers,
                 bytes,
                 notice,
+                rule_sources: session.rule_sources,
             })
         };
         result().map_err(|e| e.to_string())

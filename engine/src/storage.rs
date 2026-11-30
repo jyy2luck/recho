@@ -142,6 +142,8 @@ pub struct Session {
     pub client_ip: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interceptors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_sources: Vec<crate::whistle::Source>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -232,7 +234,10 @@ impl History {
         self.search(offset, limit, "")
     }
     pub fn search(&self, offset: usize, limit: usize, query: &str) -> Result<Vec<Session>> {
-        self.map_search(offset, limit, query, None, |session| session)
+        self.map_search(offset, limit, query, None, |mut session| {
+            session.rule_sources.clear();
+            session
+        })
     }
     pub fn map_search<T>(
         &self,
@@ -647,6 +652,7 @@ impl Recording {
             server_ip: None,
             client_ip: None,
             interceptors: vec![],
+            rule_sources: vec![],
             notes: String::new(),
             grpc_messages: vec![],
             request_trailers: String::new(),
@@ -814,6 +820,41 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn rule_sources_survive_reopen_and_stay_in_capture_details() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut history = History::open(directory.path(), 200).unwrap();
+        let mut session = Session {
+            id: "rule-hit".into(),
+            started_at: now(),
+            ..Default::default()
+        };
+        history.insert(&session);
+        let sources = json!([{"file":"开发", "line":3, "text":"example.test statusCode://201"}]);
+        session.rule_sources = serde_json::from_value(sources.clone()).unwrap();
+        history.save(&session);
+        assert_eq!(
+            history.find_capture(&session.id, true).unwrap().unwrap()["ruleSources"],
+            sources
+        );
+        assert!(
+            history.search_captures("", true).unwrap()[0]
+                .get("ruleSources")
+                .is_none()
+        );
+        drop(history);
+        let history = History::open(directory.path(), 200).unwrap();
+        assert_eq!(
+            json!(history.get(&session.id).unwrap().unwrap())["ruleSources"],
+            sources
+        );
+        assert!(
+            json!(history.page(0, 1).unwrap()[0])
+                .get("ruleSources")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn capture_list_filters_snapshot_activation_and_match_complete_json_only() {
         const URL: &str = "http://test.api-shoulei-ssl.xunlei.com/flowhub/v1/slots:batchGet?client_id=Xp6vsxz_7IYVw2BB";
         let dir = tempfile::tempdir().unwrap();
@@ -939,6 +980,7 @@ mod tests {
         );
         assert!(history.sessions.is_empty());
         let mut changed = history.get("legacy").unwrap().unwrap();
+        assert!(changed.rule_sources.is_empty());
         changed.response_body = "updated".into();
         history.save(&changed);
         assert_eq!(history.page(0, 200).unwrap()[0].response_body, "updated");

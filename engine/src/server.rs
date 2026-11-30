@@ -47,6 +47,69 @@ use crate::{
 type Body = UnsyncBoxBody<Bytes, Error>;
 type Reply = Response<Body>;
 type Record = Arc<Mutex<Recording>>;
+
+struct HttpRules {
+    client_head: bool,
+    legacy: Vec<Rule>,
+    files: crate::whistle::Resolved,
+    script_context: Value,
+}
+
+impl HttpRules {
+    async fn response(
+        &mut self,
+        rules: &Arc<Rules>,
+        req: &RequestData,
+        response: ResponseData,
+        record: &Record,
+    ) -> Result<ResponseData> {
+        let mut response = rules
+            .apply_response_flow(req, response, &self.legacy, &mut self.script_context)
+            .await?;
+        response.headers.append(&mut self.files.response_headers);
+        if let Some(status) = self.files.replace_status {
+            response.status = status;
+        }
+        let mut recording = record.lock().unwrap();
+        recording.rule_logs(&mut self.script_context);
+        recording.session.rule_sources = std::mem::take(&mut self.files.sources);
+        if !recording.session.rule_sources.is_empty() {
+            recording.intercepted_by("规则文件");
+        }
+        Ok(response)
+    }
+}
+
+fn bodyless_reply(
+    client_head: bool,
+    response: &mut ResponseData,
+    record: &Record,
+) -> Result<Option<Reply>> {
+    match response.status {
+        204 => {
+            response.headers.remove("content-length");
+        }
+        205 => {
+            response.headers.insert("content-length".into(), json!("0"));
+        }
+        304 => {}
+        _ if client_head => {}
+        _ => return Ok(None),
+    }
+    let mut reply = Response::builder()
+        .status(response.status)
+        .body(full(Bytes::new()))
+        .map_err(Error::bad)?;
+    *reply.headers_mut() = wire::forward_headers(&response.headers)?;
+    let mut recording = record.lock().unwrap();
+    recording.session.status = response.status;
+    recording.session.response_headers = header_text(&response.headers);
+    recording.response_headers = std::mem::take(&mut response.headers);
+    recording.session.response_trailers.clear();
+    recording.finish(None);
+    Ok(Some(reply))
+}
+
 enum UpstreamSender {
     Http1(hyper::client::conn::http1::SendRequest<Body>),
     Http2(hyper::client::conn::http2::SendRequest<Body>),
@@ -1028,7 +1091,7 @@ impl Engine {
             state["sessions"] = Value::Array(
                 sessions
                     .into_iter()
-                    .map(|session| history.capture_record(session))
+                    .map(|session| history.capture_list_record(session))
                     .collect(),
             );
             state["sessionsDelta"] = json!(since.is_some());
@@ -1554,6 +1617,14 @@ impl Engine {
                     Ok(json_reply(200, json!({"ok":true})))
                 }
                 ("GET", "/rules") => Ok(json_reply(200, self.rules.get())),
+                ("GET", "/rule-files") => Ok(json_reply(200, self.rules.get_files())),
+                ("PUT", "/rule-files") => {
+                    let input = self.read_json(&mut request).await?;
+                    let rules = self.rules.clone();
+                    let result = tokio::task::spawn_blocking(move || rules.set_files(input))
+                        .await.map_err(Error::bad)??;
+                    Ok(json_reply(200, result))
+                }
                 ("GET", "/rules/values") => Ok(json_reply(200, self.rules.get_values())),
                 ("PUT", "/rules/values") => {
                     let input = self.read_json(&mut request).await?;
@@ -2667,19 +2738,25 @@ impl Engine {
             ));
         }
         let original_url = req.url.clone();
-        let (prepared, selected) = self.rules.prepare(req)?;
+        let client_head = req.method == "HEAD";
+        let (prepared, legacy, files) = self.rules.prepare_with_files(req)?;
+        let mut matched = HttpRules {
+            client_head,
+            legacy,
+            files,
+            script_context: json!({}),
+        };
         {
             let mut recording = record.lock().unwrap();
             if prepared.url != original_url {
                 recording.intercepted_by("重写");
             }
-            for kind in selected.iter().flat_map(Rule::interceptors) {
+            for kind in matched.legacy.iter().flat_map(Rule::interceptors) {
                 recording.intercepted_by(kind);
             }
         }
         req = prepared;
-        let mut shared = json!({});
-        if selected.iter().any(Rule::request_body) {
+        if matched.legacy.iter().any(Rule::request_body) {
             if let Some(mut body) = incoming.take() {
                 let (data, trailers) =
                     read_body_with_trailers(&mut body, self.config.request, self.config.timeout)
@@ -2688,10 +2765,10 @@ impl Engine {
                 bytes = Some(data);
             }
         }
-        let (original, original_binary) = if selected.iter().any(Rule::request_body) {
+        let (original, original_binary) = if matched.legacy.iter().any(Rule::request_body) {
             if let Some(bytes) = &bytes {
                 wire::script_body(bytes, &req.headers, self.config.request).or_else(|error| {
-                    if selected.iter().any(Rule::replaces_request_body) {
+                    if matched.legacy.iter().any(Rule::replaces_request_body) {
                         Ok((Some(String::new()), None))
                     } else {
                         Err(error)
@@ -2712,9 +2789,28 @@ impl Engine {
         req.binary_body = original_binary.clone();
         let (mut req, mock) = self
             .rules
-            .apply_request_flow(req, &selected, &mut shared)
+            .apply_request_flow(req, &matched.legacy, &mut matched.script_context)
             .await?;
-        record.lock().unwrap().rule_logs(&mut shared);
+        req.headers.append(&mut matched.files.request_headers);
+        let mock = matched
+            .files
+            .direct
+            .take()
+            .map(|(status, body)| ResponseData {
+                status,
+                body: Some(body),
+                binary_body: None,
+                headers: Default::default(),
+            })
+            .or(mock);
+        {
+            let mut recording = record.lock().unwrap();
+            recording.rule_logs(&mut matched.script_context);
+            recording.session.rule_sources = std::mem::take(&mut matched.files.request_sources);
+            if !recording.session.rule_sources.is_empty() {
+                recording.intercepted_by("规则文件");
+            }
+        }
         if let Some(binary) = &req.binary_body {
             if Some(binary) != original_binary.as_ref() {
                 bytes = Some(Bytes::copy_from_slice(binary));
@@ -2762,7 +2858,7 @@ impl Engine {
                     .unwrap_or_else(|| mock.body.clone().unwrap_or_default().into_bytes()),
             );
             return self
-                .buffered_response(&req, mock, bytes, &selected, record, &mut shared)
+                .buffered_response(&req, mock, bytes, matched, record)
                 .await;
         }
         if version == "HTTP/3" {
@@ -2786,7 +2882,7 @@ impl Engine {
             )
             .await?;
             return self
-                .buffered_response(&req, response, bytes, &selected, record, &mut shared)
+                .buffered_response(&req, response, bytes, matched, record)
                 .await;
         }
         let body = if let Some(bytes) = bytes {
@@ -2972,19 +3068,20 @@ impl Engine {
             body: None,
             binary_body: None,
         };
-        if selected.iter().any(Rule::response_body) {
+        if matched.legacy.iter().any(Rule::response_body) {
             let (bytes, trailers) =
                 read_body_with_trailers(&mut incoming, self.config.request, self.config.timeout)
                     .await?;
             record.lock().unwrap().session.response_trailers = header_text(&trailers);
-            self.buffered_response(&req, original, bytes, &selected, record, &mut shared)
+            self.buffered_response(&req, original, bytes, matched, record)
                 .await
         } else {
-            let changed = self
-                .rules
-                .apply_response_flow(&req, original, &selected, &mut shared)
+            let mut changed = matched
+                .response(&self.rules, &req, original, &record)
                 .await?;
-            record.lock().unwrap().rule_logs(&mut shared);
+            if let Some(reply) = bodyless_reply(matched.client_head, &mut changed, &record)? {
+                return Ok(reply);
+            }
             {
                 let mut recording = record.lock().unwrap();
                 recording.session.status = changed.status;
@@ -3020,13 +3117,12 @@ impl Engine {
         req: &RequestData,
         mut original: ResponseData,
         mut bytes: Bytes,
-        selected: &[Rule],
+        mut matched: HttpRules,
         record: Record,
-        shared: &mut Value,
     ) -> Result<Reply> {
-        let (text, binary) = if selected.iter().any(Rule::response_body) {
+        let (text, binary) = if matched.legacy.iter().any(Rule::response_body) {
             wire::script_body(&bytes, &original.headers, self.config.request).or_else(|error| {
-                if selected.iter().any(Rule::replaces_response_body) {
+                if matched.legacy.iter().any(Rule::replaces_response_body) {
                     Ok((Some(String::new()), None))
                 } else {
                     Err(error)
@@ -3037,11 +3133,9 @@ impl Engine {
         };
         original.body = text.clone();
         original.binary_body = binary.clone();
-        let mut changed = self
-            .rules
-            .apply_response_flow(req, original, selected, shared)
+        let mut changed = matched
+            .response(&self.rules, req, original, &record)
             .await?;
-        record.lock().unwrap().rule_logs(shared);
         if let Some(updated) = &changed.binary_body {
             if Some(updated) != binary.as_ref() {
                 bytes = Bytes::copy_from_slice(updated);
@@ -3057,9 +3151,14 @@ impl Engine {
                 "Rewritten response body exceeds the request limit",
             ));
         }
-        changed
-            .headers
-            .insert("content-length".into(), json!(bytes.len().to_string()));
+        if !bytes.is_empty() || !matched.client_head && changed.status != 304 {
+            changed
+                .headers
+                .insert("content-length".into(), json!(bytes.len().to_string()));
+        }
+        if let Some(reply) = bodyless_reply(matched.client_head, &mut changed, &record)? {
+            return Ok(reply);
+        }
         let mut response = Response::builder()
             .status(changed.status)
             .body(buffered(

@@ -1,0 +1,759 @@
+use std::collections::{BTreeMap, HashSet, btree_map::Entry};
+
+use std::{cell::OnceCell, sync::Arc};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use url::Url;
+
+use crate::wire::{self, Error, Headers, RequestData, Result};
+
+pub const SUPPORTED_OPERATIONS: &[&str] = &[
+    "reqHeaders",
+    "resHeaders",
+    "file",
+    "statusCode",
+    "replaceStatus",
+    "includeFilter",
+    "excludeFilter",
+    "lineProps",
+];
+
+fn enabled() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Workspace {
+    pub enabled: bool,
+    pub files: Vec<RuleFile>,
+}
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            files: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleFile {
+    pub name: String,
+    #[serde(default)]
+    pub group: String,
+    pub text: String,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+impl Default for RuleFile {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            group: String::new(),
+            text: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub file: String,
+    pub line: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Resolved {
+    pub request_headers: Headers,
+    pub response_headers: Headers,
+    pub direct: Option<(u16, String)>,
+    pub replace_status: Option<u16>,
+    pub sources: Vec<Source>,
+    pub request_sources: Vec<Source>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Compiled {
+    lines: Vec<Line>,
+    // Include inactive files so a shared Value cannot be removed from underneath them.
+    references: Vec<(Source, HashSet<String>)>,
+}
+
+#[derive(Debug)]
+struct Line {
+    source: Source,
+    pattern: Pattern,
+    actions: Vec<Action>,
+    include: Vec<String>,
+    exclude: Vec<String>,
+    important: bool,
+}
+
+#[derive(Debug)]
+enum Action {
+    RequestHeaders(Arc<Headers>),
+    ResponseHeaders(Arc<Headers>),
+    File { body: Arc<str>, key: Option<String> },
+    Status(u16),
+    ReplaceStatus(u16),
+}
+
+#[derive(Debug)]
+enum Pattern {
+    All,
+    Url {
+        scheme: Option<String>,
+        host: String,
+        port: Option<u16>,
+        path: String,
+        query: Option<String>,
+        exact: bool,
+    },
+}
+impl Pattern {
+    fn parse(text: &str) -> Result<Self> {
+        if text == "*" {
+            return Ok(Self::All);
+        }
+        let exact = text.starts_with('$');
+        let rest = text.strip_prefix('$').unwrap_or(text);
+        let (scheme, rest) = if let Some(host) = rest.strip_prefix("//") {
+            (None, host)
+        } else if let Some(host) = rest.strip_prefix("http://") {
+            (Some("http".to_owned()), host)
+        } else if let Some(host) = rest.strip_prefix("https://") {
+            (Some("https".to_owned()), host)
+        } else {
+            (None, rest)
+        };
+        let authority = rest.split(['/', '?']).next().unwrap_or("");
+        if authority.is_empty()
+            || rest.contains(['#', '\\', '`'])
+            || authority.contains(['@', '*', '^', '$', '!', '{', '}', '%'])
+            || rest.starts_with('.')
+            || rest.contains("${")
+            || rest.chars().any(char::is_control)
+        {
+            return Err(Error::bad(format!("不支持的匹配模式 {text}")));
+        }
+        // Authority retains an explicit default port that Url normalizes away.
+        let authority: hyper::http::uri::Authority = authority.parse().map_err(Error::bad)?;
+        let parsed = Url::parse(&format!("http://{rest}")).map_err(Error::bad)?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| Error::bad("域名不能为空"))?
+            .to_owned();
+        if authority.as_str().ends_with(':') || host.starts_with('-') || host.contains("..") {
+            return Err(Error::bad("无效的域名或端口"));
+        }
+        Ok(Self::Url {
+            scheme,
+            host,
+            port: authority.port_u16(),
+            path: parsed.path().to_owned(),
+            query: parsed.query().map(str::to_owned),
+            exact,
+        })
+    }
+    fn matches(&self, url: &Url) -> bool {
+        let Self::Url {
+            scheme,
+            host,
+            port,
+            path,
+            query,
+            exact,
+        } = self
+        else {
+            return true;
+        };
+        if scheme.as_ref().is_some_and(|s| s != url.scheme())
+            || Some(host.as_str()) != url.host_str()
+            || port.is_some() && *port != url.port_or_known_default()
+        {
+            return false;
+        }
+        if let Some(query) = query {
+            return path == url.path()
+                && url.query().is_some_and(|actual| {
+                    if *exact {
+                        query == actual
+                    } else {
+                        actual.starts_with(query)
+                    }
+                });
+        }
+        path == url.path()
+            || !exact
+                && url
+                    .path()
+                    .strip_prefix(path)
+                    .is_some_and(|tail| path.ends_with('/') || tail.starts_with('/'))
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.trim() == name && !name.chars().any(char::is_control)
+}
+fn valid_key(key: &str) -> bool {
+    valid_name(key) && !key.chars().any(char::is_whitespace) && !key.contains(['{', '}', '`'])
+}
+
+impl Compiled {
+    pub(crate) fn compile<'a>(
+        workspace: &Workspace,
+        shared: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self> {
+        if workspace.files.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut lines = vec![];
+        let mut references = vec![];
+        let mut names = HashSet::new();
+        let mut values = BTreeMap::new();
+        for (key, text) in shared {
+            match values.entry(key) {
+                Entry::Vacant(entry) => {
+                    entry.insert(Some(Operand::new(text)));
+                }
+                Entry::Occupied(mut entry) => {
+                    entry.insert(None);
+                }
+            }
+        }
+        for file in &workspace.files {
+            if !valid_name(&file.name) || !names.insert(&file.name) {
+                return Err(Error::bad(format!(
+                    "规则文件名为空、无效或重复 {0:?}",
+                    file.name
+                )));
+            }
+            let mut embedded = BTreeMap::new();
+            let mut rules = vec![];
+            let mut input = file.text.lines().enumerate();
+            while let Some((n, raw)) = input.next() {
+                let text = raw.trim();
+                if let Some(name) = text.strip_prefix("```") {
+                    let name = name.trim();
+                    if !valid_key(name) || embedded.contains_key(name) {
+                        return Err(Error::bad(format!(
+                            "{}:{} 无效或重复的内嵌值名称",
+                            file.name,
+                            n + 1
+                        )));
+                    }
+                    let mut body = Vec::new();
+                    loop {
+                        match input.next() {
+                            Some((_, end)) if end.trim() == "```" => break,
+                            Some((_, body_line)) => body.push(body_line),
+                            None => {
+                                return Err(Error::bad(format!(
+                                    "{}:{} 内嵌值缺少结束标记",
+                                    file.name,
+                                    n + 1
+                                )));
+                            }
+                        }
+                    }
+                    embedded.insert(name.to_owned(), Operand::new(body.join("\n")));
+                } else if !text.is_empty() && !text.starts_with('#') {
+                    rules.push((n + 1, raw));
+                }
+            }
+            for (line, raw) in rules {
+                let source = Source {
+                    file: file.name.clone(),
+                    line,
+                    text: raw.to_owned(),
+                };
+                let mut keys = HashSet::new();
+                let parsed = Line::parse(source, &embedded, &values, &mut keys)
+                    .map_err(|e| Error::bad(format!("{}:{} {}", file.name, line, e)))?;
+                if !keys.is_empty() {
+                    references.push((parsed.source.clone(), keys));
+                }
+                if workspace.enabled && file.enabled {
+                    lines.push(parsed);
+                }
+            }
+        }
+        // Stable within each priority level, including actions on the same line.
+        lines.sort_by_key(|line| !line.important);
+        Ok(Self { lines, references })
+    }
+
+    pub(crate) fn add_value_references(&self, mut reply: Value) -> Value {
+        if !self.references.is_empty() {
+            let mut names: BTreeMap<&str, Vec<&Source>> = BTreeMap::new();
+            for (source, keys) in &self.references {
+                for key in keys {
+                    names.entry(key).or_default().push(source);
+                }
+            }
+            reply["valueReferences"] = serde_json::json!(names);
+        }
+        reply
+    }
+
+    pub(crate) fn resolve(&self, request: &RequestData) -> Resolved {
+        let mut result = Resolved::default();
+        if self.lines.is_empty() {
+            return result;
+        }
+        let Ok(url) = Url::parse(&request.url) else {
+            return result;
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            return result;
+        }
+        let mut file_type = None;
+        for line in &self.lines {
+            if !line.pattern.matches(&url)
+                || !line.include.is_empty() && !line.include.contains(&request.method)
+                || line.exclude.contains(&request.method)
+            {
+                continue;
+            }
+            let mut request_hit = false;
+            let mut response_hit = false;
+            for action in &line.actions {
+                match action {
+                    Action::RequestHeaders(patch) => {
+                        request_hit |= fill_headers(&mut result.request_headers, patch)
+                    }
+                    Action::ResponseHeaders(patch) => {
+                        response_hit |= fill_headers(&mut result.response_headers, patch)
+                    }
+                    Action::Status(code) if result.direct.is_none() => {
+                        result.direct = Some((*code, String::new()));
+                        request_hit = true;
+                    }
+                    Action::File { body, key } if result.direct.is_none() => {
+                        result.direct = Some((200, body.to_string()));
+                        file_type = Some(
+                            key.as_deref()
+                                .and_then(mime_type)
+                                .or_else(|| mime_type(url.path()))
+                                .unwrap_or("text/html"),
+                        );
+                        request_hit = true;
+                    }
+                    Action::ReplaceStatus(code) if result.replace_status.is_none() => {
+                        result.replace_status = Some(*code);
+                        response_hit = true;
+                    }
+                    _ => {}
+                }
+            }
+            if request_hit {
+                result.request_sources.push(line.source.clone());
+            }
+            if request_hit || response_hit {
+                result.sources.push(line.source.clone());
+            }
+        }
+        if let Some(mime) = file_type {
+            result
+                .response_headers
+                .entry("content-type".into())
+                .or_insert_with(|| Value::String(format!("{mime}; charset=utf-8")));
+        }
+        result
+    }
+}
+
+fn mime_type(name: &str) -> Option<&'static str> {
+    match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "json" => Some("application/json"),
+        "txt" => Some("text/plain"),
+        "css" => Some("text/css"),
+        "js" | "mjs" => Some("application/javascript"),
+        "html" | "htm" => Some("text/html"),
+        "xml" => Some("application/xml"),
+        "svg" => Some("image/svg+xml"),
+        "csv" => Some("text/csv"),
+        _ => None,
+    }
+}
+
+fn fill_headers(headers: &mut Headers, patch: &Headers) -> bool {
+    let mut changed = false;
+    for (key, value) in patch {
+        if let Entry::Vacant(entry) = headers.entry(key.clone()) {
+            entry.insert(value.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+impl Line {
+    fn parse(
+        source: Source,
+        local: &BTreeMap<String, Operand>,
+        values: &BTreeMap<&str, Option<Operand>>,
+        referenced_keys: &mut HashSet<String>,
+    ) -> Result<Self> {
+        let mut tokens = source
+            .text
+            .split_whitespace()
+            .take_while(|token| !token.starts_with('#'));
+        let pattern = Pattern::parse(tokens.next().unwrap_or(""))?;
+        let mut actions = vec![];
+        let mut include = vec![];
+        let mut exclude = vec![];
+        let mut important = false;
+        for token in tokens {
+            let (name, raw) = token.split_once("://").ok_or_else(|| {
+                Error::bad(format!("不支持的操作 {token}，含空格的内容请放入 Values"))
+            })?;
+            if !SUPPORTED_OPERATIONS.contains(&name) {
+                return Err(Error::bad(format!("不支持的操作 {name}://")));
+            }
+            if name == "lineProps" {
+                if raw != "important" {
+                    return Err(Error::bad(format!("不支持的行属性 {raw}")));
+                }
+                important = true;
+                continue;
+            }
+            if matches!(name, "includeFilter" | "excludeFilter") {
+                let method = raw
+                    .strip_prefix("m:")
+                    .or_else(|| raw.strip_prefix("method:"))
+                    .ok_or_else(|| {
+                        Error::bad("目前仅支持 HTTP 方法过滤，如 includeFilter://m:GET")
+                    })?;
+                if method.is_empty()
+                    || !method
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                {
+                    return Err(Error::bad("方法过滤需要完整 HTTP 方法名"));
+                }
+                let target = if name == "includeFilter" {
+                    &mut include
+                } else {
+                    &mut exclude
+                };
+                target.push(wire::method(method)?);
+                continue;
+            }
+            let inline;
+            let (value, key) = if let Some(key) =
+                raw.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+            {
+                let value = match local.get(key) {
+                    Some(value) => value,
+                    None => {
+                        referenced_keys.insert(key.to_owned());
+                        values
+                            .get(key)
+                            .ok_or_else(|| Error::bad(format!("找不到 Values 或内嵌值 {{{key}}}")))?
+                            .as_ref()
+                            .ok_or_else(|| {
+                                Error::bad(format!(
+                                    "多个共享 Values 同名 {{{key}}}，请为引用选择唯一名称"
+                                ))
+                            })?
+                    }
+                };
+                (value, Some(key))
+            } else if let Some(value) = raw.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                inline = Operand::new(value);
+                (&inline, None)
+            } else {
+                if name == "file"
+                    || raw.starts_with(['{', '(', '<', '`', '/', '.', '~'])
+                    || raw.contains("://")
+                    || raw.contains('\\')
+                {
+                    return Err(Error::bad(format!(
+                        "{name} 需要支持的内联值或 {{Values}}，文件路径、远程资源与模板暂不支持"
+                    )));
+                }
+                inline = Operand::new(raw);
+                (&inline, None)
+            };
+            actions.push(match name {
+                "reqHeaders" => Action::RequestHeaders(value.headers()?),
+                "resHeaders" => Action::ResponseHeaders(value.headers()?),
+                "file" => Action::File {
+                    body: value.text.clone(),
+                    key: key.map(str::to_owned),
+                },
+                "statusCode" | "replaceStatus" => {
+                    let status = value
+                        .text
+                        .trim()
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|n| (200..=599).contains(n))
+                        .ok_or_else(|| {
+                            Error::bad(format!("{name} 需要 200–599 的最终响应状态码"))
+                        })?;
+                    if name == "statusCode" {
+                        Action::Status(status)
+                    } else {
+                        Action::ReplaceStatus(status)
+                    }
+                }
+                _ => unreachable!(),
+            });
+        }
+        if actions.is_empty() {
+            return Err(Error::bad("缺少规则操作"));
+        }
+        Ok(Self {
+            source,
+            pattern,
+            actions,
+            include,
+            exclude,
+            important,
+        })
+    }
+}
+
+// A frequently referenced named value is parsed and allocated once per compilation.
+struct Operand {
+    text: Arc<str>,
+    parsed: OnceCell<Arc<Headers>>,
+}
+impl Operand {
+    fn new(text: impl Into<Arc<str>>) -> Self {
+        Self {
+            text: text.into(),
+            parsed: OnceCell::new(),
+        }
+    }
+
+    fn headers(&self) -> Result<Arc<Headers>> {
+        if let Some(headers) = self.parsed.get() {
+            return Ok(headers.clone());
+        }
+        let headers = header_patch(&self.text)?;
+        for name in headers.keys() {
+            if matches!(
+                name.as_str(),
+                "content-length"
+                    | "connection"
+                    | "proxy-connection"
+                    | "keep-alive"
+                    | "transfer-encoding"
+                    | "te"
+                    | "trailer"
+                    | "upgrade"
+                    | "proxy-authorization"
+                    | "proxy-authenticate"
+            ) {
+                return Err(Error::bad(format!(
+                    "代理传输层负责 {name}，规则文件不支持改写此头部"
+                )));
+            }
+        }
+        Ok(self.parsed.get_or_init(|| Arc::new(headers)).clone())
+    }
+}
+
+fn header_patch(text: &str) -> Result<Headers> {
+    let text = text.trim();
+    if text.starts_with('{') {
+        let mut headers: Headers = serde_json::from_str(text)?;
+        for value in headers.values_mut() {
+            if value.is_number() || value.is_boolean() {
+                *value = Value::String(value.to_string());
+            }
+        }
+        return wire::normalize_headers(&headers, false);
+    }
+    if text.lines().count() > 1
+        || text
+            .find(':')
+            .is_some_and(|colon| text.find('=').is_none_or(|equal| colon < equal))
+    {
+        return wire::parse_headers(text);
+    }
+    if text.is_empty() || !text.split('&').all(|pair| pair.contains('=')) {
+        return Err(Error::bad(
+            "头部需要 key=value、JSON 对象或 Header: Value 行",
+        ));
+    }
+    let headers = url::form_urlencoded::parse(text.as_bytes())
+        .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+        .collect();
+    wire::normalize_headers(&headers, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn workspace(text: &str) -> Workspace {
+        serde_json::from_value(json!({"files":[{"name":"Demo","text":text}]})).unwrap()
+    }
+    fn request(url: &str, method: &str) -> RequestData {
+        serde_json::from_value(json!({"url":url,"method":method})).unwrap()
+    }
+
+    #[test]
+    fn domain_scheme_port_path_and_query_boundaries() {
+        let url = |s| Url::parse(s).unwrap();
+        for (pattern, target, expected) in [
+            ("example.com", "https://example.com:8443/v1", true),
+            ("example.com", "https://www.example.com", false),
+            ("http://example.com", "https://example.com", false),
+            ("//example.com:80/v1", "http://example.com/v1/item", true),
+            ("//example.com:80/v1", "https://example.com/v1/item", false),
+            ("example.com/v1", "http://example.com/v12", false),
+            ("example.com/v1?key", "http://example.com/v1?key=1", true),
+            (
+                "example.com/v1?key",
+                "http://example.com/v1/item?key",
+                false,
+            ),
+            ("$example.com/v1", "http://example.com/v1?query", true),
+            ("$example.com/v1", "http://example.com/v1/item", false),
+            ("$example.com/v1?key", "http://example.com/v1?key=1", false),
+            ("$example.com/v1?key", "http://example.com/v1?key", true),
+        ] {
+            assert_eq!(
+                Pattern::parse(pattern).unwrap().matches(&url(target)),
+                expected,
+                "{pattern} × {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn winning_lines_and_stages_respect_file_order_method_and_priority() {
+        let mut ws = workspace(
+            "# file one\nexample.com file://{mock.json} includeFilter://m:get excludeFilter://m:post\n* reqHeaders://x-first=1 resHeaders://x-both=first\n* reqHeaders://x-first=ignored\n* replaceStatus://201\n* replaceStatus://202\n",
+        );
+        let values = [("mock.json", r#"{"ok":true}"#)];
+        ws.files.push(RuleFile { name: "Next".into(), text: "* resHeaders://x-both=important&x-last=yes lineProps://important\n* statusCode://404\n* reqHeaders://x-first=last&x-next=yes".into(), ..RuleFile::default() });
+        let compiled = Compiled::compile(&ws, values).unwrap();
+        let resolved = compiled.resolve(&request("https://example.com/items", "GET"));
+        assert_eq!(resolved.direct, Some((200, r#"{"ok":true}"#.into())));
+        assert_eq!(resolved.replace_status, Some(201));
+        assert_eq!(resolved.request_headers["x-first"], "1");
+        assert_eq!(resolved.request_headers["x-next"], "yes");
+        assert_eq!(resolved.response_headers["x-both"], "important");
+        assert_eq!(
+            resolved.response_headers["content-type"],
+            "application/json; charset=utf-8"
+        );
+        assert_eq!(
+            resolved
+                .sources
+                .iter()
+                .map(|s| (s.file.as_str(), s.line))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Next", 1),
+                ("Demo", 2),
+                ("Demo", 3),
+                ("Demo", 5),
+                ("Next", 3)
+            ]
+        );
+        assert_eq!(
+            resolved
+                .request_sources
+                .iter()
+                .map(|s| s.line)
+                .collect::<Vec<_>>(),
+            vec![2, 3, 3]
+        );
+        assert_eq!(
+            compiled
+                .resolve(&request("https://example.com", "POST"))
+                .direct,
+            Some((404, String::new()))
+        );
+        ws.files[1].enabled = false;
+        assert!(
+            Compiled::compile(&ws, values)
+                .unwrap()
+                .resolve(&request("https://example.com", "POST"))
+                .direct
+                .is_none()
+        );
+        ws.enabled = false;
+        assert!(
+            Compiled::compile(&ws, values)
+                .unwrap()
+                .resolve(&request("https://example.com", "GET"))
+                .sources
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn embedded_values_forward_refs_override_workspace_values_and_preserve_text() {
+        let ws = workspace(
+            "* file://{mock.txt} resHeaders://{headers.json}\n``` mock.txt\nhello world\n second line\n```\n``` headers.json\nX-Test: yes\nCache-Control: max-age=1\n```",
+        );
+        let values = [("mock.txt", "old")];
+        let result = Compiled::compile(&ws, values)
+            .unwrap()
+            .resolve(&request("http://example.com", "GET"));
+        assert_eq!(
+            result.direct,
+            Some((200, "hello world\n second line".into()))
+        );
+        assert_eq!(result.response_headers["x-test"], "yes");
+    }
+
+    #[test]
+    fn repeated_named_bodies_and_header_objects_share_allocations() {
+        let ws = workspace(
+            "* file://{large.txt} reqHeaders://{shared}\n* file://{large.txt} resHeaders://{shared}",
+        );
+        let large = "x".repeat(1024 * 1024);
+        let values = [("large.txt", large.as_str()), ("shared", "X-Name: value")];
+        let compiled = Compiled::compile(&ws, values).unwrap();
+        let [Action::File { body: a, .. }, Action::RequestHeaders(h1)] =
+            compiled.lines[0].actions.as_slice()
+        else {
+            panic!("missing actions")
+        };
+        let [Action::File { body: b, .. }, Action::ResponseHeaders(h2)] =
+            compiled.lines[1].actions.as_slice()
+        else {
+            panic!("missing actions")
+        };
+        assert!(Arc::ptr_eq(a, b));
+        assert!(Arc::ptr_eq(h1, h2));
+    }
+
+    #[test]
+    fn unsupported_rules_report_source_and_keep_external_operands_inert() {
+        for text in [
+            "* proxy://127.0.0.1:8080",
+            "* file:///tmp/test",
+            "* file://https://example.com/data",
+            "* file://{missing}",
+            "* reqHeaders://Connection=close",
+            "* resHeaders://(Content-Length=500)",
+            "* resHeaders://transfer-encoding=chunked",
+            "* reqHeaders://%0d%0a=bad",
+            "* reqHeaders://(a=%0A%00)",
+            "example.com:99999 statusCode://200",
+            "^example.com/* statusCode://200",
+            "* statusCode://900",
+            "* reqHeaders://x=1 includeFilter://b:needle",
+            "* statusCode://200 lineProps://other",
+            "``` unclosed\nvalue",
+        ] {
+            let error = Compiled::compile(&workspace(&format!("# rule\n{text}")), []).unwrap_err();
+            assert!(error.message.contains("Demo:2"), "{text}: {error}");
+        }
+    }
+}

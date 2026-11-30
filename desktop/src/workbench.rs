@@ -1609,6 +1609,7 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
     let mut export = false;
     let mut keep = None;
     let mut rule = None;
+    let mut file_rule = None;
     let modifiers = ui.input(|input| input.modifiers);
     let archived = app
         .history_scope
@@ -1830,6 +1831,14 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                                 ui.close();
                             }
                             ui.separator();
+                            if menu_item(
+                                ui,
+                                "创建规则文件草稿",
+                                row.url.starts_with("http://") || row.url.starts_with("https://"),
+                            ) {
+                                file_rule = Some((row.method.clone(), row.url.clone()));
+                                ui.close();
+                            }
                             for (caption, category) in [
                                 ("添加重写规则", crate::rules_ui::RuleCategory::Rewrite),
                                 ("添加断点", crate::rules_ui::RuleCategory::Breakpoint),
@@ -1908,6 +1917,10 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
             .filter(|row| app.selection.contains(&row.id))
             .collect::<Vec<_>>();
         app.library.add(&app.worker, &rows, compare, now);
+    }
+    if let Some((method, url)) = file_rule {
+        app.navigate(Navigation::Rules);
+        app.rules.file_for_capture(method, url);
     }
     if let Some((category, method, url)) = rule {
         app.rules.new_for_capture(category, &method, &url);
@@ -2331,6 +2344,7 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
     });
     ui.separator();
     if panel.tab == MessageTab::Overview {
+        let mut open_source = None;
         egui::ScrollArea::vertical()
             .id_salt("request_overview")
             .min_scrolled_height(0.0)
@@ -2362,7 +2376,27 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
                         ui.add(egui::Label::new(value).wrap());
                     });
                 }
+                if let Some(viewer) = &panel.viewer
+                    && !viewer.detail.rule_sources.is_empty()
+                {
+                    ui.separator();
+                    ui.strong("命中的规则");
+                    for source in &viewer.detail.rule_sources {
+                        if ui
+                            .link(format!("{} · 第 {} 行", source.file, source.line))
+                            .clicked()
+                        {
+                            open_source = Some(source.clone());
+                        }
+                        ui.add(egui::Label::new(RichText::new(&source.text).monospace()).wrap());
+                    }
+                }
             });
+        if let Some(source) = open_source {
+            app.navigate(Navigation::Rules);
+            app.rules
+                .open_source(&source.file, source.line, &source.text);
+        }
         return;
     }
     if request {
