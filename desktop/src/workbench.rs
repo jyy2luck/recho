@@ -1655,6 +1655,9 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
             } else {
                 egui::Color32::from_rgb(0, 104, 117)
             };
+            let header_painter = ui.painter().clone();
+            let header_gap = ui.spacing().item_spacing.x;
+            let mut sort_headers = Vec::with_capacity(columns.len());
             let table = capture_table_builder(ui, history, all_history_dates, compact_url_limit);
             let table = if let Some(row) = scroll_to {
                 table.scroll_to_row(row, None)
@@ -1664,7 +1667,7 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
             let mut hover_outline = None;
             let mut focus_outline = None;
             table
-                .header(28.0, |mut row| {
+                .header(CAPTURE_HEADER_HEIGHT, |mut row| {
                     let titles = [
                         if all_history_dates {
                             "日期 / ID"
@@ -1680,8 +1683,20 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                         "时长",
                         "大小",
                     ];
-                    for index in columns {
+                    for (position, index) in columns.into_iter().enumerate() {
                         row.col(|ui| {
+                            if !history {
+                                let mut rect = ui.max_rect();
+                                if position + 1 < columns.len() {
+                                    rect.max.x += header_gap;
+                                }
+                                sort_headers.push((
+                                    index,
+                                    titles[index],
+                                    rect,
+                                    header_painter.add(egui::Shape::Noop),
+                                ));
+                            }
                             capture_cell(ui, index, |ui| {
                                 let title =
                                     RichText::new(titles[index]).font(crate::semibold_font(13.0));
@@ -1701,16 +1716,12 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                                 }
                                 ui.spacing_mut().item_spacing.x = 1.0;
                                 ui.spacing_mut().button_padding.x = 3.0;
-                                if ui
-                                    .add(
-                                        egui::Button::new(label)
-                                            .frame_when_inactive(false)
-                                            .truncate(),
-                                    )
-                                    .clicked()
-                                {
-                                    sort = Some(index);
-                                }
+                                ui.add(
+                                    egui::Button::new(label)
+                                        .frame(false)
+                                        .sense(egui::Sense::hover())
+                                        .truncate(),
+                                );
                             })
                         });
                     }
@@ -1898,6 +1909,26 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                         });
                     });
                 });
+            // Register the click targets after the dividers so clicks sort and drags resize.
+            for (index, title, rect, background) in sort_headers {
+                let response = ui.interact(
+                    rect,
+                    ui.id().with(("capture_sort", index)),
+                    egui::Sense::click(),
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title)
+                });
+                if response.hovered() {
+                    header_painter.set(
+                        background,
+                        egui::Shape::rect_filled(rect, 0.0, colors.chrome),
+                    );
+                }
+                if response.clicked() {
+                    sort = Some(index);
+                }
+            }
             // Keep the outline continuous over the table's column separators.
             if let Some((painter, rect, stroke)) = hover_outline {
                 painter.rect_stroke(rect, CONTROL_RADIUS, stroke, egui::StrokeKind::Inside);
