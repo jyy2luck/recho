@@ -3,7 +3,7 @@ use eframe::egui::{
     self,
     text::{LayoutJob, TextFormat},
 };
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 pub mod response;
 
@@ -49,6 +49,10 @@ fn end(text: &str, start: usize) -> usize {
 }
 impl TextRows {
     pub fn new(text: &str) -> Self {
+        Self::with_end(text, end)
+    }
+
+    fn with_end(text: &str, mut next: impl FnMut(&str, usize) -> usize) -> Self {
         let mut index = Self {
             checkpoints: Vec::new(),
             count: 0,
@@ -58,7 +62,7 @@ impl TextRows {
             if index.count.is_multiple_of(PAGE_ROWS) {
                 index.checkpoints.push(offset);
             }
-            offset = end(text, offset);
+            offset = next(text, offset);
             index.count += 1;
         }
         index
@@ -73,6 +77,15 @@ impl TextRows {
         text: &'a str,
         range: Range<usize>,
     ) -> impl Iterator<Item = (usize, &'a str)> {
+        self.rows_with_end(text, range, end)
+    }
+
+    fn rows_with_end<'a>(
+        &self,
+        text: &'a str,
+        range: Range<usize>,
+        mut next: impl FnMut(&str, usize) -> usize,
+    ) -> impl Iterator<Item = (usize, &'a str)> {
         let page = range.start / PAGE_ROWS;
         let mut offset = self.checkpoints.get(page).copied().unwrap_or(text.len());
         let skip = range.start % PAGE_ROWS;
@@ -81,7 +94,7 @@ impl TextRows {
                 return None;
             }
             let start = offset;
-            offset = end(text, start);
+            offset = next(text, start);
             Some((start, &text[start..offset]))
         })
         .skip(skip)
@@ -123,19 +136,285 @@ pub(super) fn show_raw_headers(ui: &mut egui::Ui, headers: &str, has_body: bool)
     } else {
         0.0
     };
-    egui::ScrollArea::both()
-        .id_salt("raw_message_headers")
-        .max_height(height - body_space)
-        .min_scrolled_height(0.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(headers).monospace()).extend());
+    show_raw_text(
+        ui,
+        egui::ScrollArea::vertical()
+            .id_salt("raw_message_headers")
+            .max_height(height - body_space)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, true]),
+        headers,
+        None,
+        false,
+    );
+}
+
+pub(super) fn show_raw_text(
+    ui: &mut egui::Ui,
+    scroll: egui::ScrollArea,
+    text: &str,
+    highlight: Option<Range<usize>>,
+    reveal: bool,
+) {
+    scroll.show(ui, |ui| {
+        let colors = Theme::current_palette(ui.ctx());
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let plain = TextFormat::simple(font, colors.text);
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = ui.available_width();
+        job.keep_trailing_whitespace = true;
+        if let Some(range) = &highlight {
+            job.append(&text[..range.start], 0.0, plain.clone());
+            job.append(
+                &text[range.clone()],
+                0.0,
+                TextFormat {
+                    background: colors.selected,
+                    ..plain.clone()
+                },
+            );
+            job.append(&text[range.end..], 0.0, plain);
+        } else {
+            job.append(text, 0.0, plain);
+        }
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        let response = ui.add(egui::Label::new(galley.clone()));
+        if reveal && let Some(range) = highlight {
+            let start = egui::text::CCursor::new(text[..range.start].chars().count());
+            let rect = galley
+                .pos_from_cursor(start)
+                .translate(response.rect.min.to_vec2());
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+    });
+}
+
+#[derive(Default)]
+pub(super) struct RawBody {
+    wrapped: Option<WrappedRaw>,
+}
+
+impl RawBody {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        scroll: egui::ScrollArea,
+        text: &str,
+        highlight: Option<Range<usize>>,
+        reveal: bool,
+    ) {
+        if text.len() <= 32 * 1024 {
+            show_raw_text(ui, scroll, text, highlight, reveal);
+            return;
+        }
+        scroll.show_viewport(ui, |ui, viewport| {
+            let width = ui.available_width().floor().max(1.0);
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let pixels_per_point = ui.pixels_per_point();
+            if self.wrapped.as_ref().is_none_or(|rows| {
+                rows.width != width
+                    || rows.font != font
+                    || rows.pixels_per_point != pixels_per_point
+            }) {
+                self.wrapped = Some(WrappedRaw::new(ui, text, width, font, pixels_per_point));
+            }
+            let rows = self.wrapped.as_ref().unwrap();
+            let height =
+                ui.text_style_height(&egui::TextStyle::Monospace) + ui.spacing().item_spacing.y;
+            let top = ui.max_rect().top();
+            ui.set_height(rows.index.count as f32 * height);
+            if reveal && let Some(range) = &highlight {
+                let y = top + rows.row_at(text, range.start) as f32 * height;
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(ui.max_rect().left(), y),
+                    egui::vec2(width, height),
+                );
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            }
+            let first = ((viewport.min.y / height).floor() as usize).min(rows.index.count);
+            let last = ((viewport.max.y / height).ceil() as usize + 1).min(rows.index.count);
+            let rect = egui::Rect::from_x_y_ranges(
+                ui.max_rect().x_range(),
+                top + first as f32 * height..=top + last as f32 * height,
+            );
+            let selected = Theme::current_palette(ui.ctx()).selected;
+            // shortcut: partial selections spanning virtual rows use egui's row separators, use source offsets if exact partial copies are needed.
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                ui.skip_ahead_auto_ids(first);
+                for (offset, line) in rows.rows(text, first..last) {
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    let mut label =
+                        egui::RichText::new(if trimmed.is_empty() { " " } else { trimmed })
+                            .monospace();
+                    if highlight.as_ref().is_some_and(|range| {
+                        range.start < offset + line.len() && range.end > offset
+                    }) {
+                        label = label.background_color(selected);
+                    }
+                    ui.add(egui::Label::new(label).extend());
+                }
+            });
         });
+    }
+}
+
+struct WrappedRaw {
+    width: f32,
+    font: egui::FontId,
+    pixels_per_point: f32,
+    index: TextRows,
+    ascii: [f32; 128],
+    unicode: HashMap<char, f32>,
+}
+
+impl WrappedRaw {
+    fn new(
+        ui: &egui::Ui,
+        text: &str,
+        width: f32,
+        font: egui::FontId,
+        pixels_per_point: f32,
+    ) -> Self {
+        let (index, ascii, unicode) = ui.fonts_mut(|fonts| {
+            let ascii: [f32; 128] =
+                std::array::from_fn(|ch| fonts.glyph_width(&font, ch as u8 as char));
+            let mut unicode = HashMap::new();
+            let index = TextRows::with_end(text, |text, start| {
+                wrapped_end(text, start, width, |ch| {
+                    if ch.is_ascii() {
+                        ascii[ch as usize]
+                    } else {
+                        *unicode
+                            .entry(ch)
+                            .or_insert_with(|| fonts.glyph_width(&font, ch))
+                    }
+                })
+            });
+            (index, ascii, unicode)
+        });
+        Self {
+            width,
+            font,
+            pixels_per_point,
+            index,
+            ascii,
+            unicode,
+        }
+    }
+
+    fn rows<'a>(
+        &self,
+        text: &'a str,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = (usize, &'a str)> {
+        self.index.rows_with_end(text, range, |text, start| {
+            wrapped_end(text, start, self.width, |ch| {
+                if ch.is_ascii() {
+                    self.ascii[ch as usize]
+                } else {
+                    self.unicode[&ch]
+                }
+            })
+        })
+    }
+
+    fn row_at(&self, text: &str, offset: usize) -> usize {
+        let page = self
+            .index
+            .checkpoints
+            .partition_point(|start| *start <= offset)
+            .saturating_sub(1);
+        let first = page * PAGE_ROWS;
+        first
+            + self
+                .rows(text, first..(first + PAGE_ROWS).min(self.index.count))
+                .position(|(start, line)| (start..start + line.len()).contains(&offset))
+                .unwrap_or_default()
+    }
+}
+
+fn wrapped_end(
+    text: &str,
+    start: usize,
+    max_width: f32,
+    mut glyph_width: impl FnMut(char) -> f32,
+) -> usize {
+    let mut width = 0.0;
+    let mut word_break = None;
+    for (offset, ch) in text[start..].char_indices() {
+        if ch == '\n' {
+            return start + offset + 1;
+        }
+        width += glyph_width(ch);
+        if offset > 0 && (width > max_width || offset >= 4096) {
+            return start + word_break.unwrap_or(offset);
+        }
+        if ch == ' ' || ch == '\t' {
+            word_break = Some(offset + 1);
+        }
+    }
+    text.len()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_text_reflows_to_the_panel_width_and_retains_the_source() {
+        let source = format!("{}\r\n第二行\r\n", "very-long-unbroken-token".repeat(6));
+        let render = |width| {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 300.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| show_raw_text(ui, egui::ScrollArea::vertical(), &source, None, false),
+            );
+            output.textures_delta.clear();
+            let galley = output
+                .shapes
+                .into_iter()
+                .find_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == source => Some(text.galley),
+                    _ => None,
+                })
+                .expect("Raw text is rendered as the original selectable source");
+            assert!(galley.size().x <= width);
+            galley.rows.len()
+        };
+        assert!(render(180.0) > render(500.0));
+    }
+
+    #[test]
+    fn raw_text_virtual_rows_keep_long_unicode_and_unbroken_lines() {
+        let mut source = "a".repeat(1024 * 1024);
+        source.push_str("\r\n末尾\ttext\r\n");
+        let needle = source.find("末尾").unwrap();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let rows = WrappedRaw::new(ui, &source, 400.0, font.clone(), 1.0);
+            let narrow = WrappedRaw::new(ui, &source, 180.0, font, 1.0);
+            assert!(narrow.index.count > rows.index.count);
+            let last = rows.row_at(&source, needle);
+            assert_eq!(
+                rows.rows(&source, last..last + 1).next(),
+                Some((needle, "末尾\ttext\r\n"))
+            );
+            assert_eq!(
+                rows.rows(&source, 0..rows.index.count)
+                    .map(|(_, line)| line)
+                    .collect::<String>(),
+                source
+            );
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn sparse_rows_preserve_multibyte_text_long_lines_and_tail() {

@@ -2854,41 +2854,35 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         }
         return;
     }
-    let hex = *format == BodyFormat::Hex;
-    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
-    let count = if hex {
-        viewer.content.bytes().len().div_ceil(16)
-    } else {
-        match &viewer.content {
-            Content::Text { index, .. } => index.count,
-            Content::Binary(_) => 0,
+    if *format == BodyFormat::Raw {
+        if let Content::Text { text, .. } = &viewer.content {
+            viewer.response.raw.show(
+                ui,
+                egui::ScrollArea::vertical()
+                    .id_salt(("body", index, &viewer.detail.id, false))
+                    .min_scrolled_height(0.0)
+                    .auto_shrink([false, false]),
+                text,
+                None,
+                false,
+            );
         }
-    };
+        return;
+    }
+    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    let count = viewer.content.bytes().len().div_ceil(16);
     egui::ScrollArea::both()
-        .id_salt(("body", index, &viewer.detail.id, hex))
+        .id_salt(("body", index, &viewer.detail.id, true))
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
         .show_rows(ui, row_height, count, |ui, range| {
-            if hex {
-                for row in range {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(hex_row(viewer.content.bytes(), row)).monospace(),
-                        )
-                        .extend(),
-                    );
-                }
-            } else if let Content::Text { text, index } = &viewer.content {
-                for line in index.rows(text, range) {
-                    let line = line.strip_suffix('\n').unwrap_or(line);
-                    let line = line.strip_suffix('\r').unwrap_or(line);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(if line.is_empty() { " " } else { line }).monospace(),
-                        )
-                        .extend(),
-                    );
-                }
+            for row in range {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(hex_row(viewer.content.bytes(), row)).monospace(),
+                    )
+                    .extend(),
+                );
             }
         });
 }

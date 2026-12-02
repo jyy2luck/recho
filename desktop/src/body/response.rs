@@ -1,4 +1,4 @@
-use super::{Content, FormattedJson, TextRows, formatted_json, hex_row, show_raw_headers};
+use super::{Content, FormattedJson, RawBody, TextRows, formatted_json, hex_row, show_raw_headers};
 use crate::{BodyFormat, files, theme::Theme, with_faster_vertical_scroll};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -15,6 +15,7 @@ pub struct View {
     search: Search,
     tree: Option<Result<Tree, String>>,
     pretty: Option<Result<FormattedJson, String>>,
+    pub(crate) raw: RawBody,
     copied_until: f64,
 }
 
@@ -188,8 +189,8 @@ impl View {
                 }
             },
             BodyFormat::Raw => {
-                if let Content::Text { text, index } = content {
-                    show_text(ui, &mut self.search, format, text, index);
+                if let Content::Text { text, .. } = content {
+                    show_text(ui, &mut self.raw, &mut self.search, text);
                 }
             }
             BodyFormat::Hex => {
@@ -398,21 +399,34 @@ impl Search {
     }
 }
 
-fn show_text(
-    ui: &mut egui::Ui,
-    search: &mut Search,
-    format: BodyFormat,
-    text: &str,
-    index: &TextRows,
-) {
-    search.refresh_text(format, text, index);
-    let (scroll, height) = search.scroll_area(ui, format);
-    scroll.show_rows(ui, height, index.count, |ui, range| {
-        for (row, text) in range.clone().zip(index.rows(text, range)) {
-            let text = text.trim_end_matches(['\r', '\n']);
-            search.label(ui, row, if text.is_empty() { " " } else { text });
-        }
+fn show_text(ui: &mut egui::Ui, raw: &mut RawBody, search: &mut Search, text: &str) {
+    search.refresh(BodyFormat::Raw, |query| {
+        let mut offset = 0;
+        text.split_inclusive('\n')
+            .filter_map(|line| {
+                let start = offset;
+                offset += line.len();
+                line.to_lowercase().contains(query).then_some(start)
+            })
+            .collect()
     });
+    let reveal = search.scroll_target().is_some();
+    let highlight = search.active().map(|start| {
+        let end = text[start..]
+            .find('\n')
+            .map_or(text.len(), |end| start + end);
+        start..end
+    });
+    raw.show(
+        ui,
+        egui::ScrollArea::vertical()
+            .id_salt(("response_body", BodyFormat::Raw))
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, false]),
+        text,
+        highlight,
+        reveal,
+    );
 }
 
 enum Key {
