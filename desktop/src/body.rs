@@ -495,10 +495,13 @@ pub fn show_structured(ui: &mut egui::Ui, value: &serde_json::Value, tree: bool)
         egui::ScrollArea::both()
             .id_salt("json_tree")
             .show(ui, |ui| {
-                tree_node(ui, "$", value, &mut budget);
-                if budget == 0 {
-                    ui.weak("当前展开的节点已达上限，折叠分支后可查看其他内容。");
-                }
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
+                    tree_node(ui, "$", value, &mut budget);
+                    if budget == 0 {
+                        ui.weak("当前展开的节点已达上限，折叠分支后可查看其他内容。");
+                    }
+                });
             });
         return;
     }
@@ -555,6 +558,11 @@ impl FormattedJson {
         };
         let font_id = egui::TextStyle::Monospace.resolve(ui.style());
         let height = ui.text_style_height(&egui::TextStyle::Monospace);
+        let selection = if ui.input(|input| input.has_touch_screen()) {
+            egui::Sense::click()
+        } else {
+            egui::Sense::click_and_drag()
+        } - egui::Sense::FOCUSABLE;
         scroll.show_rows(ui, height, self.index.count, |ui, rows| {
             for (row, (start, text)) in rows
                 .clone()
@@ -598,7 +606,27 @@ impl FormattedJson {
                 } else if start == end {
                     job.append(" ", 0.0, format(colors.text));
                 }
-                ui.add(egui::Label::new(job).extend());
+                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                let (id, rect) = ui.allocate_space(galley.size());
+                // Extend the hit area without increasing horizontal scroll bounds.
+                let mut hit_rect = rect;
+                hit_rect.set_right(ui.clip_rect().right().max(rect.right()));
+                let response = ui.interact(hit_rect, id, selection);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Label,
+                        ui.is_enabled(),
+                        galley.text(),
+                    )
+                });
+                egui::text_selection::LabelSelectionState::label_text_selection(
+                    ui,
+                    &response,
+                    rect.left_top(),
+                    galley,
+                    colors.text,
+                    egui::Stroke::NONE,
+                );
             }
         });
     }
@@ -717,7 +745,9 @@ fn tree_node(ui: &mut eframe::egui::Ui, name: &str, value: &serde_json::Value, b
                         }
                     }
                     _ => {}
-                });
+                })
+                .header_response
+                .on_hover_cursor(egui::CursorIcon::Default);
         } else {
             let rendered = if let Value::String(text) = value {
                 if text.len() > 240 {

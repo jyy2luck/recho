@@ -593,6 +593,7 @@ impl Tree {
             let line = egui::Stroke::new(1.0, colors.line);
             let table = TableBuilder::new(ui)
                 .id_salt("response_tree")
+                .sense(egui::Sense::click())
                 .min_scrolled_height(0.0)
                 .auto_shrink([false, false])
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -656,31 +657,21 @@ impl Tree {
                                 } else {
                                     "\u{e5cc}"
                                 };
-                                let response = ui.add(
-                                    egui::Button::new(crate::workbench::icon(icon).size(13.0))
-                                        .frame_when_inactive(false)
-                                        .min_size(egui::vec2(ARROW_WIDTH, 20.0)),
+                                ui.add_sized(
+                                    [ARROW_WIDTH, 20.0],
+                                    egui::Label::new(crate::workbench::icon(icon).size(13.0))
+                                        .selectable(false),
                                 );
-                                if response.clicked() {
-                                    toggled = Some(index);
-                                }
                             } else {
                                 ui.allocate_space(egui::vec2(ARROW_WIDTH, 20.0));
                             }
-                            let label = ui.add(
+                            ui.add(
                                 egui::Label::new(
                                     RichText::new(snippet(&node.key.label())).color(colors.key),
                                 )
                                 .truncate()
-                                .sense(if node.entries > 0 {
-                                    egui::Sense::click()
-                                } else {
-                                    egui::Sense::hover()
-                                }),
+                                .selectable(false),
                             );
-                            if label.clicked() {
-                                toggled = Some(index);
-                            }
                         });
                         row.col(|ui| {
                             ui.add_space(7.0);
@@ -694,9 +685,14 @@ impl Tree {
                                 egui::Label::new(
                                     RichText::new(snippet(&node.label())).color(color),
                                 )
-                                .truncate(),
+                                .truncate()
+                                .selectable(false),
                             );
                         });
+                        let response = row.response().on_hover_cursor(egui::CursorIcon::Default);
+                        if node.entries > 0 && response.clicked() {
+                            toggled = Some(index);
+                        }
                     });
                 });
         });
@@ -716,6 +712,83 @@ fn snippet(text: &str) -> &str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn show_frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        show: impl FnMut(&mut egui::Ui),
+    ) -> egui::PlatformOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            show,
+        );
+        output.textures_delta.clear();
+        output.platform_output
+    }
+
+    #[test]
+    fn dragging_json_beyond_the_text_width_selects_rows() {
+        let ctx = egui::Context::default();
+        let json = formatted_json(&json!({"first": 1, "second": 2})).unwrap();
+        let row_height = std::cell::Cell::new(0.0);
+        let frame = |events| {
+            show_frame(&ctx, events, |ui| {
+                row_height.set(
+                    ui.text_style_height(&egui::TextStyle::Monospace) + ui.spacing().item_spacing.y,
+                );
+                json.show(
+                    ui,
+                    egui::ScrollArea::both().auto_shrink([false, false]),
+                    None,
+                );
+            })
+        };
+        frame(vec![]);
+        let start = egui::pos2(350.0, row_height.get() * 0.5);
+        let end = egui::pos2(start.x, row_height.get() * 2.5);
+        let output = frame(vec![egui::Event::PointerMoved(start)]);
+        assert_eq!(output.cursor_icon, egui::CursorIcon::Text);
+        frame(vec![pointer_button(start, true)]);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(vec![pointer_button(end, false)]);
+        let output = frame(vec![egui::Event::Copy]);
+        assert!(output.commands.iter().any(|command| matches!(
+            command,
+            egui::OutputCommand::CopyText(text) if text.contains("\"first\": 1") && text.contains("\"second\": 2")
+        )));
+    }
+
+    #[test]
+    fn tree_toggles_from_the_empty_right_side_of_the_row() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::desktop_fonts());
+        let mut tree = Tree::new(json!({"parent": {"child": 1}}));
+        let mut search = Search::default();
+        let mut frame = |events| show_frame(&ctx, events, |ui| tree.show(ui, &mut search));
+        frame(vec![]);
+        let pos = egui::pos2(350.0, 36.0);
+        let output = frame(vec![egui::Event::PointerMoved(pos)]);
+        assert_eq!(output.cursor_icon, egui::CursorIcon::Default);
+        frame(vec![pointer_button(pos, true)]);
+        frame(vec![pointer_button(pos, false)]);
+        assert_eq!(tree.visible, [0, 1]);
+    }
 
     #[test]
     fn response_defaults_to_json_and_copies_the_displayed_format() {
