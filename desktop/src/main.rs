@@ -471,7 +471,6 @@ struct Recho {
     selection: BTreeSet<String>,
     selection_anchor: Option<String>,
     messages: [MessagePanel; 2],
-    details_open: bool,
     sidebar_visible: bool,
     connection_open: bool,
     #[cfg(not(target_os = "macos"))]
@@ -555,7 +554,6 @@ impl Recho {
                 MessagePanel::new(MessageTab::Overview),
                 MessagePanel::new(MessageTab::Body),
             ],
-            details_open: false,
             sidebar_visible: true,
             connection_open: false,
             #[cfg(not(target_os = "macos"))]
@@ -627,9 +625,7 @@ impl Recho {
             message.load = None;
         }
         self.selected = id;
-        if self.details_open {
-            self.load_details();
-        }
+        self.load_details();
     }
     fn select_row(&mut self, id: String, modifiers: egui::Modifiers) {
         let order = if modifiers.shift {
@@ -711,7 +707,6 @@ impl Recho {
         self.select(None);
         if let Some(space) = self.spaces.current() {
             self.selection = space.selection.clone();
-            self.details_open = space.details_open;
             self.select_detail(space.detail.clone());
             self.rebuild_capture_rows(None);
         }
@@ -1028,8 +1023,7 @@ impl Recho {
         if let Some(captures) = inbox.captures
             && captures.group == self.spaces.group
         {
-            let selected_updated = self.details_open
-                && self.history_scope.is_none()
+            let selected_updated = self.history_scope.is_none()
                 && self
                     .selected
                     .as_ref()

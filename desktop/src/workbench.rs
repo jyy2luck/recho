@@ -372,11 +372,6 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                             ui.close();
                         }
                         ui.checkbox(&mut app.sidebar_visible, "显示侧边栏");
-                        if ui.checkbox(&mut app.details_open, "显示详情").changed()
-                            && app.details_open
-                        {
-                            app.load_details();
-                        }
                         ui.menu_button("主题", |ui| {
                             #[cfg(windows)]
                             ui.set_min_width(MENU_CONTENT_WIDTH);
@@ -773,7 +768,7 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                 if app.active_history().is_some() {
                     history(app, ui);
                 } else {
-                    capture_panes(app, ui);
+                    capture_panes(app, ui, None);
                 }
             });
         });
@@ -1482,35 +1477,50 @@ fn history(app: &mut Recho, ui: &mut egui::Ui) {
     let tab = app.active_history().unwrap();
     if tab.load.is_some() {
         ui.spinner();
-        return;
     } else if tab.rows.is_empty() {
         ui.label(if tab.loaded {
             "没有匹配的历史记录"
         } else {
             "历史尚未加载"
         });
-        return;
     }
-    ui.separator();
-    capture_panes(app, ui);
+    let divider_top = ui.separator().rect.center().y;
+    capture_panes(app, ui, Some(divider_top));
 }
 
-fn capture_panes(app: &mut Recho, ui: &mut egui::Ui) {
-    if app.details_open && app.selected.is_some() {
-        let panel_id = egui::Id::new(("details", &app.history_scope));
-        egui::Panel::right(panel_id)
-            .default_size((ui.available_width() * 0.5).max(360.0))
-            .min_size(330.0)
-            .resizable(true)
-            .show(ui, |ui| {
-                ui.take_available_width();
-                details(app, ui);
-            });
-    }
+fn capture_panes(app: &mut Recho, ui: &mut egui::Ui, divider_top: Option<f32>) {
+    let panel_id = egui::Id::new(("details", &app.history_scope));
+    let width = ui.available_width();
+    let minimum = (width * 0.4).min(330.0);
+    let top_spacing = ui.spacing().item_spacing.y;
+    let style = ui.style().clone();
+    detail_divider_style(ui);
+    let panel = egui::Panel::right(panel_id)
+        .default_size((width * 0.5).max(360.0))
+        .min_size(minimum)
+        .max_size(width - minimum)
+        .resizable(true)
+        .frame(egui::Frame::side_top_panel(&style).inner_margin(egui::Margin::symmetric(0, 2)))
+        .show(ui, |ui| {
+            ui.set_style(style.clone());
+            ui.take_available_space();
+            details(app, ui);
+        });
+    let rect = panel.response.rect;
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter().vline(
+        rect.left() + stroke.width / 2.0,
+        divider_top.unwrap_or(rect.top() - top_spacing)..=rect.top(),
+        stroke,
+    );
+    ui.set_style(style);
     egui::CentralPanel::no_frame().show(ui, |ui| {
         with_faster_vertical_scroll(ui, |ui| capture_table(app, ui));
     });
 }
+
+const CAPTURE_HEADER_HEIGHT: f32 = 28.0;
+const CAPTURE_ROW_HEIGHT: f32 = 26.0;
 
 fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
     let colors = app.theme.palette(ui.ctx());
@@ -1564,10 +1574,11 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                 app.selection_anchor = app.active_rows().first().map(|row| row.id.clone());
             }
         }
-        let movement = ui.input_mut(|input| {
-            input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as isize
-                - input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as isize
-        });
+        let page = ((ui.available_height() - CAPTURE_HEADER_HEIGHT - ui.spacing().item_spacing.y)
+            / (CAPTURE_ROW_HEIGHT + ui.spacing().item_spacing.y))
+            .floor()
+            .max(1.0) as isize;
+        let movement = ui.input_mut(|input| capture_navigation(input, page));
         if movement != 0 {
             let ids = visible_rows(
                 &app.rows,
@@ -1581,14 +1592,13 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
             if let Some(index) = moved_index(ids.len(), current, movement) {
                 let id = ids[index].id.clone();
                 app.select(Some(id));
-                if app.details_open {
-                    ui.ctx().request_discard("Show selected capture details");
-                }
+                ui.ctx().request_discard("Show selected capture details");
                 scroll_to = Some(index);
             }
         }
         if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            app.details_open = false;
+            app.select(None);
+            ui.ctx().request_discard("Clear selected capture details");
         }
         if ui.input_mut(|input| {
             input.consume_key(
@@ -1606,7 +1616,6 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
         return;
     }
     let mut choose = None;
-    let mut open = false;
     let mut sort = None;
     let mut curl = None;
     let mut edit = None;
@@ -1715,7 +1724,7 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                     let painter = ui.painter().clone();
                     let hover_stroke = ui.visuals().widgets.hovered.bg_stroke;
                     let pointer_present = ui.ctx().pointer_hover_pos().is_some();
-                    body.rows(26.0, rows.len(), |mut table_row| {
+                    body.rows(CAPTURE_ROW_HEIGHT, rows.len(), |mut table_row| {
                         let row = rows[table_row.index()];
                         table_row.set_selected(app.selection.contains(&row.id));
                         let color = if row.error.is_some() || row.status >= 400 {
@@ -1823,18 +1832,9 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                         if response.secondary_clicked() && !app.selection.contains(&row.id) {
                             choose = Some((row.id.clone(), egui::Modifiers::NONE));
                         }
-                        if response.double_clicked()
-                            && !modifiers.command
-                            && !modifiers.ctrl
-                            && !modifiers.shift
-                        {
-                            choose = Some((row.id.clone(), egui::Modifiers::NONE));
-                            open = true;
-                        }
                         action_menu(egui::Popup::context_menu(&response), |ui| {
                             if menu_item(ui, "查看详情", true) {
                                 choose = Some((row.id.clone(), egui::Modifiers::NONE));
-                                open = true;
                                 ui.close();
                             }
                             if menu_item(ui, "编辑并重发", true) {
@@ -1916,17 +1916,10 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
         }
         app.refilter();
     }
-    let was_open = app.details_open;
-    if open {
-        app.details_open = true;
-    }
     if let Some((id, modifiers)) = choose {
         let previous = app.selected.clone();
         app.select_row(id, modifiers);
-        if open && !was_open && app.selected == previous {
-            app.load_details();
-        }
-        if app.details_open && (!was_open || app.selected != previous) {
+        if app.selected != previous {
             ui.ctx().request_discard("Show selected capture details");
         }
         ui.memory_mut(|memory| memory.request_focus(focus_id));
@@ -2065,6 +2058,20 @@ fn moved_index(len: usize, current: Option<usize>, step: isize) -> Option<usize>
     })
 }
 
+fn capture_navigation(input: &mut egui::InputState, page: isize) -> isize {
+    use egui::{Key, Modifiers};
+    let home = input.consume_key(Modifiers::NONE, Key::Home);
+    let end = input.consume_key(Modifiers::NONE, Key::End);
+    let mut count = |key| input.count_and_consume_key(Modifiers::NONE, key) as isize;
+    let rows = count(Key::ArrowDown) - count(Key::ArrowUp);
+    let pages = count(Key::PageDown) - count(Key::PageUp);
+    match (home, end) {
+        (true, _) => isize::MIN,
+        (_, true) => isize::MAX,
+        _ => rows + pages * page,
+    }
+}
+
 #[cfg(test)]
 mod selection_tests {
     use super::{
@@ -2186,6 +2193,36 @@ mod selection_tests {
     }
 
     #[test]
+    fn capture_navigation_handles_home_end_and_page_keys() {
+        for (key, target) in [
+            (egui::Key::Home, 0),
+            (egui::Key::End, 99),
+            (egui::Key::PageUp, 30),
+            (egui::Key::PageDown, 70),
+        ] {
+            egui::Context::default()
+                .run_ui(
+                    egui::RawInput {
+                        events: vec![egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let step = ui.input_mut(|input| super::capture_navigation(input, 20));
+                        assert_eq!(moved_index(100, Some(50), step), Some(target));
+                    },
+                )
+                .textures_delta
+                .clear();
+        }
+    }
+
+    #[test]
     fn clear_shortcut_accepts_windows_cut_event_with_ctrl() {
         for (modifiers, expected) in [
             (
@@ -2251,35 +2288,53 @@ mod selection_tests {
     }
 }
 
-fn details(app: &mut Recho, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        ui.strong("详情");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new("×").frame_when_inactive(false))
-                .on_hover_text("关闭详情")
-                .clicked()
-            {
-                app.details_open = false;
-            }
-            if ui
-                .add(egui::Button::new("重新读取").frame_when_inactive(false))
-                .clicked()
-            {
-                app.load_details();
-            }
-        });
-    });
-    ui.separator();
-    let response_gap = 8.0;
-    let height = (ui.available_height() - response_gap).max(0.0);
-    let minimum = 120.0_f32.min(height / 2.0);
-    let style = ui.style().clone();
-    // The panel draws its resize line using the parent UI's widget strokes.
+const DETAIL_INSET: i8 = 8;
+
+fn detail_content(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(DETAIL_INSET, 0))
+        .show(ui, content);
+}
+
+fn detail_separator(ui: &mut egui::Ui) {
+    ui.add(egui::Separator::default().grow(f32::from(DETAIL_INSET)));
+}
+
+fn detail_divider_style(ui: &mut egui::Ui) {
     let widgets = &mut ui.visuals_mut().widgets;
     widgets.noninteractive.bg_stroke.width = 3.0;
     widgets.hovered.fg_stroke.width = 3.0;
     widgets.active.fg_stroke.width = 3.0;
+}
+
+fn details(app: &mut Recho, ui: &mut egui::Ui) {
+    detail_content(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.strong("详情");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        app.selected.is_some(),
+                        egui::Button::new("重新读取").frame_when_inactive(false),
+                    )
+                    .clicked()
+                {
+                    app.load_details();
+                }
+            });
+        })
+        .inner
+    });
+    ui.separator();
+    if app.selected.is_none() {
+        ui.centered_and_justified(|ui| ui.weak("选择一条抓包查看详情"));
+        return;
+    }
+    let response_gap = 8.0;
+    let height = (ui.available_height() - response_gap).max(0.0);
+    let minimum = 120.0_f32.min(height / 2.0);
+    let style = ui.style().clone();
+    detail_divider_style(ui);
     egui::Panel::top("request")
         .default_size(height * 0.48)
         .min_size(minimum)
@@ -2289,11 +2344,11 @@ fn details(app: &mut Recho, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.set_style(style.clone());
             ui.take_available_space();
-            message(app, ui, 0);
+            detail_content(ui, |ui| message(app, ui, 0));
         });
     ui.set_style(style);
     ui.add_space(response_gap);
-    message(app, ui, 1);
+    detail_content(ui, |ui| message(app, ui, 1));
 }
 
 fn url_layout(url: &str, font: egui::FontId, colors: Palette) -> egui::text::LayoutJob {
@@ -2452,7 +2507,7 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
             if request { "请求体" } else { "响应体" },
         );
     });
-    ui.separator();
+    detail_separator(ui);
     if let Some(error) = &panel.error {
         let title = if history {
             "读取归档失败"
@@ -2483,7 +2538,7 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
                 if let Some(error) = &row.error {
                     ui.colored_label(colors.red, error);
                 }
-                ui.separator();
+                detail_separator(ui);
                 for (key, value) in [
                     ("方法", row.method.as_str()),
                     ("协议", row.protocol.as_str()),
@@ -2499,7 +2554,7 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
                 if let Some(viewer) = &panel.viewer
                     && !viewer.detail.rule_sources.is_empty()
                 {
-                    ui.separator();
+                    detail_separator(ui);
                     ui.strong("命中的规则");
                     for source in &viewer.detail.rule_sources {
                         if ui
@@ -2531,7 +2586,7 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
     if let Some(error) = &row.error {
         ui.colored_label(colors.red, error);
     }
-    ui.separator();
+    detail_separator(ui);
     let Some(viewer) = &mut panel.viewer else {
         if panel.load.is_some() {
             ui.label(if history {

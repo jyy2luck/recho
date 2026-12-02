@@ -35,7 +35,6 @@ enum Action {
     Mcp,
     McpTokens,
     Sidebar,
-    Details,
     ThemeColor(ThemeColor),
     Appearance(Appearance),
     ToggleCapture,
@@ -184,7 +183,6 @@ fn install(mtm: MainThreadMarker, ctx: &egui::Context) -> Retained<RechoMenuTarg
     }
     sep(&view);
     add(&view, "显示侧边栏", "", Action::Sidebar);
-    add(&view, "显示详情", "", Action::Details);
     let themes = top(mtm, &view, "主题");
     for (color, label) in ThemeColor::OPTIONS {
         add(&themes, label, "", Action::ThemeColor(color));
@@ -305,7 +303,6 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
             Action::ProxyProtocol(protocol) => protocol.enabled(app.proxy_preferences),
             Action::ProxyAuto => app.proxy_preferences.auto,
             Action::Sidebar => app.sidebar_visible,
-            Action::Details => app.details_open,
             Action::ThemeColor(color) => app.theme.color == *color,
             Action::Appearance(appearance) => app.theme.appearance == *appearance,
             Action::Incognito => app.spaces.incognito,
@@ -392,12 +389,6 @@ fn run(app: &mut Recho, ctx: &egui::Context, mtm: MainThreadMarker, action: Acti
             },
             ctx,
         ),
-        Action::Details => {
-            app.details_open = !app.details_open;
-            if app.details_open {
-                app.load_details();
-            }
-        }
         Action::ToggleCapture => app.toggle_capture(),
         Action::Clear => app.clear_capture_space(),
         Action::Incognito => app.set_incognito(!app.spaces.incognito),

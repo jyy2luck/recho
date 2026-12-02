@@ -22,7 +22,6 @@ pub struct Space {
     pub status: u16,
     pub selection: BTreeSet<String>,
     pub detail: Option<String>,
-    pub details_open: bool,
     pub descending: bool,
     pub sort: usize,
     pub conditions: ConditionSet,
@@ -221,7 +220,6 @@ impl Recho {
             .as_ref()
             .filter(|id| space.selection.contains(*id))
             .cloned();
-        space.details_open = self.details_open;
     }
 
     pub(super) fn open_capture_space(&mut self, group: String) {
@@ -269,7 +267,6 @@ impl Recho {
         self.spaces.filter_error = self.spaces.filter_draft.validate().err();
         if self.history_scope.is_none() {
             self.select(None);
-            self.details_open = state.details_open;
             self.selection = state.selection;
             self.select_detail(state.detail);
         }
