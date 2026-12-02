@@ -290,7 +290,7 @@ fn field_picker(ui: &mut egui::Ui, item: &mut Condition, highlight: bool) -> boo
     egui::ComboBox::from_id_salt("field")
         .width(ui.available_width())
         .wrap_mode(egui::TextWrapMode::Truncate)
-        .height(370.0)
+        .height(picker_height(ui))
         .selected_text(old.label())
         .show_ui(ui, |ui| {
             for field in Field::ALL.into_iter().chain(Field::LEGACY) {
@@ -313,7 +313,7 @@ fn operator_picker(ui: &mut egui::Ui, item: &mut Condition) -> bool {
     egui::ComboBox::from_id_salt("operator")
         .width(ui.available_width())
         .wrap_mode(egui::TextWrapMode::Truncate)
-        .height(260.0)
+        .height(picker_height(ui))
         .selected_text(old.label())
         .show_ui(ui, |ui| {
             for &operator in item.field.operators() {
@@ -321,6 +321,13 @@ fn operator_picker(ui: &mut egui::Ui, item: &mut Condition) -> bool {
             }
         });
     item.operator != old
+}
+
+fn picker_height(ui: &egui::Ui) -> f32 {
+    let screen = ui.ctx().content_rect();
+    let control = ui.available_rect_before_wrap();
+    let space = (screen.bottom() - control.bottom()).max(control.top() - screen.top());
+    (space - 16.0).max(CONTROL_HEIGHT)
 }
 
 fn condition_value(parent: &mut egui::Ui, item: &mut Condition) -> bool {

@@ -140,7 +140,7 @@ impl SearchPresets {
                                         }));
                                         ui.close();
                                     }
-                                    ui.menu_button(icon("\u{e5d3}").size(15.0), |ui| {
+                                    ui.menu_button("", |ui| {
                                         self.share.export_menu(ui, "recho-search", || {
                                             sharing::encode(
                                                 KIND,
