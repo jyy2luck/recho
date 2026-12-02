@@ -33,7 +33,7 @@ use std::{
     net::Ipv4Addr,
     path::PathBuf,
 };
-use worker::{Command, DetailHandle, HistoryHandle, RequestHandle, Worker};
+use worker::{CloseHandle, Command, DetailHandle, HistoryHandle, RequestHandle, Worker};
 
 const SEMIBOLD_FAMILY: &str = "semibold";
 const TABULAR_FAMILY: &str = "tabular";
@@ -310,6 +310,7 @@ struct MessagePanel {
     format: Option<BodyFormat>,
     viewer: Option<Viewer>,
     error: Option<String>,
+    load: Option<DetailHandle>,
 }
 impl MessagePanel {
     fn new(tab: MessageTab) -> Self {
@@ -318,12 +319,60 @@ impl MessagePanel {
             format: None,
             viewer: None,
             error: None,
+            load: None,
         }
+    }
+
+    fn load(&mut self, worker: &Worker, id: &str, phase: Phase, live: bool, refresh: bool) {
+        if live && let Some(detail) = worker.live_detail(id, phase) {
+            self.load = None;
+            self.finish_loading(Ok(detail));
+            return;
+        }
+        if refresh
+            && self
+                .viewer
+                .as_ref()
+                .is_some_and(|viewer| viewer.detail.notice.is_none())
+        {
+            return;
+        }
+        self.error = None;
+        self.load = match worker.selected_detail(id, phase) {
+            Ok(load) => Some(load),
+            Err(error) => {
+                self.finish_loading(Err(error));
+                None
+            }
+        };
+    }
+
+    fn poll(&mut self) {
+        let Some(load) = &mut self.load else {
+            return;
+        };
+        let result = match load.try_recv() {
+            Ok(result) => result,
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return,
+            Err(error) => Err(error.to_string()),
+        };
+        self.load = None;
+        self.finish_loading(result);
     }
 
     fn finish_loading(&mut self, result: Result<Detail, String>) {
         match result {
             Ok(mut detail) => {
+                self.error = None;
+                if self.viewer.as_ref().is_some_and(|viewer| {
+                    viewer.detail.headers == detail.headers
+                        && viewer.detail.trailers == detail.trailers
+                        && viewer.detail.notice == detail.notice
+                        && viewer.detail.rule_sources == detail.rule_sources
+                        && viewer.content.bytes() == detail.bytes
+                }) {
+                    return;
+                }
                 let content = Content::new(std::mem::take(&mut detail.bytes));
                 if detail.phase == Phase::Request && matches!(content, Content::Binary(_)) {
                     self.format = Some(BodyFormat::Hex);
@@ -334,10 +383,8 @@ impl MessagePanel {
                     structured: None,
                     response: body::response::View::default(),
                 });
-                self.error = None;
             }
             Err(error) => {
-                self.viewer = None;
                 self.error = Some(error);
             }
         }
@@ -403,7 +450,8 @@ struct Recho {
     history_delete_pending: bool,
     curl_copy: Option<(Row, DetailHandle)>,
     closing: bool,
-    closing_proxy: Option<tokio::sync::oneshot::Receiver<Result<(), String>>>,
+    closing_capture: Option<CloseHandle>,
+    close_ready: bool,
     discard_on_close: bool,
     ready: bool,
     ca_path: PathBuf,
@@ -422,7 +470,6 @@ struct Recho {
     selected: Option<String>,
     selection: BTreeSet<String>,
     selection_anchor: Option<String>,
-    generation: u64,
     messages: [MessagePanel; 2],
     details_open: bool,
     sidebar_visible: bool,
@@ -484,7 +531,8 @@ impl Recho {
             history_delete_pending: false,
             curl_copy: None,
             closing: false,
-            closing_proxy: None,
+            closing_capture: None,
+            close_ready: false,
             discard_on_close: false,
             ready: false,
             ca_path: PathBuf::new(),
@@ -503,7 +551,6 @@ impl Recho {
             selected: None,
             selection: BTreeSet::new(),
             selection_anchor: None,
-            generation: 0,
             messages: [
                 MessagePanel::new(MessageTab::Overview),
                 MessagePanel::new(MessageTab::Body),
@@ -570,18 +617,18 @@ impl Recho {
         self.select_detail(id);
     }
     fn select_detail(&mut self, id: Option<String>) {
-        if self.selected != id {
-            self.messages[1].format = None;
+        if self.selected == id {
+            return;
         }
-        self.selected = id;
+        self.messages[1].format = None;
         for message in &mut self.messages {
             message.viewer = None;
             message.error = None;
+            message.load = None;
         }
+        self.selected = id;
         if self.details_open {
             self.load_details();
-        } else {
-            self.generation += 1;
         }
     }
     fn select_row(&mut self, id: String, modifiers: egui::Modifiers) {
@@ -666,7 +713,7 @@ impl Recho {
             self.selection = space.selection.clone();
             self.details_open = space.details_open;
             self.select_detail(space.detail.clone());
-            self.rebuild_capture_rows();
+            self.rebuild_capture_rows(None);
         }
     }
     fn close_history(&mut self, scope: &HistoryScope) {
@@ -881,21 +928,22 @@ impl Recho {
         }
     }
     fn load_details(&mut self) {
-        self.generation += 1;
+        self.load_capture_messages(false);
+    }
+    fn load_capture_messages(&mut self, refresh: bool) {
         if let Some(id) = &self.selected {
             for (panel, phase) in self
                 .messages
                 .iter_mut()
                 .zip([Phase::Request, Phase::Response])
             {
-                panel.error = None;
-                if let Err(error) = self.worker.send(Command::Detail {
-                    generation: self.generation,
-                    id: id.clone(),
+                panel.load(
+                    &self.worker,
+                    id,
                     phase,
-                }) {
-                    panel.finish_loading(Err(error));
-                }
+                    self.history_scope.is_none(),
+                    refresh,
+                );
             }
         }
     }
@@ -980,10 +1028,17 @@ impl Recho {
         if let Some(captures) = inbox.captures
             && captures.group == self.spaces.group
         {
+            let selected_updated = self.details_open
+                && self.history_scope.is_none()
+                && self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|id| captures.rows.contains_key(id));
             if captures.replace {
                 self.capture_positions.clear();
                 self.rows.clear();
             }
+            let changed = (!captures.replace).then(|| captures.rows.keys().cloned().collect());
             let mut incoming: Vec<_> = captures.rows.into_values().collect();
             incoming.sort_by(|a, b| a.started_at.cmp(&b.started_at));
             for row in incoming {
@@ -997,14 +1052,9 @@ impl Recho {
                     }
                 }
             }
-            self.rebuild_capture_rows();
-            if self.messages.iter().any(|panel| {
-                panel
-                    .viewer
-                    .as_ref()
-                    .is_some_and(|viewer| viewer.detail.notice.is_some())
-            }) {
-                self.select_detail(self.selected.clone());
+            self.rebuild_capture_rows(changed);
+            if selected_updated {
+                self.load_capture_messages(true);
             }
         }
         for group in inbox.closed_captures {
@@ -1012,12 +1062,8 @@ impl Recho {
                 self.spaces.items.remove(&group);
             }
         }
-        for (index, result) in inbox.details.into_iter().enumerate() {
-            if let Some((generation, result)) = result
-                && generation == self.generation
-            {
-                self.messages[index].finish_loading(result);
-            }
+        for message in &mut self.messages {
+            message.poll();
         }
         if let Some(error) = inbox.error {
             self.error = Some(error);
@@ -1172,46 +1218,62 @@ impl eframe::App for Recho {
         self.poll_workspace_operations();
         let close = ctx.input(|input| input.viewport().close_requested());
         self.spaces.persist(ctx, close);
-        if close && self.system_proxy.1 {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.closing_proxy.is_none() {
-                match self.worker.restore_system_proxy() {
-                    Ok(request) => self.closing_proxy = Some(request),
-                    Err(error) => self.error = Some(error),
-                }
-            }
+        if self.close_ready {
             return;
         }
-        if let Some(request) = &mut self.closing_proxy {
+        if close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing = true;
+        }
+        if let Some(request) = &mut self.closing_capture {
             let result = match request.try_recv() {
                 Ok(result) => result,
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return,
+                Err(_) if !self.ready => Ok(()),
                 Err(error) => Err(error.to_string()),
             };
-            self.closing_proxy = None;
+            self.closing_capture = None;
+            self.closing = false;
             match result {
-                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Err(error) => {
-                    self.error = Some(format!(
-                        "退出前恢复系统代理失败。请在连接设置中恢复后重试。{error}"
-                    ));
-                    self.connection_open = true;
+                    self.error = Some(error);
+                    self.connection_open |= self.system_proxy.1;
+                }
+                Ok(()) => {
+                    self.close_ready = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
             return;
         }
-        if close && !self.discard_on_close && !self.composer.flush_pending(&self.worker) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.closing = true;
-        } else if self.closing && self.composer.flush_pending(&self.worker) {
-            self.closing = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        if self.closing && (self.discard_on_close || self.composer.flush_pending(&self.worker)) {
+            match self.worker.prepare_close() {
+                Ok(request) => self.closing_capture = Some(request),
+                Err(_) if !self.ready => {
+                    self.close_ready = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(error) => {
+                    self.closing = false;
+                    self.error = Some(format!("无法保存抓包后退出。再次关闭窗口可重试。{error}"));
+                }
+            }
         }
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         workbench::show(self, ui);
         self.search_presets.dialogs(ui.ctx());
-        if self.closing {
+        if self.closing_capture.is_some() {
+            theme::Theme::modal(ui.ctx(), egui::Id::new("flush_capture_on_close")).show(
+                ui.ctx(),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("正在保存抓包记录…");
+                    });
+                },
+            );
+        } else if self.closing {
             let message = self.composer.save_error().map(str::to_owned);
             if let Some(message) = message {
                 theme::Theme::compact_window(ui.ctx(), "工作区保存失败")

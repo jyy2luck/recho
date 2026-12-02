@@ -5,6 +5,8 @@ use super::*;
 mod capture_conditions;
 #[path = "har.rs"]
 mod har;
+#[path = "live_details.rs"]
+mod live_details;
 pub use crate::certificates::PublicCertificate;
 pub use crate::identity::CERTIFICATE_DOWNLOAD_URL;
 pub use crate::local_network::proxy_addresses;
@@ -15,6 +17,7 @@ pub use crate::whistle::{
     RuleFile, SUPPORTED_OPERATIONS, Source as RuleSource, Workspace as RuleWorkspace,
 };
 pub use capture_conditions::{CaptureMatches, Condition, ConditionSet, Field, Operator};
+pub use live_details::LiveDetails;
 
 pub fn write_local_file(path: &std::path::Path, bytes: &[u8]) -> std::result::Result<(), String> {
     crate::storage::atomic_write(path, bytes).map_err(|error| error.to_string())
@@ -223,6 +226,23 @@ pub struct DesktopEngine {
     running: Running,
 }
 impl DesktopEngine {
+    pub fn live_details(&self) -> LiveDetails {
+        self.running
+            .engine
+            .history
+            .lock()
+            .unwrap()
+            .live_details
+            .clone()
+    }
+
+    pub async fn prepare_close(&self) -> std::result::Result<(), String> {
+        self.running
+            .prepare_close()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn start(
         directory: PathBuf,
         port: impl Into<Option<u16>>,
@@ -397,17 +417,22 @@ impl DesktopEngine {
             .map_err(|error| error.to_string())
     }
 
-    pub fn archive_captures(
+    pub async fn archive_captures(
         &self,
         group: &str,
         ids: Option<&[String]>,
     ) -> std::result::Result<(usize, usize), String> {
-        self.running
-            .engine
-            .history
+        let history = self.running.engine.history.clone();
+        let writer = history
             .lock()
             .unwrap()
-            .archive_captures(group, ids)
+            .capture_writer()
+            .ok_or("Capture history writer is unavailable")?;
+        let group = group.to_owned();
+        let ids = ids.map(<[String]>::to_vec);
+        tokio::task::spawn_blocking(move || writer.archive(&history, &group, ids.as_deref()))
+            .await
+            .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())
     }
 
@@ -591,6 +616,12 @@ mod tests {
         let detail = engine.detail(&rows[0].id, Phase::Response).unwrap();
         assert!(detail.notice.is_none());
         assert_eq!(detail.bytes, expected.as_bytes());
+        assert!(
+            engine
+                .live_details()
+                .get(&rows[0].id, Phase::Request)
+                .is_some_and(|detail| detail.notice.is_none() && detail.bytes.is_empty())
+        );
         assert!(engine.detail("../../missing", Phase::Response).is_err());
         engine.configure(false, None).await.unwrap();
         assert!(!engine.snapshot(Some(snapshot.revision)).await.running);
@@ -630,8 +661,17 @@ mod tests {
             engine.detail(&rows[0].id, Phase::Response).unwrap().bytes,
             expected.as_bytes()
         );
+        engine.prepare_close().await.unwrap();
         engine.stop().await;
         assert!(!directory.path().join("control.json").exists());
         std::net::TcpListener::bind(("0.0.0.0", initial.port)).unwrap();
+        let reopened = DesktopEngine::start(directory.path().into(), Some(0))
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.detail(&rows[0].id, Phase::Response).unwrap().bytes,
+            expected.as_bytes()
+        );
+        reopened.stop().await;
     }
 }

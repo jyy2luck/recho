@@ -1581,6 +1581,9 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
             if let Some(index) = moved_index(ids.len(), current, movement) {
                 let id = ids[index].id.clone();
                 app.select(Some(id));
+                if app.details_open {
+                    ui.ctx().request_discard("Show selected capture details");
+                }
                 scroll_to = Some(index);
             }
         }
@@ -1913,11 +1916,19 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
         }
         app.refilter();
     }
+    let was_open = app.details_open;
     if open {
         app.details_open = true;
     }
     if let Some((id, modifiers)) = choose {
+        let previous = app.selected.clone();
         app.select_row(id, modifiers);
+        if open && !was_open && app.selected == previous {
+            app.load_details();
+        }
+        if app.details_open && (!was_open || app.selected != previous) {
+            ui.ctx().request_discard("Show selected capture details");
+        }
         ui.memory_mut(|memory| memory.request_focus(focus_id));
     }
     if let Some(id) = curl {
@@ -2255,7 +2266,7 @@ fn details(app: &mut Recho, ui: &mut egui::Ui) {
                 .add(egui::Button::new("重新读取").frame_when_inactive(false))
                 .clicked()
             {
-                app.select(app.selected.clone());
+                app.load_details();
             }
         });
     });
@@ -2363,6 +2374,7 @@ fn url_layout_preserves_encoded_and_repeated_parameters() {
 fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
     let colors = app.theme.palette(ui.ctx());
     let request = index == 0;
+    let history = app.history_scope.is_some();
     let rows = match &app.history_scope {
         Some(scope) => &app.history_tabs[scope].rows,
         None => &app.rows,
@@ -2442,9 +2454,13 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
     });
     ui.separator();
     if let Some(error) = &panel.error {
+        let title = if history {
+            "读取归档失败"
+        } else {
+            "读取详情失败"
+        };
         ui.add(
-            egui::Label::new(RichText::new(format!("读取归档失败：{error}")).color(colors.red))
-                .wrap(),
+            egui::Label::new(RichText::new(format!("{title}：{error}")).color(colors.red)).wrap(),
         );
     }
     if panel.tab == MessageTab::Overview {
@@ -2517,8 +2533,12 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
     }
     ui.separator();
     let Some(viewer) = &mut panel.viewer else {
-        if panel.error.is_none() {
-            ui.label("正在读取归档…");
+        if panel.load.is_some() {
+            ui.label(if history {
+                "正在读取归档…"
+            } else {
+                "正在加载正文…"
+            });
         }
         return;
     };

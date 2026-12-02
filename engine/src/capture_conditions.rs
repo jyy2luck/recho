@@ -410,18 +410,23 @@ impl DesktopEngine {
             let markers = highlights.compile()?;
             let mut visible = (!filters.is_empty()).then(Vec::new);
             let mut marked = Vec::new();
-            let history = self.running.engine.history.lock().unwrap();
-            for id in ids {
-                if let Some(session) = history.get(id)? {
+            for ids in ids.chunks(32) {
+                let sessions = {
+                    let history = self.running.engine.history.lock().unwrap();
+                    ids.iter()
+                        .map(|id| history.get(id))
+                        .collect::<Result<Vec<_>>>()?
+                };
+                for session in sessions.into_iter().flatten() {
                     let is_marked = !markers.is_empty()
                         && matches_set(&markers, highlights.any, &session, "无");
                     if is_marked {
-                        marked.push(id.clone());
+                        marked.push(session.id.clone());
                     }
                     if let Some(visible) = &mut visible {
                         let color = if is_marked { highlight } else { "无" };
                         if matches_set(&filters, conditions.any, &session, color) {
-                            visible.push(id.clone());
+                            visible.push(session.id);
                         }
                     }
                 }

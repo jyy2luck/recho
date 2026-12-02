@@ -1,18 +1,18 @@
 use eframe::egui;
 use recho_core::native::{
     CaptureBatch, CaptureMatches, ConditionSet, DesktopEngine, Detail, HistoryDeletePlan,
-    HistoryDeletion, HistoryPage, Phase, QuickFilters, Snapshot,
+    HistoryDeletion, HistoryPage, LiveDetails, Phase, QuickFilters, Snapshot,
 };
 use serde_json::Value;
 use std::{
     net::Ipv4Addr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     thread,
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{Notify, mpsc, oneshot},
     task::JoinSet,
 };
 
@@ -21,6 +21,49 @@ pub type DetailHandle = oneshot::Receiver<Result<Detail, String>>;
 pub type HistoryHandle = oneshot::Receiver<Result<HistoryPage, String>>;
 pub type MatchHandle = oneshot::Receiver<Result<CaptureMatches, String>>;
 pub type PortHandle = oneshot::Receiver<Result<u16, String>>;
+pub type CloseHandle = oneshot::Receiver<Result<(), String>>;
+
+struct DetailLoad {
+    id: String,
+    phase: Phase,
+    reply: oneshot::Sender<Result<Detail, String>>,
+}
+
+#[derive(Default)]
+struct SelectedDetails {
+    pending: Mutex<[Option<DetailLoad>; 2]>,
+    changed: Notify,
+}
+impl SelectedDetails {
+    fn replace(&self, id: &str, phase: Phase) -> DetailHandle {
+        let (reply, receive) = oneshot::channel();
+        self.pending.lock().unwrap()[usize::from(phase == Phase::Response)] = Some(DetailLoad {
+            id: id.into(),
+            phase,
+            reply,
+        });
+        self.changed.notify_one();
+        receive
+    }
+
+    fn take(&self) -> [Option<DetailLoad>; 2] {
+        std::mem::take(&mut *self.pending.lock().unwrap())
+    }
+}
+
+struct FilterLoad {
+    ids: Vec<String>,
+    conditions: ConditionSet,
+    highlights: ConditionSet,
+    highlight: String,
+    reply: oneshot::Sender<Result<CaptureMatches, String>>,
+}
+
+#[derive(Default)]
+struct CaptureFilter {
+    pending: Mutex<Option<FilterLoad>>,
+    changed: Notify,
+}
 
 #[derive(Clone, Copy)]
 pub enum PortChange {
@@ -34,11 +77,6 @@ pub enum Command {
         running: Option<bool>,
         intercept_tls: Option<bool>,
     },
-    Detail {
-        generation: u64,
-        id: String,
-        phase: Phase,
-    },
     Archive {
         group: String,
         ids: Option<Vec<String>>,
@@ -48,16 +86,9 @@ pub enum Command {
     DeleteHistory(HistoryDeletePlan),
     ImportHar(PathBuf),
     ExportHar(PathBuf, Vec<String>),
-    MatchCaptures {
-        ids: Vec<String>,
-        conditions: ConditionSet,
-        highlights: ConditionSet,
-        highlight: String,
-        reply: oneshot::Sender<Result<CaptureMatches, String>>,
-    },
     SystemProxy(bool),
     SystemProxyPreferences(crate::platform::ProxyPreferences),
-    RestoreSystemProxy(oneshot::Sender<Result<(), String>>),
+    PrepareClose(oneshot::Sender<Result<(), String>>),
     Request {
         method: String,
         path: String,
@@ -87,7 +118,6 @@ pub struct Inbox {
     pub history_changed: bool,
     pub history_delete_plan: Option<Result<HistoryDeletePlan, String>>,
     pub history_delete_finished: bool,
-    pub details: [Option<(u64, Result<Detail, String>)>; 2],
     pub error: Option<String>,
     pub breakpoints: Option<Value>,
     pub workspace_operations: Option<Value>,
@@ -112,6 +142,9 @@ impl Inbox {
 
 pub struct Worker {
     pub inbox: Arc<Mutex<Inbox>>,
+    live_details: Arc<OnceLock<LiveDetails>>,
+    selected_details: Arc<SelectedDetails>,
+    capture_filter: Arc<CaptureFilter>,
     commands: Option<mpsc::Sender<Command>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -120,6 +153,12 @@ impl Worker {
         let (tx, mut rx) = mpsc::channel(8);
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let pending = inbox.clone();
+        let live_details = Arc::new(OnceLock::new());
+        let install_live_details = live_details.clone();
+        let selected_details = Arc::new(SelectedDetails::default());
+        let details = selected_details.clone();
+        let capture_filter = Arc::new(CaptureFilter::default());
+        let filter = capture_filter.clone();
         let thread = thread::spawn(move || {
             let publish = |update: &mut dyn FnMut(&mut Inbox)| {
                 update(&mut pending.lock().unwrap());
@@ -145,6 +184,7 @@ impl Worker {
                         return;
                     }
                 };
+                let _ = install_live_details.set(engine.live_details());
                 if let Err(error) = system_proxy.recover(&engine).await {
                     publish(&mut |inbox| inbox.error = Some(error.clone()));
                 }
@@ -167,6 +207,7 @@ impl Worker {
                 let mut breakpoints = Value::Null;
                 let mut workspace_operations = Value::Null;
                 let mut requests = JoinSet::new();
+                let mut filter_task = JoinSet::new();
                 let engine = Arc::new(engine);
                 let mut tick = tokio::time::interval(Duration::from_millis(300));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -184,6 +225,31 @@ impl Worker {
                             }
                         },
                         _ = requests.join_next(), if !requests.is_empty() => {},
+                        _ = filter_task.join_next(), if !filter_task.is_empty() => {
+                            ctx.request_repaint();
+                        }
+                        _ = details.changed.notified() => {
+                            for load in details.take().into_iter().flatten() {
+                                if !load.reply.is_closed() {
+                                    let _ = load.reply.send(engine.detail(&load.id, load.phase));
+                                    ctx.request_repaint();
+                                }
+                            }
+                        }
+                        _ = filter.changed.notified(), if filter_task.is_empty() => {
+                            let pending = filter.pending.lock().unwrap().take();
+                            if let Some(load) = pending && !load.reply.is_closed() {
+                                let engine = engine.clone();
+                                let ctx = ctx.clone();
+                                filter_task.spawn_blocking(move || {
+                                    let result = engine.filter_captures(
+                                        &load.ids, &load.conditions, &load.highlights, &load.highlight,
+                                    );
+                                    let _ = load.reply.send(result);
+                                    ctx.request_repaint();
+                                });
+                            }
+                        }
                         command = rx.recv() => {
                             let Some(command) = command else { break };
                             let result = match command {
@@ -204,7 +270,7 @@ impl Worker {
                                         }
                                     }
                                 },
-                                Command::Archive { group, ids, close } => engine.archive_captures(&group, ids.as_deref()).map(|(saved, discarded)| {
+                                Command::Archive { group, ids, close } => engine.archive_captures(&group, ids.as_deref()).await.map(|(saved, discarded)| {
                                     publish(&mut |inbox| {
                                         if close {
                                             inbox.closed_captures.push(group.clone());
@@ -249,13 +315,6 @@ impl Worker {
                                     }
                                     Err(error) => Err(error),
                                 },
-                                Command::MatchCaptures { ids, conditions, highlights, highlight, reply } => {
-                                    if !reply.is_closed() {
-                                        let _ = reply.send(engine.filter_captures(&ids, &conditions, &highlights, &highlight));
-                                        ctx.request_repaint();
-                                    }
-                                    Ok(())
-                                },
                                 Command::Port(change, reply) => {
                                     let result = match change {
                                         PortChange::Suggest(previous) => engine.suggest_proxy_port(previous).await,
@@ -293,12 +352,26 @@ impl Worker {
                                     publish(&mut |inbox| inbox.proxy_preferences = Some(system_proxy.preferences()));
                                     result
                                 },
-                                Command::RestoreSystemProxy(reply) => {
-                                    let result = system_proxy.restore(&engine).await;
+                                Command::PrepareClose(reply) => {
+                                    let result = match system_proxy.restore(&engine).await {
+                                        Ok(()) => {
+                                            requests.shutdown().await;
+                                            engine.prepare_close().await.map_err(|error| {
+                                                format!("退出前保存抓包失败。再次关闭窗口可重试。{error}")
+                                            })
+                                        }
+                                        Err(error) => Err(format!(
+                                            "退出前恢复系统代理失败。请在连接设置中恢复后重试。{error}"
+                                        )),
+                                    };
                                     proxy_state = (system_proxy.active(), system_proxy.pending());
                                     publish(&mut |inbox| inbox.system_proxy = Some(proxy_state));
+                                    let close = result.is_ok();
                                     let _ = reply.send(result);
                                     ctx.request_repaint();
+                                    if close {
+                                        break;
+                                    }
                                     Ok(())
                                 },
                                 Command::Request { method, path, body, mut reply } => {
@@ -332,14 +405,6 @@ impl Worker {
                                         let _ = reply.send(engine.filtered_desktop_history_page(date.as_deref(), offset, &conditions, &quick));
                                         ctx.request_repaint();
                                     }
-                                    Ok(())
-                                }
-                                Command::Detail { generation, id, phase } => {
-                                    let result = engine.detail(&id, phase);
-                                    let mut inbox = pending.lock().unwrap();
-                                    inbox.details[usize::from(phase == Phase::Response)] = Some((generation, result));
-                                    drop(inbox);
-                                    ctx.request_repaint();
                                     Ok(())
                                 }
                             };
@@ -387,6 +452,7 @@ impl Worker {
                         publish(&mut |inbox| inbox.workspace_operations = Some(workspace_operations.clone()));
                     }
                 }
+                filter_task.shutdown().await;
                 requests.shutdown().await;
                 if let Err(error) = system_proxy.restore(&engine).await {
                     eprintln!("Could not restore the system proxy before exit: {error}");
@@ -399,6 +465,9 @@ impl Worker {
         });
         Self {
             inbox,
+            live_details,
+            selected_details,
+            capture_filter,
             commands: Some(tx),
             thread: Some(thread),
         }
@@ -407,9 +476,15 @@ impl Worker {
     pub fn send(&self, command: Command) -> Result<(), String> {
         self.commands
             .as_ref()
-            .ok_or("Engine has stopped")?
+            .ok_or("抓包引擎未运行")?
             .try_send(command)
-            .map_err(|error| format!("Engine is busy or stopped: {error}"))
+            .map_err(|error| {
+                match error {
+                    mpsc::error::TrySendError::Full(_) => "操作队列已满，请稍后重试",
+                    mpsc::error::TrySendError::Closed(_) => "抓包引擎未运行",
+                }
+                .into()
+            })
     }
 
     pub fn request(
@@ -428,9 +503,9 @@ impl Worker {
         Ok(receive)
     }
 
-    pub fn restore_system_proxy(&self) -> Result<oneshot::Receiver<Result<(), String>>, String> {
+    pub fn prepare_close(&self) -> Result<CloseHandle, String> {
         let (reply, receive) = oneshot::channel();
-        self.send(Command::RestoreSystemProxy(reply))?;
+        self.send(Command::PrepareClose(reply))?;
         Ok(receive)
     }
 
@@ -446,6 +521,17 @@ impl Worker {
         Ok(receive)
     }
 
+    pub fn live_detail(&self, id: &str, phase: Phase) -> Option<Detail> {
+        self.live_details.get()?.get(id, phase)
+    }
+
+    pub fn selected_detail(&self, id: &str, phase: Phase) -> Result<DetailHandle, String> {
+        if self.commands.as_ref().is_none_or(mpsc::Sender::is_closed) {
+            return Err("抓包引擎未运行".into());
+        }
+        Ok(self.selected_details.replace(id, phase))
+    }
+
     pub fn filter_captures(
         &self,
         ids: Vec<String>,
@@ -453,14 +539,18 @@ impl Worker {
         highlights: ConditionSet,
         highlight: String,
     ) -> Result<MatchHandle, String> {
+        if self.commands.as_ref().is_none_or(mpsc::Sender::is_closed) {
+            return Err("抓包引擎未运行".into());
+        }
         let (reply, receive) = oneshot::channel();
-        self.send(Command::MatchCaptures {
+        *self.capture_filter.pending.lock().unwrap() = Some(FilterLoad {
             ids,
             conditions,
             highlights,
             highlight,
             reply,
-        })?;
+        });
+        self.capture_filter.changed.notify_one();
         Ok(receive)
     }
 
@@ -499,6 +589,63 @@ impl Drop for Worker {
 mod tests {
     use super::*;
     use recho_core::native::Row;
+
+    #[test]
+    fn selected_details_only_queue_the_latest_phase() {
+        let details = SelectedDetails::default();
+        let mut stale = details.replace("old", Phase::Response);
+        let _header = details.replace("latest", Phase::Request);
+        let _body = details.replace("latest", Phase::Response);
+        assert!(matches!(
+            stale.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        for load in details.take() {
+            assert_eq!(load.unwrap().id, "latest");
+        }
+    }
+
+    #[test]
+    fn capture_filter_updates_survive_a_full_command_queue() {
+        let (send, _receive) = mpsc::channel(1);
+        let worker = Worker {
+            inbox: Arc::default(),
+            live_details: Arc::default(),
+            selected_details: Arc::default(),
+            capture_filter: Arc::default(),
+            commands: Some(send),
+            thread: None,
+        };
+        worker.send(Command::SystemProxy(false)).unwrap();
+        assert_eq!(
+            worker.send(Command::SystemProxy(false)).unwrap_err(),
+            "操作队列已满，请稍后重试"
+        );
+        let queue_filter = |id: &str| {
+            worker
+                .filter_captures(
+                    vec![id.into()],
+                    ConditionSet::default(),
+                    ConditionSet::default(),
+                    String::new(),
+                )
+                .unwrap()
+        };
+        let mut stale = queue_filter("first");
+        let _latest = queue_filter("second");
+        assert!(matches!(
+            stale.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let filter = worker
+            .capture_filter
+            .pending
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap();
+        assert_eq!(filter.ids, ["second"]);
+    }
 
     #[test]
     fn mailbox_preserves_unread_rows_and_replaces_them_on_clear() {

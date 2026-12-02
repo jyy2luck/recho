@@ -47,11 +47,72 @@ pub(super) struct Spaces {
     closing_group: Option<String>,
     save_at: Option<Instant>,
     pub error: Option<String>,
-    match_job: Option<MatchHandle>,
+    match_job: Option<(MatchHandle, MatchUpdate)>,
+    match_update: MatchUpdate,
     pub filter_draft: ConditionSet,
     pub filter_error: Option<String>,
     pub matches: Option<BTreeSet<String>>,
     pub marked: BTreeSet<String>,
+}
+
+#[derive(Default)]
+enum MatchUpdate {
+    #[default]
+    Idle,
+    All,
+    Rows(BTreeSet<String>),
+}
+
+impl MatchUpdate {
+    fn changed(&mut self, rows: BTreeSet<String>) {
+        match self {
+            Self::Idle => *self = Self::Rows(rows),
+            Self::Rows(pending) => pending.extend(rows),
+            Self::All => {}
+        }
+    }
+
+    fn apply(self, spaces: &mut Spaces, result: recho_core::native::CaptureMatches) {
+        if let Self::Rows(rows) = self {
+            if let Some(visible) = result.visible {
+                let matches = spaces.matches.get_or_insert_with(BTreeSet::new);
+                for id in &rows {
+                    matches.remove(id);
+                }
+                matches.extend(visible);
+            }
+            for id in &rows {
+                spaces.marked.remove(id);
+            }
+            spaces.marked.extend(result.marked);
+        } else {
+            spaces.matches = result.visible.map(|ids| ids.into_iter().collect());
+            spaces.marked = result.marked.into_iter().collect();
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn new_and_changed_rows_update_active_matches_without_reapplying_conditions() {
+    let mut spaces = Spaces::new(PathBuf::new());
+    spaces.matches = Some(["old".into(), "changed".into()].into_iter().collect());
+    spaces.marked = ["old".into(), "changed".into()].into_iter().collect();
+    let mut update = MatchUpdate::default();
+    update.changed(["changed".into()].into_iter().collect());
+    update.changed(["new".into()].into_iter().collect());
+    update.apply(
+        &mut spaces,
+        recho_core::native::CaptureMatches {
+            visible: Some(vec!["new".into()]),
+            marked: vec!["new".into()],
+        },
+    );
+    assert_eq!(spaces.matches.as_ref(), Some(&spaces.marked));
+    assert_eq!(
+        spaces.marked,
+        ["new".into(), "old".into()].into_iter().collect()
+    );
 }
 
 impl Spaces {
@@ -91,6 +152,7 @@ impl Spaces {
             save_at: None,
             error,
             match_job: None,
+            match_update: MatchUpdate::Idle,
             filter_draft: ConditionSet::default(),
             filter_error: None,
             matches: None,
@@ -175,6 +237,7 @@ impl Recho {
         self.rows.clear();
         self.visible.clear();
         self.spaces.match_job = None;
+        self.spaces.match_update = MatchUpdate::Idle;
         self.spaces.matches = None;
         self.spaces.marked.clear();
         self.highlight_editor = None;
@@ -212,8 +275,14 @@ impl Recho {
         }
     }
 
-    pub(super) fn rebuild_capture_rows(&mut self) {
-        self.evaluate_conditions();
+    pub(super) fn rebuild_capture_rows(&mut self, changed: Option<BTreeSet<String>>) {
+        if let Some(changed) = changed {
+            self.spaces.match_update.changed(changed);
+            self.submit_capture_match();
+            self.refilter();
+        } else {
+            self.evaluate_conditions();
+        }
         if self.history_scope.is_none() {
             self.selection
                 .retain(|id| self.capture_positions.contains_key(id));
@@ -228,31 +297,43 @@ impl Recho {
     }
 
     pub(super) fn evaluate_conditions(&mut self) {
-        let Some(space) = self.spaces.current() else {
+        self.spaces.match_job = None;
+        self.spaces.match_update = MatchUpdate::All;
+        self.submit_capture_match();
+        self.refilter();
+    }
+
+    fn submit_capture_match(&mut self) {
+        let Some(space) = self.spaces.items.get(&self.spaces.group) else {
             return;
         };
         let filtering = space.conditions.active();
         let highlighting = space.highlights.active();
-        if filtering || highlighting {
-            match self.worker.filter_captures(
-                self.rows.iter().map(|row| row.id.clone()).collect(),
-                space.conditions.clone(),
-                space.highlights.clone(),
-                space.highlight_color().into(),
-            ) {
-                Ok(reply) => self.spaces.match_job = Some(reply),
-                Err(error) => self.error = Some(error),
-            }
-        } else {
-            self.spaces.match_job = None;
-        }
         if !highlighting {
             self.spaces.marked.clear();
         }
         if !filtering {
             self.spaces.matches = None;
         }
-        self.refilter();
+        if !filtering && !highlighting {
+            self.spaces.match_update = MatchUpdate::Idle;
+        } else if self.spaces.match_job.is_none() {
+            let update = std::mem::take(&mut self.spaces.match_update);
+            let ids = match &update {
+                MatchUpdate::Idle => return,
+                MatchUpdate::All => self.rows.iter().map(|row| row.id.clone()).collect(),
+                MatchUpdate::Rows(ids) => ids.iter().cloned().collect(),
+            };
+            match self.worker.filter_captures(
+                ids,
+                space.conditions.clone(),
+                space.highlights.clone(),
+                space.highlight_color().into(),
+            ) {
+                Ok(reply) => self.spaces.match_job = Some((reply, update)),
+                Err(error) => self.error = Some(error),
+            }
+        }
     }
 
     pub(super) fn activate_capture(&mut self, group: String) {
@@ -343,12 +424,11 @@ impl Recho {
 
     pub(super) fn poll_capture_spaces(&mut self) {
         use tokio::sync::oneshot::error::TryRecvError;
-        if let Some(job) = &mut self.spaces.match_job {
+        if let Some((job, _)) = &mut self.spaces.match_job {
             match job.try_recv() {
                 Ok(Ok(matches)) => {
-                    self.spaces.match_job = None;
-                    self.spaces.matches = matches.visible.map(|ids| ids.into_iter().collect());
-                    self.spaces.marked = matches.marked.into_iter().collect();
+                    let (_, update) = self.spaces.match_job.take().unwrap();
+                    update.apply(&mut self.spaces, matches);
                     self.refilter();
                 }
                 Ok(Err(error)) => {
@@ -362,6 +442,7 @@ impl Recho {
                 }
             }
         }
+        self.submit_capture_match();
         if let Some(reply) = &mut self.spaces.settings {
             match reply.try_recv() {
                 Ok(result) => {

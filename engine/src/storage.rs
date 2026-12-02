@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -16,8 +16,11 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use crate::wire::{Capture, Headers, Result};
 
+#[path = "capture_persistence.rs"]
+mod capture_persistence;
 #[path = "desktop_history.rs"]
 pub(crate) mod desktop_history;
+use capture_persistence::PendingCaptures;
 
 pub fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -194,8 +197,11 @@ pub struct History {
     capture_group: String,
     retention_days: u32,
     full_limit: usize,
-    volatile_bodies: BTreeMap<(String, String), Vec<u8>>,
+    volatile_bodies: BTreeMap<(String, String), Arc<[u8]>>,
+    volatile_body_bytes: usize,
     desktop_updates: Option<desktop_history::CaptureUpdates>,
+    pending_captures: Option<PendingCaptures>,
+    pub(crate) live_details: crate::native::LiveDetails,
 }
 impl History {
     pub fn open(directory: &Path, limit: usize) -> Result<Self> {
@@ -205,6 +211,14 @@ impl History {
         private_file(&path)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, started_at TEXT NOT NULL, document TEXT NOT NULL); CREATE INDEX IF NOT EXISTS sessions_started_at ON sessions(started_at DESC);")?;
         Self::initialize_history_ids(&db)?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS capture_bodies (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                phase TEXT NOT NULL,
+                body BLOB NOT NULL,
+                PRIMARY KEY(session_id, phase)
+             ) WITHOUT ROWID;",
+        )?;
         let history = Self {
             db,
             sessions: vec![],
@@ -222,7 +236,10 @@ impl History {
             retention_days: 0,
             full_limit: 16 * 1024 * 1024,
             volatile_bodies: BTreeMap::new(),
+            volatile_body_bytes: 0,
             desktop_updates: None,
+            pending_captures: None,
+            live_details: Default::default(),
         };
         private_dir(&directory.join("bodies"))?;
         // The live buffer belongs to this engine run. Saved records remain
@@ -260,7 +277,9 @@ impl History {
         Ok(result)
     }
     pub fn insert(&mut self, session: &Session) {
-        if let Err(error) = self.prune() {
+        if self.pending_captures.is_none()
+            && let Err(error) = self.prune()
+        {
             self.error = Some(format!("Cannot apply retention policy: {error}"));
         }
         self.revision += 1;
@@ -279,9 +298,6 @@ impl History {
                 if let Some((index, _)) = overflow {
                     let removed = self.sessions.remove(index);
                     self.session_revisions.remove(&removed.id);
-                    if let Ok(None) = self.is_archived(&removed.id) {
-                        self.live_ids.remove(&removed.id);
-                    }
                 }
             }
         } else {
@@ -291,6 +307,13 @@ impl History {
             }
         }
         if session.incognito {
+            self.publish_capture(session);
+            return;
+        }
+        if let Some(pending) = &mut self.pending_captures {
+            if let Err(error) = pending.stage(&mut session.clone(), [None, None]) {
+                self.error = Some(error.to_string());
+            }
             self.publish_capture(session);
             return;
         }
@@ -308,6 +331,10 @@ impl History {
         }
     }
     pub fn save(&mut self, session: &Session) {
+        if self.pending_captures.is_some() && !session.incognito {
+            self.save_desktop(&mut session.clone(), [None, None]);
+            return;
+        }
         if let Some(item) = self.sessions.iter_mut().find(|s| s.id == session.id) {
             *item = session.clone();
             self.revision += 1;
@@ -347,6 +374,8 @@ impl History {
         self.revision += 1;
         self.session_revisions.clear();
         self.volatile_bodies.clear();
+        self.volatile_body_bytes = 0;
+        self.live_details.clear();
         self.reset_capture_updates();
     }
     pub fn clear_group(&mut self, group: &str) {
@@ -355,6 +384,7 @@ impl History {
             let remove = session.capture_group == group
                 || (group == "default" && session.capture_group.is_empty());
             if remove {
+                self.live_details.remove(&session.id);
                 self.session_revisions.remove(&session.id);
                 if !desktop || session.incognito {
                     self.live_ids.remove(&session.id);
@@ -362,8 +392,11 @@ impl History {
             }
             !remove
         });
-        self.volatile_bodies
-            .retain(|(id, _), _| self.session_revisions.contains_key(id));
+        Self::retain_volatile_bodies(
+            &mut self.volatile_bodies,
+            &mut self.volatile_body_bytes,
+            |id| self.session_revisions.contains_key(id),
+        );
         self.revision += 1;
         self.reset_capture_updates();
     }
@@ -405,12 +438,20 @@ impl History {
         result
     }
     pub fn clear(&mut self) -> Result<()> {
+        if let Some(pending) = &mut self.pending_captures {
+            pending.invalidate_writes();
+        }
         self.db.execute_batch("DELETE FROM sessions; PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        if let Some(pending) = &mut self.pending_captures {
+            pending.clear();
+        }
+        self.live_details.clear();
         self.sessions.clear();
         self.revision += 1;
         self.session_revisions.clear();
         self.live_ids.clear();
         self.volatile_bodies.clear();
+        self.volatile_body_bytes = 0;
         self.reset_capture_updates();
         for entry in fs::read_dir(self.directory.join("bodies"))? {
             let entry = entry?;
@@ -430,7 +471,11 @@ impl History {
         self.capture_group = settings.capture_group.clone();
         self.retention_days = settings.retention_days;
         self.full_limit = full_limit;
-        self.prune()
+        if self.pending_captures.is_none() {
+            self.prune()
+        } else {
+            Ok(())
+        }
     }
     pub fn cursor(&self) -> String {
         format!("{}:{}", self.epoch, self.revision)
@@ -467,28 +512,52 @@ impl History {
         Ok(())
     }
     pub fn delete(&mut self, id: &str) -> Result<()> {
+        if let Some(pending) = &mut self.pending_captures {
+            pending.invalidate_writes();
+        }
+        Self::remove_body_files(&self.directory, id)?;
+        self.db.execute("DELETE FROM sessions WHERE id=?", [id])?;
+        self.forget_captures(vec![id.to_owned()]);
+        Ok(())
+    }
+    fn remove_body_files(directory: &Path, id: &str) -> Result<()> {
         if id.contains('/') || id.contains('\\') {
             return Err(crate::wire::Error::bad("Invalid history ID"));
         }
         for phase in ["request", "response"] {
-            match fs::remove_file(self.body_path(id, phase)) {
+            match fs::remove_file(Self::body_file_path(directory, id, phase)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        self.db.execute("DELETE FROM sessions WHERE id=?", [id])?;
-        self.sessions.retain(|s| s.id != id);
-        self.live_ids.remove(id);
-        self.revision += 1;
-        self.session_revisions.remove(id);
-        self.volatile_bodies.retain(|(key, _), _| key != id);
-        self.reset_capture_updates();
         Ok(())
+    }
+    fn forget_captures(&mut self, ids: Vec<String>) {
+        let removed: std::collections::BTreeSet<_> = ids.into_iter().collect();
+        self.sessions.retain(|s| !removed.contains(&s.id));
+        self.drop_volatile_bodies(&removed);
+        for id in &removed {
+            if let Some(pending) = &mut self.pending_captures {
+                pending.remove(id);
+            }
+            self.live_details.remove(id);
+            self.live_ids.remove(id);
+            self.session_revisions.remove(id);
+        }
+        self.revision += 1;
+        self.reset_capture_updates();
     }
     pub fn get(&self, id: &str) -> Result<Option<Session>> {
         if let Some(session) = self.sessions.iter().find(|s| s.id == id) {
             return Ok(Some(session.clone()));
+        }
+        if let Some(entry) = self
+            .pending_captures
+            .as_ref()
+            .and_then(|pending| pending.entries.get(id))
+        {
+            return Ok(Some(entry.session.clone()));
         }
         let mut statement = self
             .db
@@ -499,9 +568,10 @@ impl History {
             .transpose()
     }
     fn body_path(&self, id: &str, phase: &str) -> PathBuf {
-        self.directory
-            .join("bodies")
-            .join(format!("{id}-{phase}.bin"))
+        Self::body_file_path(&self.directory, id, phase)
+    }
+    fn body_file_path(directory: &Path, id: &str, phase: &str) -> PathBuf {
+        directory.join("bodies").join(format!("{id}-{phase}.bin"))
     }
     pub fn body(&self, id: &str, phase: &str) -> Result<(Vec<u8>, Headers)> {
         if !["request", "response"].contains(&phase) {
@@ -524,8 +594,25 @@ impl History {
         let data = if session.incognito {
             self.volatile_bodies
                 .get(&(id.into(), phase.into()))
-                .cloned()
+                .map(|body| body.to_vec())
                 .ok_or_else(|| crate::wire::Error::new(404, "Incognito body has expired"))?
+        } else if let Some(body) = self
+            .pending_captures
+            .as_ref()
+            .and_then(|pending| pending.entries.get(id))
+            .and_then(|entry| entry.bodies[usize::from(phase == "response")].as_ref())
+        {
+            body.to_vec()
+        } else if let Some(body) = self
+            .db
+            .query_row(
+                "SELECT body FROM capture_bodies WHERE session_id = ?1 AND phase = ?2",
+                params![id, phase],
+                |row| row.get(0),
+            )
+            .optional()?
+        {
+            body
         } else {
             fs::read(self.body_path(id, phase))?
         };
@@ -543,16 +630,51 @@ impl History {
         }
         let complete = capture.length == capture.archive.len();
         if session.incognito {
+            let key = (session.id.clone(), phase.into());
+            if let Some(old) = self.volatile_bodies.remove(&key) {
+                self.volatile_body_bytes -= old.len();
+            }
+            if self.desktop_updates.is_some()
+                && (!complete
+                    || capture.archive.len()
+                        > (64usize * 1024 * 1024).saturating_sub(self.volatile_body_bytes))
+            {
+                return Ok(false);
+            }
             self.volatile_bodies
-                .insert((session.id.clone(), phase.into()), capture.archive.clone());
+                .insert(key, Arc::from(capture.archive.as_slice()));
+            self.volatile_body_bytes += capture.archive.len();
             if self.desktop_updates.is_none() {
-                self.volatile_bodies
-                    .retain(|(id, _), _| self.sessions.iter().any(|s| &s.id == id));
+                Self::retain_volatile_bodies(
+                    &mut self.volatile_bodies,
+                    &mut self.volatile_body_bytes,
+                    |id| self.session_revisions.contains_key(id),
+                );
             }
         } else {
             atomic_write(&self.body_path(&session.id, phase), &capture.archive)?;
         }
         Ok(complete)
+    }
+    fn drop_volatile_bodies(&mut self, removed: &std::collections::BTreeSet<String>) {
+        Self::retain_volatile_bodies(
+            &mut self.volatile_bodies,
+            &mut self.volatile_body_bytes,
+            |id| !removed.contains(id),
+        );
+    }
+    fn retain_volatile_bodies(
+        bodies: &mut BTreeMap<(String, String), Arc<[u8]>>,
+        total: &mut usize,
+        mut keep: impl FnMut(&str) -> bool,
+    ) {
+        bodies.retain(|(id, _), bytes| {
+            let keep = keep(id);
+            if !keep {
+                *total -= bytes.len();
+            }
+            keep
+        });
     }
     pub fn checkpoint(&self) {
         let _ = self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -563,10 +685,13 @@ pub struct Recording {
     pub session: Session,
     history: Arc<Mutex<History>>,
     began: Instant,
+    last_preview: Instant,
+    desktop: bool,
     pub request: Capture,
     pub response: Capture,
     pub request_headers: Headers,
     pub response_headers: Headers,
+    pub receiving_request: bool,
     finished: bool,
     suppressed: bool,
     capture_list_filters: Vec<crate::capture_filters::Filter>,
@@ -617,12 +742,13 @@ impl Recording {
         suppressed: bool,
         application: Option<crate::application::Application>,
     ) -> Self {
-        let (incognito, capture_group, full_limit, capture_list_filters) = {
+        let (incognito, capture_group, full_limit, desktop, capture_list_filters) = {
             let history = history.lock().unwrap();
             (
                 history.incognito,
                 history.capture_group.clone(),
                 history.full_limit,
+                history.pending_captures.is_some(),
                 history
                     .capture_list_filters
                     .items
@@ -680,10 +806,13 @@ impl Recording {
             session,
             history,
             began: Instant::now(),
+            last_preview: Instant::now(),
+            desktop,
             request: Capture::with_archive(preview, full_limit),
             response: Capture::with_archive(preview, full_limit),
             request_headers: headers,
             response_headers: Headers::new(),
+            receiving_request: false,
             finished: false,
             suppressed,
             capture_list_filters,
@@ -743,12 +872,30 @@ impl Recording {
         self.session.response_bytes = bytes.len();
         if !self.suppressed {
             let mut history = self.history.lock().unwrap();
-            self.session.response_body_complete =
-                Some(history.archive(&self.session, "response", &self.response)?);
-            history.save(&self.session);
+            if self.desktop && !self.session.incognito {
+                history.save_desktop(&mut self.session, [None, Some(&self.response)]);
+            } else {
+                self.session.response_body_complete =
+                    Some(history.archive(&self.session, "response", &self.response)?);
+                history.save(&self.session);
+            }
         }
         Ok(())
     }
+    pub fn publish_preview(&mut self) {
+        if !self.desktop
+            || self.suppressed
+            || self.finished
+            || self.last_preview.elapsed() < std::time::Duration::from_millis(500)
+        {
+            return;
+        }
+        self.last_preview = Instant::now();
+        self.session.request_body = self.request.preview(&self.request_headers);
+        self.session.response_body = self.response.preview(&self.response_headers);
+        self.publish();
+    }
+
     pub fn publish(&mut self) {
         if !self.suppressed {
             self.session.duration = self.began.elapsed().as_millis() as u64;
@@ -787,17 +934,35 @@ impl Recording {
             if self.suppressed {
                 return self.session.clone();
             }
+            if self.desktop && self.session.method != "CONNECT" {
+                if self.receiving_request {
+                    self.session.request_body_complete = Some(false);
+                }
+                if self.session.error.is_some() && self.session.response_body_complete.is_none() {
+                    self.session.response_body_complete = Some(false);
+                }
+            }
+            if self.desktop && !self.session.incognito && self.session.method != "CONNECT" {
+                let request = (!self.receiving_request).then_some(&self.request);
+                let response = self.session.error.is_none().then_some(&self.response);
+                history.save_desktop(&mut self.session, [request, response]);
+                return self.session.clone();
+            }
             if self.session.method != "CONNECT" {
-                match history.archive(&self.session, "request", &self.request) {
-                    Ok(value) => self.session.request_body_complete = Some(value),
-                    Err(error) => {
-                        history.error = Some(format!("Cannot archive request body: {error}"))
+                if !self.desktop || !self.receiving_request {
+                    match history.archive(&self.session, "request", &self.request) {
+                        Ok(value) => self.session.request_body_complete = Some(value),
+                        Err(error) => {
+                            history.error = Some(format!("Cannot archive request body: {error}"))
+                        }
                     }
                 }
-                match history.archive(&self.session, "response", &self.response) {
-                    Ok(value) => self.session.response_body_complete = Some(value),
-                    Err(error) => {
-                        history.error = Some(format!("Cannot archive response body: {error}"))
+                if !self.desktop || self.session.error.is_none() {
+                    match history.archive(&self.session, "response", &self.response) {
+                        Ok(value) => self.session.response_body_complete = Some(value),
+                        Err(error) => {
+                            history.error = Some(format!("Cannot archive response body: {error}"))
+                        }
                     }
                 }
             }

@@ -523,6 +523,7 @@ impl ObservedBody {
             self.record.lock().unwrap().finish(error);
         } else if error.is_none() {
             let mut record = self.record.lock().unwrap();
+            record.receiving_request = false;
             if record.match_list_filters() {
                 record.publish();
             }
@@ -557,6 +558,7 @@ impl HttpBody for ObservedBody {
                             ))));
                         }
                     }
+                    record.publish_preview();
                 }
                 if let Some(trailers) = frame.trailers_ref() {
                     let mut record = self.record.lock().unwrap();
@@ -691,6 +693,9 @@ impl Engine {
     async fn configure_proxy(self: &Arc<Self>, input: &Value) -> Result<()> {
         {
             let _serial = self.settings_change.lock().await;
+            if self.shutdown.is_cancelled() {
+                return Err(Error::new(503, "Capture has stopped for shutdown"));
+            }
             let mut proxy = self.proxy.lock().await;
             let port = input["port"].as_u64().map(|port| port as u16);
             let selected_port = port.unwrap_or(proxy.port);
@@ -2973,6 +2978,7 @@ impl Engine {
         let body = if let Some(bytes) = bytes {
             buffered(bytes, &record.lock().unwrap().session.request_trailers)?
         } else if let Some(incoming) = incoming {
+            record.lock().unwrap().receiving_request = !incoming.is_end_stream();
             ObservedBody {
                 inner: incoming,
                 record: record.clone(),
@@ -3421,20 +3427,47 @@ impl Running {
         result.map(|_| ()).map_err(|e| e.to_string())
     }
 
-    pub async fn stop(self) {
+    async fn quiesce(&self) {
         self.engine.shutdown.cancel();
         Engine::stop_proxy(&mut *self.engine.proxy.lock().await).await;
         self.engine.rules.close();
         self.engine.ui.close();
         self.control_task.abort();
-        let _ = self.control_task.await;
         self.engine.tasks.close();
         self.engine.tasks.wait().await;
+    }
+
+    async fn prepare_close(&self) -> Result<()> {
+        self.quiesce().await;
+        self.engine.flush_captures(true).await
+    }
+
+    pub async fn stop(self) {
+        if let Err(error) = self.prepare_close().await {
+            eprintln!("Could not save capture history before stopping: {error}");
+        }
+        let _ = self.control_task.await;
         self.engine.history.lock().unwrap().checkpoint();
         if std::fs::read(&self.descriptor).ok().as_deref() == Some(self.owned_descriptor.as_slice())
         {
             let _ = std::fs::remove_file(&self.descriptor);
         }
+    }
+}
+
+impl Engine {
+    async fn flush_captures(&self, force: bool) -> Result<()> {
+        let writer = self.history.lock().unwrap().capture_writer();
+        let Some(writer) = writer else {
+            return Ok(());
+        };
+        let history = self.history.clone();
+        tokio::task::spawn_blocking(move || {
+            while writer.flush(&history, force)? && force {}
+            Ok(())
+        })
+        .await
+        .map_err(Error::bad)?
     }
 }
 
@@ -3532,6 +3565,24 @@ async fn start(config: Config) -> Result<Running> {
         control_engine.accept(control, true, cancel).await;
     });
     let ready = json!({"controlPort": control_port, "proxyPort": proxy_port, "caPath": engine.authority.ca_path});
+    if engine.config.desktop_captures {
+        let capture_engine = engine.clone();
+        engine.tasks.spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(200));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = capture_engine.shutdown.cancelled() => break,
+                    _ = tick.tick() => {
+                        if let Err(error) = capture_engine.flush_captures(false).await {
+                            capture_engine.history.lock().unwrap().error =
+                                Some(format!("Cannot save capture history: {error}"));
+                        }
+                    }
+                }
+            }
+        });
+    }
     Ok(Running {
         engine,
         control_task,

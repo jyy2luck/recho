@@ -1,0 +1,203 @@
+use super::{Detail, Phase, RuleSource};
+use crate::{
+    storage::Session,
+    wire::{decoded, parse_headers},
+};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+
+const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RECORDS: usize = 256;
+
+#[derive(Clone)]
+struct Message {
+    headers: String,
+    trailers: String,
+    body: Arc<[u8]>,
+    notice: Option<&'static str>,
+}
+
+struct Entry {
+    id: String,
+    messages: [Option<Message>; 2],
+    sources: Vec<RuleSource>,
+    size: usize,
+}
+
+#[derive(Default)]
+struct Recent {
+    entries: VecDeque<Entry>,
+    bytes: usize,
+}
+
+impl Recent {
+    fn remove(&mut self, id: &str) -> Option<Entry> {
+        let index = self.entries.iter().position(|entry| entry.id == id)?;
+        let entry = self.entries.remove(index)?;
+        self.bytes -= entry.size;
+        Some(entry)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct LiveDetails(Arc<Mutex<Recent>>);
+
+impl LiveDetails {
+    pub fn get(&self, id: &str, phase: Phase) -> Option<Detail> {
+        let (message, rule_sources) = {
+            let recent = self.0.lock().unwrap();
+            let entry = recent.entries.iter().rev().find(|entry| entry.id == id)?;
+            let message = entry.messages[usize::from(phase == Phase::Response)].clone()?;
+            (message, entry.sources.clone())
+        };
+        let bytes = if message.notice.is_some() {
+            message.body.to_vec()
+        } else {
+            let headers = parse_headers(&message.headers).ok()?;
+            decoded(&message.body, &headers, MAX_BODY_BYTES).ok()?
+        };
+        Some(Detail {
+            id: id.into(),
+            phase,
+            headers: message.headers,
+            trailers: message.trailers,
+            bytes,
+            notice: message.notice.map(str::to_owned),
+            rule_sources,
+        })
+    }
+
+    pub(crate) fn publish(&self, session: &Session, bodies: [Option<Arc<[u8]>>; 2]) {
+        let [request, response] = bodies;
+        let mut recent = self.0.lock().unwrap();
+        let mut previous = recent
+            .remove(&session.id)
+            .map_or([None, None], |entry| entry.messages)
+            .into_iter();
+        let messages = [
+            (
+                &session.request_headers,
+                &session.request_trailers,
+                &session.request_body,
+                session.request_body_complete,
+                request,
+            ),
+            (
+                &session.response_headers,
+                &session.response_trailers,
+                &session.response_body,
+                session.response_body_complete,
+                response,
+            ),
+        ]
+        .map(|(headers, trailers, preview, complete, body)| {
+            let cached = previous.next().flatten();
+            let (body, notice) = match complete {
+                Some(true) => {
+                    let body = body.or_else(|| {
+                        cached
+                            .filter(|message| {
+                                message.notice.is_none() && &message.headers == headers
+                            })
+                            .map(|message| message.body)
+                    })?;
+                    if body.len() > MAX_BODY_BYTES {
+                        return None;
+                    }
+                    (body, None)
+                }
+                Some(false) => (
+                    Arc::from(preview.as_bytes()),
+                    Some("仅显示预览：完整正文未保留。"),
+                ),
+                None if session.error.is_some() || session.method == "CONNECT" => (
+                    Arc::from(preview.as_bytes()),
+                    Some("仅显示预览：完整正文不可用。"),
+                ),
+                None => (
+                    Arc::from(preview.as_bytes()),
+                    Some("正在接收，当前显示已收到的内容。"),
+                ),
+            };
+            Some(Message {
+                headers: headers.clone(),
+                trailers: trailers.clone(),
+                body,
+                notice,
+            })
+        });
+        let size = session.id.len()
+            + messages
+                .iter()
+                .flatten()
+                .map(|message| message.headers.len() + message.trailers.len() + message.body.len())
+                .sum::<usize>()
+            + session
+                .rule_sources
+                .iter()
+                .map(|source| source.file.len() + source.text.len())
+                .sum::<usize>();
+        if size > MAX_CACHE_BYTES || messages.iter().all(Option::is_none) {
+            return;
+        }
+        while recent.bytes + size > MAX_CACHE_BYTES || recent.entries.len() == MAX_RECORDS {
+            recent.bytes -= recent.entries.pop_front().unwrap().size;
+        }
+        recent.bytes += size;
+        recent.entries.push_back(Entry {
+            id: session.id.clone(),
+            messages,
+            sources: session.rule_sources.clone(),
+            size,
+        });
+    }
+
+    pub(crate) fn remove(&self, id: &str) {
+        self.0.lock().unwrap().remove(id);
+    }
+
+    pub(crate) fn clear(&self) {
+        *self.0.lock().unwrap() = Recent::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_details_replaces_preview_and_keeps_exact_binary() {
+        let cache = LiveDetails::default();
+        let mut session = Session {
+            id: "recent".into(),
+            response_body: "preview".into(),
+            ..Default::default()
+        };
+        cache.publish(&session, [None, None]);
+        let preview = cache.get(&session.id, Phase::Response).unwrap();
+        assert_eq!(preview.bytes, b"preview");
+        assert!(preview.notice.is_some());
+
+        session.response_body_complete = Some(true);
+        cache.publish(&session, [None, Some(Arc::from([0xff, 0, 0x20]))]);
+        let complete = cache.get(&session.id, Phase::Response).unwrap();
+        assert_eq!(complete.bytes, [0xff, 0, 0x20]);
+        assert!(complete.notice.is_none());
+        cache.publish(&session, [None, None]);
+        assert_eq!(
+            cache.get(&session.id, Phase::Response).unwrap().bytes,
+            [0xff, 0, 0x20]
+        );
+
+        cache.publish(
+            &session,
+            [None, Some(Arc::from(vec![0; MAX_BODY_BYTES + 1]))],
+        );
+        assert!(cache.get(&session.id, Phase::Response).is_none());
+        cache.remove(&session.id);
+        assert!(cache.get(&session.id, Phase::Request).is_none());
+    }
+}

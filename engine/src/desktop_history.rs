@@ -137,17 +137,39 @@ impl History {
             .prepare("SELECT id FROM sessions WHERE archived = 0 ORDER BY started_at, id")?
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        self.live_ids.clear();
+        self.next_live_id = 1;
         for id in active_ids {
+            self.assign_live_id(&id);
+        }
+        let incognito: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|row| row.incognito)
+            .map(|row| row.id.clone())
+            .collect();
+        for id in incognito {
             self.assign_live_id(&id);
         }
         self.desktop_updates = Some(CaptureUpdates {
             reload: true,
             ..Default::default()
         });
+        self.pending_captures = Some(PendingCaptures::open(
+            &self.directory.join("history.sqlite"),
+        )?);
         Ok(())
     }
 
     pub(super) fn is_archived(&self, id: &str) -> Result<Option<bool>> {
+        if self.live_ids.contains_key(id)
+            && self
+                .pending_captures
+                .as_ref()
+                .is_some_and(|pending| pending.entries.contains_key(id))
+        {
+            return Ok(Some(false));
+        }
         Ok(self
             .db
             .query_row("SELECT archived FROM sessions WHERE id = ?", [id], |row| {
@@ -157,7 +179,26 @@ impl History {
     }
 
     pub(super) fn publish_capture(&mut self, session: &Session) {
+        let bodies = if session.incognito {
+            ["request", "response"].map(|phase| {
+                self.volatile_bodies
+                    .get(&(session.id.clone(), phase.to_owned()))
+                    .filter(|body| body.len() <= 64 * 1024)
+                    .cloned()
+            })
+        } else {
+            [None, None]
+        };
+        self.publish_capture_with_bodies(session, bodies);
+    }
+
+    pub(super) fn publish_capture_with_bodies(
+        &mut self,
+        session: &Session,
+        bodies: [Option<Arc<[u8]>>; 2],
+    ) {
         if let Some(updates) = &mut self.desktop_updates {
+            self.live_details.publish(session, bodies);
             let mut row = Row::from(session);
             row.live_id = self.live_ids.get(&session.id).copied();
             updates.rows.insert(session.id.clone(), row);
@@ -194,9 +235,19 @@ impl History {
             rows.extend(
                 self.sessions
                     .iter()
-                    .filter(|s| s.incognito && s.capture_group == group)
+                    .filter(|s| self.live_ids.contains_key(&s.id) && s.capture_group == group)
                     .map(|session| (session.id.clone(), self.capture_row(session))),
             );
+            if let Some(pending) = &self.pending_captures {
+                rows.extend(
+                    pending
+                        .entries
+                        .values()
+                        .map(|entry| &entry.session)
+                        .filter(|s| self.live_ids.contains_key(&s.id) && s.capture_group == group)
+                        .map(|session| (session.id.clone(), self.capture_row(session))),
+                );
+            }
             let updates = self.desktop_updates.as_mut().unwrap();
             updates.rows.clear();
             updates.reload = false;
@@ -216,12 +267,11 @@ impl History {
         }))
     }
 
-    pub(crate) fn archive_captures(
-        &mut self,
+    pub(super) fn mark_captures_archived(
+        transaction: &rusqlite::Transaction<'_>,
         group: &str,
         ids: Option<&[String]>,
-    ) -> Result<(usize, usize)> {
-        let transaction = self.db.transaction()?;
+    ) -> Result<Vec<String>> {
         let archived = if let Some(ids) = ids {
             let mut update = transaction.prepare(&format!(
                 "UPDATE sessions SET archived = 1 WHERE archived = 0 AND {GROUP} = ? AND id = ? RETURNING id"
@@ -244,36 +294,7 @@ impl History {
                 .query_map([group], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        transaction.commit()?;
-        for id in &archived {
-            self.live_ids.remove(id);
-        }
-        let discarded = self
-            .sessions
-            .iter()
-            .filter(|row| {
-                row.incognito
-                    && row.capture_group == group
-                    && ids.is_none_or(|ids| ids.contains(&row.id))
-            })
-            .count();
-        if let Some(ids) = ids {
-            self.sessions.retain(|row| {
-                let keep = row.capture_group != group || !ids.contains(&row.id);
-                if !keep {
-                    self.session_revisions.remove(&row.id);
-                    self.live_ids.remove(&row.id);
-                }
-                keep
-            });
-            self.volatile_bodies
-                .retain(|(id, _), _| self.session_revisions.contains_key(id));
-            self.revision += 1;
-            self.reset_capture_updates();
-        } else {
-            self.clear_group(group);
-        }
-        Ok((archived.len(), discarded))
+        Ok(archived)
     }
 
     pub(super) fn assign_live_id(&mut self, id: &str) {
@@ -352,16 +373,28 @@ impl History {
             .filter(|record| record.to_string().to_lowercase().contains(&folded))
             .collect();
         if self.desktop_updates.is_some() {
+            let mut seen: BTreeSet<String> = records
+                .iter()
+                .map(|record| record["id"].as_str().unwrap().to_owned())
+                .collect();
+            if let Some(pending) = &self.pending_captures {
+                for session in pending.entries.values().map(|entry| &entry.session) {
+                    if !self.live_ids.contains_key(&session.id) || !seen.insert(session.id.clone())
+                    {
+                        continue;
+                    }
+                    let record = self.capture_list_record(session);
+                    if record.to_string().to_lowercase().contains(&folded) {
+                        records.push(record);
+                    }
+                }
+            }
             let mut statement = self.db.prepare(
                 "SELECT document FROM sessions WHERE archived = 0
                  AND (?1 = '' OR instr(lower(document), lower(?1)) > 0)
                  ORDER BY started_at DESC, rowid DESC LIMIT ?2",
             )?;
             let mut rows = statement.query(params![query, self.limit as i64])?;
-            let mut seen: BTreeSet<String> = records
-                .iter()
-                .map(|record| record["id"].as_str().unwrap().to_owned())
-                .collect();
             while let Some(row) = rows.next()? {
                 let document = row.get_ref(0)?.as_str().map_err(crate::wire::Error::bad)?;
                 let session: Session = serde_json::from_str(document)?;
@@ -650,6 +683,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut history = History::open(dir.path(), 200).unwrap();
         history.enable_desktop_captures().unwrap();
+        let writer = history.capture_writer().unwrap();
+        let shared = Arc::new(Mutex::new(history));
+        let mut history = shared.lock().unwrap();
         let time = "2026-11-25T12:00:00.000Z";
         let oldest = capture("oldest", "default", time);
         history.insert(&oldest);
@@ -697,6 +733,9 @@ mod tests {
                 .unwrap()["id"],
             private.id
         );
+        drop(history);
+        while writer.flush(&shared, true).unwrap() {}
+        let history = shared.lock().unwrap();
         let selected = history
             .prepare_history_delete(HistoryDeletion::Selected(vec![
                 oldest.id.clone(),
@@ -704,7 +743,9 @@ mod tests {
             ]))
             .unwrap();
         assert_eq!((selected.count(), selected.active), (1, 1));
-        assert_eq!(history.archive_captures("default", None).unwrap(), (206, 1));
+        drop(history);
+        assert_eq!(writer.archive(&shared, "default", None).unwrap(), (206, 1));
+        let mut history = shared.lock().unwrap();
         assert!(
             history
                 .find_capture(&live_id.to_string(), true)
@@ -734,6 +775,7 @@ mod tests {
                 .is_none()
         );
         drop(history);
+        drop(shared);
 
         let mut reopened = History::open(dir.path(), 200).unwrap();
         reopened.enable_desktop_captures().unwrap();
@@ -770,6 +812,10 @@ mod tests {
         assert!(reopened.get(&other.id).unwrap().is_none());
         let additional_day = capture("second-day", "other-tab", "2026-11-26T12:00:00.000Z");
         reopened.insert(&additional_day);
+        let writer = reopened.capture_writer().unwrap();
+        let shared = Arc::new(Mutex::new(reopened));
+        assert!(writer.flush(&shared, true).unwrap());
+        let mut reopened = shared.lock().unwrap();
         let days = reopened.desktop_history_page(None, 0, "").unwrap().days;
         assert_eq!(days.len(), 2);
         let plan = reopened
