@@ -134,22 +134,26 @@ impl History {
         )?;
         let active_ids = self
             .db
-            .prepare("SELECT id FROM sessions WHERE archived = 0 ORDER BY started_at, id")?
-            .query_map([], |row| row.get::<_, String>(0))?
+            .prepare(&format!(
+                "SELECT id, {GROUP} FROM sessions WHERE archived = 0 ORDER BY started_at, id"
+            ))?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         self.live_ids.clear();
-        self.next_live_id = 1;
-        for id in active_ids {
-            self.assign_live_id(&id);
+        self.next_live_ids.clear();
+        for (id, group) in active_ids {
+            self.assign_live_id(&id, &group);
         }
         let incognito: Vec<_> = self
             .sessions
             .iter()
             .filter(|row| row.incognito)
-            .map(|row| row.id.clone())
+            .map(|row| (row.id.clone(), row.capture_group.clone()))
             .collect();
-        for id in incognito {
-            self.assign_live_id(&id);
+        for (id, group) in incognito {
+            self.assign_live_id(&id, &group);
         }
         self.desktop_updates = Some(CaptureUpdates {
             reload: true,
@@ -200,7 +204,7 @@ impl History {
         if let Some(updates) = &mut self.desktop_updates {
             self.live_details.publish(session, bodies);
             let mut row = Row::from(session);
-            row.live_id = self.live_ids.get(&session.id).copied();
+            row.live_id = self.live_ids.get(&session.id).map(|(_, number)| *number);
             updates.rows.insert(session.id.clone(), row);
         }
     }
@@ -297,22 +301,41 @@ impl History {
         Ok(archived)
     }
 
-    pub(super) fn assign_live_id(&mut self, id: &str) {
+    pub(super) fn assign_live_id(&mut self, id: &str, group: &str) {
         if !self.live_ids.contains_key(id) {
-            self.live_ids.insert(id.to_owned(), self.next_live_id);
-            self.next_live_id += 1;
+            let group = if group.is_empty() { "default" } else { group };
+            let next = self.next_live_ids.entry(group.to_owned()).or_insert(1);
+            self.live_ids
+                .insert(id.to_owned(), (group.to_owned(), *next));
+            *next += 1;
         }
+    }
+
+    pub(super) fn restart_live_ids(&mut self, group: &str) {
+        // Captures can arrive while the archive transaction is running.
+        let mut remaining: Vec<_> = self
+            .live_ids
+            .values_mut()
+            .filter(|(current, _)| current == group)
+            .map(|(_, number)| number)
+            .collect();
+        remaining.sort_unstable_by_key(|number| **number);
+        let next = remaining.len() as u64 + 1;
+        for (index, number) in remaining.into_iter().enumerate() {
+            *number = index as u64 + 1;
+        }
+        self.next_live_ids.insert(group.to_owned(), next);
     }
 
     pub(crate) fn capture_row(&self, session: &Session) -> Row {
         let mut row = Row::from(session);
-        row.live_id = self.live_ids.get(&session.id).copied();
+        row.live_id = self.live_ids.get(&session.id).map(|(_, number)| *number);
         row
     }
 
     pub(crate) fn capture_record(&self, session: &Session) -> Value {
         let mut record = json!(session);
-        if let Some(number) = self.live_ids.get(&session.id) {
+        if let Some((_, number)) = self.live_ids.get(&session.id) {
             record["liveId"] = json!(number);
         }
         record
@@ -334,7 +357,7 @@ impl History {
             if let Some((uuid, _)) = self
                 .live_ids
                 .iter()
-                .find(|(_, live)| **live == number as u64)
+                .find(|(_, (group, live))| group == &self.capture_group && *live == number as u64)
                 && let Some(session) = self.get(uuid)?
             {
                 return Ok(Some(self.capture_record(&session)));
@@ -676,6 +699,39 @@ mod tests {
         );
         assert!(!next.has_more);
         assert_eq!(next.days[0].total, 205);
+    }
+
+    #[test]
+    fn clearing_one_capture_tab_restarts_its_ids_even_if_another_tab_has_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::open(dir.path(), 200).unwrap();
+        history.enable_desktop_captures().unwrap();
+        let writer = history.capture_writer().unwrap();
+        let time = "2026-11-25T12:00:00.000Z";
+        let other = capture("other", "other-tab", time);
+        history.insert(&other);
+        history.insert(&capture("old-first", "default", time));
+        history.insert(&capture("old-second", "default", time));
+        let shared = Arc::new(Mutex::new(history));
+
+        writer.archive(&shared, "default", None).unwrap();
+        let mut history = shared.lock().unwrap();
+        let first = capture("new-first", "default", time);
+        let second = capture("new-second", "default", time);
+        history.insert(&first);
+        history.insert(&second);
+        assert_eq!(history.capture_row(&first).live_id, Some(1));
+        assert_eq!(history.capture_row(&second).live_id, Some(2));
+        assert_eq!(history.capture_row(&other).live_id, Some(1));
+        assert_eq!(
+            history.find_capture("1", true).unwrap().unwrap()["id"],
+            first.id
+        );
+        history.capture_group = "other-tab".into();
+        assert_eq!(
+            history.find_capture("1", true).unwrap().unwrap()["id"],
+            other.id
+        );
     }
 
     #[test]

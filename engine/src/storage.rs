@@ -187,8 +187,8 @@ pub struct History {
     epoch: Uuid,
     pub revision: u64,
     session_revisions: BTreeMap<String, u64>,
-    live_ids: BTreeMap<String, u64>,
-    next_live_id: u64,
+    live_ids: BTreeMap<String, (String, u64)>,
+    next_live_ids: BTreeMap<String, u64>,
     pub capture_list_filters: crate::capture_filters::Filters,
     limit: usize,
     pub error: Option<String>,
@@ -226,7 +226,7 @@ impl History {
             revision: 0,
             session_revisions: BTreeMap::new(),
             live_ids: BTreeMap::new(),
-            next_live_id: 1,
+            next_live_ids: BTreeMap::new(),
             capture_list_filters: crate::capture_filters::Filters::load(directory)?,
             limit,
             error: None,
@@ -285,7 +285,7 @@ impl History {
         self.revision += 1;
         self.session_revisions
             .insert(session.id.clone(), self.revision);
-        self.assign_live_id(&session.id);
+        self.assign_live_id(&session.id, &session.capture_group);
         self.sessions.insert(0, session.clone());
         if self.desktop_updates.is_some() {
             if !session.incognito {
@@ -369,6 +369,7 @@ impl History {
             }
         } else {
             self.live_ids.clear();
+            self.next_live_ids.clear();
         }
         self.sessions.clear();
         self.revision += 1;
@@ -431,7 +432,7 @@ impl History {
             }
         } else if self.desktop_updates.is_some() {
             for (session, _, _) in &items {
-                self.assign_live_id(&session.id);
+                self.assign_live_id(&session.id, &session.capture_group);
             }
             self.reset_capture_updates();
         }
@@ -450,6 +451,7 @@ impl History {
         self.revision += 1;
         self.session_revisions.clear();
         self.live_ids.clear();
+        self.next_live_ids.clear();
         self.volatile_bodies.clear();
         self.volatile_body_bytes = 0;
         self.reset_capture_updates();

@@ -140,6 +140,9 @@ impl CaptureWriter {
                 history.live_details.remove(id);
             }
             history.drop_volatile_bodies(&removed);
+            if ids.is_none() {
+                history.restart_live_ids(group);
+            }
             history.revision += 1;
             history.reset_capture_updates();
             return Ok((saved, discarded));
