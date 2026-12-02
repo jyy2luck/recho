@@ -126,7 +126,7 @@ pub(super) fn dialog_header(
     control_row(ui);
     let close = ui
         .horizontal(|ui| {
-            ui.heading(title);
+            Theme::dialog_title(ui, title);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = ui.add_enabled(
                     enabled,
@@ -179,6 +179,148 @@ pub(super) fn dialog_columns<R>(
                 content(ui, selection);
             });
     });
+}
+
+pub(super) struct Dialog {
+    id: egui::Id,
+    frame: egui::Frame,
+}
+
+#[derive(Clone, Copy, Default)]
+struct DialogState {
+    frame_number: u64,
+    bounds: Option<egui::Rect>,
+    position: Option<egui::Pos2>,
+    size: Option<egui::Vec2>,
+    drag_origin: Option<egui::Rect>,
+}
+
+const DIALOG_EDGES: [(i8, i8); 8] = [
+    (-1, 0),
+    (1, 0),
+    (0, -1),
+    (0, 1),
+    (-1, -1),
+    (1, -1),
+    (-1, 1),
+    (1, 1),
+];
+
+impl Dialog {
+    pub(super) fn show<R>(
+        self,
+        ctx: &egui::Context,
+        content: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::ModalResponse<R> {
+        let state_id = self.id.with("dialog_state");
+        let frame_number = ctx.cumulative_frame_nr();
+        let mut state = ctx
+            .data(|data| data.get_temp::<DialogState>(state_id))
+            .filter(|state| frame_number.saturating_sub(state.frame_number) <= 1)
+            .unwrap_or_default();
+        let margins = self.frame.total_margin().sum();
+        let viewport = ctx.content_rect();
+        let active_drag = [(0, 0)].into_iter().chain(DIALOG_EDGES).find_map(|edge| {
+            let response = ctx.read_response(self.id.with(edge))?;
+            Some((edge, response.total_drag_delta()?))
+        });
+        if let Some(((x, y), delta)) = active_drag
+            && let Some(bounds) = state.bounds
+        {
+            let origin = *state.drag_origin.get_or_insert(bounds);
+            if (x, y) == (0, 0) {
+                state.position = Some(origin.min + delta);
+            } else {
+                let minimum = egui::vec2(240.0, 112.0).min(origin.size());
+                let mut next = origin;
+                if x < 0 {
+                    next.min.x = (origin.min.x + delta.x)
+                        .max(viewport.left())
+                        .min(origin.right() - minimum.x);
+                } else if x > 0 {
+                    next.max.x = (origin.max.x + delta.x)
+                        .min(viewport.right())
+                        .max(origin.left() + minimum.x);
+                }
+                if y < 0 {
+                    next.min.y = (origin.min.y + delta.y)
+                        .max(viewport.top())
+                        .min(origin.bottom() - minimum.y);
+                } else if y > 0 {
+                    next.max.y = (origin.max.y + delta.y)
+                        .min(viewport.bottom())
+                        .max(origin.top() + minimum.y);
+                }
+                state.position = Some(next.min);
+                state.size = Some(next.size() - margins);
+            }
+        } else {
+            state.drag_origin = None;
+        }
+        state.frame_number = frame_number;
+        state.size = state
+            .size
+            .map(|size| size.min(viewport.size() - margins).max(egui::Vec2::ZERO));
+        ctx.data_mut(|data| data.insert_temp(state_id, state));
+
+        let mut area = egui::Modal::default_area(self.id).movable(false);
+        if let Some(position) = state.position {
+            area = egui::Area::new(self.id)
+                .kind(egui::UiKind::Modal)
+                .sense(egui::Sense::hover())
+                .order(egui::Order::Foreground)
+                .current_pos(position)
+                .movable(false);
+        }
+        let reply = egui::Modal::new(self.id)
+            .area(area)
+            .frame(self.frame)
+            .show(ctx, |ui| {
+                if let Some(size) = state.size {
+                    ui.set_width(size.x);
+                    ui.set_height(size.y);
+                }
+                if let Some(bounds) = state.bounds {
+                    let width = state.size.map_or(bounds.width() - margins.x, |size| size.x);
+                    let title = egui::Rect::from_min_size(
+                        ui.min_rect().min,
+                        egui::vec2(width, CONTROL_HEIGHT),
+                    );
+                    ui.interact(title, self.id.with((0_i8, 0_i8)), egui::Sense::drag())
+                        .on_hover_and_drag_cursor(egui::CursorIcon::Grab);
+                }
+                let result = content(ui);
+                let bounds = self.frame.outer_rect(ui.min_rect());
+                let corner = bounds.right_bottom() - egui::vec2(5.0, 5.0);
+                ui.painter().line_segment(
+                    [corner - egui::vec2(6.0, 0.0), corner - egui::vec2(0.0, 6.0)],
+                    ui.visuals().window_stroke,
+                );
+                let extent = |edge: i8, min: f32, max: f32| match edge {
+                    -1 => (min - 3.0, min + 7.0),
+                    1 => (max - 7.0, max + 3.0),
+                    _ => (min + 7.0, max - 7.0),
+                };
+                for (x, y) in DIALOG_EDGES {
+                    let (left, right) = extent(x, bounds.left(), bounds.right());
+                    let (top, bottom) = extent(y, bounds.top(), bounds.bottom());
+                    let hit =
+                        egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
+                    let cursor = match (x, y) {
+                        (0, _) => egui::CursorIcon::ResizeVertical,
+                        (_, 0) => egui::CursorIcon::ResizeHorizontal,
+                        _ if x == y => egui::CursorIcon::ResizeNwSe,
+                        _ => egui::CursorIcon::ResizeNeSw,
+                    };
+                    ui.interact(hit, self.id.with((x, y)), egui::Sense::drag())
+                        .on_hover_and_drag_cursor(cursor);
+                }
+                result
+            });
+        state.bounds = Some(reply.response.rect);
+        ctx.data_mut(|data| data.insert_temp(state_id, state));
+        reply
+    }
 }
 
 impl Palette {
@@ -432,17 +574,53 @@ impl Theme {
         color.palette(ctx.theme())
     }
 
-    pub(super) fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
-        egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style()))
+    pub(super) fn modal(ctx: &egui::Context, id: egui::Id) -> Dialog {
+        Dialog {
+            id,
+            frame: egui::Frame::window(&ctx.global_style()),
+        }
+    }
+
+    pub(super) fn dialog_width(ui: &mut egui::Ui, initial: f32) -> f32 {
+        let width = Self::dialog_size(ui).map_or(initial, |size| size.x);
+        ui.set_width(width);
+        width
+    }
+
+    pub(super) fn dialog_title(ui: &mut egui::Ui, title: impl Into<egui::RichText>) {
+        ui.add(egui::Label::new(title.into().heading()).selectable(false));
+    }
+
+    pub(super) fn dialog_height(ui: &egui::Ui, initial: f32, footer_space: f32) -> f32 {
+        Self::dialog_size(ui).map_or(initial, |_| {
+            (ui.available_height() - footer_space).max(48.0)
+        })
+    }
+
+    pub(super) fn dialog_min_width(ui: &mut egui::Ui, initial: f32) {
+        if let Some(size) = Self::dialog_size(ui) {
+            ui.set_width(size.x);
+        } else {
+            ui.set_min_width(initial);
+        }
+    }
+
+    fn dialog_size(ui: &egui::Ui) -> Option<egui::Vec2> {
+        ui.ctx()
+            .data(|data| data.get_temp::<DialogState>(ui.layer_id().id.with("dialog_state")))?
+            .size
     }
 
     pub(super) fn compact_window<'a>(
         ctx: &egui::Context,
         title: impl egui::IntoAtoms<'a>,
     ) -> egui::Window<'a> {
-        egui::Window::new(title).title_frame(
-            egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::symmetric(12, 6)),
-        )
+        egui::Window::new(title)
+            .drag_area(egui::WindowDrag::TitleBar)
+            .title_frame(
+                egui::Frame::window(&ctx.global_style())
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
+            )
     }
 
     pub(super) fn apply(self, ctx: &egui::Context) {
@@ -609,6 +787,84 @@ mod tests {
                 assert_eq!(Theme::load(&path).unwrap(), expected);
             }
         }
+    }
+
+    #[test]
+    fn modal_moves_resizes_and_reopens_at_its_initial_size() {
+        let ctx = egui::Context::default();
+        let mut bounds = egui::Rect::NOTHING;
+        let mut render = |events, open| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    if open {
+                        bounds = Theme::modal(&ctx, egui::Id::new("modal_test"))
+                            .show(&ctx, |ui| {
+                                Theme::dialog_width(ui, 330.0);
+                                dialog_header(ui, "Title", true);
+                                let height = Theme::dialog_height(ui, 150.0, 0.0);
+                                ui.allocate_space(egui::vec2(0.0, height));
+                            })
+                            .response
+                            .rect;
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            bounds
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(vec![], true);
+        let initial = render(vec![], true);
+        assert_eq!(initial.center(), egui::pos2(500.0, 350.0));
+
+        let title = initial.min + egui::vec2(24.0, 30.0);
+        render(
+            vec![egui::Event::PointerMoved(title), button(title, true)],
+            true,
+        );
+        let drop = title + egui::vec2(35.0, 20.0);
+        let moved = render(vec![egui::Event::PointerMoved(drop)], true);
+        assert_eq!(moved, initial.translate(drop - title));
+        render(vec![button(drop, false)], true);
+
+        let corner = moved.right_bottom() - egui::vec2(3.0, 3.0);
+        render(
+            vec![egui::Event::PointerMoved(corner), button(corner, true)],
+            true,
+        );
+        let grown_corner = corner + egui::vec2(70.0, 50.0);
+        let grown = render(vec![egui::Event::PointerMoved(grown_corner)], true);
+        assert_eq!(grown.min, moved.min);
+        assert_eq!(grown.size(), moved.size() + (grown_corner - corner));
+        render(vec![button(grown_corner, false)], true);
+
+        let left = egui::pos2(grown.left() + 2.0, grown.center().y);
+        render(
+            vec![egui::Event::PointerMoved(left), button(left, true)],
+            true,
+        );
+        let inset = left + egui::vec2(40.0, 0.0);
+        let shrunk = render(vec![egui::Event::PointerMoved(inset)], true);
+        assert_eq!(shrunk.max, grown.max);
+        assert_eq!(shrunk.min, grown.min + (inset - left));
+        render(vec![button(inset, false)], true);
+
+        render(vec![], false);
+        render(vec![], true);
+        assert_eq!(render(vec![], true), initial);
     }
 
     #[test]

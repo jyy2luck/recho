@@ -311,7 +311,7 @@ impl RuleEditor {
         let mut cancel = false;
         let colors = Theme::current_palette(ctx);
         let reply = Theme::modal(ctx, egui::Id::new("rule_editor")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 52.0).min(800.0));
+            Theme::dialog_width(ui, (ctx.content_rect().width() - 52.0).min(800.0));
             let title = if self.baseline.is_some() {
                 "编辑规则"
             } else {
@@ -319,7 +319,11 @@ impl RuleEditor {
             };
             let dismiss = dialog_header(ui, title, !state.saving);
             egui::ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 190.0).max(220.0))
+                .max_height(Theme::dialog_height(
+                    ui,
+                    (ctx.content_rect().height() - 190.0).max(220.0),
+                    65.0,
+                ))
                 .show(ui, |ui| {
                     ui.add_enabled_ui(!state.saving, |ui| {
                         if let Some(text) = &mut self.advanced {

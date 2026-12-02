@@ -325,15 +325,15 @@ impl RulesUi {
         if self.rules.is_none() && self.rules_reply.is_none() && self.error.is_none() {
             self.refresh(worker);
         }
-        let width = (ctx.content_rect().width() - 64.0).min(820.0);
-        let height = (ctx.content_rect().height() - 130.0).min(400.0);
+        let width = (ctx.content_rect().width() - 64.0).min(1030.0);
+        let height = (ctx.content_rect().height() - 130.0).min(710.0);
         let modal = Theme::modal(ctx, egui::Id::new("local_rules")).show(ctx, |ui| {
-            ui.set_width(width);
+            let width = Theme::dialog_width(ui, width);
             let close = dialog_header(ui, "本地规则", !self.child_open());
             let current = self.category;
             dialog_columns(
                 ui,
-                egui::vec2(width, height),
+                egui::vec2(width, Theme::dialog_height(ui, height, 0.0)),
                 |ui| {
                     let mut selected = current;
                     for category in RuleCategory::CATEGORIES {
@@ -804,7 +804,7 @@ impl RulesUi {
         if let Some(item) = &self.delete {
             let colors = Theme::current_palette(ctx);
             let reply = Theme::modal(ctx, egui::Id::new("delete_rule")).show(ctx, |ui| {
-                ui.set_width(340.0);
+                Theme::dialog_width(ui, 340.0);
                 let close = dialog_header(ui, "删除规则", true);
                 ui.label(format!("确定删除「{}」？", label(&item["name"])));
                 dialog_footer(ui, |ui| {
@@ -892,7 +892,7 @@ impl RulesUi {
         let ready = self.can_create_folder();
         let colors = Theme::current_palette(ctx);
         let reply = Theme::modal(ctx, egui::Id::new("add_rule_folder")).show(ctx, |ui| {
-            ui.set_width(340.0);
+            Theme::dialog_width(ui, 340.0);
             let close = dialog_header(ui, title, true);
             let mut frame = colors.input_frame().begin(ui);
             let width = frame.content_ui.available_width();
@@ -947,10 +947,10 @@ impl RulesUi {
     fn log_dialog(&mut self, ctx: &egui::Context, worker: &Worker) {
         let Some(logs) = &self.logs else { return };
         let reply = Theme::modal(ctx, egui::Id::new("rule_logs")).show(ctx, |ui| {
-            ui.set_width(ctx.content_rect().width().min(740.0) - 48.0);
+            Theme::dialog_width(ui, ctx.content_rect().width().min(740.0) - 48.0);
             let close = dialog_header(ui, "脚本控制台", true);
             egui::ScrollArea::vertical()
-                .max_height(430.0)
+                .max_height(Theme::dialog_height(ui, 430.0, 48.0))
                 .show(ui, |ui| {
                     for log in logs.iter().rev() {
                         ui.weak(format!(

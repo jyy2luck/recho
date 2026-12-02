@@ -254,11 +254,11 @@ impl McpUi {
         }
         let dialog = Theme::modal(ctx, egui::Id::new("recho_mcp_dialog")).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            ui.set_width((ctx.content_rect().width() - 48.0).clamp(360.0, 680.0));
+            Theme::dialog_width(ui, (ctx.content_rect().width() - 48.0).clamp(360.0, 680.0));
             if self.editor.is_some() {
                 self.edit_token(ui, worker);
             } else if self.confirm_remote {
-                ui.heading("允许远程 MCP 访问");
+                Theme::dialog_title(ui, "允许远程 MCP 访问");
                 ui.label("Recho 将在独立端口监听。只有持有访问令牌的客户端可以连接。");
                 footer(ui, |ui| {
                     if ui
@@ -278,7 +278,7 @@ impl McpUi {
                     }
                 });
             } else if let Some((path, snippet)) = &self.confirm_codex {
-                ui.heading("将 Recho 写入 Codex 配置");
+                Theme::dialog_title(ui, "将 Recho 写入 Codex 配置");
                 ui.label(path.display().to_string());
                 ui.label("将添加或替换 [mcp_servers.recho] 段。访问令牌会以明文保存在此文件中。");
                 let (save, cancel) = footer(ui, |ui| {
@@ -333,7 +333,7 @@ impl McpUi {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui, worker: &Worker, proxy_port: u16, ready: bool) {
-        ui.heading("MCP 服务");
+        Theme::dialog_title(ui, "MCP 服务");
         ui.weak("将 Recho 接入 AI 客户端，查询抓包和调试数据。");
         ui.separator();
         self.availability(ui, worker, ready);
@@ -383,7 +383,7 @@ impl McpUi {
     }
 
     fn clients(&mut self, ui: &mut egui::Ui) {
-        ui.heading("配置 MCP 客户端");
+        Theme::dialog_title(ui, "配置 MCP 客户端");
         ui.weak("选择要连接 Recho 的客户端");
         ui.separator();
         let button_width = (ui.available_width() - 16.0) / 3.0;
@@ -450,7 +450,7 @@ impl McpUi {
             size,
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.heading(format!("将 Recho 连接到 {}", client.name()));
+                Theme::dialog_title(ui, format!("将 Recho 连接到 {}", client.name()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for (http, title) in [(false, "Stdio"), (true, "HTTP")] {
                         let selected = self.http == http;
@@ -610,7 +610,11 @@ impl McpUi {
             path,
             token.unwrap_or("<ACCESS_TOKEN>"),
         );
-        let max_height = (ui.ctx().content_rect().height() - 300.0).clamp(140.0, 440.0);
+        let max_height = Theme::dialog_height(
+            ui,
+            (ui.ctx().content_rect().height() - 300.0).clamp(140.0, 440.0),
+            56.0,
+        );
         egui::ScrollArea::vertical()
             .id_salt((client.name(), self.http))
             .max_height(max_height)
@@ -697,7 +701,7 @@ impl McpUi {
     }
 
     fn tokens(&mut self, ui: &mut egui::Ui, worker: &Worker, ready: bool) {
-        ui.heading("管理访问令牌");
+        Theme::dialog_title(ui, "管理访问令牌");
         ui.separator();
         self.availability(ui, worker, ready);
         let mut edit = None;
@@ -710,7 +714,7 @@ impl McpUi {
                 ui.weak("暂无访问令牌");
             }
             egui::ScrollArea::vertical()
-                .max_height(290.0)
+                .max_height(Theme::dialog_height(ui, 290.0, 66.0))
                 .show(ui, |ui| {
                     for token in tokens {
                         let id = label(&token["id"]);
@@ -785,7 +789,7 @@ impl McpUi {
             TokenEdit::Rename { name, .. } => ("重命名访问令牌", name, false),
             TokenEdit::Revoke { name, .. } => ("删除访问令牌", name, true),
         };
-        ui.heading(title);
+        Theme::dialog_title(ui, title);
         let busy = self.reply.is_some();
         if revoke {
             ui.label(format!(
@@ -793,11 +797,12 @@ impl McpUi {
             ));
         } else {
             ui.label("令牌名称");
+            let width = ui.available_width().min(600.0);
             let field = ui.add_enabled(
                 !busy,
                 egui::TextEdit::singleline(name)
                     .hint_text("请输入名称")
-                    .desired_width(600.0),
+                    .desired_width(width),
             );
             if !ui.memory(|memory| memory.focused().is_some()) {
                 field.request_focus();

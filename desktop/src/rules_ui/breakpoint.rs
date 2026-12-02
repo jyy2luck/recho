@@ -74,8 +74,8 @@ impl Breakpoint {
         let waiting = self.action.is_some();
         let reply =
             Theme::modal(ctx, egui::Id::new("paused_message").with(&self.id)).show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 60.0).min(740.0));
-                ui.heading(title(&self.summary));
+                Theme::dialog_width(ui, (ctx.content_rect().width() - 60.0).min(740.0));
+                Theme::dialog_title(ui, title(&self.summary));
                 ui.add(
                     egui::Label::new(format!(
                         "{}  {}",
@@ -98,7 +98,11 @@ impl Breakpoint {
                 if let Some(message) = &mut self.draft {
                     ui.add_enabled_ui(live && !waiting, |ui| {
                         egui::ScrollArea::vertical()
-                            .max_height((ctx.content_rect().height() * 0.62).min(510.0))
+                            .max_height(Theme::dialog_height(
+                                ui,
+                                (ctx.content_rect().height() * 0.62).min(510.0),
+                                42.0,
+                            ))
                             .show(ui, |ui| message.show(ui));
                     });
                 } else if self.request.is_some() {

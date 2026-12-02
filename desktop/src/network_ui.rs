@@ -46,7 +46,7 @@ impl PortDialog {
         let enabled = self.pending.is_none();
         let mut change = None;
         let modal = Theme::modal(ctx, egui::Id::new("proxy_port_dialog")).show(ctx, |ui| {
-            ui.set_width(width);
+            let width = Theme::dialog_width(ui, width);
             let close = dialog_header(ui, "修改端口号", enabled);
             ui.add_enabled_ui(enabled, |ui| {
                 ui.allocate_ui_with_layout(
@@ -343,12 +343,12 @@ impl NetworkUi {
         let width = (ctx.content_rect().width() - 64.0).min(820.0);
         let height = (ctx.content_rect().height() - 130.0).min(400.0);
         let modal = Theme::modal(ctx, egui::Id::new("network_configuration")).show(ctx, |ui| {
-            ui.set_width(width);
+            let width = Theme::dialog_width(ui, width);
             let close = dialog_header(ui, "网络配置", self.edit.is_none() && self.delete.is_none());
             let current = self.section;
             dialog_columns(
                 ui,
-                egui::vec2(width, height),
+                egui::vec2(width, Theme::dialog_height(ui, height, 0.0)),
                 |ui| {
                     let mut selected = current;
                     for section in NetworkSection::SECTIONS {
@@ -649,10 +649,14 @@ impl NetworkUi {
         let mut refresh = false;
         if let Some(edit) = &mut self.edit {
             let response = Theme::modal(ctx, egui::Id::new("network_editor")).show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 50.0).min(680.0));
+                Theme::dialog_width(ui, (ctx.content_rect().width() - 50.0).min(680.0));
                 let dismiss = dialog_header(ui, format!("编辑{}", edit.section.label()), !editing);
                 egui::ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 180.0).max(210.0))
+                    .max_height(Theme::dialog_height(
+                        ui,
+                        (ctx.content_rect().height() - 180.0).max(210.0),
+                        76.0,
+                    ))
                     .show(ui, |ui| {
                         ui.add_enabled_ui(!editing, |ui| edit.form(ui));
                     });
@@ -721,7 +725,7 @@ impl NetworkUi {
         if let Some(entry) = &self.delete {
             let result =
                 Theme::modal(ctx, egui::Id::new("delete_network_profile")).show(ctx, |ui| {
-                    ui.set_width(340.0);
+                    Theme::dialog_width(ui, 340.0);
                     let close = dialog_header(ui, "删除配置", true);
                     ui.label(format!("确定删除「{}」？", label(&entry["name"])));
                     dialog_footer(ui, |ui| {

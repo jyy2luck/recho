@@ -147,12 +147,16 @@ impl<T> ShareUi<T> {
         let colors = Theme::current_palette(ctx);
         let modal =
             Theme::modal(ctx, egui::Id::new(("import_share", draft.title))).show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 48.0).clamp(280.0, 560.0));
+                Theme::dialog_width(ui, (ctx.content_rect().width() - 48.0).clamp(280.0, 560.0));
                 let close = dialog_header(ui, draft.title, draft.file.is_none());
                 match &draft.preview {
                     Some((_, summary)) => {
                         egui::ScrollArea::vertical()
-                            .max_height((ui.available_height() * 0.42).clamp(80.0, 300.0))
+                            .max_height(Theme::dialog_height(
+                                ui,
+                                (ui.available_height() * 0.42).clamp(80.0, 300.0),
+                                60.0,
+                            ))
                             .show(ui, |ui| ui.add(egui::Label::new(summary).selectable(true)));
                     }
                     None => {

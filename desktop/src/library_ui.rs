@@ -564,10 +564,10 @@ impl LibraryUi {
         let Some(editor) = &mut self.edit else { return };
         let busy = self.reply.is_some();
         let reply = Theme::modal(ctx, egui::Id::new("edit_library")).show(ctx, |ui| {
-            ui.set_min_width(320.0);
+            Theme::dialog_min_width(ui, 320.0);
             let valid = match editor {
                 Edit::Bookmark { name, folder, .. } => {
-                    ui.heading("编辑书签");
+                    Theme::dialog_title(ui, "编辑书签");
                     ui.label("名称");
                     ui.text_edit_singleline(name);
                     ui.label("文件夹");
@@ -575,21 +575,24 @@ impl LibraryUi {
                     !name.trim().is_empty()
                 }
                 Edit::AddFolder(name) => {
-                    ui.heading("新建文件夹");
+                    Theme::dialog_title(ui, "新建文件夹");
                     ui.add(egui::TextEdit::singleline(name).hint_text("使用 / 建立层级"));
                     !name.trim_matches([' ', '/']).is_empty()
                 }
                 Edit::RemoveFolder(name) => {
-                    ui.heading("删除文件夹");
+                    Theme::dialog_title(ui, "删除文件夹");
                     ui.label(format!("删除「{name}」和其中的书签？"));
                     true
                 }
                 Edit::Remove { compare, .. } => {
-                    ui.heading(if *compare {
-                        "移出对比池"
-                    } else {
-                        "删除书签"
-                    });
+                    Theme::dialog_title(
+                        ui,
+                        if *compare {
+                            "移出对比池"
+                        } else {
+                            "删除书签"
+                        },
+                    );
                     ui.label("此操作仅删除书签库中的快照。");
                     true
                 }

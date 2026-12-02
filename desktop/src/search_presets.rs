@@ -220,7 +220,7 @@ impl SearchPresets {
             Edit::Remove(_) => "删除已保存搜索",
         };
         let dialog = Theme::modal(ctx, egui::Id::new("edit_saved_search")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 48.0).clamp(240.0, 360.0));
+            Theme::dialog_width(ui, (ctx.content_rect().width() - 48.0).clamp(240.0, 360.0));
             let colors = Theme::current_palette(ctx);
             let mut cancel = dialog_header(ui, title, true);
             match &mut edit {

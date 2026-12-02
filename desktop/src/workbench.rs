@@ -2972,7 +2972,7 @@ fn dialogs(app: &mut Recho, ctx: &egui::Context) {
     #[cfg(not(target_os = "macos"))]
     if app.about_open {
         let modal = Theme::modal(ctx, egui::Id::new("about_recho")).show(ctx, |ui| {
-            ui.set_width(280.0);
+            Theme::dialog_width(ui, 280.0);
             let close = dialog_header(ui, "关于 recho", true);
             ui.vertical_centered(|ui| {
                 ui.add_space(12.0);
@@ -2992,7 +2992,7 @@ fn dialogs(app: &mut Recho, ctx: &egui::Context) {
     crate::capture_filter_ui::highlight_dialog(app, ctx);
     if app.connection_open {
         let modal = Theme::modal(ctx, egui::Id::new("connection_settings")).show(ctx, |ui| {
-            ui.set_width(480.0);
+            Theme::dialog_width(ui, 480.0);
             let close = dialog_header(ui, "连接设置", true);
             let address_ready = app.ready && app.port != 0;
             ui.horizontal(|ui| {
@@ -3063,7 +3063,7 @@ fn dialogs(app: &mut Recho, ctx: &egui::Context) {
     }
     if app.confirm_proxy_auto {
         let modal = Theme::modal(ctx, egui::Id::new("proxy_auto_confirmation")).show(ctx, |ui| {
-            ui.set_width(400.0);
+            Theme::dialog_width(ui, 400.0);
             let close = dialog_header(ui, "随调试启动启用系统代理", true);
             ui.label("下次启动 recho 或恢复调试时，recho 会将选中的协议指向本机监听端口。暂停、退出或手动恢复时会恢复原设置。");
             let colors = app.theme.palette(ctx);
@@ -3085,7 +3085,7 @@ fn dialogs(app: &mut Recho, ctx: &egui::Context) {
     }
     if let Some(plan) = &app.history_delete {
         let modal = Theme::modal(ctx, egui::Id::new("delete_history")).show(ctx, |ui| {
-            ui.heading("永久删除历史记录");
+            Theme::dialog_title(ui, "永久删除历史记录");
             let count = plan.count();
             ui.label(match plan.dates.as_slice() {
                 [] => format!("永久删除所选的 {count} 条记录及正文？"),

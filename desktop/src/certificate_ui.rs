@@ -232,13 +232,16 @@ impl CertificateUi {
         let enabled =
             ready && self.picker.is_none() && self.pending.is_none() && !self.backend.busy();
         let modal = Theme::modal(ctx, egui::Id::new("certificate_panel")).show(ctx, |ui| {
-            ui.set_width(width);
+            Theme::dialog_width(ui, width);
             ui.horizontal(|ui| {
-                ui.heading(if capture_setup {
-                    "首次 HTTPS 调试"
-                } else {
-                    page.title()
-                });
+                Theme::dialog_title(
+                    ui,
+                    if capture_setup {
+                        "首次 HTTPS 调试"
+                    } else {
+                        page.title()
+                    },
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if page == Page::Local {
                         if ui.selectable_label(self.manual, "手动").clicked() {
@@ -258,7 +261,7 @@ impl CertificateUi {
             ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt((page.title(), self.manual))
-                .max_height(height)
+                .max_height(Theme::dialog_height(ui, height, 54.0))
                 .auto_shrink([false, page == Page::Android])
                 .show(ui, |ui| {
                     ui.add_space(9.0);

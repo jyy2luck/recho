@@ -1567,7 +1567,7 @@ impl Composer {
         if let Some(mut rename) = self.rename_request.take() {
             let colors = Theme::current_palette(ctx);
             let modal = Theme::modal(ctx, egui::Id::new("rename_request")).show(ctx, |ui| {
-                ui.set_width(340.0);
+                Theme::dialog_width(ui, 340.0);
                 let close = dialog_header(ui, "重命名", true);
                 let field = request_input(
                     ui,
@@ -1606,7 +1606,6 @@ impl Composer {
             Theme::compact_window(ctx, "保存 API")
                 .open(&mut open)
                 .collapsible(false)
-                .resizable(false)
                 .default_width(380.0)
                 .show(ctx, |ui| {
                     ui.label("名称");
@@ -1796,7 +1795,6 @@ impl Composer {
             Theme::compact_window(ctx, "新建文件夹")
                 .open(&mut open)
                 .collapsible(false)
-                .resizable(false)
                 .show(ctx, |ui| {
                     ui.text_edit_singleline(&mut folder);
                     ui.horizontal(|ui| {
@@ -1824,7 +1822,6 @@ impl Composer {
             Theme::compact_window(ctx, "删除已保存 API")
                 .open(&mut open)
                 .collapsible(false)
-                .resizable(false)
                 .show(ctx, |ui| {
                     ui.label("删除集合中的这个请求？");
                     ui.horizontal(|ui| {
