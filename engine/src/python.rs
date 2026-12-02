@@ -93,7 +93,10 @@ pub async fn execute_for_rule(
     } else {
         executable
     };
-    let mut child = Command::new(executable).env("PYTHONIOENCODING", "utf-8").args(["-u", "-c", include_str!("python_bridge.py")])
+    let mut command = Command::new(executable);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    let mut child = command.env("PYTHONIOENCODING", "utf-8").args(["-u", "-c", include_str!("python_bridge.py")])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true)
         .spawn().map_err(|error| Error::bad(format!("Cannot start Python {executable}: {error}. Select a Python 3 executable in script settings.")))?;
     let mut input = child.stdin.take().unwrap();
@@ -197,6 +200,24 @@ fn take_binary(value: &mut Value) -> Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn python_hook_has_no_console_window() {
+        let request = RequestData {
+            method: "GET".into(),
+            url: "http://example.test/".into(),
+            headers: Default::default(),
+            body: None,
+            binary_body: None,
+        };
+        let source = "import ctypes\nwindow = ctypes.windll.kernel32.GetConsoleWindow\nwindow.restype = ctypes.c_void_p\nassert not window()\nprint('no-console')\n";
+        let (_, _, shared) = execute("", source, &request, None, &Value::Null, 5000)
+            .await
+            .unwrap();
+        assert_eq!(shared["_console"], "no-console\n");
+    }
+
     #[tokio::test]
     async fn documented_python_hooks_shared_headers_queries_and_json() {
         let request = RequestData {

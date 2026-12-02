@@ -6,7 +6,9 @@ mod syntax;
 mod workspace;
 
 use crate::sharing::ShareUi;
-use crate::theme::{Theme, dialog_columns, dialog_footer, dialog_header, input_text};
+use crate::theme::{
+    Theme, dialog_columns, dialog_footer, dialog_header, dialog_header_with_help, input_text,
+};
 use crate::worker::{RequestHandle, Worker};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -948,7 +950,12 @@ impl RulesUi {
         let Some(logs) = &self.logs else { return };
         let reply = Theme::modal(ctx, egui::Id::new("rule_logs")).show(ctx, |ui| {
             Theme::dialog_width(ui, ctx.content_rect().width().min(740.0) - 48.0);
-            let close = dialog_header(ui, "脚本控制台", true);
+            let close = dialog_header_with_help(
+                ui,
+                "脚本控制台",
+                true,
+                Some("显示 Python 脚本的 print() 输出、异常和超时信息。脚本正常执行且没有打印时，这里会显示「暂无脚本输出」。触发脚本后，点击「刷新」查看新输出。"),
+            );
             egui::ScrollArea::vertical()
                 .max_height(Theme::dialog_height(ui, 430.0, 48.0))
                 .show(ui, |ui| {

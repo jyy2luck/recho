@@ -123,10 +123,23 @@ pub(super) fn dialog_header(
     title: impl Into<egui::RichText>,
     enabled: bool,
 ) -> bool {
+    dialog_header_with_help(ui, title, enabled, None)
+}
+
+pub(super) fn dialog_header_with_help(
+    ui: &mut egui::Ui,
+    title: impl Into<egui::RichText>,
+    enabled: bool,
+    help: Option<&str>,
+) -> bool {
     control_row(ui);
     let close = ui
         .horizontal(|ui| {
             Theme::dialog_title(ui, title);
+            if let Some(help) = help {
+                ui.label(egui::RichText::new("?").weak())
+                    .on_hover_text(help);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = ui.add_enabled(
                     enabled,
