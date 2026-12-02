@@ -4,7 +4,7 @@ use eframe::egui::{
     self,
     text::{CCursor, CCursorRange},
 };
-use recho_core::native::{RuleFile, RuleWorkspace, SUPPORTED_OPERATIONS};
+use recho_core::native::{RuleFile, RuleFileLine, RuleWorkspace, SUPPORTED_OPERATIONS};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -40,6 +40,12 @@ enum Change {
     Move(usize, usize),
     Toggle(usize, bool),
     Global(bool),
+    Status {
+        index: usize,
+        start: usize,
+        end: usize,
+        code: u16,
+    },
 }
 
 impl Draft {
@@ -112,6 +118,16 @@ impl Draft {
                 .swap(self.remote_index(i)?, self.remote_index(j)?),
             Change::Toggle(i, state) => next.files[self.remote_index(i)?].enabled = state,
             Change::Global(state) => next.enabled = state,
+            Change::Status {
+                index,
+                start,
+                end,
+                code,
+            } => {
+                next.files[self.remote_index(index)?]
+                    .text
+                    .replace_range(start..end, &code.to_string());
+            }
         }
         Ok(next)
     }
@@ -129,7 +145,7 @@ impl Draft {
                     original.enabled = state;
                 }
             }
-            Change::Global(_) | Change::Load => {}
+            Change::Global(_) | Change::Load | Change::Status { .. } => {}
         }
     }
 
@@ -207,6 +223,7 @@ pub(super) struct FileEditor {
     load: bool,
     draft: Option<Draft>,
     pub(super) references: std::collections::BTreeMap<String, Vec<recho_core::native::RuleSource>>,
+    pub(super) lines: Vec<RuleFileLine>,
     index: usize,
     reply: Option<(Change, RequestHandle)>,
     target: Option<Target>,
@@ -249,6 +266,40 @@ impl FileEditor {
                 .is_some_and(FileDraft::dirty)
     }
 
+    pub(super) fn status_available(&self) -> bool {
+        self.current && self.reply.is_none() && self.load_error.is_none()
+    }
+
+    pub(super) fn status_pending(&self) -> bool {
+        matches!(self.reply, Some((Change::Status { .. }, _)))
+    }
+
+    pub(super) fn edit_status(
+        &mut self,
+        worker: &Worker,
+        line: &RuleFileLine,
+        code: u16,
+    ) -> Result<(), String> {
+        if !self.status_available() || !self.lines.contains(line) {
+            return Err("文件规则已变更，请刷新后重新选择。".into());
+        }
+        let draft = self.draft.as_ref().ok_or("规则文件尚未加载。")?;
+        let change = status_change(draft, line, code)?;
+        self.submit(worker, change);
+        if self.status_pending() {
+            Ok(())
+        } else {
+            Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| "未能保存状态码。".into()))
+        }
+    }
+
+    pub(super) fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref().or(self.error.as_deref())
+    }
+
     pub(super) fn capture(&mut self, method: String, url: String) {
         self.load = true;
         self.target = Some(Target::Capture(method, url));
@@ -277,9 +328,16 @@ impl FileEditor {
         let active: RuleWorkspace =
             serde_json::from_value(json!({"files":value["files"], "enabled":value["enabled"]}))
                 .map_err(|e| e.to_string())?;
+        self.lines = value
+            .get_mut("lines")
+            .map(|lines| serde_json::from_value(lines.take()))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
         if let Some(draft) = &mut self.draft {
-            if change == Change::Load {
+            if matches!(change, Change::Load | Change::Status { .. }) {
                 self.index = draft.refresh(active, self.index);
+                self.error = None;
             } else {
                 draft.apply(change);
                 draft.base = active;
@@ -455,9 +513,10 @@ impl FileEditor {
         worker: &Worker,
         groups: &BTreeSet<String>,
         can_create_group: bool,
-    ) -> bool {
+        selected: bool,
+    ) -> (bool, bool) {
         let Some(draft) = &mut self.draft else {
-            return false;
+            return (false, false);
         };
         let mut create_group = false;
         let mut add_to = None;
@@ -513,9 +572,12 @@ impl FileEditor {
                                 } else {
                                     file.name.clone()
                                 };
-                                let response =
-                                    crate::workbench::sidebar_row(ui, label, Some(self.index == i))
-                                        .on_hover_text("双击保存此文件");
+                                let response = crate::workbench::sidebar_row(
+                                    ui,
+                                    label,
+                                    Some(selected && self.index == i),
+                                )
+                                .on_hover_text("双击保存此文件");
                                 if response.clicked() || response.double_clicked() {
                                     click = Some((i, response.double_clicked()));
                                 }
@@ -532,6 +594,7 @@ impl FileEditor {
                     }
                 });
         });
+        let select_file = add_to.is_some() || click.is_some();
         if let Some(group) = add_to {
             self.index = draft.add_file("新规则", String::new(), true, Some(&group));
             self.generation += 1;
@@ -545,7 +608,7 @@ impl FileEditor {
         if let Some(change) = change {
             self.submit(worker, change);
         }
-        create_group
+        (create_group, select_file)
     }
 
     pub(super) fn content(&mut self, ui: &mut egui::Ui, worker: &Worker) {
@@ -692,16 +755,55 @@ fn group_header(ui: &mut egui::Ui, group: &str) -> bool {
     .inner
 }
 
-fn source_range(text: &str, line: usize, expected: &str) -> Option<std::ops::Range<usize>> {
+fn source_line_start(text: &str, line: usize, expected: &str) -> Option<usize> {
     let mut start = 0;
     for (i, raw) in text.split_inclusive('\n').enumerate() {
-        let current = raw.trim_end_matches(['\r', '\n']);
         if i + 1 == line {
-            return (expected == current).then(|| start..start + current.chars().count());
+            return (Some(expected) == raw.lines().next()).then_some(start);
         }
-        start += raw.chars().count();
+        start += raw.len();
     }
     None
+}
+
+fn source_range(text: &str, line: usize, expected: &str) -> Option<std::ops::Range<usize>> {
+    let start = source_line_start(text, line, expected)?;
+    let start = text[..start].chars().count();
+    Some(start..start + expected.chars().count())
+}
+
+fn status_change(draft: &Draft, line: &RuleFileLine, code: u16) -> Result<Change, String> {
+    let source = &line.source;
+    let (index, row) = draft
+        .rows
+        .iter()
+        .enumerate()
+        .find(|(_, row)| {
+            row.original
+                .as_ref()
+                .is_some_and(|file| file.name == source.file)
+        })
+        .ok_or("文件规则已变更，请刷新后重新选择。")?;
+    if row.dirty() {
+        return Err("此文件有未保存的修改，请在规则文件中继续编辑。".into());
+    }
+    let status = line.editable_status.as_ref().ok_or("请编辑规则原文。")?;
+    let start = source_line_start(&row.file.text, source.line, &source.text)
+        .ok_or("文件规则已变更，请刷新后重新选择。")?;
+    if !source
+        .text
+        .get(status.start..status.end)
+        .is_some_and(|text| text == status.code.to_string())
+        || !(200..=599).contains(&code)
+    {
+        return Err("请输入 200–599 的最终响应状态码。".into());
+    }
+    Ok(Change::Status {
+        index,
+        start: start + status.start,
+        end: start + status.end,
+        code,
+    })
 }
 
 fn operation_prefix(text: &str, caret: usize) -> &str {
@@ -851,6 +953,29 @@ mod tests {
 
     fn reply(workspace: &RuleWorkspace) -> Value {
         json!({"files":workspace.files, "enabled":workspace.enabled,"error":null})
+    }
+
+    #[test]
+    fn editing_a_status_only_replaces_its_original_digits() {
+        let original = "# 规则\r\n  * replaceStatus://201  # 保留\r\n* statusCode://400\r\n";
+        let mut draft = Draft::from_workspace(
+            serde_json::from_value(json!({
+                "files":[{"name":"Demo","text":original}]
+            }))
+            .unwrap(),
+        );
+        let line: RuleFileLine = serde_json::from_value(json!({
+            "file":"Demo", "line":2, "text":"  * replaceStatus://201  # 保留", "group":"",
+            "patterns":["*"], "includeMethods":[], "excludeMethods":[],
+            "actions":["replaceStatus"], "enabled":true,"important":false,
+            "editableStatus":{"start":20,"end":23,"code":201}
+        }))
+        .unwrap();
+        let change = status_change(&draft, &line, 204).unwrap();
+        let next = draft.proposal(change).unwrap();
+        assert_eq!(next.files[0].text, original.replace("201", "204"));
+        draft.rows[0].file.text.push_str("# 草稿\r\n");
+        assert!(status_change(&draft, &line, 204).is_err());
     }
 
     #[test]

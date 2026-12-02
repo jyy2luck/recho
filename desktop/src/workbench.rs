@@ -776,6 +776,11 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
     dialogs(app, ui.ctx());
     app.composer.show_dialogs(ui.ctx(), &app.worker);
     app.rules.dialogs(ui.ctx(), &app.worker);
+    if let Some(source) = app.rules.take_file_source() {
+        app.navigate(Navigation::Rules);
+        app.rules
+            .open_source(&source.file, source.line, &source.text);
+    }
     app.mcp.show(ui.ctx(), &app.worker, app.port, app.ready);
 }
 

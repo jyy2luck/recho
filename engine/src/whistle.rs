@@ -74,6 +74,29 @@ pub struct Source {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleFileLine {
+    #[serde(flatten)]
+    pub source: Source,
+    pub group: String,
+    pub patterns: Vec<String>,
+    pub include_methods: Vec<String>,
+    pub exclude_methods: Vec<String>,
+    pub actions: Vec<String>,
+    pub enabled: bool,
+    pub important: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editable_status: Option<RuleFileStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleFileStatus {
+    pub start: usize,
+    pub end: usize,
+    pub code: u16,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Resolved {
     pub host: Option<HostRoute>,
@@ -163,6 +186,7 @@ impl Resolved {
 #[derive(Debug, Default)]
 pub(crate) struct Compiled {
     lines: Vec<Line>,
+    pub(crate) rule_lines: Vec<RuleFileLine>,
     // Include inactive files so a shared Value cannot be removed from underneath them.
     references: Vec<(Source, HashSet<String>)>,
 }
@@ -185,6 +209,19 @@ enum Action {
     File { body: Arc<str>, key: Option<String> },
     Status(u16),
     ReplaceStatus(u16),
+}
+
+impl Action {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Host(_) => "host",
+            Self::RequestHeaders(_) => "reqHeaders",
+            Self::ResponseHeaders(_) => "resHeaders",
+            Self::File { .. } => "file",
+            Self::Status(_) => "statusCode",
+            Self::ReplaceStatus(_) => "replaceStatus",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -397,6 +434,7 @@ impl Compiled {
             return Ok(Self::default());
         }
         let mut lines = vec![];
+        let mut rule_lines = vec![];
         let mut references = vec![];
         let mut names = HashSet::new();
         let mut values = BTreeMap::new();
@@ -457,19 +495,36 @@ impl Compiled {
                     text: raw.to_owned(),
                 };
                 let mut keys = HashSet::new();
-                let parsed = Line::parse(source, &embedded, &values, &mut keys)
-                    .map_err(|e| Error::bad(format!("{}:{} {}", file.name, line, e)))?;
+                let (parsed, patterns, editable_status) =
+                    Line::parse(source, &embedded, &values, &mut keys)
+                        .map_err(|e| Error::bad(format!("{}:{} {}", file.name, line, e)))?;
                 if !keys.is_empty() {
                     references.push((parsed.source.clone(), keys));
                 }
-                if workspace.enabled && file.enabled {
+                let enabled = workspace.enabled && file.enabled;
+                rule_lines.push(RuleFileLine {
+                    source: parsed.source.clone(),
+                    group: file.group.clone(),
+                    patterns,
+                    include_methods: parsed.include.clone(),
+                    exclude_methods: parsed.exclude.clone(),
+                    actions: parsed.actions.iter().map(|a| a.name().to_owned()).collect(),
+                    enabled,
+                    important: parsed.important,
+                    editable_status,
+                });
+                if enabled {
                     lines.push(parsed);
                 }
             }
         }
         // Stable within each priority level, including actions on the same line.
         lines.sort_by_key(|line| !line.important);
-        Ok(Self { lines, references })
+        Ok(Self {
+            lines,
+            rule_lines,
+            references,
+        })
     }
 
     pub(crate) fn add_value_references(&self, mut reply: Value) -> Value {
@@ -629,7 +684,7 @@ impl Line {
         local: &BTreeMap<String, Operand>,
         values: &BTreeMap<&str, Option<Operand>>,
         referenced_keys: &mut HashSet<String>,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Vec<String>, Option<RuleFileStatus>)> {
         let mut tokens = source
             .text
             .split_whitespace()
@@ -647,6 +702,7 @@ impl Line {
                     .clone()
                     .any(|token| pattern_token(token) && HostTarget::ip(token).is_none());
         let mut patterns = vec![];
+        let mut pattern_text = vec![];
         let mut actions = vec![];
         if reversed {
             actions.push(Action::Host(HostTarget::parse(
@@ -654,13 +710,17 @@ impl Line {
             )?));
         } else {
             patterns.push(Pattern::parse(first)?);
+            pattern_text.push(first.to_owned());
         }
         let mut include = vec![];
         let mut exclude = vec![];
         let mut important = false;
+        let mut status_count = 0;
+        let mut editable_status = None;
         for token in tokens {
             if reversed && pattern_token(token) {
                 patterns.push(Pattern::parse(token)?);
+                pattern_text.push(token.to_owned());
                 continue;
             }
             if let Some(target) = token.strip_prefix("host://") {
@@ -759,6 +819,15 @@ impl Line {
                         .ok_or_else(|| {
                             Error::bad(format!("{name} 需要 200–599 的最终响应状态码"))
                         })?;
+                    status_count += 1;
+                    if raw.len() == 3 && raw.bytes().all(|byte| byte.is_ascii_digit()) {
+                        let start = raw.as_ptr().addr() - source.text.as_ptr().addr();
+                        editable_status = Some(RuleFileStatus {
+                            start,
+                            end: start + raw.len(),
+                            code: status,
+                        });
+                    }
                     if name == "statusCode" {
                         Action::Status(status)
                     } else {
@@ -778,14 +847,18 @@ impl Line {
         if actions.is_empty() {
             return Err(Error::bad("缺少规则操作"));
         }
-        Ok(Self {
-            source,
-            patterns,
-            actions,
-            include,
-            exclude,
-            important,
-        })
+        Ok((
+            Self {
+                source,
+                patterns,
+                actions,
+                include,
+                exclude,
+                important,
+            },
+            pattern_text,
+            editable_status.filter(|_| status_count == 1),
+        ))
     }
 }
 

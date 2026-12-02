@@ -986,9 +986,12 @@ fn compile_files(files: &Workspace, values: &[RuleValue]) -> Result<Arc<Compiled
 
 impl Saved {
     fn files_reply(&self) -> Value {
-        self.compiled.add_value_references(
-            json!({"files":self.files.files, "enabled":self.files.enabled, "error":self.error}),
-        )
+        self.compiled.add_value_references(json!({
+            "files": self.files.files,
+            "enabled": self.files.enabled,
+            "error": self.error,
+            "lines": self.compiled.rule_lines,
+        }))
     }
 
     fn rules_reply(&self) -> Value {

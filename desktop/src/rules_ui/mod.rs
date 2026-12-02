@@ -1,5 +1,6 @@
 mod breakpoint;
 mod editor;
+mod file_rule;
 mod rule_files;
 mod share;
 mod syntax;
@@ -12,6 +13,7 @@ use crate::theme::{
 use crate::worker::{RequestHandle, Worker};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
+use recho_core::native::RuleSource;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -56,6 +58,10 @@ impl RuleCategory {
             Self::Script => "script",
             Self::Breakpoint => "breakpoint",
         }
+    }
+
+    fn shows_file_rules(self) -> bool {
+        matches!(self, Self::All | Self::Rewrite)
     }
 
     fn matches(self, rule: &Value) -> bool {
@@ -124,6 +130,9 @@ pub(super) struct RulesUi {
     folder: String,
     search: String,
     selected: Option<String>,
+    selected_file_line: Option<(String, usize)>,
+    file_rule_editor: Option<file_rule::StatusEditor>,
+    pending_file_source: Option<RuleSource>,
     error: Option<String>,
     source_error: Option<String>,
     settings_error: Option<String>,
@@ -140,6 +149,8 @@ enum RuleReply {
         selected: Option<String>,
     },
     SaveWorkspace(String),
+    SaveText(String),
+    SaveScript(workspace::ScriptTarget),
     Toggle,
 }
 
@@ -156,11 +167,13 @@ impl RulesUi {
             self.category = category;
             self.folder.clear();
             self.selected = None;
+            self.selected_file_line = None;
         }
     }
 
     fn child_open(&self) -> bool {
         self.editor.is_some()
+            || self.file_rule_editor.is_some()
             || self.delete.is_some()
             || self.new_folder.is_some()
             || self.logs.is_some()
@@ -214,18 +227,27 @@ impl RulesUi {
                                 }
                             }
                         }
-                        RuleReply::Load | RuleReply::Save { .. } | RuleReply::SaveWorkspace(_) => {
+                        RuleReply::Load
+                        | RuleReply::Save { .. }
+                        | RuleReply::SaveWorkspace(_)
+                        | RuleReply::SaveText(_)
+                        | RuleReply::SaveScript(_) => {
                             self.source_error = value["error"].as_str().map(str::to_owned);
                             self.rules = Some(items(&mut value, "rules"));
                             match kind {
                                 RuleReply::Save { reopen, selected } => {
                                     self.selected = selected;
+                                    self.selected_file_line = None;
                                     if reopen {
                                         self.editor = None;
                                     }
                                 }
                                 RuleReply::SaveWorkspace(id) => {
                                     self.workspace.finish_rule_save(&id, Ok(()))
+                                }
+                                RuleReply::SaveText(id) => self.finish_text_rule_save(&id, Ok(())),
+                                RuleReply::SaveScript(id) => {
+                                    self.workspace.finish_script_save(&id, Ok(()))
                                 }
                                 _ => {}
                             }
@@ -239,6 +261,8 @@ impl RulesUi {
                     RuleReply::SaveWorkspace(id) => {
                         self.workspace.finish_rule_save(&id, Err(error))
                     }
+                    RuleReply::SaveText(id) => self.finish_text_rule_save(&id, Err(error)),
+                    RuleReply::SaveScript(id) => self.workspace.finish_script_save(&id, Err(error)),
                     _ => self.error = Some(error),
                 },
             }
@@ -327,6 +351,9 @@ impl RulesUi {
         if self.rules.is_none() && self.rules_reply.is_none() && self.error.is_none() {
             self.refresh(worker);
         }
+        if self.category.shows_file_rules() {
+            self.workspace.files.ensure_loaded(worker);
+        }
         let width = (ctx.content_rect().width() - 64.0).min(1030.0);
         let height = (ctx.content_rect().height() - 130.0).min(710.0);
         let modal = Theme::modal(ctx, egui::Id::new("local_rules")).show(ctx, |ui| {
@@ -373,7 +400,7 @@ impl RulesUi {
                     self.load_logs(worker);
                 }
                 if ui.button("刷新规则").clicked() {
-                    self.refresh(worker);
+                    self.refresh_workspace(worker);
                 }
             });
         });
@@ -429,6 +456,11 @@ impl RulesUi {
         {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
+        if self.category.shows_file_rules()
+            && let Some(error) = self.workspace.files.load_error()
+        {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
         if let Some(notice) = self.sharing.notice() {
             match notice {
                 Ok(message) => {
@@ -453,8 +485,15 @@ impl RulesUi {
             && !self.sharing.is_open();
         let folders = self.folders(FolderTarget::Category(self.category));
         let mut edit_index = None;
+        let mut edit_file = None;
         let mut toggle = None;
         let mut action = None;
+        let file_lines = &self.workspace.files.lines;
+        let selected_file = self.selected_file_line.as_ref().and_then(|(name, line)| {
+            file_lines
+                .iter()
+                .position(|item| item.source.file == *name && item.source.line == *line)
+        });
         egui::Panel::bottom("rule_actions").show(ui, |ui| {
             ui.add_enabled_ui(ready, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -489,6 +528,12 @@ impl RulesUi {
                             action = selected.map(|index| (index, "delete"));
                         }
                     });
+                    if let Some(index) = selected_file {
+                        let caption = file_rule::edit_caption(&file_lines[index]);
+                        if ui.button(caption).clicked() {
+                            edit_file = Some(index);
+                        }
+                    }
                     ui.separator();
                     ui.menu_button("分享", |ui| {
                         if let Some(rule) =
@@ -534,6 +579,7 @@ impl RulesUi {
                             {
                                 self.folder = folder.to_owned();
                                 self.selected = None;
+                                self.selected_file_line = None;
                             }
                         }
                     });
@@ -558,17 +604,24 @@ impl RulesUi {
             .enumerate()
             .filter(|(_, item)| {
                 let folder = label(&item["folder"]);
-                let under_folder = self.folder.is_empty()
-                    || folder == self.folder
-                    || folder
-                        .strip_prefix(&self.folder)
-                        .is_some_and(|suffix| suffix.starts_with('/'));
                 self.category.matches(item)
-                    && under_folder
+                    && under_folder(&self.folder, folder)
                     && ["name", "folder"]
                         .iter()
                         .map(|key| label(&item[*key]))
                         .chain(std::iter::once(label(&item["match"]["url"])))
+                        .any(|text| text.to_lowercase().contains(&search))
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let visible_files = file_lines
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                self.category.shows_file_rules()
+                    && under_folder(&self.folder, &item.group)
+                    && [&item.source.file, &item.group, &item.source.text]
+                        .into_iter()
                         .any(|text| text.to_lowercase().contains(&search))
             })
             .map(|(index, _)| index)
@@ -590,7 +643,39 @@ impl RulesUi {
                 }
             })
             .body(|body| {
-                body.rows(25.0, visible.len(), |mut row| {
+                body.rows(25.0, visible.len() + visible_files.len(), |mut row| {
+                    if row.index() >= visible.len() {
+                        let index = visible_files[row.index() - visible.len()];
+                        let item = &file_lines[index];
+                        row.set_selected(selected_file == Some(index));
+                        row.col(|ui| {
+                            let mut enabled = item.enabled;
+                            ui.add_enabled(false, egui::Checkbox::without_text(&mut enabled))
+                                .on_disabled_hover_text("可在规则文件中启用或停用此文件");
+                        });
+                        for value in file_rule::columns(item) {
+                            row.col(|ui| {
+                                ui.add(egui::Label::new(value).truncate().selectable(false))
+                                    .on_hover_text(&item.source.text);
+                            });
+                        }
+                        let response = row.response();
+                        if response.clicked() {
+                            self.selected = None;
+                            self.selected_file_line =
+                                Some((item.source.file.clone(), item.source.line));
+                        }
+                        if response.double_clicked() {
+                            edit_file = Some(index);
+                        }
+                        response.context_menu(|ui| {
+                            if ui.button(file_rule::edit_caption(item)).clicked() {
+                                edit_file = Some(index);
+                                ui.close();
+                            }
+                        });
+                        return;
+                    }
                     let index = visible[row.index()];
                     let item = &rules[index];
                     let id = label(&item["id"]);
@@ -622,6 +707,7 @@ impl RulesUi {
                     let response = row.response();
                     if response.clicked() {
                         self.selected = Some(id.to_owned());
+                        self.selected_file_line = None;
                     }
                     if ready && response.double_clicked() {
                         edit_index = Some(index);
@@ -650,6 +736,14 @@ impl RulesUi {
             self.edit(index);
         } else if let Some((index, action)) = action {
             self.act(worker, index, action);
+        } else if let Some(index) = edit_file {
+            let item = file_lines[index].clone();
+            if let Some(status) = &item.editable_status {
+                let code = status.code;
+                self.file_rule_editor = Some(file_rule::StatusEditor::new(item, code));
+            } else {
+                self.open_file_source(item.source);
+            }
         }
     }
 
@@ -726,6 +820,9 @@ impl RulesUi {
                     .flatten()
                     .filter(|r| category.matches(r))
                     .filter_map(|r| r["folder"].as_str())
+                    .chain(self.workspace.files.lines.iter().filter_map(|line| {
+                        category.shows_file_rules().then_some(line.group.as_str())
+                    }))
                     .filter(|name| !name.is_empty())
                     .map(str::to_owned),
             ),
@@ -748,6 +845,7 @@ impl RulesUi {
         if self.open {
             self.rules_dialog(ctx, worker);
         }
+        self.file_rule_dialog(ctx, worker);
         if let Some(rule) = self.sharing.poll(ctx, share::preview_rule) {
             if self.rules_reply.is_some() || self.source_error.is_some() {
                 self.error = Some("规则列表正在更新，请重试。".into());
@@ -1042,6 +1140,14 @@ impl RulesUi {
             self.error = Some(error);
         }
     }
+}
+
+fn under_folder(selected: &str, folder: &str) -> bool {
+    selected.is_empty()
+        || folder == selected
+        || folder
+            .strip_prefix(selected)
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 fn items(value: &mut Value, key: &str) -> Vec<Value> {

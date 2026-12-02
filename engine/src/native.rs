@@ -15,7 +15,8 @@ pub use crate::storage::desktop_history::{
     CaptureBatch, HistoryDay, HistoryDeletePlan, HistoryDeletion, HistoryPage,
 };
 pub use crate::whistle::{
-    RuleFile, SUPPORTED_OPERATIONS, Source as RuleSource, Workspace as RuleWorkspace,
+    RuleFile, RuleFileLine, RuleFileStatus, SUPPORTED_OPERATIONS, Source as RuleSource,
+    Workspace as RuleWorkspace,
 };
 pub use capture_conditions::{CaptureMatches, Condition, ConditionSet, Field, Operator};
 pub use live_details::LiveDetails;

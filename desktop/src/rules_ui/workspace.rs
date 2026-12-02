@@ -5,17 +5,26 @@ use super::{
 use crate::theme::{Theme, control_row, input_text};
 use std::collections::BTreeMap;
 
+#[path = "workspace_text.rs"]
+mod text;
+use text::TextRuleDraft;
+
 #[derive(Default)]
 pub(super) struct Workspace {
     pub(super) files: super::rule_files::FileEditor,
     forms: bool,
     showing_values: bool,
+    showing_manual_file: bool,
     rule_search: String,
     value_search: String,
     rule_id: Option<String>,
+    text_rule_id: Option<String>,
     value_id: Option<String>,
-    return_rule: Option<String>,
+    script_id: Option<ScriptTarget>,
+    script_drafts: BTreeMap<ScriptTarget, ScriptDraft>,
+    return_rule: Option<(String, bool)>,
     rule_drafts: BTreeMap<String, RuleEditor>,
+    text_rule_drafts: BTreeMap<String, TextRuleDraft>,
     value_drafts: BTreeMap<String, ValueDraft>,
     pub(super) values: Option<Vec<Value>>,
     values_reply: Option<(ValueReply, super::RequestHandle)>,
@@ -28,6 +37,64 @@ struct ValueDraft {
     value: Value,
     dirty: bool,
     delete: bool,
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(super) struct ScriptTarget {
+    rule_id: String,
+    phase: &'static str,
+    key: &'static str,
+}
+
+struct ScriptDraft {
+    title: String,
+    baseline: String,
+    text: String,
+    error: Option<String>,
+}
+
+impl ScriptDraft {
+    fn is_dirty(&self) -> bool {
+        self.text != self.baseline
+    }
+}
+
+impl ScriptTarget {
+    fn title(&self, rule: &Value) -> String {
+        let phase = if self.phase == "request" {
+            "请求"
+        } else {
+            "响应"
+        };
+        let language = if self.key == "python" {
+            "Python"
+        } else {
+            "JavaScript"
+        };
+        format!("{phase} {language} · {}", label(&rule["name"]))
+    }
+
+    fn source<'a>(&self, rule: &'a Value) -> Option<&'a str> {
+        rule[self.phase][self.key].as_str()
+    }
+}
+
+fn inline_scripts(rules: &[Value]) -> impl Iterator<Item = (ScriptTarget, &Value)> {
+    rules.iter().flat_map(|rule| {
+        ["request", "response"].into_iter().flat_map(move |phase| {
+            ["python", "script"].into_iter().filter_map(move |key| {
+                rule[phase][key].as_str()?;
+                Some((
+                    ScriptTarget {
+                        rule_id: label(&rule["id"]).into(),
+                        phase,
+                        key,
+                    },
+                    rule,
+                ))
+            })
+        })
+    })
 }
 
 impl ValueDraft {
@@ -51,12 +118,16 @@ impl RulesUi {
     pub(crate) fn file_for_capture(&mut self, method: String, url: String) {
         self.workspace.showing_values = false;
         self.workspace.forms = false;
+        self.workspace.showing_manual_file = true;
+        self.workspace.text_rule_id = None;
         self.workspace.files.capture(method, url);
     }
 
     pub(crate) fn open_source(&mut self, file: &str, line: usize, text: &str) {
         self.workspace.showing_values = false;
         self.workspace.forms = false;
+        self.workspace.showing_manual_file = true;
+        self.workspace.text_rule_id = None;
         self.workspace.files.source(file, line, text);
     }
 
@@ -77,6 +148,15 @@ impl RulesUi {
         }
         let workspace = &self.workspace;
         if workspace.showing_values {
+            if let Some(id) = &workspace.script_id {
+                return self.rules.is_some()
+                    && self.rules_reply.is_none()
+                    && self.source_error.is_none()
+                    && workspace
+                        .script_drafts
+                        .get(id)
+                        .is_some_and(ScriptDraft::is_dirty);
+            }
             workspace.values.is_some()
                 && workspace.values_reply.is_none()
                 && workspace.values_source_error.is_none()
@@ -86,7 +166,18 @@ impl RulesUi {
                     .and_then(|id| workspace.value_drafts.get(id))
                     .is_some_and(|draft| !draft.delete && (draft.dirty || draft.baseline.is_none()))
         } else if !workspace.forms {
-            workspace.files.can_save()
+            if workspace.showing_manual_file || workspace.text_rule_id.is_none() {
+                workspace.files.can_save()
+            } else {
+                self.rules.is_some()
+                    && self.rules_reply.is_none()
+                    && self.source_error.is_none()
+                    && workspace
+                        .text_rule_id
+                        .as_ref()
+                        .and_then(|id| workspace.text_rule_drafts.get(id))
+                        .is_some_and(TextRuleDraft::is_dirty)
+            }
         } else {
             self.rules.is_some()
                 && self.rules_reply.is_none()
@@ -104,11 +195,19 @@ impl RulesUi {
             return;
         }
         if self.workspace.showing_values {
-            self.workspace.write_value(worker, false);
+            if let Some(id) = self.workspace.script_id.clone() {
+                self.save_inline_script(worker, id);
+            } else {
+                self.workspace.write_value(worker, false);
+            }
             return;
         }
         if !self.workspace.forms {
-            self.workspace.files.request(worker, true);
+            if self.workspace.showing_manual_file || self.workspace.text_rule_id.is_none() {
+                self.workspace.files.request(worker, true);
+            } else {
+                self.save_text_rule(worker);
+            }
             return;
         }
         let Some(id) = self.workspace.rule_id.clone() else {
@@ -135,6 +234,39 @@ impl RulesUi {
                         Some("规则已更新或删除。草稿仍在编辑器中，可复制内容后重新载入。".into());
                 }
             }
+            Err(error) => draft.error = Some(error),
+        }
+    }
+
+    pub(super) fn finish_text_rule_save(&mut self, id: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.workspace.text_rule_drafts.remove(id);
+            }
+            Err(error) => {
+                if let Some(draft) = self.workspace.text_rule_drafts.get_mut(id) {
+                    draft.error = Some(error);
+                }
+            }
+        }
+    }
+
+    fn save_inline_script(&mut self, worker: &Worker, id: ScriptTarget) {
+        let (Some(current), Some(draft)) = (&self.rules, self.workspace.script_drafts.get_mut(&id))
+        else {
+            return;
+        };
+        let Some(index) = current.iter().position(|rule| {
+            rule["id"] == id.rule_id && id.source(rule) == Some(draft.baseline.as_str())
+        }) else {
+            draft.error = Some("脚本已更新或删除。草稿仍在编辑器中。".into());
+            return;
+        };
+        let mut next = current.clone();
+        next[index][id.phase][id.key] = json!(&draft.text);
+        let body = json!({"rules": next, "expected": current});
+        match worker.request("PUT", "/rules", body) {
+            Ok(request) => self.rules_reply = Some((RuleReply::SaveScript(id), request)),
             Err(error) => draft.error = Some(error),
         }
     }
@@ -176,6 +308,10 @@ impl RulesUi {
         });
         ui.separator();
 
+        if !self.workspace.showing_values && !self.workspace.forms {
+            self.workspace
+                .sync_text_selection(self.rules.as_deref().unwrap_or_default());
+        }
         let mut list_save = false;
         if sidebar_visible {
             let colors = Theme::current_palette(ui.ctx());
@@ -187,21 +323,33 @@ impl RulesUi {
                 .frame(egui::Frame::new().fill(colors.side).inner_margin(10))
                 .show(ui, |ui| {
                     if self.workspace.showing_values {
-                        list_save = self.workspace.value_list(ui);
+                        list_save = self
+                            .workspace
+                            .value_list(ui, self.rules.as_deref().unwrap_or_default());
                     } else {
                         ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut self.workspace.forms, false, "规则文件");
                             ui.selectable_value(&mut self.workspace.forms, true, "表单规则");
                         });
                         ui.separator();
-                        if self.workspace.forms {
-                            list_save = self.workspace_rule_list(ui, worker);
-                        } else {
+                        list_save = self.workspace_rule_list(ui, worker);
+                        if !self.workspace.forms {
+                            ui.separator();
+                            ui.strong("手写文件");
                             let target = super::FolderTarget::RuleFiles;
                             let groups = self.configured_folders(target);
                             let ready = self.can_create_folder();
-                            if self.workspace.files.list(ui, worker, &groups, ready) {
+                            let show_file = self.workspace.showing_manual_file
+                                || self.workspace.text_rule_id.is_none();
+                            let (new_group, select_file) = self
+                                .workspace
+                                .files
+                                .list(ui, worker, &groups, ready, show_file);
+                            if new_group {
                                 self.new_folder = Some((target, String::new()));
+                            }
+                            if select_file {
+                                self.workspace.showing_manual_file = true;
                             }
                             if let Some(error) = &self.settings_error {
                                 ui.colored_label(ui.visuals().error_fg_color, error);
@@ -214,12 +362,26 @@ impl RulesUi {
         self.workspace
             .sync_selection(self.rules.as_deref().unwrap_or_default());
         if self.workspace.showing_values {
-            self.workspace
-                .value_content(ui, worker, self.rules.as_deref().unwrap_or_default());
+            let can_save = self.workspace_can_save();
+            list_save |= self.workspace.value_content(
+                ui,
+                worker,
+                self.rules.as_deref().unwrap_or_default(),
+                self.rules_reply
+                    .as_ref()
+                    .is_some_and(|(reply, _)| matches!(reply, RuleReply::SaveScript(_))),
+                can_save,
+            );
         } else if self.workspace.forms {
             self.workspace_rule_content(ui, worker);
         } else {
-            self.workspace.files.content(ui, worker);
+            if self.workspace.showing_manual_file || self.workspace.text_rule_id.is_none() {
+                self.workspace.files.content(ui, worker);
+            } else {
+                self.workspace
+                    .sync_text_selection(self.rules.as_deref().unwrap_or_default());
+                self.text_rule_content(ui, worker);
+            }
         }
         let keyboard_save = self.workspace_can_save()
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
@@ -231,25 +393,44 @@ impl RulesUi {
     fn workspace_rule_list(&mut self, ui: &mut egui::Ui, worker: &Worker) -> bool {
         let mut save = false;
         let workspace = &mut self.workspace;
-        ui.horizontal(|ui| {
+        let text = !workspace.forms;
+        let current = self.rules.as_deref().unwrap_or_default();
+        let ready = self.rules_reply.is_none() && self.source_error.is_none();
+        ui.horizontal_wrapped(|ui| {
+            if text {
+                ui.strong("本地规则");
+            }
             if ui
                 .add_enabled(
-                    self.rules.is_some() && self.source_error.is_none(),
-                    egui::Button::new("＋ 新建"),
+                    self.rules.is_some() && ready,
+                    egui::Button::new(if text {
+                        "＋ 新建规则"
+                    } else {
+                        "＋ 新建"
+                    }),
                 )
                 .clicked()
             {
-                let mut value = new_rule(RuleCategory::All, "");
-                value.as_object_mut().unwrap().remove("mock");
-                let id = label(&value["id"]).to_owned();
                 workspace.rule_search.clear();
-                workspace.rule_id = Some(id.clone());
-                workspace
-                    .rule_drafts
-                    .insert(id, RuleEditor::new(value, None));
+                if text {
+                    workspace.new_text_rule(current);
+                } else {
+                    let mut value = new_rule(RuleCategory::All, "");
+                    value.as_object_mut().unwrap().remove("mock");
+                    let id = label(&value["id"]).to_owned();
+                    workspace.rule_id = Some(id.clone());
+                    workspace
+                        .rule_drafts
+                        .insert(id, RuleEditor::new(value, None));
+                }
             }
-            search_box(ui, &mut workspace.rule_search, "搜索规则");
+            if !text {
+                search_box(ui, &mut workspace.rule_search, "搜索规则");
+            }
         });
+        if text {
+            search_box(ui, &mut workspace.rule_search, "搜索规则");
+        }
         ui.separator();
         let Some(rules) = &self.rules else {
             if self.rules_reply.is_some() {
@@ -258,101 +439,116 @@ impl RulesUi {
             return false;
         };
         let search = workspace.rule_search.to_lowercase();
-        let mut groups = Vec::<(&str, Vec<&Value>)>::new();
-        for rule in rules {
-            if ![&rule["name"], &rule["folder"], &rule["match"]["url"]]
-                .into_iter()
-                .any(|field| label(field).to_lowercase().contains(&search))
-            {
-                continue;
-            }
-            let folder = label(&rule["folder"]);
-            if let Some((_, entries)) = groups.iter_mut().find(|(name, _)| *name == folder) {
-                entries.push(rule);
-            } else {
-                groups.push((folder, vec![rule]));
-            }
-        }
+        let groups = rule_groups(rules, &search);
         let mut toggle = None;
-        let ready = self.rules_reply.is_none() && self.source_error.is_none();
-        egui::ScrollArea::vertical()
-            .id_salt("workspace_rules")
-            .show(ui, |ui| {
-                for (id, draft) in &workspace.rule_drafts {
-                    if (draft.baseline.is_none() || !rules.iter().any(|rule| rule["id"] == *id))
-                        && draft.workspace_name().to_lowercase().contains(&search)
-                    {
-                        save |=
-                            draft_row(ui, id, draft.workspace_name(), true, &mut workspace.rule_id)
-                                .double_clicked();
-                    }
+        let (drafts, mut selected, scroll) = if text {
+            let selected = (!workspace.showing_manual_file)
+                .then(|| workspace.text_rule_id.clone())
+                .flatten();
+            (
+                workspace
+                    .text_rule_drafts
+                    .iter()
+                    .map(|(id, draft)| (id, draft.name()))
+                    .collect::<Vec<_>>(),
+                selected,
+                egui::ScrollArea::vertical()
+                    .id_salt("workspace_text_rules")
+                    .max_height((ui.available_height() * 0.5).max(72.0)),
+            )
+        } else {
+            (
+                workspace
+                    .rule_drafts
+                    .iter()
+                    .map(|(id, draft)| (id, draft.workspace_name()))
+                    .collect(),
+                workspace.rule_id.clone(),
+                egui::ScrollArea::vertical().id_salt("workspace_rules"),
+            )
+        };
+        scroll.show(ui, |ui| {
+            for (id, title) in drafts {
+                if !rules.iter().any(|rule| rule["id"] == id.as_str())
+                    && title.to_lowercase().contains(&search)
+                {
+                    save |= draft_row(ui, id, title, true, &mut selected).double_clicked();
                 }
-                for (folder, entries) in groups {
-                    let name = if folder.is_empty() {
-                        "未分组"
-                    } else {
-                        folder
-                    };
-                    let selected = entries
-                        .iter()
-                        .any(|rule| rule["id"].as_str() == workspace.rule_id.as_deref());
-                    let mut header = egui::CollapsingHeader::new(name)
-                        .id_salt(("rule_group", folder))
-                        .default_open(true);
-                    if selected || !search.is_empty() {
-                        header = header.open(Some(true));
-                    }
-                    header.show(ui, |ui| {
-                        for rule in entries {
-                            let id = label(&rule["id"]);
-                            ui.push_id(id, |ui| {
-                                ui.horizontal_top(|ui| {
-                                    let old = rule["enabled"] != false;
-                                    let mut enabled = old;
-                                    let title = label(&rule["name"]);
-                                    let checkbox = ui.add_enabled(
+            }
+            for (folder, entries) in groups {
+                let name = if folder.is_empty() {
+                    "未分组"
+                } else {
+                    folder
+                };
+                let selected_in_group = entries
+                    .iter()
+                    .any(|rule| rule["id"].as_str() == selected.as_deref());
+                let mut header = egui::CollapsingHeader::new(name)
+                    .id_salt(("rule_group", text, folder))
+                    .default_open(true);
+                if selected_in_group || !search.is_empty() {
+                    header = header.open(Some(true));
+                }
+                header.show(ui, |ui| {
+                    for rule in entries {
+                        let id = label(&rule["id"]);
+                        ui.push_id(id, |ui| {
+                            ui.horizontal_top(|ui| {
+                                let old = rule["enabled"] != false;
+                                let mut enabled = old;
+                                let title = label(&rule["name"]);
+                                let checkbox = ui
+                                    .add_enabled(ready, egui::Checkbox::without_text(&mut enabled));
+                                checkbox.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::WidgetType::Checkbox,
                                         ready,
-                                        egui::Checkbox::without_text(&mut enabled),
-                                    );
-                                    checkbox.widget_info(|| {
-                                        egui::WidgetInfo::selected(
-                                            egui::WidgetType::Checkbox,
-                                            ready,
-                                            enabled,
-                                            format!("启用 {title}"),
+                                        enabled,
+                                        format!("启用 {title}"),
+                                    )
+                                });
+                                if checkbox.changed() {
+                                    toggle = Some((id.to_owned(), old, enabled));
+                                }
+                                ui.vertical(|ui| {
+                                    let (draft_title, dirty) = if text {
+                                        (
+                                            title,
+                                            workspace
+                                                .text_rule_drafts
+                                                .get(id)
+                                                .is_some_and(TextRuleDraft::is_dirty),
                                         )
-                                    });
-                                    if checkbox.changed() {
-                                        toggle = Some((id.to_owned(), old, enabled));
-                                    }
-                                    ui.vertical(|ui| {
-                                        let dirty = workspace
+                                    } else {
+                                        workspace
                                             .rule_drafts
                                             .get(id)
-                                            .is_some_and(RuleEditor::is_dirty);
-                                        let draft_title = workspace
-                                            .rule_drafts
-                                            .get(id)
-                                            .map_or(title, |draft| draft.workspace_name());
-                                        save |= draft_row(
-                                            ui,
-                                            id,
-                                            draft_title,
-                                            dirty,
-                                            &mut workspace.rule_id,
-                                        )
+                                            .map_or((title, false), |draft| {
+                                                (draft.workspace_name(), draft.is_dirty())
+                                            })
+                                    };
+                                    save |= draft_row(ui, id, draft_title, dirty, &mut selected)
                                         .double_clicked();
-                                        let tags = rule_tags(rule);
-                                        if !tags.is_empty() {
-                                            ui.weak(tags);
-                                        }
-                                    });
+                                    let tags = rule_tags(rule);
+                                    if !tags.is_empty() {
+                                        ui.weak(tags);
+                                    }
                                 });
                             });
-                        }
-                    });
-                }
-            });
+                        });
+                    }
+                });
+            }
+        });
+        if text {
+            if let Some(id) = selected {
+                workspace.text_rule_id = Some(id);
+                workspace.showing_manual_file = false;
+            }
+        } else {
+            workspace.rule_id = selected;
+        }
         if let Some((id, old, enabled)) = toggle {
             self.toggle_rule(worker, id, old, enabled);
         }
@@ -421,15 +617,76 @@ impl RulesUi {
         }
         if let Some(value) = jump {
             self.workspace.showing_values = true;
-            self.workspace.return_rule = Some(id);
+            self.workspace.return_rule = Some((id, true));
             self.workspace.refresh_values(worker);
             self.workspace.value_search.clear();
             self.workspace.value_id = Some(value);
+            self.workspace.script_id = None;
         }
     }
 }
 
+fn rule_groups<'a>(rules: &'a [Value], search: &str) -> Vec<(&'a str, Vec<&'a Value>)> {
+    let mut groups = Vec::<(&str, Vec<&Value>)>::new();
+    for rule in rules {
+        if ![&rule["name"], &rule["folder"], &rule["match"]["url"]]
+            .into_iter()
+            .any(|field| label(field).to_lowercase().contains(search))
+        {
+            continue;
+        }
+        let folder = label(&rule["folder"]);
+        if let Some((_, entries)) = groups.iter_mut().find(|(name, _)| *name == folder) {
+            entries.push(rule);
+        } else {
+            groups.push((folder, vec![rule]));
+        }
+    }
+    groups
+}
+
 impl Workspace {
+    pub(super) fn open_rule_script(
+        &mut self,
+        worker: &Worker,
+        rule: &Value,
+        phase: &str,
+        key: &str,
+    ) {
+        let Some(source) = rule[phase][key].as_str() else {
+            return;
+        };
+        match key {
+            "pythonValue" | "scriptValue" => {
+                self.value_id = Some(source.into());
+                self.script_id = None;
+            }
+            "python" | "script" => {
+                self.script_id = inline_scripts(std::slice::from_ref(rule))
+                    .find_map(|(id, _)| (id.phase == phase && id.key == key).then_some(id));
+                self.value_id = None;
+            }
+            _ => return,
+        }
+        self.return_rule = Some((label(&rule["id"]).into(), self.forms));
+        self.showing_values = true;
+        self.value_search.clear();
+        self.refresh_values(worker);
+    }
+
+    pub(super) fn finish_script_save(&mut self, id: &ScriptTarget, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.script_drafts.remove(id);
+            }
+            Err(error) => {
+                if let Some(draft) = self.script_drafts.get_mut(id) {
+                    draft.error = Some(error);
+                }
+            }
+        }
+    }
+
     pub(super) fn apply_rule_toggle(&mut self, previous: &Value, reply: &Value) {
         if let Some(draft) = self.rule_drafts.get_mut(label(&previous["id"]))
             && let Some(enabled) = reply["enabled"].as_bool()
@@ -509,7 +766,45 @@ impl Workspace {
         self.value_drafts.retain(|id, draft| {
             self.value_id.as_ref() == Some(id) || draft.dirty || draft.baseline.is_none()
         });
+        self.script_drafts
+            .retain(|id, draft| self.script_id.as_ref() == Some(id) || draft.is_dirty());
         if self.showing_values {
+            if self.value_id.is_none()
+                && self.values.as_ref().is_some_and(Vec::is_empty)
+                && self.script_id.is_none()
+            {
+                self.script_id = inline_scripts(rules).next().map(|(id, _)| id);
+            }
+            if let Some(id) = &self.script_id {
+                let rule = rules.iter().find(|rule| rule["id"] == id.rule_id);
+                if let Some(rule) = rule
+                    && let Some(text) = id.source(rule)
+                {
+                    if self.script_drafts.get(id).is_none_or(|draft| {
+                        !draft.is_dirty() && draft.error.is_none() && draft.baseline != text
+                    }) {
+                        self.script_drafts.insert(
+                            id.clone(),
+                            ScriptDraft {
+                                title: id.title(rule),
+                                baseline: text.into(),
+                                text: text.into(),
+                                error: None,
+                            },
+                        );
+                    }
+                    return;
+                }
+                if self
+                    .script_drafts
+                    .get(id)
+                    .is_some_and(ScriptDraft::is_dirty)
+                {
+                    return;
+                }
+                self.script_drafts.remove(id);
+                self.script_id = None;
+            }
             let Some(values) = &self.values else { return };
             let Some(id) = selection(&mut self.value_id, values, &self.value_drafts) else {
                 return;
@@ -543,7 +838,7 @@ impl Workspace {
         }
     }
 
-    fn value_list(&mut self, ui: &mut egui::Ui) -> bool {
+    fn value_list(&mut self, ui: &mut egui::Ui, rules: &[Value]) -> bool {
         let mut save = false;
         ui.horizontal(|ui| {
             if ui
@@ -560,17 +855,16 @@ impl Workspace {
                 );
                 self.value_search.clear();
                 self.value_id = Some(id.clone());
+                self.script_id = None;
                 self.value_drafts.insert(id, draft);
             }
             search_box(ui, &mut self.value_search, "搜索 Values");
         });
         ui.separator();
-        let Some(values) = &self.values else {
-            if self.values_reply.is_some() {
-                ui.spinner();
-            }
-            return false;
-        };
+        if self.values.is_none() && self.values_reply.is_some() {
+            ui.spinner();
+        }
+        let values = self.values.as_deref().unwrap_or_default();
         let search = self.value_search.to_lowercase();
         let drafts = self
             .value_drafts
@@ -594,6 +888,48 @@ impl Workspace {
                     let row = draft_row(ui, id, name, dirty, &mut self.value_id);
                     if row.clicked() {
                         self.values_error = None;
+                        self.script_id = None;
+                    }
+                    save |= row.double_clicked();
+                }
+                let mut scripts = inline_scripts(rules).peekable();
+                let orphan_drafts = self.script_drafts.iter().filter(|(id, draft)| {
+                    draft.is_dirty()
+                        && !rules
+                            .iter()
+                            .any(|rule| rule["id"] == id.rule_id && id.source(rule).is_some())
+                });
+                let mut orphan_drafts = orphan_drafts.peekable();
+                if scripts.peek().is_some() || orphan_drafts.peek().is_some() {
+                    ui.separator();
+                    ui.strong("规则脚本");
+                }
+                for (id, rule) in scripts {
+                    let title = id.title(rule);
+                    let url = label(&rule["match"]["url"]);
+                    if !title.to_lowercase().contains(&search)
+                        && !url.to_lowercase().contains(&search)
+                    {
+                        continue;
+                    }
+                    let dirty = self
+                        .script_drafts
+                        .get(&id)
+                        .is_some_and(ScriptDraft::is_dirty);
+                    let row =
+                        script_row(ui, &id, &title, dirty, &mut self.script_id).on_hover_text(url);
+                    if row.clicked() {
+                        self.value_id = None;
+                    }
+                    save |= row.double_clicked();
+                }
+                for (id, draft) in orphan_drafts {
+                    if !draft.title.to_lowercase().contains(&search) {
+                        continue;
+                    }
+                    let row = script_row(ui, id, &draft.title, true, &mut self.script_id);
+                    if row.clicked() {
+                        self.value_id = None;
                     }
                     save |= row.double_clicked();
                 }
@@ -601,15 +937,23 @@ impl Workspace {
         save
     }
 
-    fn value_content(&mut self, ui: &mut egui::Ui, worker: &Worker, rules: &[Value]) {
-        if let Some(rule) = &self.return_rule
+    fn value_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        worker: &Worker,
+        rules: &[Value],
+        saving_script: bool,
+        can_save: bool,
+    ) -> bool {
+        if self.return_rule.is_some()
             && ui.link("← 返回规则").clicked()
+            && let Some((id, forms)) = self.return_rule.take()
         {
-            self.showing_values = false;
-            self.forms = true;
-            self.rule_id = Some(rule.clone());
-            self.return_rule = None;
-            return;
+            self.show_rule(id, forms);
+            return false;
+        }
+        if let Some(id) = self.script_id.clone() {
+            return self.script_content(ui, id, rules, saving_script, can_save);
         }
         for error in [&self.values_source_error, &self.values_error]
             .into_iter()
@@ -621,10 +965,10 @@ impl Workspace {
             if self.values.is_some() {
                 ui.weak("选择 Value 或新建 Value");
             }
-            return;
+            return false;
         };
         let Some(draft) = self.value_drafts.get_mut(&id) else {
-            return;
+            return false;
         };
         let saving = matches!(&self.values_reply, Some((ValueReply::Save(active) | ValueReply::Delete(active), _)) if active == &id);
         let refs = rules
@@ -646,6 +990,7 @@ impl Workspace {
         let mut file_target = None;
         let mut delete = false;
         let mut discard = false;
+        let mut save = false;
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!saving, |ui| {
                 ui.label("名称");
@@ -668,6 +1013,9 @@ impl Workspace {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                save = ui
+                    .add_enabled(can_save, egui::Button::new("保存"))
+                    .clicked();
                 if draft.baseline.is_some()
                     && ui
                         .add_enabled(can_delete && !draft.delete, egui::Button::new("删除"))
@@ -724,23 +1072,11 @@ impl Workspace {
         if let Some(source) = file_target {
             self.showing_values = false;
             self.forms = false;
+            self.showing_manual_file = true;
             self.files.source(&source.file, source.line, &source.text);
         }
         if let Value::String(text) = &mut draft.value["text"] {
-            let height = ui.available_height();
-            egui::ScrollArea::vertical()
-                .id_salt(("workspace_value", &id))
-                .show(ui, |ui| {
-                    let editor = egui::TextEdit::multiline(text)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .min_size(egui::vec2(0.0, height));
-                    let response = ui.add_enabled(!saving, editor);
-                    response
-                        .ctx
-                        .accesskit_node_builder(response.id, |node| node.set_label("Value 内容"));
-                    draft.dirty |= response.changed();
-                });
+            draft.dirty |= value_text(ui, ("workspace_value", &id), text, saving, "Value 内容");
         }
         if discard {
             self.value_drafts.remove(&id);
@@ -748,6 +1084,68 @@ impl Workspace {
         }
         if delete {
             self.write_value(worker, true);
+        }
+        save
+    }
+
+    fn script_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: ScriptTarget,
+        rules: &[Value],
+        saving: bool,
+        can_save: bool,
+    ) -> bool {
+        let Some(draft) = self.script_drafts.get_mut(&id) else {
+            return false;
+        };
+        let rule = rules.iter().find(|rule| rule["id"] == id.rule_id);
+        let mut open = false;
+        let mut discard = false;
+        let mut save = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(rule.map_or_else(|| draft.title.clone(), |rule| id.title(rule)));
+            save = ui
+                .add_enabled(can_save, egui::Button::new("保存"))
+                .clicked();
+            if rule.is_some() {
+                open = ui.link("打开所属规则").clicked();
+            }
+            if draft.is_dirty() || draft.error.is_some() {
+                discard = ui
+                    .add_enabled(!saving, egui::Button::new("放弃草稿"))
+                    .clicked();
+            }
+        });
+        if let Some(error) = &draft.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.separator();
+        value_text(
+            ui,
+            ("workspace_script", &id),
+            &mut draft.text,
+            saving,
+            "脚本源码",
+        );
+        if discard {
+            self.script_drafts.remove(&id);
+        }
+        if open {
+            self.show_rule(id.rule_id, true);
+        }
+        save
+    }
+
+    fn show_rule(&mut self, id: String, forms: bool) {
+        self.showing_values = false;
+        self.forms = forms;
+        if forms {
+            self.rule_search.clear();
+            self.rule_id = Some(id);
+        } else {
+            self.showing_manual_file = false;
+            self.text_rule_id = Some(id);
         }
     }
 
@@ -786,6 +1184,34 @@ fn draft_row(
     dirty: bool,
     selected: &mut Option<String>,
 ) -> egui::Response {
+    let response = editor_row(ui, id, name, dirty, selected.as_deref() == Some(id));
+    if response.clicked() {
+        *selected = Some(id.to_owned());
+    }
+    response
+}
+
+fn script_row(
+    ui: &mut egui::Ui,
+    id: &ScriptTarget,
+    name: &str,
+    dirty: bool,
+    selected: &mut Option<ScriptTarget>,
+) -> egui::Response {
+    let response = editor_row(ui, id, name, dirty, selected.as_ref() == Some(id));
+    if response.clicked() {
+        *selected = Some(id.clone());
+    }
+    response
+}
+
+fn editor_row(
+    ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
+    name: &str,
+    dirty: bool,
+    selected: bool,
+) -> egui::Response {
     let title = if dirty {
         format!("{name} *")
     } else {
@@ -793,17 +1219,38 @@ fn draft_row(
     };
     let response = ui
         .push_id(id, |ui| {
-            crate::workbench::sidebar_row(ui, title, Some(selected.as_deref() == Some(id)))
+            crate::workbench::sidebar_row(ui, title, Some(selected))
         })
         .inner;
-    if response.clicked() {
-        *selected = Some(id.to_owned());
-    }
     if dirty {
         response.on_hover_text("双击保存此项")
     } else {
         response
     }
+}
+
+fn value_text(
+    ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
+    text: &mut String,
+    saving: bool,
+    label: &str,
+) -> bool {
+    let height = ui.available_height();
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .show(ui, |ui| {
+            let editor = egui::TextEdit::multiline(text)
+                .font(egui::TextStyle::Monospace)
+                .desired_width(f32::INFINITY)
+                .min_size(egui::vec2(0.0, height));
+            let response = ui.add_enabled(!saving, editor);
+            response
+                .ctx
+                .accesskit_node_builder(response.id, |node| node.set_label(label));
+            response.changed()
+        })
+        .inner
 }
 
 fn selection<'a, T>(
@@ -971,7 +1418,7 @@ mod tests {
         let worker = Worker::start(directory.path().into(), Some(0), ctx.clone());
         let mut rules_ui = RulesUi {
             rules: Some(vec![json!({
-                "id": "rule", "name": "Example Rewrite", "enabled": true, "folder": "Fixtures",
+                "id": "rule", "name": "Example Rewrite", "enabled": false, "folder": "Fixtures",
                 "match": { "url": "https://example.test/fixture", "method": "GET" },
                 "response": { "mode": "replace", "status": 403, "bodyValue": "body", "script": "response.status = 403;" }
             })]),
@@ -988,6 +1435,9 @@ mod tests {
         })).unwrap();
         let mut frame = |events| frame(&ctx, &mut rules_ui, &worker, events);
         let opening = frame(vec![]);
+        assert!(!text_positions(&opening, "Fixtures").is_empty());
+        assert!(!text_positions(&opening, "响应 JavaScript 脚本").is_empty());
+        assert!(!text_positions(&opening, "手写文件").is_empty());
         click(&mut frame, text_positions(&opening, "表单规则")[0]);
         let rules = frame(vec![]);
         let folder = text_positions(&rules, "Fixtures")[0];
@@ -1003,6 +1453,75 @@ mod tests {
         let rule_reference = text_positions(&values, "Example Rewrite")[0];
         click(&mut frame, rule_reference);
         assert!(!text_positions(&frame(vec![]), "https://example.test/fixture").is_empty());
+    }
+
+    #[test]
+    fn inline_script_values_write_only_the_selected_rule_and_keep_conflicting_edits() {
+        let ctx = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let worker = Worker::start(directory.path().into(), Some(0), ctx.clone());
+        let mut rules_ui = RulesUi::default();
+        let python = |status| {
+            format!(
+                "def onResponse(context, response):\n    response.code = {status}\n    return response"
+            )
+        };
+        let first = json!({
+            "id":"one", "name":"same", "match":{"url":"*"},
+            "request":{"script":"request.method = 'GET';"},
+            "response":{"python":python(201)}
+        });
+        let mut second = first.clone();
+        second["id"] = json!("two");
+        let wait = |rules: &mut RulesUi| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while rules.rules_reply.is_some() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                rules.poll();
+            }
+        };
+        rules_ui.send_rules(
+            &worker,
+            "PUT",
+            "/rules",
+            json!({"rules":[first, second], "expected":[]}),
+            RuleReply::Load,
+        );
+        wait(&mut rules_ui);
+        let rules = rules_ui.rules.as_ref().unwrap();
+        assert_eq!(inline_scripts(rules).count(), 4);
+        rules_ui
+            .workspace
+            .open_rule_script(&worker, &rules[1], "response", "python");
+        rules_ui.workspace.sync_selection(rules);
+        let id = rules_ui.workspace.script_id.clone().unwrap();
+        let draft = rules_ui.workspace.script_drafts.get_mut(&id).unwrap();
+        draft.text = python(202);
+        rules_ui.save_workspace(&worker);
+        wait(&mut rules_ui);
+        let rules = rules_ui.rules.as_ref().unwrap();
+        assert_eq!(id.source(&rules[0]), Some(python(201).as_str()));
+        assert_eq!(id.source(&rules[1]), Some(python(202).as_str()));
+        assert_eq!(rules[1]["request"]["script"], "request.method = 'GET';");
+
+        rules_ui.workspace.sync_selection(rules);
+        rules_ui.workspace.script_drafts.get_mut(&id).unwrap().text = python(203);
+        let mut next = rules.clone();
+        next[1]["response"]["python"] = json!(python(204));
+        rules_ui.send_rules(
+            &worker,
+            "PUT",
+            "/rules",
+            json!({"rules":next, "expected":rules}),
+            RuleReply::Load,
+        );
+        wait(&mut rules_ui);
+        rules_ui.save_workspace(&worker);
+        assert!(rules_ui.rules_reply.is_none());
+        let draft = &rules_ui.workspace.script_drafts[&id];
+        assert_eq!(draft.text, python(203));
+        assert!(draft.error.is_some());
     }
 
     #[test]

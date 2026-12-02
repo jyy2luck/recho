@@ -809,6 +809,45 @@ fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
 }
 
 #[test]
+fn file_rule_lines_keep_source_order_and_only_offer_unambiguous_status_edits() {
+    let (_dir, rules) = fixture(1000);
+    let text = "\u{2003}* statusCode://204 includeFilter://method:get # 保留注释  ";
+    let files = json!([
+        {"name":"Off", "group":"Fixtures", "enabled":false,
+         "text":format!("# First\r\n{text}\r\n* statusCode://(201)\r\n* statusCode://202 replaceStatus://203\r\n* file://{{local}}\r\n``` local\r\nbody\r\n```")},
+        {"name":"On", "text":"* replaceStatus://205 lineProps://important"}
+    ]);
+    let reply = rules
+        .set_files(json!({"enabled":true,"files":files,"expected":{"enabled":true,"files":[]}}))
+        .unwrap();
+    let lines: Vec<crate::native::RuleFileLine> =
+        serde_json::from_value(reply["lines"].clone()).unwrap();
+    assert_eq!(lines.len(), 5);
+    let first = &lines[0];
+    assert_eq!(first.source.file, "Off");
+    assert_eq!(first.source.line, 2);
+    assert_eq!(first.source.text, text);
+    assert_eq!(first.group, "Fixtures");
+    assert_eq!(first.patterns, ["*"]);
+    assert_eq!(first.include_methods, ["GET"]);
+    assert_eq!(first.actions, ["statusCode"]);
+    assert!(!first.enabled);
+    let status = first.editable_status.as_ref().unwrap();
+    assert_eq!(status.code, 204);
+    assert_eq!(&text[status.start..status.end], "204");
+    assert!(
+        lines[1..4]
+            .iter()
+            .all(|line| line.editable_status.is_none())
+    );
+    assert!(lines[4].enabled);
+    assert!(lines[4].important);
+    assert_eq!(lines[4].source.file, "On");
+    assert!(rules.resolve_files(&request()).direct.is_none());
+    assert_eq!(rules.get_files(), reply);
+}
+
+#[test]
 fn legacy_files_and_unreferenced_duplicate_value_names_keep_their_old_format() {
     let (dir, rules) = fixture(1000);
     let path = dir.path().join("rules.json");
@@ -826,7 +865,7 @@ fn legacy_files_and_unreferenced_duplicate_value_names_keep_their_old_format() {
     let reloaded = Rules::open(dir.path(), 1000, 20);
     assert_eq!(
         reloaded.get_files(),
-        json!({"files":[],"enabled":true,"error":null})
+        json!({"files":[],"enabled":true,"error":null,"lines":[]})
     );
     assert_eq!(reloaded.get_values()["values"], values);
 }
