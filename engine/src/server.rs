@@ -117,14 +117,21 @@ impl HttpRules {
         response: ResponseData,
         record: &Record,
     ) -> Result<ResponseData> {
+        let mut changes = Vec::new();
         let mut response = rules
-            .apply_response_flow(req, response, &self.legacy, &mut self.script_context)
+            .apply_response_flow(
+                req,
+                response,
+                &self.legacy,
+                &mut self.script_context,
+                &mut changes,
+            )
             .await?;
-        response.headers.append(&mut self.files.response_headers);
-        if let Some(status) = self.files.replace_status {
-            response.status = status;
-        }
+        self.files
+            .rewrite_headers(true, &mut response.headers, &mut changes);
+        self.files.rewrite_status(&mut response, &mut changes);
         let mut recording = record.lock().unwrap();
+        recording.session.rule_changes.extend(changes);
         recording.rule_logs(&mut self.script_context);
         recording.session.rule_sources = std::mem::take(&mut self.files.sources);
         if !recording.session.rule_sources.is_empty() {
@@ -2202,12 +2209,12 @@ impl Engine {
             body: Some(String::new()),
             binary_body: None,
         };
-        let original_url = req.url.clone();
         let compiled = self.rules.compiled_files();
-        let (req, selected) = self.rules.prepare(req)?;
+        let mut changes = Vec::new();
+        let (req, selected) = self.rules.prepare(req, &mut changes)?;
         {
             let mut recording = record.lock().unwrap();
-            if req.url != original_url {
+            if !changes.is_empty() {
                 recording.intercepted_by("重写");
             }
             for kind in selected.iter().flat_map(Rule::interceptors) {
@@ -2217,9 +2224,13 @@ impl Engine {
         let mut shared = json!({});
         let (mut req, mock) = self
             .rules
-            .apply_request_flow(req, &selected, &mut shared)
+            .apply_request_flow(req, &selected, &mut shared, &mut changes)
             .await?;
-        record.lock().unwrap().rule_logs(&mut shared);
+        {
+            let mut recording = record.lock().unwrap();
+            recording.session.rule_changes.append(&mut changes);
+            recording.rule_logs(&mut shared);
+        }
         if mock.is_some()
             || req.binary_body.is_some()
             || req.body.as_ref().is_some_and(|b| !b.is_empty())
@@ -2363,9 +2374,14 @@ impl Engine {
                 },
                 &selected,
                 &mut shared,
+                &mut changes,
             )
             .await?;
-        record.lock().unwrap().rule_logs(&mut shared);
+        {
+            let mut recording = record.lock().unwrap();
+            recording.session.rule_changes.extend(changes);
+            recording.rule_logs(&mut shared);
+        }
         if changed.status != 101
             || changed.binary_body.is_some()
             || changed.body.as_ref().is_some_and(|b| !b.is_empty())
@@ -2811,7 +2827,9 @@ impl Engine {
         let original_url = req.url.clone();
         let client_head = req.method == "HEAD";
         let original_method = req.method.clone();
-        let (prepared, legacy, files, compiled) = self.rules.prepare_with_files(req)?;
+        let mut changes = Vec::new();
+        let (prepared, legacy, files, compiled) =
+            self.rules.prepare_with_files(req, &mut changes)?;
         let mut matched = HttpRules {
             client_head,
             legacy,
@@ -2820,7 +2838,7 @@ impl Engine {
         };
         {
             let mut recording = record.lock().unwrap();
-            if prepared.url != original_url {
+            if !changes.is_empty() {
                 recording.intercepted_by("重写");
             }
             for kind in matched.legacy.iter().flat_map(Rule::interceptors) {
@@ -2861,22 +2879,20 @@ impl Engine {
         req.binary_body = original_binary.clone();
         let (mut req, mock) = self
             .rules
-            .apply_request_flow(req, &matched.legacy, &mut matched.script_context)
+            .apply_request_flow(
+                req,
+                &matched.legacy,
+                &mut matched.script_context,
+                &mut changes,
+            )
             .await?;
-        req.headers.append(&mut matched.files.request_headers);
-        let mock = matched
+        matched
             .files
-            .direct
-            .take()
-            .map(|(status, body)| ResponseData {
-                status,
-                body: Some(body),
-                binary_body: None,
-                headers: Default::default(),
-            })
-            .or(mock);
+            .rewrite_headers(false, &mut req.headers, &mut changes);
+        let mock = matched.files.take_direct(&mut changes).or(mock);
         {
             let mut recording = record.lock().unwrap();
+            recording.session.rule_changes.extend(changes);
             recording.rule_logs(&mut matched.script_context);
             recording.session.rule_sources = std::mem::take(&mut matched.files.request_sources);
             if !recording.session.rule_sources.is_empty() {

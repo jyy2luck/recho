@@ -569,15 +569,20 @@ async fn capture_python_rules_beyond_free_quota_keep_their_own_console_output() 
     let selected = rules.matching(&req);
     assert_eq!(selected.len(), 4);
     let mut shared = json!({});
+    let mut changes = Vec::new();
     let (req, _) = rules
-        .apply_request_flow(req, &selected, &mut shared)
+        .apply_request_flow(req, &selected, &mut shared, &mut changes)
         .await
         .unwrap();
     let res = rules
-        .apply_response_flow(&req, response(), &selected, &mut shared)
+        .apply_response_flow(&req, response(), &selected, &mut shared, &mut changes)
         .await
         .unwrap();
     let logs = crate::python::logs();
+    assert_eq!(changes.len(), 8);
+    assert!(changes.iter().enumerate().all(|(index, change)| {
+        change.script && change.response == (index >= 4) && change.parts == [RulePart::Headers]
+    }));
     for index in 0..4 {
         let id = format!("console-local-{index}");
         let entries: Vec<_> = logs["logs"]
@@ -635,7 +640,7 @@ async fn first_redirect_rematches_and_replacement_precedes_modification() {
         {"id":"replace","match":{"url":"https://destination.test/*"},"request":{"mode":"replace","body":"new","headers":{"x-only":"yes"}}},
         {"id":"source","match":{"url":"http://example.test/*"},"request":{"body":"source-only"}}
     ])).unwrap();
-    let (req, selected) = rules.prepare(request()).unwrap();
+    let (req, selected) = rules.prepare(request(), &mut Vec::new()).unwrap();
     assert_eq!(req.url, "https://destination.test/prefix/v1/item?q=1");
     let (req, _) = rules.apply_request(req, &selected).await.unwrap();
     assert_eq!(req.body.as_deref(), Some("new!"));
@@ -653,7 +658,7 @@ async fn query_changes_preserve_unmodified_encoded_components_and_duplicates() {
     rules.set(json!([{"match":{"url":"*"},"request":{"query":[{"name":"x","search":"^(.+)$","replacement":"v-$1","regex":true},{"name":"gone","remove":true},{"name":"add","value":"a b"}]}}])).unwrap();
     let mut req = request();
     req.url = "http://example.test/?raw=%2f&x=1&x=2&flag&gone=z".into();
-    let (req, selected) = rules.prepare(req).unwrap();
+    let (req, selected) = rules.prepare(req, &mut Vec::new()).unwrap();
     let (req, _) = rules.apply_request(req, &selected).await.unwrap();
     assert_eq!(
         req.url,
@@ -666,7 +671,7 @@ async fn ordered_header_and_body_edits_keep_duplicate_headers_and_reject_injecti
     let (_dir, rules) = fixture(1000);
     let value = json!({"match":{"url":"*"},"request":{"headerEdits":[{"name":"X-Old","regex":true,"search":"^(.+)$","replacement":"prefix-$1"},{"name":"x-old","search":"prefix-old","replacement":"changed"}],"replace":{"search":"one","replacement":"two"},"bodyReplacements":[{"search":"(two)","replacement":"$1!","regex":true},{"search":"!","replacement":"?"}]},"response":{"headerEdits":[{"name":"Set-Cookie","regex":true,"search":"=([0-9])","replacement":"=${1}0"}]}});
     rules.set(json!([value])).unwrap();
-    let (req, selected) = rules.prepare(request()).unwrap();
+    let (req, selected) = rules.prepare(request(), &mut Vec::new()).unwrap();
     let (req, _) = rules.apply_request(req, &selected).await.unwrap();
     assert_eq!(req.headers["x-old"], "changed");
     assert_eq!(req.body.as_deref(), Some("two? two?"));
@@ -695,6 +700,44 @@ fn interceptor_kinds_distinguish_scripts_breakpoints_and_rewrites() {
     assert_eq!(selected[3].interceptors(), vec!["重写", "断点", "脚本"]);
 }
 
+#[tokio::test]
+async fn rule_changes_keep_only_the_parts_each_rule_actually_changed() {
+    let (_dir, rules) = fixture(1000);
+    rules.set(json!([
+        {"id":"rewrite","name":"Rewrite response","match":{"url":"*"},"response":{"headers":{"x-same":"one","x-rule":"added"},"status":201}},
+        {"id":"script","name":"Script response","match":{"url":"*"},"response":{"script":"response.headers['x-script'] = 'added'; response.body = 'new';"}},
+        {"id":"noop","name":"No-op response","match":{"url":"*"},"response":{"headers":{"x-same":"one"},"script":"response.status = 201;"}}
+    ])).unwrap();
+    let req = request();
+    let selected = rules.matching(&req);
+    let mut res = response();
+    res.headers.insert("x-same".into(), json!(["one"]));
+    let mut changes = Vec::new();
+    let changed = rules
+        .apply_response_flow(&req, res, &selected, &mut json!({}), &mut changes)
+        .await
+        .unwrap();
+    assert_eq!(changed.status, 201);
+    assert_eq!(changed.body.as_deref(), Some("new"));
+    assert_eq!(
+        changes,
+        [
+            RuleChange {
+                name: "Rewrite response".into(),
+                script: false,
+                response: true,
+                parts: vec![RulePart::StartLine, RulePart::Headers],
+            },
+            RuleChange {
+                name: "Script response".into(),
+                script: true,
+                response: true,
+                parts: vec![RulePart::Headers, RulePart::Body],
+            },
+        ]
+    );
+}
+
 #[test]
 fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
     let (dir, rules) = fixture(1000);
@@ -710,11 +753,15 @@ fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
     rules
         .set_files(json!({"files":[file],"enabled":true,"expected":empty}))
         .unwrap();
-    let (_, old_legacy, old_text, _) = rules.prepare_with_files(request()).unwrap();
+    let (_, old_legacy, old_text, _) = rules
+        .prepare_with_files(request(), &mut Vec::new())
+        .unwrap();
     let mut changed = values.clone();
     changed[0]["text"] = json!("second");
     rules.set_values(changed.clone(), &values).unwrap();
-    let (_, new_legacy, new_text, _) = rules.prepare_with_files(request()).unwrap();
+    let (_, new_legacy, new_text, _) = rules
+        .prepare_with_files(request(), &mut Vec::new())
+        .unwrap();
     assert_eq!(old_text.direct.unwrap().1, "first");
     assert_eq!(old_legacy[0].mock_body.as_deref(), Some("first"));
     assert_eq!(new_text.direct.unwrap().1, "second");

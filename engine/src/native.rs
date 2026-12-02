@@ -10,6 +10,7 @@ mod live_details;
 pub use crate::certificates::PublicCertificate;
 pub use crate::identity::CERTIFICATE_DOWNLOAD_URL;
 pub use crate::local_network::proxy_addresses;
+pub use crate::rules::{RuleChange, RulePart};
 pub use crate::storage::desktop_history::{
     CaptureBatch, HistoryDay, HistoryDeletePlan, HistoryDeletion, HistoryPage,
 };
@@ -68,6 +69,7 @@ pub struct Row {
     pub started_at: String,
     pub incognito: bool,
     pub list_matches: BTreeMap<String, bool>,
+    pub rule_hit: bool,
 }
 
 #[derive(Clone, Default)]
@@ -195,6 +197,12 @@ impl From<&crate::storage::Session> for Row {
             started_at: session.started_at.clone(),
             incognito: session.incognito,
             list_matches: session.capture_list_matches.clone(),
+            rule_hit: session.interceptors.iter().any(|name| {
+                matches!(
+                    name.as_str(),
+                    "重写" | "脚本" | "断点" | "规则文件" | "网关"
+                )
+            }),
         }
     }
 }
@@ -220,6 +228,7 @@ pub struct Detail {
     pub bytes: Vec<u8>,
     pub notice: Option<String>,
     pub rule_sources: Vec<RuleSource>,
+    pub rule_changes: Vec<RuleChange>,
 }
 
 pub struct DesktopEngine {
@@ -554,6 +563,11 @@ impl DesktopEngine {
                 bytes,
                 notice,
                 rule_sources: session.rule_sources,
+                rule_changes: session
+                    .rule_changes
+                    .into_iter()
+                    .filter(|change| change.response == (phase == Phase::Response))
+                    .collect(),
             })
         };
         result().map_err(|e| e.to_string())

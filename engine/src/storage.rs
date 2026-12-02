@@ -147,6 +147,8 @@ pub struct Session {
     pub interceptors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_sources: Vec<crate::whistle::Source>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_changes: Vec<crate::rules::RuleChange>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -781,6 +783,7 @@ impl Recording {
             client_ip: None,
             interceptors: vec![],
             rule_sources: vec![],
+            rule_changes: vec![],
             notes: String::new(),
             grpc_messages: vec![],
             request_trailers: String::new(),

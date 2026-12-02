@@ -1,4 +1,4 @@
-use super::{Detail, Phase, RuleSource};
+use super::{Detail, Phase, RuleChange, RuleSource};
 use crate::{
     storage::Session,
     wire::{decoded, parse_headers},
@@ -24,6 +24,7 @@ struct Entry {
     id: String,
     messages: [Option<Message>; 2],
     sources: Vec<RuleSource>,
+    changes: Vec<RuleChange>,
     size: usize,
 }
 
@@ -47,11 +48,17 @@ pub struct LiveDetails(Arc<Mutex<Recent>>);
 
 impl LiveDetails {
     pub fn get(&self, id: &str, phase: Phase) -> Option<Detail> {
-        let (message, rule_sources) = {
+        let (message, rule_sources, rule_changes) = {
             let recent = self.0.lock().unwrap();
             let entry = recent.entries.iter().rev().find(|entry| entry.id == id)?;
             let message = entry.messages[usize::from(phase == Phase::Response)].clone()?;
-            (message, entry.sources.clone())
+            let changes = entry
+                .changes
+                .iter()
+                .filter(|change| change.response == (phase == Phase::Response))
+                .cloned()
+                .collect();
+            (message, entry.sources.clone(), changes)
         };
         let bytes = if message.notice.is_some() {
             message.body.to_vec()
@@ -67,6 +74,7 @@ impl LiveDetails {
             bytes,
             notice: message.notice.map(str::to_owned),
             rule_sources,
+            rule_changes,
         })
     }
 
@@ -139,6 +147,11 @@ impl LiveDetails {
                 .rule_sources
                 .iter()
                 .map(|source| source.file.len() + source.text.len())
+                .sum::<usize>()
+            + session
+                .rule_changes
+                .iter()
+                .map(|change| change.name.len() + std::mem::size_of::<RuleChange>())
                 .sum::<usize>();
         if size > MAX_CACHE_BYTES || messages.iter().all(Option::is_none) {
             return;
@@ -151,6 +164,7 @@ impl LiveDetails {
             id: session.id.clone(),
             messages,
             sources: session.rule_sources.clone(),
+            changes: session.rule_changes.clone(),
             size,
         });
     }

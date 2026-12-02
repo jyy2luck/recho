@@ -577,6 +577,7 @@ impl Composer {
             bytes: vec![],
             notice: (!complete).then(|| "快照仅保留预览".into()),
             rule_sources: Vec::new(),
+            rule_changes: Vec::new(),
         };
         request["url"] = record["url"].clone();
         request["method"] = record["method"].clone();
@@ -2497,6 +2498,7 @@ mod tests {
             started_at: String::new(),
             incognito: false,
             list_matches: Default::default(),
+            rule_hit: false,
         };
         let headers = "Content-Type: text/plain\r\nX-Test: one\r\nX-Test: two";
         let bytes = "it's a body\nwith two lines".as_bytes();
@@ -2508,6 +2510,7 @@ mod tests {
             bytes: bytes.to_vec(),
             notice: None,
             rule_sources: Vec::new(),
+            rule_changes: Vec::new(),
         };
         let command = capture_curl(&row, &detail, &detail.bytes).unwrap();
 

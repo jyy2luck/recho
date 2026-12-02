@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry};
 
 use std::{
     cell::OnceCell,
@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use crate::wire::{self, Error, Headers, RequestData, Result};
+use crate::{
+    rules::{RuleChange, header_changed},
+    wire::{self, Error, Headers, RequestData, ResponseData, Result},
+};
 
 pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "reqHeaders",
@@ -80,6 +83,81 @@ pub(crate) struct Resolved {
     pub replace_status: Option<u16>,
     pub sources: Vec<Source>,
     pub request_sources: Vec<Source>,
+    request_header_sources: BTreeMap<String, usize>,
+    response_header_sources: BTreeMap<String, usize>,
+    direct_source: Option<usize>,
+    status_source: Option<usize>,
+}
+
+impl Resolved {
+    pub(crate) fn rewrite_headers(
+        &mut self,
+        response: bool,
+        headers: &mut Headers,
+        changes: &mut Vec<RuleChange>,
+    ) {
+        let (patch, origins) = if response {
+            (&mut self.response_headers, &self.response_header_sources)
+        } else {
+            (&mut self.request_headers, &self.request_header_sources)
+        };
+        let changed: BTreeSet<_> = patch
+            .iter()
+            .filter(|(name, value)| header_changed(headers.get(*name), value))
+            .filter_map(|(name, _)| origins.get(name).copied())
+            .collect();
+        headers.append(patch);
+        for index in changed {
+            self.record_rewrite(index, changes, response, false, true, false);
+        }
+    }
+
+    pub(crate) fn rewrite_status(
+        &self,
+        response: &mut ResponseData,
+        changes: &mut Vec<RuleChange>,
+    ) {
+        if let (Some(status), Some(index)) = (self.replace_status, self.status_source)
+            && status != response.status
+        {
+            self.record_rewrite(index, changes, true, true, false, false);
+            response.status = status;
+        }
+    }
+
+    pub(crate) fn take_direct(&mut self, changes: &mut Vec<RuleChange>) -> Option<ResponseData> {
+        let (status, body) = self.direct.take()?;
+        if let Some(index) = self.direct_source {
+            self.record_rewrite(index, changes, true, true, false, !body.is_empty());
+        }
+        Some(ResponseData {
+            status,
+            body: Some(body),
+            binary_body: None,
+            headers: Headers::new(),
+        })
+    }
+
+    fn record_rewrite(
+        &self,
+        index: usize,
+        changes: &mut Vec<RuleChange>,
+        response: bool,
+        start_line: bool,
+        headers: bool,
+        body: bool,
+    ) {
+        let source = &self.sources[index];
+        RuleChange::record(
+            changes,
+            &format!("{} · 第 {} 行", source.file, source.line),
+            false,
+            response,
+            start_line,
+            headers,
+            body,
+        );
+    }
 }
 
 #[derive(Debug, Default)]
@@ -437,23 +515,36 @@ impl Compiled {
             }
             let mut request_hit = false;
             let mut response_hit = false;
+            let source = result.sources.len();
             for action in &line.actions {
                 match action {
                     Action::Host(target) if result.host.is_none() => {
                         result.host = Some(target.route(&url, &line.source));
                     }
                     Action::RequestHeaders(patch) => {
-                        request_hit |= fill_headers(&mut result.request_headers, patch)
+                        request_hit |= fill_headers(
+                            &mut result.request_headers,
+                            patch,
+                            &mut result.request_header_sources,
+                            source,
+                        );
                     }
                     Action::ResponseHeaders(patch) => {
-                        response_hit |= fill_headers(&mut result.response_headers, patch)
+                        response_hit |= fill_headers(
+                            &mut result.response_headers,
+                            patch,
+                            &mut result.response_header_sources,
+                            source,
+                        );
                     }
                     Action::Status(code) if result.direct.is_none() => {
                         result.direct = Some((*code, String::new()));
+                        result.direct_source = Some(source);
                         request_hit = true;
                     }
                     Action::File { body, key } if result.direct.is_none() => {
                         result.direct = Some((200, body.to_string()));
+                        result.direct_source = Some(source);
                         file_type = Some(
                             key.as_deref()
                                 .and_then(mime_type)
@@ -464,6 +555,7 @@ impl Compiled {
                     }
                     Action::ReplaceStatus(code) if result.replace_status.is_none() => {
                         result.replace_status = Some(*code);
+                        result.status_source = Some(source);
                         response_hit = true;
                     }
                     _ => {}
@@ -479,11 +571,13 @@ impl Compiled {
         if result.direct.is_some() {
             result.host = None;
         }
-        if let Some(mime) = file_type {
+        if let (Some(mime), Some(source)) = (file_type, result.direct_source)
+            && let Entry::Vacant(entry) = result.response_headers.entry("content-type".into())
+        {
             result
-                .response_headers
-                .entry("content-type".into())
-                .or_insert_with(|| Value::String(format!("{mime}; charset=utf-8")));
+                .response_header_sources
+                .insert("content-type".into(), source);
+            entry.insert(Value::String(format!("{mime}; charset=utf-8")));
         }
         result
     }
@@ -503,11 +597,17 @@ fn mime_type(name: &str) -> Option<&'static str> {
     }
 }
 
-fn fill_headers(headers: &mut Headers, patch: &Headers) -> bool {
+fn fill_headers(
+    headers: &mut Headers,
+    patch: &Headers,
+    origins: &mut BTreeMap<String, usize>,
+    source: usize,
+) -> bool {
     let mut changed = false;
     for (key, value) in patch {
         if let Entry::Vacant(entry) = headers.entry(key.clone()) {
             entry.insert(value.clone());
+            origins.insert(key.clone(), source);
             changed = true;
         }
     }
@@ -810,7 +910,7 @@ mod tests {
         let values = [("mock.json", r#"{"ok":true}"#)];
         ws.files.push(RuleFile { name: "Next".into(), text: "* resHeaders://x-both=important&x-last=yes lineProps://important\n* statusCode://404\n* reqHeaders://x-first=last&x-next=yes".into(), ..RuleFile::default() });
         let compiled = Compiled::compile(&ws, values).unwrap();
-        let resolved = compiled.resolve(&request("https://example.com/items", "GET"));
+        let mut resolved = compiled.resolve(&request("https://example.com/items", "GET"));
         assert_eq!(resolved.direct, Some((200, r#"{"ok":true}"#.into())));
         assert_eq!(resolved.replace_status, Some(201));
         assert_eq!(resolved.request_headers["x-first"], "1");
@@ -841,6 +941,55 @@ mod tests {
                 .map(|s| s.line)
                 .collect::<Vec<_>>(),
             vec![2, 3, 3]
+        );
+        let mut changes = Vec::new();
+        let mut headers = Headers::from([("x-first".into(), Value::String("1".into()))]);
+        resolved.rewrite_headers(false, &mut headers, &mut changes);
+        assert_eq!(headers["x-next"], "yes");
+        let mut response = resolved.take_direct(&mut changes).unwrap();
+        resolved.rewrite_headers(true, &mut response.headers, &mut changes);
+        resolved.rewrite_status(&mut response, &mut changes);
+        assert_eq!(response.status, 201);
+        assert_eq!(
+            changes
+                .iter()
+                .map(|change| (
+                    change.name.as_str(),
+                    change.response,
+                    change.parts.as_slice()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "Next · 第 3 行",
+                    false,
+                    [crate::rules::RulePart::Headers].as_slice()
+                ),
+                (
+                    "Demo · 第 2 行",
+                    true,
+                    [
+                        crate::rules::RulePart::StartLine,
+                        crate::rules::RulePart::Body
+                    ]
+                    .as_slice()
+                ),
+                (
+                    "Next · 第 1 行",
+                    true,
+                    [crate::rules::RulePart::Headers].as_slice()
+                ),
+                (
+                    "Demo · 第 2 行",
+                    true,
+                    [crate::rules::RulePart::Headers].as_slice()
+                ),
+                (
+                    "Demo · 第 5 行",
+                    true,
+                    [crate::rules::RulePart::StartLine].as_slice()
+                ),
+            ]
         );
         assert_eq!(
             compiled

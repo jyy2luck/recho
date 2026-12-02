@@ -26,6 +26,121 @@ use crate::{
     },
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RulePart {
+    StartLine,
+    Headers,
+    Body,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleChange {
+    pub name: String,
+    pub script: bool,
+    pub response: bool,
+    pub parts: Vec<RulePart>,
+}
+
+impl RuleChange {
+    pub(crate) fn record(
+        changes: &mut Vec<Self>,
+        name: &str,
+        script: bool,
+        response: bool,
+        start_line: bool,
+        headers: bool,
+        body: bool,
+    ) {
+        let parts: Vec<_> = [
+            (start_line, RulePart::StartLine),
+            (headers, RulePart::Headers),
+            (body, RulePart::Body),
+        ]
+        .into_iter()
+        .filter_map(|(changed, part)| changed.then_some(part))
+        .collect();
+        if !parts.is_empty() {
+            changes.push(Self {
+                name: name.to_owned(),
+                script,
+                response,
+                parts,
+            });
+        }
+    }
+
+    fn request(
+        changes: &mut Vec<Self>,
+        rule: &Rule,
+        script: bool,
+        before: &RequestData,
+        after: &RequestData,
+        compare_body: bool,
+    ) {
+        Self::record(
+            changes,
+            &rule.name,
+            script,
+            false,
+            before.method != after.method || before.url != after.url,
+            headers_changed(&before.headers, &after.headers),
+            compare_body
+                && message_body(before.body.as_deref(), before.binary_body.as_deref())
+                    != message_body(after.body.as_deref(), after.binary_body.as_deref()),
+        );
+    }
+
+    fn response(
+        changes: &mut Vec<Self>,
+        rule: &Rule,
+        script: bool,
+        before: &ResponseData,
+        after: &ResponseData,
+        compare_body: bool,
+    ) {
+        Self::record(
+            changes,
+            &rule.name,
+            script,
+            true,
+            before.status != after.status,
+            headers_changed(&before.headers, &after.headers),
+            compare_body
+                && message_body(before.body.as_deref(), before.binary_body.as_deref())
+                    != message_body(after.body.as_deref(), after.binary_body.as_deref()),
+        );
+    }
+}
+
+fn message_body<'a>(text: Option<&'a str>, binary: Option<&'a [u8]>) -> &'a [u8] {
+    binary
+        .or_else(|| text.map(str::as_bytes))
+        .unwrap_or_default()
+}
+
+fn headers_changed(before: &Headers, after: &Headers) -> bool {
+    before != after
+        && (before.len() != after.len()
+            || before
+                .iter()
+                .any(|(key, value)| header_changed(after.get(key), value)))
+}
+
+pub(crate) fn header_changed(before: Option<&Value>, after: &Value) -> bool {
+    before.is_none_or(|before| {
+        before != after
+            && match (before, after) {
+                (value @ Value::String(_), Value::Array(values))
+                | (Value::Array(values), value @ Value::String(_)) => {
+                    values.len() != 1 || values.first() != Some(value)
+                }
+                _ => true,
+            }
+    })
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Replacement {
@@ -361,21 +476,39 @@ impl Action {
         }
         Ok(())
     }
-    pub fn needs_body(&self) -> bool {
+    fn rewrites_body(&self) -> bool {
         self.edits.as_ref().is_some_and(|edits| {
             edits
                 .iter()
                 .any(|edit| edit.enabled && edit.r#type == "body")
         }) || self.body().is_some()
             || self.body_file.is_some()
-            || self.python().is_some()
             || self.replace.is_some()
             || self
                 .body_replacements
                 .as_ref()
                 .is_some_and(|v| !v.is_empty())
+    }
+    pub fn needs_body(&self) -> bool {
+        self.rewrites_body()
+            || self.python().is_some()
             || self.script().is_some()
             || self.breakpoint == Some(true)
+    }
+    fn has_rewrite(&self) -> bool {
+        self.mode.is_some()
+            || self.method.is_some()
+            || self.path.is_some()
+            || self.headers.is_some()
+            || self.header_edits.is_some()
+            || self.query.is_some()
+            || self.body().is_some()
+            || self.body_file.is_some()
+            || self.replace.is_some()
+            || self.body_replacements.is_some()
+            || self.edits.is_some()
+            || self.status.is_some()
+            || self.redirect.is_some()
     }
     fn rewrite(
         &self,
@@ -624,22 +757,7 @@ impl Rule {
     pub fn interceptors(&self) -> Vec<&'static str> {
         let actions: Vec<_> = self.request.iter().chain(self.response.iter()).collect();
         let mut kinds = vec![];
-        if self.mock.is_some()
-            || actions.iter().any(|a| {
-                a.mode.is_some()
-                    || a.method.is_some()
-                    || a.path.is_some()
-                    || a.headers.is_some()
-                    || a.header_edits.is_some()
-                    || a.query.is_some()
-                    || a.body().is_some()
-                    || a.body_file.is_some()
-                    || a.replace.is_some()
-                    || a.body_replacements.is_some()
-                    || a.edits.is_some()
-                    || a.status.is_some()
-            })
-        {
+        if self.mock.is_some() || actions.iter().any(|a| a.has_rewrite()) {
             kinds.push("重写");
         }
         if actions.iter().any(|a| a.breakpoint == Some(true)) {
@@ -1152,10 +1270,11 @@ impl Rules {
     pub(crate) fn prepare_with_files(
         &self,
         req: RequestData,
+        changes: &mut Vec<RuleChange>,
     ) -> Result<(RequestData, Vec<Rule>, Resolved, Arc<Compiled>)> {
         let (legacy, files) = self.snapshot();
         let resolved = files.resolve(&req);
-        let (req, selected) = Self::prepare_legacy(legacy, req)?;
+        let (req, selected) = Self::prepare_legacy(legacy, req, changes)?;
         Ok((req, selected, resolved, files))
     }
     pub(crate) fn compiled_files(&self) -> Arc<Compiled> {
@@ -1174,12 +1293,17 @@ impl Rules {
             .filter(|r| r.matches(request))
             .collect()
     }
-    pub fn prepare(&self, req: RequestData) -> Result<(RequestData, Vec<Rule>)> {
-        Self::prepare_legacy(self.snapshot().0, req)
+    pub fn prepare(
+        &self,
+        req: RequestData,
+        changes: &mut Vec<RuleChange>,
+    ) -> Result<(RequestData, Vec<Rule>)> {
+        Self::prepare_legacy(self.snapshot().0, req, changes)
     }
     fn prepare_legacy(
         snapshot: Vec<Rule>,
         mut req: RequestData,
+        changes: &mut Vec<RuleChange>,
     ) -> Result<(RequestData, Vec<Rule>)> {
         let redirect = snapshot.iter().find(|rule| {
             rule.matches(&req) && rule.request.as_ref().is_some_and(|a| a.redirect.is_some())
@@ -1203,7 +1327,20 @@ impl Rules {
             })
             .map(|r| r.id.clone());
         if let Some(rule) = redirect {
+            let original_url = req.url.clone();
+            let host = req.headers.get("host").cloned();
             Self::redirect(&mut req, rule.request.as_ref().unwrap())?;
+            RuleChange::record(
+                changes,
+                &rule.name,
+                false,
+                false,
+                original_url != req.url,
+                req.headers
+                    .get("host")
+                    .is_some_and(|updated| header_changed(host.as_ref(), updated)),
+                false,
+            );
         }
         let mut selected: Vec<Rule> = snapshot
             .into_iter()
@@ -1385,13 +1522,15 @@ impl Rules {
         req: RequestData,
         selected: &[Rule],
     ) -> Result<(RequestData, Option<ResponseData>)> {
-        self.apply_request_flow(req, selected, &mut json!({})).await
+        self.apply_request_flow(req, selected, &mut json!({}), &mut Vec::new())
+            .await
     }
     pub async fn apply_request_flow(
         self: &Arc<Self>,
         mut req: RequestData,
         selected: &[Rule],
         shared: &mut Value,
+        changes: &mut Vec<RuleChange>,
     ) -> Result<(RequestData, Option<ResponseData>)> {
         let mut ordered: Vec<&Rule> = selected.iter().collect();
         ordered.sort_by_key(|r| {
@@ -1407,6 +1546,14 @@ impl Rules {
         let mut redirected = false;
         for rule in ordered {
             if let Some(change) = &rule.request {
+                let rewrites_body = change.rewrites_body();
+                let before = change.has_rewrite().then(|| RequestData {
+                    method: req.method.clone(),
+                    url: req.url.clone(),
+                    headers: req.headers.clone(),
+                    body: rewrites_body.then(|| req.body.clone()).flatten(),
+                    binary_body: rewrites_body.then(|| req.binary_body.clone()).flatten(),
+                });
                 change.rewrite(&mut req.headers, &mut req.body, &mut req.binary_body)?;
                 if req.binary_body.is_some() && change.script().is_some() {
                     return Err(Error::bad(
@@ -1435,6 +1582,10 @@ impl Rules {
                         )?;
                     }
                 }
+                if let Some(before) = &before {
+                    RuleChange::request(changes, rule, false, before, &req, rewrites_body);
+                }
+                let mut scripted = None;
                 if let Some(source) = change.python() {
                     let (executable, python_timeout) = {
                         let settings = self.settings.lock().unwrap();
@@ -1453,21 +1604,38 @@ impl Rules {
                         python_timeout,
                     )
                     .await?;
-                    req = updated.validate()?;
+                    scripted = Some(updated.validate()?);
                     shared[&rule.id] = context;
                 }
                 if let Some(source) = change.script() {
-                    req = serde_json::from_value::<RequestData>(
-                        javascript(source, Some(&req), None, false, self.script_ms)?["request"]
-                            .clone(),
-                    )?
-                    .validate()?;
+                    let current = scripted.as_ref().unwrap_or(&req);
+                    scripted = Some(
+                        serde_json::from_value::<RequestData>(
+                            javascript(source, Some(current), None, false, self.script_ms)?
+                                ["request"]
+                                .clone(),
+                        )?
+                        .validate()?,
+                    );
+                }
+                if let Some(updated) = scripted {
+                    RuleChange::request(changes, rule, true, &req, &updated, true);
+                    req = updated;
                 }
                 if change.breakpoint == Some(true) {
                     req = self.pause(rule, "request", req, None).await?.0;
                 }
             }
             if let Some(mock) = rule.mock_response()? {
+                RuleChange::record(
+                    changes,
+                    &rule.name,
+                    false,
+                    true,
+                    true,
+                    !mock.headers.is_empty(),
+                    !message_body(mock.body.as_deref(), mock.binary_body.as_deref()).is_empty(),
+                );
                 return Ok((req, Some(mock)));
             }
         }
@@ -1480,7 +1648,7 @@ impl Rules {
         res: ResponseData,
         selected: &[Rule],
     ) -> Result<ResponseData> {
-        self.apply_response_flow(req, res, selected, &mut json!({}))
+        self.apply_response_flow(req, res, selected, &mut json!({}), &mut Vec::new())
             .await
     }
     pub async fn apply_response_flow(
@@ -1489,6 +1657,7 @@ impl Rules {
         mut res: ResponseData,
         selected: &[Rule],
         shared: &mut Value,
+        changes: &mut Vec<RuleChange>,
     ) -> Result<ResponseData> {
         let upgrading = res.status == 101;
         let mut ordered: Vec<&Rule> = selected.iter().collect();
@@ -1506,6 +1675,13 @@ impl Rules {
             let Some(change) = &rule.response else {
                 continue;
             };
+            let rewrites_body = change.rewrites_body();
+            let before = change.has_rewrite().then(|| ResponseData {
+                status: res.status,
+                headers: res.headers.clone(),
+                body: rewrites_body.then(|| res.body.clone()).flatten(),
+                binary_body: rewrites_body.then(|| res.binary_body.clone()).flatten(),
+            });
             change.rewrite(&mut res.headers, &mut res.body, &mut res.binary_body)?;
             if res.binary_body.is_some() && change.script().is_some() {
                 return Err(Error::bad(
@@ -1520,6 +1696,10 @@ impl Rules {
                     edit.apply(None, &mut res.headers, &mut res.body, &mut res.binary_body)?;
                 }
             }
+            if let Some(before) = &before {
+                RuleChange::response(changes, rule, false, before, &res, rewrites_body);
+            }
+            let mut scripted = None;
             if let Some(source) = change.python() {
                 let (executable, python_timeout) = {
                     let settings = self.settings.lock().unwrap();
@@ -1540,23 +1720,28 @@ impl Rules {
                 .await?;
                 let updated = updated
                     .ok_or_else(|| Error::bad("Python response hook returned no response"))?;
-                res = if upgrading {
+                scripted = Some(if upgrading {
                     updated.validate_for_upgrade()?
                 } else {
                     updated.validate()?
-                };
+                });
                 shared[&rule.id] = context;
             }
             if let Some(source) = change.script() {
+                let current = scripted.as_ref().unwrap_or(&res);
                 let updated = serde_json::from_value::<ResponseData>(
-                    javascript(source, Some(req), Some(&res), false, self.script_ms)?["response"]
+                    javascript(source, Some(req), Some(current), false, self.script_ms)?["response"]
                         .clone(),
                 )?;
-                res = if upgrading {
+                scripted = Some(if upgrading {
                     updated.validate_for_upgrade()?
                 } else {
                     updated.validate()?
-                };
+                });
+            }
+            if let Some(updated) = scripted {
+                RuleChange::response(changes, rule, true, &res, &updated, true);
+                res = updated;
             }
             if change.breakpoint == Some(true) {
                 res = self

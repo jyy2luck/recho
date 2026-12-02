@@ -5,6 +5,7 @@ use crate::theme::{
     paint_workbench_tab,
 };
 use egui_extras::{Column, TableBuilder};
+use recho_core::native::{RuleChange, RulePart};
 
 const NEW_HTTP: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::T);
@@ -1784,7 +1785,7 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                             _ => None,
                         };
                         let mut row_rect = egui::Rect::NOTHING;
-                        for index in columns {
+                        for (position, index) in columns.into_iter().enumerate() {
                             let text = std::mem::take(&mut cells[index]);
                             table_row.col(|ui| {
                                 row_rect = row_rect.union(ui.max_rect());
@@ -1822,7 +1823,21 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                                         }
                                     }
                                     ui.add(egui::Label::new(text).truncate().selectable(false));
-                                })
+                                });
+                                if position == 0 && row.rule_hit {
+                                    let rect = ui.max_rect();
+                                    let center = egui::pos2(rect.left() + 4.0, rect.center().y);
+                                    ui.painter().circle_filled(center, 2.5, colors.accent);
+                                    immediate_tooltip(
+                                        ui,
+                                        ui.id().with("capture_rule_hit"),
+                                        egui::Rect::from_center_size(
+                                            center,
+                                            egui::Vec2::splat(8.0),
+                                        ),
+                                        "命中本地规则",
+                                    );
+                                }
                             });
                         }
                         if pointer_present
@@ -2224,6 +2239,73 @@ mod selection_tests {
     }
 
     #[test]
+    fn details_tab_icon_switches_tabs_and_shows_its_rule_without_hover_delay() {
+        use super::{MessageTab, RichText, message_tab};
+        let ctx = egui::Context::default();
+        let mut current = MessageTab::Raw;
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    time: Some(0.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.horizontal(|ui| {
+                        message_tab(
+                            ui,
+                            &mut current,
+                            MessageTab::Raw,
+                            "原始",
+                            std::iter::empty(),
+                        );
+                        message_tab(
+                            ui,
+                            &mut current,
+                            MessageTab::Headers,
+                            "响应头",
+                            std::iter::once((
+                                true,
+                                RichText::new("</>").monospace(),
+                                "Rule name".into(),
+                            )),
+                        );
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let icon = frame(vec![])
+            .into_iter()
+            .find(|text| text.galley.text() == "</>")
+            .unwrap();
+        let position = icon.pos + icon.galley.size() / 2.0;
+        frame(vec![egui::Event::PointerMoved(position)]);
+        assert!(
+            frame(vec![])
+                .iter()
+                .any(|text| text.galley.text() == "Rule name")
+        );
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert!(current == MessageTab::Headers);
+    }
+
+    #[test]
     fn capture_navigation_handles_home_end_and_page_keys() {
         for (key, target) in [
             (egui::Key::Home, 0),
@@ -2472,6 +2554,10 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         return;
     };
     let panel = &mut app.messages[index];
+    let changes = panel
+        .viewer
+        .as_ref()
+        .map_or(&[][..], |viewer| viewer.detail.rule_changes.as_slice());
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(if request { "请求" } else { "响应" }).font(crate::semibold_font(14.0)),
@@ -2509,6 +2595,11 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
                     } else {
                         colors.green
                     };
+                    for (_, glyph, names) in rule_marks(changes, RulePart::StartLine, colors.accent)
+                    {
+                        let mark = ui.add(egui::Label::new(glyph).selectable(false));
+                        immediate_tooltip(ui, mark.id, mark.rect, &names);
+                    }
                     response_badge(ui, row.status.to_string(), color, colors.bg, "HTTP 状态码");
                 }
                 if !row.protocol.is_empty() {
@@ -2524,19 +2615,41 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
     });
     ui.horizontal(|ui| {
         if request {
-            ui.selectable_value(&mut panel.tab, MessageTab::Overview, "总览");
+            message_tab(
+                ui,
+                &mut panel.tab,
+                MessageTab::Overview,
+                "总览",
+                rule_marks(changes, RulePart::StartLine, colors.accent),
+            );
         }
-        ui.selectable_value(&mut panel.tab, MessageTab::Raw, "原始");
-        ui.selectable_value(
+        message_tab(
+            ui,
             &mut panel.tab,
-            MessageTab::Headers,
-            if request { "请求头" } else { "响应头" },
+            MessageTab::Raw,
+            "原始",
+            std::iter::empty(),
         );
-        ui.selectable_value(
-            &mut panel.tab,
-            MessageTab::Body,
-            if request { "请求体" } else { "响应体" },
-        );
+        for (tab, label, part) in [
+            (
+                MessageTab::Headers,
+                if request { "请求头" } else { "响应头" },
+                RulePart::Headers,
+            ),
+            (
+                MessageTab::Body,
+                if request { "请求体" } else { "响应体" },
+                RulePart::Body,
+            ),
+        ] {
+            message_tab(
+                ui,
+                &mut panel.tab,
+                tab,
+                label,
+                rule_marks(changes, part, colors.accent),
+            );
+        }
     });
     detail_separator(ui);
     if let Some(error) = &panel.error {
@@ -2778,6 +2891,69 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
                 }
             }
         });
+}
+
+fn message_tab(
+    ui: &mut egui::Ui,
+    current: &mut MessageTab,
+    tab: MessageTab,
+    label: &str,
+    marks: impl Iterator<Item = (bool, RichText, String)>,
+) -> egui::Response {
+    use egui::AtomExt as _;
+    let mut atoms = egui::Atoms::new(label);
+    let id = ui.next_auto_id();
+    let mut tooltips = Vec::new();
+    for (script, glyph, names) in marks {
+        let mark_id = id.with(script);
+        atoms.push_right(glyph.atom_id(mark_id));
+        tooltips.push((mark_id, names));
+    }
+    let button = egui::Button::selectable(*current == tab, atoms)
+        .min_size(egui::vec2(0.0, CONTROL_HEIGHT))
+        .atom_ui(ui);
+    for (id, names) in tooltips {
+        if let Some(rect) = button.rect(id) {
+            immediate_tooltip(ui, id, rect, &names);
+        }
+    }
+    if button.response.clicked() {
+        *current = tab;
+    }
+    button.response
+}
+
+fn immediate_tooltip(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, text: &str) {
+    let rect = rect.intersect(ui.clip_rect());
+    if ui.ctx().rect_contains_pointer(ui.layer_id(), rect) {
+        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), id, rect)
+            .show(|ui| ui.label(text));
+    }
+}
+
+fn rule_marks(
+    changes: &[RuleChange],
+    part: RulePart,
+    accent: egui::Color32,
+) -> impl Iterator<Item = (bool, RichText, String)> + '_ {
+    [false, true].into_iter().filter_map(move |script| {
+        let mut names = Vec::new();
+        for change in changes {
+            let name = change.name.as_str();
+            if change.script == script && change.parts.contains(&part) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            return None;
+        }
+        let glyph = if script {
+            RichText::new("</>").monospace().size(12.0)
+        } else {
+            icon("\u{e3c9}").size(14.0)
+        };
+        Some((script, glyph.color(accent), names.join("\n")))
+    })
 }
 
 fn response_badge(

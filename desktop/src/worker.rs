@@ -678,6 +678,7 @@ mod tests {
             started_at: String::new(),
             incognito: false,
             list_matches: Default::default(),
+            rule_hit: false,
         };
         let mut updated = row.clone();
         updated.status = 204;

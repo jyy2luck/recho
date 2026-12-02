@@ -369,6 +369,7 @@ impl MessagePanel {
                         && viewer.detail.trailers == detail.trailers
                         && viewer.detail.notice == detail.notice
                         && viewer.detail.rule_sources == detail.rule_sources
+                        && viewer.detail.rule_changes == detail.rule_changes
                         && viewer.content.bytes() == detail.bytes
                 }) {
                     return;
@@ -408,6 +409,7 @@ fn archive_load_error_stays_with_its_panel_and_clears_on_success() {
         bytes: vec![0xff],
         notice: None,
         rule_sources: Vec::new(),
+        rule_changes: Vec::new(),
     }));
     assert!(request.error.is_none());
     assert!(request.viewer.is_some());
