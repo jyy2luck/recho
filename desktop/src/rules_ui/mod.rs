@@ -575,6 +575,7 @@ impl RulesUi {
             .id_salt("rule_table")
             .sense(egui::Sense::click())
             .striped(true)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::exact(45.0))
             .column(Column::initial(180.0).clip(true))
             .column(Column::remainder().clip(true))
@@ -595,6 +596,7 @@ impl RulesUi {
                     let mut enabled = old;
                     row.set_selected(self.selected.as_deref() == Some(id));
                     row.col(|ui| {
+                        ui.spacing_mut().interact_size.y = ui.available_height();
                         if ui
                             .add_enabled(ready, egui::Checkbox::without_text(&mut enabled))
                             .changed()

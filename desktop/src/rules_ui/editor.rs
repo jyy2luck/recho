@@ -1,6 +1,6 @@
 use super::breakpoint::{header_lines, text_area};
 use super::{RequestHandle, RuleCategory, Value, Worker, egui, finished, json, label};
-use crate::theme::{Theme, dialog_footer, dialog_header};
+use crate::theme::{CONTROL_RADIUS, Theme, dialog_footer, dialog_header};
 use recho_core::native::parse_header_lines;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -451,7 +451,7 @@ impl RuleEditor {
         );
         ui.weak("* 匹配任意字符，? 匹配单字符");
         ui.label("排除 URL（每行一个）");
-        self.dirty |= text_area(ui, &mut self.excludes, 2);
+        self.dirty |= rule_text_area(ui, &mut self.excludes, 2);
         ui.separator();
         const PHASES: [(&str, &str); 3] = [
             ("request", "请求"),
@@ -724,13 +724,20 @@ impl ActionEditor {
                 expanded = !expanded;
                 ui.data_mut(|data| data.insert_temp(id, expanded));
             }
-            multiline_field(
+            let mut text =
+                super::breakpoint::take_string(&mut self.value, inline).unwrap_or_default();
+            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width| {
+                super::syntax::script_layout(ui, text, width, kind == "python")
+            };
+            let changed = rule_input(
                 ui,
-                &mut self.value,
-                inline,
-                "",
-                if expanded { 22 } else { 8 },
-            )
+                egui::TextEdit::multiline(&mut text)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_rows(if expanded { 22 } else { 8 })
+                    .layouter(&mut layouter),
+            );
+            self.value[inline] = Value::String(text);
+            changed
         };
         use_reference != was_reference || edited
     }
@@ -1120,12 +1127,10 @@ fn string_field(
     let changed = ui
         .horizontal(|ui| {
             ui.label(name);
-            ui.add(
-                egui::TextEdit::singleline(&mut text)
-                    .hint_text(hint.unwrap_or_default())
-                    .desired_width(f32::INFINITY),
+            rule_input(
+                ui,
+                egui::TextEdit::singleline(&mut text).hint_text(hint.unwrap_or_default()),
             )
-            .changed()
         })
         .inner;
     let optional =
@@ -1153,9 +1158,35 @@ fn multiline_field(
         ui.label(name);
     }
     let mut text = super::breakpoint::take_string(object, key).unwrap_or_default();
-    let changed = text_area(ui, &mut text, rows);
+    let changed = rule_text_area(ui, &mut text, rows);
     object[key] = Value::String(text);
     changed
+}
+
+fn rule_text_area(ui: &mut egui::Ui, text: &mut String, rows: usize) -> bool {
+    rule_input(
+        ui,
+        egui::TextEdit::multiline(text)
+            .font(egui::TextStyle::Monospace)
+            .desired_rows(rows),
+    )
+}
+
+fn rule_input(ui: &mut egui::Ui, input: egui::TextEdit<'_>) -> bool {
+    let colors = Theme::current_palette(ui.ctx());
+    let frame = colors
+        .input_frame()
+        .inner_margin(egui::Margin::symmetric(4, 2));
+    let response = ui.add(input.frame(frame).desired_width(f32::INFINITY));
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect,
+            CONTROL_RADIUS,
+            colors.input_stroke(&response),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response.changed()
 }
 
 #[cfg(test)]
