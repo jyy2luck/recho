@@ -72,6 +72,9 @@ impl PortDialog {
                         }
                     },
                 );
+                if let Some(error) = &self.error {
+                    ui.add(egui::Label::new(egui::RichText::new(error).color(colors.red)).wrap());
+                }
                 ui.add_space(8.0);
                 ui.weak("常用端口");
                 ui.horizontal_wrapped(|ui| {
@@ -99,21 +102,18 @@ impl PortDialog {
                 {
                     match self.port.trim().parse::<u16>() {
                         Ok(port) => change = Some(PortChange::Apply(port)),
-                        Err(_) => self.error = Some("端口必须是 0–65535".into()),
+                        Err(_) => {
+                            self.error = Some("端口必须是 0–65535".into());
+                            ui.ctx().request_repaint();
+                        }
                     }
                 }
                 let cancel = ui.add_enabled(enabled, egui::Button::new("取消")).clicked();
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if let Some(error) = &self.error {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(error).color(colors.red))
-                                .truncate(),
-                        )
-                        .on_hover_text(error);
-                    } else if !enabled {
+                if !enabled {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spinner();
-                    }
-                });
+                    });
+                }
                 cancel
             });
             close || cancel

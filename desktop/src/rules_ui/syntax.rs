@@ -21,10 +21,10 @@ enum Ink {
 
 impl Ink {
     fn color(self, dark: bool, plain: Color32) -> Color32 {
-        // Light URL and file colors are sampled from the reference editor.
+        // The reference URL color is darkened in light mode for legibility.
         let (light, night) = match self {
             Self::Text => return plain,
-            Self::Url => (0xf25c18, 0xffa570),
+            Self::Url => (0xb64010, 0xffa570),
             Self::File => (0x3b00a8, 0xc5a3ff),
             Self::Host => (0x116644, 0x8edad0),
             Self::Request => (0x0055aa, 0x91caff),
@@ -141,7 +141,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reference_colors_preserve_the_editable_source() {
+    fn syntax_colors_preserve_the_editable_source() {
         let url = "https://api-pan.xunlei.com/drive/v1/share?page_token";
         let path = r"d:\responses\rn分享详情.json";
         let text = format!("{url}\t{path}  # 注释\r\n");
@@ -160,8 +160,10 @@ mod tests {
             };
             assert_ne!(color_at(url), color_at(path));
             assert_ne!(color_at(path), color_at("#"));
-            if !dark {
-                assert_eq!(color_at(url), Color32::from_rgb(242, 92, 24));
+            if dark {
+                assert_eq!(color_at(url), Color32::from_rgb(255, 165, 112));
+            } else {
+                assert_eq!(color_at(url), Color32::from_rgb(182, 64, 16));
                 assert_eq!(color_at("分享"), Color32::from_rgb(59, 0, 168));
             }
         }

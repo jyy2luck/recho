@@ -309,6 +309,7 @@ struct MessagePanel {
     tab: MessageTab,
     format: Option<BodyFormat>,
     viewer: Option<Viewer>,
+    error: Option<String>,
 }
 impl MessagePanel {
     fn new(tab: MessageTab) -> Self {
@@ -316,8 +317,54 @@ impl MessagePanel {
             tab,
             format: None,
             viewer: None,
+            error: None,
         }
     }
+
+    fn finish_loading(&mut self, result: Result<Detail, String>) {
+        match result {
+            Ok(mut detail) => {
+                let content = Content::new(std::mem::take(&mut detail.bytes));
+                if detail.phase == Phase::Request && matches!(content, Content::Binary(_)) {
+                    self.format = Some(BodyFormat::Hex);
+                }
+                self.viewer = Some(Viewer {
+                    detail,
+                    content,
+                    structured: None,
+                    response: body::response::View::default(),
+                });
+                self.error = None;
+            }
+            Err(error) => {
+                self.viewer = None;
+                self.error = Some(error);
+            }
+        }
+    }
+}
+
+#[test]
+fn archive_load_error_stays_with_its_panel_and_clears_on_success() {
+    let mut request = MessagePanel::new(MessageTab::Headers);
+    let response = MessagePanel::new(MessageTab::Body);
+    request.finish_loading(Err("archive unavailable".into()));
+    assert_eq!(request.error.as_deref(), Some("archive unavailable"));
+    assert!(request.viewer.is_none());
+    assert!(response.error.is_none());
+
+    request.finish_loading(Ok(Detail {
+        id: "request".into(),
+        phase: Phase::Request,
+        headers: String::new(),
+        trailers: String::new(),
+        bytes: vec![0xff],
+        notice: None,
+        rule_sources: Vec::new(),
+    }));
+    assert!(request.error.is_none());
+    assert!(request.viewer.is_some());
+    assert_eq!(request.format, Some(BodyFormat::Hex));
 }
 
 struct Recho {
@@ -527,12 +574,14 @@ impl Recho {
             self.messages[1].format = None;
         }
         self.selected = id;
-        self.generation += 1;
         for message in &mut self.messages {
             message.viewer = None;
+            message.error = None;
         }
         if self.details_open {
             self.load_details();
+        } else {
+            self.generation += 1;
         }
     }
     fn select_row(&mut self, id: String, modifiers: egui::Modifiers) {
@@ -832,13 +881,21 @@ impl Recho {
         }
     }
     fn load_details(&mut self) {
-        if let Some(id) = self.selected.clone() {
-            for phase in [Phase::Request, Phase::Response] {
-                self.send(Command::Detail {
+        self.generation += 1;
+        if let Some(id) = &self.selected {
+            for (panel, phase) in self
+                .messages
+                .iter_mut()
+                .zip([Phase::Request, Phase::Response])
+            {
+                panel.error = None;
+                if let Err(error) = self.worker.send(Command::Detail {
                     generation: self.generation,
                     id: id.clone(),
                     phase,
-                });
+                }) {
+                    panel.finish_loading(Err(error));
+                }
             }
         }
     }
@@ -956,27 +1013,10 @@ impl Recho {
             }
         }
         for (index, result) in inbox.details.into_iter().enumerate() {
-            if let Some((generation, result)) = result {
-                if generation == self.generation {
-                    match result {
-                        Ok(mut detail) => {
-                            let content = Content::new(std::mem::take(&mut detail.bytes));
-                            let panel = &mut self.messages[index];
-                            if detail.phase == Phase::Request
-                                && matches!(content, Content::Binary(_))
-                            {
-                                panel.format = Some(BodyFormat::Hex);
-                            }
-                            panel.viewer = Some(Viewer {
-                                detail,
-                                content,
-                                structured: None,
-                                response: body::response::View::default(),
-                            });
-                        }
-                        Err(error) => self.error = Some(error),
-                    }
-                }
+            if let Some((generation, result)) = result
+                && generation == self.generation
+            {
+                self.messages[index].finish_loading(result);
             }
         }
         if let Some(error) = inbox.error {

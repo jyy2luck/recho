@@ -1082,23 +1082,33 @@ impl Composer {
                         changed |=
                             choice(ui, request, "protocolVersion", "HTTP 协议版本", &VERSIONS);
                     }
-                    egui::ComboBox::from_id_salt("request_environment")
-                        .selected_text(
-                            environments
-                                .iter()
-                                .find(|(id, _)| id == &active_env)
-                                .map_or("无环境", |(_, name)| name.as_str()),
-                        )
-                        .show_ui(ui, |ui| {
-                            changed |= ui
-                                .selectable_value(&mut active_env, String::new(), "无环境")
-                                .changed();
-                            for (id, name) in &environments {
-                                changed |= ui
-                                    .selectable_value(&mut active_env, id.clone(), name)
-                                    .changed();
-                            }
-                        });
+                    let environment_name = environments
+                        .iter()
+                        .find(|(id, _)| id == &active_env)
+                        .map_or("无环境", |(_, name)| name.as_str());
+                    let environment_width = 128.0;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(environment_width, CONTROL_HEIGHT),
+                        *ui.layout(),
+                        |ui| {
+                            egui::ComboBox::from_id_salt("request_environment")
+                                .width(environment_width)
+                                .truncate()
+                                .selected_text(environment_name)
+                                .show_ui(ui, |ui| {
+                                    changed |= ui
+                                        .selectable_value(&mut active_env, String::new(), "无环境")
+                                        .changed();
+                                    for (id, name) in &environments {
+                                        changed |= ui
+                                            .selectable_value(&mut active_env, id.clone(), name)
+                                            .changed();
+                                    }
+                                })
+                                .response
+                                .on_hover_text(environment_name);
+                        },
+                    );
                     setup_environment = ui.button("管理环境").clicked();
                     saving = ui.button("保存 API").clicked()
                         || ui.input_mut(|input| {
