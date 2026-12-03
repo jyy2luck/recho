@@ -473,7 +473,14 @@ struct Tree {
     toggled: HashSet<usize>,
     expanded_by_default: bool,
     branch_count: usize,
+    key_width: Option<f32>,
 }
+
+const TREE_DEPTH_STEP: f32 = 14.0;
+const TREE_KEY_INSET: f32 = 7.0;
+const TREE_ARROW_WIDTH: f32 = 14.0;
+const TREE_KEY_GAP: f32 = 3.0;
+const TREE_MIN_KEY_WIDTH: f32 = 42.0;
 
 impl Tree {
     fn new(value: Value) -> Self {
@@ -483,6 +490,7 @@ impl Tree {
             toggled: HashSet::new(),
             expanded_by_default: false,
             branch_count: 0,
+            key_width: None,
         };
         match value {
             Value::Object(fields) if !fields.is_empty() => {
@@ -585,7 +593,9 @@ impl Tree {
         });
         let scroll_to = search.scroll_target().map(|node| self.reveal(node));
         let colors = Theme::current_palette(ui.ctx());
-        let key_width = (ui.available_width() * 0.34).clamp(96.0, 220.0);
+        let key_width = self
+            .key_width
+            .unwrap_or_else(|| (ui.available_width() * 0.34).clamp(96.0, 220.0));
         let mut toggled = None;
         let horizontal = egui::ScrollArea::horizontal()
             .id_salt("response_tree_horizontal")
@@ -594,18 +604,15 @@ impl Tree {
             ui.spacing_mut().item_spacing.y = 0.0;
             let painter = ui.painter().clone();
             let line = egui::Stroke::new(1.0, colors.line);
+            let column_gap = ui.spacing().item_spacing.x;
+            let divider = ui.cursor().min + egui::vec2(key_width + column_gap / 2.0, 0.0);
             let table = TableBuilder::new(ui)
                 .id_salt("response_tree")
                 .sense(egui::Sense::click())
                 .min_scrolled_height(0.0)
                 .auto_shrink([false, false])
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(
-                    Column::initial(key_width)
-                        .at_least(82.0)
-                        .clip(true)
-                        .resizable(true),
-                )
+                .column(Column::exact(key_width).clip(true))
                 .column(Column::remainder().at_least(120.0).clip(true));
             let table = if let Some(row) = scroll_to {
                 table.scroll_to_row(row, Some(egui::Align::Center))
@@ -615,7 +622,7 @@ impl Tree {
             table
                 .header(25.0, |mut row| {
                     let (_, key) = row.col(|ui| {
-                        ui.add_space(7.0);
+                        ui.add_space(TREE_KEY_INSET);
                         ui.weak("键");
                     });
                     let (_, value) = row.col(|ui| {
@@ -635,18 +642,16 @@ impl Tree {
                         row.set_selected(search.active() == Some(index));
                         let mut row_rect = egui::Rect::NOTHING;
                         row.col(|ui| {
-                            const DEPTH_STEP: f32 = 14.0;
-                            const KEY_INSET: f32 = 7.0;
-                            const ARROW_WIDTH: f32 = 14.0;
                             let rect = ui.max_rect();
                             row_rect = rect;
-                            let max_depth = ((rect.width() - 44.0) / DEPTH_STEP).max(0.0) as u8;
+                            let max_depth = ((rect.width() - TREE_MIN_KEY_WIDTH) / TREE_DEPTH_STEP)
+                                .max(0.0) as u8;
                             let depth = node.depth.min(max_depth);
                             for level in 0..depth {
                                 let x = rect.left()
-                                    + KEY_INSET
-                                    + ARROW_WIDTH / 2.0
-                                    + f32::from(level) * DEPTH_STEP;
+                                    + TREE_KEY_INSET
+                                    + TREE_ARROW_WIDTH / 2.0
+                                    + f32::from(level) * TREE_DEPTH_STEP;
                                 ui.painter().vline(
                                     x,
                                     rect.y_range(),
@@ -656,9 +661,9 @@ impl Tree {
                                     ),
                                 );
                             }
-                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.spacing_mut().item_spacing.x = TREE_KEY_GAP;
                             ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-                            ui.add_space(KEY_INSET + f32::from(depth) * DEPTH_STEP);
+                            ui.add_space(TREE_KEY_INSET + f32::from(depth) * TREE_DEPTH_STEP);
                             if node.entries > 0 {
                                 let icon = if self.expanded(index) {
                                     "\u{e5cf}"
@@ -666,12 +671,12 @@ impl Tree {
                                     "\u{e5cc}"
                                 };
                                 ui.add_sized(
-                                    [ARROW_WIDTH, 20.0],
+                                    [TREE_ARROW_WIDTH, 20.0],
                                     egui::Label::new(crate::workbench::icon(icon).size(13.0))
                                         .selectable(false),
                                 );
                             } else {
-                                ui.allocate_space(egui::vec2(ARROW_WIDTH, 20.0));
+                                ui.allocate_space(egui::vec2(TREE_ARROW_WIDTH, 20.0));
                             }
                             ui.add(
                                 egui::Label::new(
@@ -717,12 +722,66 @@ impl Tree {
                         }
                     });
                 });
+            let bottom = egui::pos2(divider.x, ui.max_rect().bottom());
+            let handle = egui::Rect::from_min_max(divider, bottom)
+                .expand(ui.style().interaction.resize_grab_radius_side);
+            let response = ui
+                .interact(
+                    handle,
+                    ui.id().with("key_divider"),
+                    egui::Sense::click_and_drag(),
+                )
+                .on_hover_and_drag_cursor(egui::CursorIcon::ResizeColumn);
+            let new_width = if response.double_clicked() {
+                Some(self.fit_key_width(ui))
+            } else if response.dragged() || response.drag_stopped() {
+                ui.ctx()
+                    .pointer_latest_pos()
+                    .map(|pointer| key_width + pointer.x - divider.x)
+            } else {
+                None
+            };
+            if let Some(width) = new_width {
+                self.key_width = Some(width.max(TREE_MIN_KEY_WIDTH));
+                ui.request_repaint();
+            }
+            let widgets = &ui.visuals().widgets;
+            let stroke = if response.dragged() {
+                widgets.active.bg_stroke
+            } else if response.hovered() {
+                widgets.hovered.bg_stroke
+            } else {
+                widgets.noninteractive.bg_stroke
+            };
+            ui.painter().line_segment([divider, bottom], stroke);
         });
         if let Some(node) = toggled {
             self.toggle(node);
             self.rebuild_visible();
             ui.ctx().request_repaint();
         }
+    }
+
+    fn fit_key_width(&self, ui: &egui::Ui) -> f32 {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.fonts_mut(|fonts| {
+            self.visible
+                .iter()
+                .map(|&index| {
+                    let node = &self.nodes[index];
+                    let label = node.key.label();
+                    let key = fonts.layout_no_wrap(
+                        snippet(&label).to_owned(),
+                        font.clone(),
+                        egui::Color32::WHITE,
+                    );
+                    let indentation = f32::from(node.depth) * TREE_DEPTH_STEP;
+                    indentation
+                        + (TREE_KEY_INSET + TREE_ARROW_WIDTH + TREE_KEY_GAP + key.size().x.ceil())
+                            .max(TREE_MIN_KEY_WIDTH)
+                })
+                .fold(TREE_MIN_KEY_WIDTH, f32::max)
+        })
     }
 }
 
@@ -926,5 +985,31 @@ mod tests {
         tree.expanded_by_default = true;
         tree.rebuild_visible();
         assert_eq!(labels(&tree), ["$", "items", "0", "needle", "other"]);
+    }
+
+    #[test]
+    fn tree_key_fit_includes_expanded_indentation_and_skips_collapsed_keys() {
+        let long_key = "a_long_nested_configuration_field_in_the_response";
+        let mut tree = Tree::new(json!({"parent": {(long_key): 1}}));
+        let ctx = egui::Context::default();
+        show_frame(&ctx, vec![], |ui| {
+            let collapsed_width = tree.fit_key_width(ui);
+            assert!(collapsed_width < 100.0);
+            tree.toggle(0);
+            tree.rebuild_visible();
+            let expanded_width = tree.fit_key_width(ui);
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let label_width = ui
+                .fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(long_key.to_owned(), font, egui::Color32::WHITE)
+                })
+                .size()
+                .x
+                .ceil();
+            assert_eq!(
+                expanded_width,
+                TREE_DEPTH_STEP + TREE_KEY_INSET + TREE_ARROW_WIDTH + TREE_KEY_GAP + label_width
+            );
+        });
     }
 }
