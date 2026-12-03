@@ -289,20 +289,55 @@ fn row_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui
 fn field_picker(ui: &mut egui::Ui, item: &mut Condition, highlight: bool) -> bool {
     let old = item.field;
     let mut selected = old;
-    egui::ComboBox::from_id_salt("field")
-        .width(ui.available_width())
+    let id = ui.make_persistent_id("field_popup");
+    let arrow = id.with("arrow");
+    let icon_size = egui::Vec2::splat(ui.spacing().icon_width);
+    let button = egui::Button::new(old.label())
+        .right_text(egui::Atom::custom(arrow, icon_size))
+        .min_size(egui::vec2(ui.available_width(), CONTROL_HEIGHT))
         .wrap_mode(egui::TextWrapMode::Truncate)
-        .height(picker_height(ui))
-        .selected_text(old.label())
-        .show_ui(ui, |ui| {
-            for field in Field::ALL.into_iter().chain(Field::LEGACY) {
-                if (highlight && field == Field::Highlight)
-                    || (!highlight && Field::LEGACY.contains(&field) && field != old)
-                {
-                    continue;
-                }
-                ui.selectable_value(&mut selected, field, field.label());
-            }
+        .selected(egui::Popup::is_id_open(ui.ctx(), id))
+        .atom_ui(ui);
+    if let Some(rect) = button.rect(arrow) {
+        let triangle =
+            egui::Rect::from_center_size(rect.center(), icon_size * egui::vec2(0.7, 0.45));
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                triangle.left_top(),
+                triangle.right_top(),
+                triangle.center_bottom(),
+            ],
+            ui.style().interact(&button.response).fg_stroke.color,
+            egui::Stroke::NONE,
+        ));
+    }
+    egui::Popup::menu(&button.response)
+        .id(id)
+        .width(button.rect.width())
+        .style(egui::style::StyleModifier::default())
+        .show(|ui| {
+            let frame_height = egui::Frame::popup(ui.style()).total_margin().sum().y;
+            // The default popup sizing pass caps the available height at 400 points.
+            ui.set_max_height((ui.ctx().content_rect().height() - frame_height).max(0.0));
+            ui.set_min_width(ui.available_width());
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            egui::ScrollArea::vertical()
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    for field in Field::ALL.into_iter().chain(Field::LEGACY) {
+                        if (highlight && field == Field::Highlight)
+                            || (!highlight && Field::LEGACY.contains(&field) && field != old)
+                        {
+                            continue;
+                        }
+                        if ui
+                            .selectable_value(&mut selected, field, field.label())
+                            .clicked()
+                        {
+                            ui.close();
+                        }
+                    }
+                });
         });
     if selected != old {
         item.set_field(selected);
@@ -492,6 +527,91 @@ mod tests {
             assert_eq!(offset.x > 0.0, scroll_x, "width {width}, offset {offset:?}");
             assert_eq!(offset.y > 0.0, scroll_y, "count {count}, offset {offset:?}");
         }
+    }
+
+    #[test]
+    fn field_picker_shows_all_options_when_they_fit() {
+        check_field_picker(600.0, false);
+        check_field_picker(210.0, true);
+    }
+
+    fn check_field_picker(height: f32, scroll_needed: bool) {
+        let ctx = egui::Context::default();
+        Theme::default().apply(&ctx);
+        ctx.global_style_mut(|style| style.spacing.interact_size.y = 26.0);
+        let mut item = Condition::default();
+        item.set_field(Field::Url);
+        let mut frame = |events, scroll| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, height),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.input_mut(|input| input.smooth_scroll_delta.y = scroll);
+                    ui.set_width(150.0);
+                    field_picker(ui, &mut item, false);
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let text_center = |shapes: &[egui::epaint::ClippedShape], label| {
+            shapes.iter().find_map(|clip| match &clip.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    let center = text.pos + text.galley.size() / 2.0;
+                    clip.clip_rect.contains(center).then_some(center)
+                }
+                _ => None,
+            })
+        };
+        let click = |pos, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let closed = frame(vec![], 0.0);
+        let button = text_center(&closed, Field::Url.label()).unwrap();
+        assert!(closed.iter().any(|clip| matches!(
+            &clip.shape,
+            egui::Shape::Path(path) if path.points.len() == 3
+                && path.points[0].x > button.x
+                && path.points[0].y == path.points[1].y
+                && path.points[2].y > path.points[0].y
+        )));
+        frame(click(button, true), 0.0);
+        frame(click(button, false), 0.0);
+        let mut open = frame(vec![], 0.0);
+        let first = text_center(&open, Field::All.label()).unwrap();
+        if scroll_needed {
+            assert!(text_center(&open, Field::Console.label()).is_none());
+            frame(vec![egui::Event::PointerMoved(first)], -500.0);
+            open = frame(vec![], 0.0);
+        } else {
+            for field in Field::ALL {
+                assert!(text_center(&open, field.label()).is_some(), "{field:?}");
+            }
+        }
+        assert!(!open.iter().any(|clip| matches!(
+            &clip.shape,
+            egui::Shape::Rect(shape) if shape.rect.width() > 0.0
+                && shape.rect.width() <= 10.0 && shape.rect.height() > 20.0
+                && shape.fill != egui::Color32::TRANSPARENT
+        )));
+        let last = text_center(&open, Field::Console.label()).unwrap();
+        frame(click(last, true), 0.0);
+        frame(click(last, false), 0.0);
+        assert_eq!(item.field, Field::Console);
     }
 
     #[test]
