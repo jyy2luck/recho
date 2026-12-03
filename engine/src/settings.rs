@@ -620,6 +620,15 @@ impl SettingsStore {
             error,
         }
     }
+    pub(crate) fn initialize_desktop_defaults(&self) -> Result<()> {
+        if !self.path.try_exists()? {
+            self.save(Settings {
+                retention_days: 7,
+                ..Settings::default()
+            })?;
+        }
+        Ok(())
+    }
     pub fn snapshot(&self) -> Settings {
         self.data.lock().unwrap().clone()
     }

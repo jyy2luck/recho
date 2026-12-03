@@ -40,7 +40,7 @@ use crate::{
     certificates::{Authority, client_config},
     rules::{Rule, Rules},
     settings::{GatewayDecision, Mirror, Settings, SettingsStore},
-    storage::{History, Recording, private_dir},
+    storage::{HISTORY_DATABASE, History, Recording, private_dir},
     whistle::HostRoute,
     wire::{self, Error, RequestData, ResponseData, Result, from_headers, header_text, parse_url},
 };
@@ -3603,6 +3603,10 @@ async fn start(config: Config) -> Result<Running> {
         .install_default()
         .ok();
     private_dir(&config.directory)?;
+    let settings = SettingsStore::open(&config.directory);
+    if config.desktop_captures && !config.directory.join(HISTORY_DATABASE).try_exists()? {
+        settings.initialize_desktop_defaults()?;
+    }
     let authority = Authority::open(&config.directory).await?;
     let history = Arc::new(Mutex::new(History::open(
         &config.directory,
@@ -3610,7 +3614,6 @@ async fn start(config: Config) -> Result<Running> {
     )?));
     let rules = Rules::open(&config.directory, config.breakpoint_ms, config.script_ms);
     let client_tls = client_config(config.extra_ca.as_deref())?;
-    let settings = SettingsStore::open(&config.directory);
     rules.configure(&settings.snapshot());
     history
         .lock()

@@ -66,6 +66,14 @@ fn restore_capture_document(
 pub fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
+pub(super) fn retention_cutoff(days: u32) -> Option<String> {
+    if days == 0 {
+        return None;
+    }
+    Utc::now()
+        .checked_sub_days(chrono::Days::new(u64::from(days)))
+        .map(|cutoff| cutoff.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
 pub fn private_dir(path: &Path) -> Result<()> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -281,6 +289,7 @@ pub struct History {
     pub sessions: Vec<Session>,
     epoch: Uuid,
     pub revision: u64,
+    pub(crate) history_expiration_revision: u64,
     session_revisions: BTreeMap<String, u64>,
     live_ids: BTreeMap<String, (String, u64)>,
     next_live_ids: BTreeMap<String, u64>,
@@ -347,6 +356,7 @@ impl History {
             sessions: vec![],
             epoch: Uuid::new_v4(),
             revision: 0,
+            history_expiration_revision: 0,
             session_revisions: BTreeMap::new(),
             live_ids: BTreeMap::new(),
             next_live_ids: BTreeMap::new(),
@@ -623,11 +633,9 @@ impl History {
             .collect()
     }
     pub fn prune(&mut self) -> Result<()> {
-        if self.retention_days == 0 {
+        let Some(before) = retention_cutoff(self.retention_days) else {
             return Ok(());
-        }
-        let before = (Utc::now() - chrono::Duration::days(i64::from(self.retention_days)))
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        };
         let ids = {
             let mut statement = self
                 .db

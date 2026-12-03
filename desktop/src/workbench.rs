@@ -1470,6 +1470,8 @@ fn history_sidebar(app: &mut Recho, ui: &mut egui::Ui) {
 }
 
 fn history(app: &mut Recho, ui: &mut egui::Ui) {
+    const RETENTION_OPTIONS: [(u32, &str); 4] =
+        [(3, "3 天"), (7, "7 天"), (30, "30 天"), (0, "永久")];
     let tab = app.active_history().unwrap();
     let (offset, has_more, loading) = (tab.offset, tab.has_more, tab.load.is_some());
     ui.horizontal_wrapped(|ui| {
@@ -1504,6 +1506,38 @@ fn history(app: &mut Recho, ui: &mut egui::Ui) {
             app.load_history(offset + 100);
         }
         ui.weak(format!("第 {} 页", offset / 100 + 1));
+        if let Some(current) = app.history_retention_days {
+            let mut days = current;
+            let label = if current == 0 {
+                "永久保留".into()
+            } else {
+                format!("保留 {current} 天")
+            };
+            ui.add_enabled_ui(
+                app.history_retention_save.is_none()
+                    && !app.history_delete_pending
+                    && app.history_delete.is_none(),
+                |ui| {
+                    egui::ComboBox::from_id_salt("history_retention")
+                        .selected_text(label)
+                        .width(84.0)
+                        .show_ui(ui, |ui| {
+                            for (value, text) in RETENTION_OPTIONS {
+                                ui.selectable_value(&mut days, value, text);
+                            }
+                        })
+                        .response
+                        .on_hover_text("设置历史记录的保留时间");
+                },
+            );
+            if days != current {
+                if days != 0 && (current == 0 || days < current) {
+                    app.history_retention_confirmation = Some((current, days));
+                } else {
+                    app.save_history_retention(current, days);
+                }
+            }
+        }
     });
     let tab = app.active_history().unwrap();
     if tab.load.is_some() {
@@ -3169,6 +3203,27 @@ fn dialogs(app: &mut Recho, ctx: &egui::Context) {
             app.confirm_history_delete(plan);
         } else if modal.inner.1 || modal.should_close() {
             app.history_delete = None;
+        }
+    }
+    if let Some((previous, days)) = app.history_retention_confirmation {
+        let modal = Theme::modal(ctx, egui::Id::new("shorten_history_retention")).show(ctx, |ui| {
+            Theme::dialog_title(ui, "缩短历史保留时间");
+            ui.label(format!(
+                "保留时间将设为 {days} 天，超过期限的历史记录及正文将永久删除。"
+            ));
+            ui.horizontal(|ui| {
+                (
+                    ui.button("确认并保存").clicked(),
+                    ui.button("取消").clicked(),
+                )
+            })
+            .inner
+        });
+        if modal.inner.0 {
+            app.history_retention_confirmation = None;
+            app.save_history_retention(previous, days);
+        } else if modal.inner.1 || modal.should_close() {
+            app.history_retention_confirmation = None;
         }
     }
 }

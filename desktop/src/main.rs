@@ -464,6 +464,10 @@ struct Recho {
     history_date_anchor: Option<String>,
     history_delete: Option<HistoryDeletePlan>,
     history_delete_pending: bool,
+    history_retention_days: Option<u32>,
+    history_retention_confirmation: Option<(u32, u32)>,
+    history_retention_save: Option<RequestHandle>,
+    history_expiration_revision: u64,
     curl_copy: Option<(Row, DetailHandle)>,
     closing: bool,
     closing_capture: Option<CloseHandle>,
@@ -544,6 +548,10 @@ impl Recho {
             history_date_anchor: None,
             history_delete: None,
             history_delete_pending: false,
+            history_retention_days: None,
+            history_retention_confirmation: None,
+            history_retention_save: None,
+            history_expiration_revision: 0,
             curl_copy: None,
             closing: false,
             closing_capture: None,
@@ -785,6 +793,16 @@ impl Recho {
             Err(error) => self.error = Some(error),
         }
     }
+    fn save_history_retention(&mut self, previous: u32, days: u32) {
+        match self.worker.request(
+            "PATCH",
+            "/settings",
+            serde_json::json!({"retentionDays": days, "_expected": {"retentionDays": previous}}),
+        ) {
+            Ok(reply) => self.history_retention_save = Some(reply),
+            Err(error) => self.error = Some(error),
+        }
+    }
     fn choose_har(&mut self, ctx: &egui::Context, export: bool) {
         if self.har_file.is_some() {
             return;
@@ -1007,6 +1025,7 @@ impl Recho {
     }
     fn receive(&mut self) {
         let inbox = std::mem::take(&mut *self.worker.inbox.lock().unwrap());
+        let mut history_changed = inbox.history_changed;
         if let Some(ready) = inbox.ready {
             match ready {
                 Ok(path) => {
@@ -1029,6 +1048,10 @@ impl Recho {
             self.running = snapshot.running;
             self.port = snapshot.port;
             self.history_error = snapshot.history_error;
+            self.history_retention_days = Some(snapshot.retention_days);
+            history_changed |=
+                self.history_expiration_revision != snapshot.history_expiration_revision;
+            self.history_expiration_revision = snapshot.history_expiration_revision;
             self.spaces.incognito = snapshot.incognito;
             self.open_capture_space(snapshot.group);
             if self.capture_filters != snapshot.enabled_list_filters {
@@ -1124,7 +1147,23 @@ impl Recho {
         if inbox.history_delete_finished {
             self.history_delete_pending = false;
         }
-        if inbox.history_changed && self.history_scope.is_some() {
+        if let Some(reply) = &mut self.history_retention_save {
+            match reply.try_recv() {
+                Ok(Ok(_)) => {
+                    self.history_retention_save = None;
+                }
+                Ok(Err(error)) => {
+                    self.history_retention_save = None;
+                    self.error = Some(error);
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+                Err(error) => {
+                    self.history_retention_save = None;
+                    self.error = Some(error.to_string());
+                }
+            }
+        }
+        if history_changed && self.history_scope.is_some() {
             self.load_history(0);
         }
         if let Some(request) = self.active_history_mut().and_then(|tab| tab.load.as_mut()) {

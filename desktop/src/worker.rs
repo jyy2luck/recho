@@ -420,7 +420,17 @@ impl Worker {
                         proxy_state = next_proxy_state;
                         publish(&mut |inbox| inbox.system_proxy = Some(proxy_state));
                     }
-                    let next_status = (snapshot.running, snapshot.port, snapshot.intercept_tls_configured, snapshot.history_error.clone(), snapshot.group.clone(), snapshot.incognito, snapshot.enabled_list_filters.clone());
+                    let next_status = (
+                        snapshot.running,
+                        snapshot.port,
+                        snapshot.intercept_tls_configured,
+                        snapshot.history_error.clone(),
+                        snapshot.group.clone(),
+                        snapshot.incognito,
+                        snapshot.enabled_list_filters.clone(),
+                        snapshot.retention_days,
+                        snapshot.history_expiration_revision,
+                    );
                     let changed = status.as_ref() != Some(&next_status);
                     status = Some(next_status);
                     let captures = engine.capture_batch(&snapshot.group, capture_group != snapshot.group);

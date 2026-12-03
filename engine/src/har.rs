@@ -235,6 +235,10 @@ mod tests {
         let engine = DesktopEngine::start(directory.path().into(), 0)
             .await
             .unwrap();
+        engine
+            .request("PATCH", "/settings", json!({"retentionDays": 0}))
+            .await
+            .unwrap();
         let input_path = directory.path().join("fixture.har");
         let exported_path = directory.path().join("exported.har");
         let entry = json!({

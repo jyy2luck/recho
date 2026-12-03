@@ -30,11 +30,11 @@ impl CaptureWriter {
         let mut maintenance = self.serial.lock().unwrap();
         if !force {
             let retention = history.lock().unwrap().retention_days;
-            if retention != 0
-                && maintenance.last_prune.is_none_or(|(days, when)| {
-                    days != retention || when.elapsed() >= Duration::from_secs(60)
-                })
-            {
+            if retention == 0 {
+                maintenance.last_prune = None;
+            } else if maintenance.last_prune.is_none_or(|(days, when)| {
+                days != retention || when.elapsed() >= Duration::from_secs(60)
+            }) {
                 self.prune(history, retention)?;
                 maintenance.last_prune = Some((retention, Instant::now()));
             }
@@ -209,27 +209,41 @@ impl CaptureWriter {
     }
 
     fn prune(&self, history: &Arc<Mutex<History>>, days: u32) -> Result<()> {
-        let before = (Utc::now() - chrono::Duration::days(i64::from(days)))
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let Some(before) = retention_cutoff(days) else {
+            return Ok(());
+        };
         let directory = history.lock().unwrap().directory.clone();
-        let ids = {
+        let mut ids = {
             let mut db = self.db.lock().unwrap();
             let txn = db.0.transaction()?;
             let ids: Vec<String> = txn
-                .prepare("SELECT id FROM sessions WHERE started_at < ?")?
+                .prepare("DELETE FROM sessions WHERE started_at < ? RETURNING id")?
                 .query_map([&before], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             for id in &ids {
                 History::remove_body_files(&directory, id)?;
             }
-            if !ids.is_empty() {
-                txn.execute("DELETE FROM sessions WHERE started_at < ?", [&before])?;
-            }
             txn.commit()?;
             ids
         };
+        let mut history = history.lock().unwrap();
         if !ids.is_empty() {
-            history.lock().unwrap().forget_captures(ids);
+            history.history_expiration_revision += 1;
+        }
+        ids.extend(
+            history
+                .pending_captures
+                .as_ref()
+                .unwrap()
+                .entries
+                .values()
+                .map(|entry| &entry.session)
+                .chain(history.sessions.iter().filter(|session| !session.incognito))
+                .filter(|session| session.started_at < before)
+                .map(|session| session.id.clone()),
+        );
+        if !ids.is_empty() {
+            history.forget_captures(ids);
         }
         Ok(())
     }
@@ -693,6 +707,79 @@ mod tests {
             |row| row.get(0),
         ).unwrap();
         assert!(stored < BATCH_BYTES);
+    }
+
+    #[test]
+    fn retention_cleans_saved_and_pending_captures_and_blocks_late_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = History::open(directory.path(), 200).unwrap();
+        store.enable_desktop_captures().unwrap();
+        let started_at = "2020-01-01T12:00:00.000Z";
+        let legacy = Session {
+            id: "legacy".into(),
+            started_at: started_at.into(),
+            ..Default::default()
+        };
+        store
+            .import_records(vec![(legacy.clone(), None, Some(b"legacy body".to_vec()))])
+            .unwrap();
+        let legacy_path = store.body_path(&legacy.id, "response");
+        assert!(legacy_path.exists());
+        let writer = store.capture_writer().unwrap();
+        let history = Arc::new(Mutex::new(store));
+        let capture = |url| {
+            Recording::new_hidden(
+                history.clone(),
+                "proxy",
+                "GET",
+                url,
+                Headers::new(),
+                64,
+                false,
+            )
+        };
+        let mut archived = capture("http://localhost/archived");
+        archived.session.started_at = started_at.into();
+        archived.response.add(b"archived body");
+        let archived = archived.finish(None);
+        assert_eq!(
+            writer
+                .archive(
+                    &history,
+                    "default",
+                    Some(std::slice::from_ref(&archived.id))
+                )
+                .unwrap(),
+            (1, 0)
+        );
+        let mut pending = capture("http://localhost/pending");
+        pending.session.started_at = started_at.into();
+        pending.publish();
+        let recent = capture("http://localhost/recent").finish(None);
+
+        history.lock().unwrap().retention_days = 7;
+        writer.flush(&history, false).unwrap();
+        let pending = pending.finish(None);
+        writer.flush(&history, true).unwrap();
+
+        let store = history.lock().unwrap();
+        assert_eq!(store.history_expiration_revision, 1);
+        for id in [&legacy.id, &archived.id, &pending.id] {
+            assert!(store.get(id).unwrap().is_none());
+        }
+        assert!(!legacy_path.exists());
+        assert_eq!(
+            store
+                .db
+                .query_row(
+                    "SELECT count(*) FROM capture_bodies WHERE session_id = ?",
+                    [&archived.id],
+                    |row| row.get::<_, usize>(0),
+                )
+                .unwrap(),
+            0
+        );
+        assert!(store.get(&recent.id).unwrap().is_some());
     }
 
     #[test]

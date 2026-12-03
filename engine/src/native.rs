@@ -217,6 +217,8 @@ pub struct Snapshot {
     pub intercept_tls: bool,
     pub intercept_tls_configured: bool,
     pub history_error: Option<String>,
+    pub history_expiration_revision: u64,
+    pub retention_days: u32,
     pub group: String,
     pub incognito: bool,
     pub enabled_list_filters: Vec<String>,
@@ -396,6 +398,8 @@ impl DesktopEngine {
             intercept_tls: proxy.intercept,
             intercept_tls_configured: settings.intercept_tls_configured || proxy.intercept,
             history_error: history.error.clone(),
+            history_expiration_revision: history.history_expiration_revision,
+            retention_days: settings.retention_days,
             group: settings.capture_group,
             incognito: settings.incognito,
             enabled_list_filters: history
@@ -641,6 +645,27 @@ impl DesktopEngine {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn history_retention_defaults_to_seven_days_only_for_new_profiles() {
+        let fresh = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(fresh.path().into(), 0).await.unwrap();
+        assert_eq!(engine.status().await.retention_days, 7);
+        engine
+            .request("PATCH", "/settings", json!({"retentionDays": 0}))
+            .await
+            .unwrap();
+        engine.stop().await;
+        let engine = DesktopEngine::start(fresh.path().into(), 0).await.unwrap();
+        assert_eq!(engine.status().await.retention_days, 0);
+        engine.stop().await;
+
+        let legacy = tempfile::tempdir().unwrap();
+        drop(History::open(legacy.path(), 200).unwrap());
+        let engine = DesktopEngine::start(legacy.path().into(), 0).await.unwrap();
+        assert_eq!(engine.status().await.retention_days, 0);
+        engine.stop().await;
+    }
 
     #[tokio::test]
     async fn typed_capture_preserves_archives_and_lifecycle() {
