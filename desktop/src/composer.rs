@@ -1604,11 +1604,16 @@ impl Composer {
             let mut cancelled = false;
             let mut open = true;
             let folders = folders(self.document.as_ref().unwrap_or(&Value::Null));
-            Theme::compact_window(ctx, "保存 API")
-                .open(&mut open)
-                .collapsible(false)
-                .default_width(380.0)
-                .show(ctx, |ui| {
+            Theme::compact_window(
+                ctx,
+                "保存 API",
+                |window| {
+                    window
+                        .open(&mut open)
+                        .collapsible(false)
+                        .default_width(380.0)
+                },
+                |ui| {
                     ui.label("名称");
                     ui.text_edit_singleline(&mut save.name);
                     ui.label("保存至");
@@ -1631,7 +1636,8 @@ impl Composer {
                         }
                         cancelled = ui.button("取消").clicked();
                     });
-                });
+                },
+            );
             match outcome {
                 Some(true) => {
                     self.store_tab(save);
@@ -1667,11 +1673,16 @@ impl Composer {
             let mut open = true;
             let mut parsed = None;
             let mut cancel = false;
-            Theme::compact_window(ctx, item.kind)
-                .open(&mut open)
-                .collapsible(false)
-                .default_width(580.0)
-                .show(ctx, |ui| {
+            Theme::compact_window(
+                ctx,
+                item.kind,
+                |window| {
+                    window
+                        .open(&mut open)
+                        .collapsible(false)
+                        .default_width(580.0)
+                },
+                |ui| {
                     let mut editor = egui::TextEdit::multiline(&mut item.text)
                         .font(egui::TextStyle::Monospace)
                         .desired_width(f32::INFINITY)
@@ -1702,7 +1713,8 @@ impl Composer {
                         }
                         cancel = ui.button("取消").clicked();
                     });
-                });
+                },
+            );
             if let Some(value) = parsed {
                 if let Some(target) = &item.target {
                     if let Some(request) = self.request_mut(target) {
@@ -1726,11 +1738,16 @@ impl Composer {
                     .iter()
                     .any(|row| text(row, "id") == env_id)
             });
-            Theme::compact_window(ctx, "编辑环境变量")
-                .open(&mut open)
-                .collapsible(false)
-                .default_width(560.0)
-                .show(ctx, |ui| {
+            Theme::compact_window(
+                ctx,
+                "编辑环境变量",
+                |window| {
+                    window
+                        .open(&mut open)
+                        .collapsible(false)
+                        .default_width(560.0)
+                },
+                |ui| {
                     line(ui, &mut edit.value, "name", "环境名称", 300.0);
                     ui.separator();
                     egui::ScrollArea::vertical()
@@ -1765,7 +1782,8 @@ impl Composer {
                         });
                     }
                     cancel = ui.button("取消").clicked();
-                });
+                },
+            );
             if commit {
                 if let Some(doc) = &mut self.document {
                     let environments = rows_mut(doc, "environments");
@@ -1793,10 +1811,11 @@ impl Composer {
             let mut open = true;
             let mut create = false;
             let mut cancel = false;
-            Theme::compact_window(ctx, "新建文件夹")
-                .open(&mut open)
-                .collapsible(false)
-                .show(ctx, |ui| {
+            Theme::compact_window(
+                ctx,
+                "新建文件夹",
+                |window| window.open(&mut open).collapsible(false),
+                |ui| {
                     ui.text_edit_singleline(&mut folder);
                     ui.horizontal(|ui| {
                         create = ui
@@ -1804,7 +1823,8 @@ impl Composer {
                             .clicked();
                         cancel = ui.button("取消").clicked();
                     });
-                });
+                },
+            );
             if create {
                 if let Some(doc) = &mut self.document {
                     if !folders(doc).iter().any(|entry| entry == folder.trim()) {
@@ -1820,16 +1840,18 @@ impl Composer {
             let mut open = true;
             let mut confirm = false;
             let mut cancel = false;
-            Theme::compact_window(ctx, "删除已保存 API")
-                .open(&mut open)
-                .collapsible(false)
-                .show(ctx, |ui| {
+            Theme::compact_window(
+                ctx,
+                "删除已保存 API",
+                |window| window.open(&mut open).collapsible(false),
+                |ui| {
                     ui.label("删除集合中的这个请求？");
                     ui.horizontal(|ui| {
                         confirm = ui.button("删除").clicked();
                         cancel = ui.button("取消").clicked();
                     });
-                });
+                },
+            );
             if confirm {
                 if let Some(doc) = &mut self.document {
                     rows_mut(doc, "collections").retain(|entry| text(entry, "id") != id);

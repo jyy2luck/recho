@@ -63,6 +63,7 @@ pub(super) struct Palette {
 
 pub(super) const CONTROL_HEIGHT: f32 = 32.0;
 pub(super) const CONTROL_RADIUS: u8 = 5;
+pub(super) const TITLE_BAR_HEIGHT: f32 = if cfg!(windows) { 36.0 } else { 32.0 };
 
 pub(super) fn control_row(ui: &mut egui::Ui) {
     ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
@@ -155,7 +156,6 @@ pub(super) fn dialog_header_with_help(
             .inner
         })
         .inner;
-    ui.separator();
     ui.add_space(6.0);
     close
 }
@@ -295,14 +295,33 @@ impl Dialog {
                 }
                 if let Some(bounds) = state.bounds {
                     let width = state.size.map_or(bounds.width() - margins.x, |size| size.x);
+                    let fill_margin = self.frame.inner_margin;
                     let title = egui::Rect::from_min_size(
-                        ui.min_rect().min,
-                        egui::vec2(width, CONTROL_HEIGHT),
+                        ui.min_rect().min - fill_margin.left_top(),
+                        egui::vec2(width + fill_margin.sum().x, TITLE_BAR_HEIGHT),
                     );
-                    ui.interact(title, self.id.with((0_i8, 0_i8)), egui::Sense::drag())
-                        .on_hover_and_drag_cursor(egui::CursorIcon::Grab);
+                    ui.interact(title, self.id.with((0_i8, 0_i8)), egui::Sense::drag());
                 }
+                let header = ui.painter().add(egui::Shape::Noop);
                 let result = content(ui);
+                let fill = self.frame.fill_rect(ui.min_rect());
+                let header_rect = fill.with_max_y(fill.top() + TITLE_BAR_HEIGHT);
+                let colors = Theme::current_palette(ctx);
+                let radius = egui::CornerRadius {
+                    sw: 0,
+                    se: 0,
+                    ..self.frame.corner_radius
+                };
+                ui.painter().set(
+                    header,
+                    egui::Shape::Vec(vec![
+                        egui::Shape::rect_filled(header_rect, radius, colors.chrome),
+                        egui::Shape::line_segment(
+                            [header_rect.left_bottom(), header_rect.right_bottom()],
+                            egui::Stroke::new(1.0, colors.line),
+                        ),
+                    ]),
+                );
                 let bounds = self.frame.outer_rect(ui.min_rect());
                 let corner = bounds.right_bottom() - egui::vec2(5.0, 5.0);
                 ui.painter().line_segment(
@@ -316,7 +335,10 @@ impl Dialog {
                 };
                 for (x, y) in DIALOG_EDGES {
                     let (left, right) = extent(x, bounds.left(), bounds.right());
-                    let (top, bottom) = extent(y, bounds.top(), bounds.bottom());
+                    let (top, mut bottom) = extent(y, bounds.top(), bounds.bottom());
+                    if x == 0 && y == -1 {
+                        bottom = bounds.top() + 3.0;
+                    }
                     let hit =
                         egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
                     let cursor = match (x, y) {
@@ -588,10 +610,9 @@ impl Theme {
     }
 
     pub(super) fn modal(ctx: &egui::Context, id: egui::Id) -> Dialog {
-        Dialog {
-            id,
-            frame: egui::Frame::window(&ctx.global_style()),
-        }
+        let mut frame = egui::Frame::window(&ctx.global_style());
+        frame.inner_margin.top = 0;
+        Dialog { id, frame }
     }
 
     pub(super) fn dialog_width(ui: &mut egui::Ui, initial: f32) -> f32 {
@@ -601,7 +622,18 @@ impl Theme {
     }
 
     pub(super) fn dialog_title(ui: &mut egui::Ui, title: impl Into<egui::RichText>) {
-        ui.add(egui::Label::new(title.into().heading()).selectable(false));
+        ui.allocate_ui_with_layout(
+            egui::vec2(0.0, TITLE_BAR_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_height(TITLE_BAR_HEIGHT);
+                ui.add(
+                    egui::Label::new(title.into().heading())
+                        .extend()
+                        .selectable(false),
+                );
+            },
+        );
     }
 
     pub(super) fn dialog_height(ui: &egui::Ui, initial: f32, footer_space: f32) -> f32 {
@@ -624,16 +656,32 @@ impl Theme {
             .size
     }
 
-    pub(super) fn compact_window<'a>(
+    pub(super) fn compact_window<'a, R>(
         ctx: &egui::Context,
         title: impl egui::IntoAtoms<'a>,
-    ) -> egui::Window<'a> {
-        egui::Window::new(title)
+        configure: impl FnOnce(egui::Window<'a>) -> egui::Window<'a>,
+        content: impl FnOnce(&mut egui::Ui) -> R,
+    ) {
+        let style = ctx.global_style();
+        let chrome = Self::current_palette(ctx).chrome;
+        let heading = egui::TextStyle::Heading.resolve(&style);
+        let font_height = ctx.fonts_mut(|fonts| fonts.row_height(&heading));
+        let padding = (TITLE_BAR_HEIGHT - font_height).round().max(0.0) as i8;
+        let mut title_frame = egui::Frame::window(&style)
+            .fill(chrome)
+            .stroke(egui::Stroke::NONE)
+            .inner_margin(egui::Margin::symmetric(12, padding / 2));
+        title_frame.inner_margin.bottom = padding - title_frame.inner_margin.top;
+        let window = egui::Window::new(title)
             .drag_area(egui::WindowDrag::TitleBar)
-            .title_frame(
-                egui::Frame::window(&ctx.global_style())
-                    .inner_margin(egui::Margin::symmetric(12, 6)),
-            )
+            .title_frame(title_frame);
+        // egui uses the open-widget fill for the focused window's title bar.
+        ctx.global_style_mut(|style| style.visuals.widgets.open.weak_bg_fill = chrome);
+        configure(window).show(ctx, |ui| {
+            ui.set_style(style.clone());
+            content(ui)
+        });
+        ctx.set_global_style(style);
     }
 
     pub(super) fn apply(self, ctx: &egui::Context) {
@@ -805,7 +853,16 @@ mod tests {
     #[test]
     fn modal_moves_resizes_and_reopens_at_its_initial_size() {
         let ctx = egui::Context::default();
+        let theme = Theme {
+            color: ThemeColor::Orange,
+            appearance: Appearance::Light,
+        };
+        theme.apply(&ctx);
+        let chrome = theme.palette(&ctx).chrome;
         let mut bounds = egui::Rect::NOTHING;
+        let cursor = std::cell::Cell::new(egui::CursorIcon::Default);
+        let closed = std::cell::Cell::new(false);
+        let header_visible = std::cell::Cell::new(false);
         let mut render = |events, open| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -821,7 +878,7 @@ mod tests {
                         bounds = Theme::modal(&ctx, egui::Id::new("modal_test"))
                             .show(&ctx, |ui| {
                                 Theme::dialog_width(ui, 330.0);
-                                dialog_header(ui, "Title", true);
+                                closed.set(dialog_header(ui, "Title", true));
                                 let height = Theme::dialog_height(ui, 150.0, 0.0);
                                 ui.allocate_space(egui::vec2(0.0, height));
                             })
@@ -831,6 +888,13 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
+            cursor.set(output.platform_output.cursor_icon);
+            header_visible.set(output.shapes.iter().any(|shape| {
+                let egui::Shape::Vec(shapes) = &shape.shape else {
+                    return false;
+                };
+                matches!(shapes.first(), Some(egui::Shape::Rect(rect)) if rect.fill == chrome && rect.rect.height() == TITLE_BAR_HEIGHT)
+            }));
             bounds
         };
         let button = |pos, pressed| egui::Event::PointerButton {
@@ -840,7 +904,9 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         render(vec![], true);
+        render(vec![], true);
         let initial = render(vec![], true);
+        assert!(header_visible.get());
         assert_eq!(initial.center(), egui::pos2(500.0, 350.0));
 
         let title = initial.min + egui::vec2(24.0, 30.0);
@@ -848,6 +914,7 @@ mod tests {
             vec![egui::Event::PointerMoved(title), button(title, true)],
             true,
         );
+        assert_eq!(cursor.get(), egui::CursorIcon::Default);
         let drop = title + egui::vec2(35.0, 20.0);
         let moved = render(vec![egui::Event::PointerMoved(drop)], true);
         assert_eq!(moved, initial.translate(drop - title));
@@ -877,7 +944,51 @@ mod tests {
 
         render(vec![], false);
         render(vec![], true);
+        render(vec![], true);
         assert_eq!(render(vec![], true), initial);
+
+        let close = initial.right_top() + egui::vec2(-34.0, 18.0);
+        render(
+            vec![egui::Event::PointerMoved(close), button(close, true)],
+            true,
+        );
+        assert_eq!(cursor.get(), egui::CursorIcon::Default);
+        render(vec![button(close, false)], true);
+        assert!(closed.get());
+    }
+
+    #[test]
+    fn compact_window_uses_the_same_title_chrome() {
+        let ctx = egui::Context::default();
+        let theme = Theme {
+            color: ThemeColor::Orange,
+            appearance: Appearance::Light,
+        };
+        theme.apply(&ctx);
+        let colors = theme.palette(&ctx);
+        let render = || {
+            ctx.run_ui(egui::RawInput::default(), |_| {
+                Theme::compact_window(
+                    &ctx,
+                    "Title",
+                    |window| window,
+                    |ui| {
+                        assert_eq!(ui.visuals().widgets.open.weak_bg_fill, colors.selected);
+                        ui.label("Body");
+                    },
+                );
+            })
+        };
+        render().textures_delta.clear();
+        let mut output = render();
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == colors.chrome && (rect.rect.height() - TITLE_BAR_HEIGHT).abs() <= 0.5)
+        }));
+        assert_eq!(
+            ctx.global_style().visuals.widgets.open.weak_bg_fill,
+            colors.selected
+        );
     }
 
     #[test]

@@ -445,7 +445,7 @@ impl McpUi {
         ready: bool,
     ) {
         let colors = Theme::current_palette(ui.ctx());
-        let size = egui::vec2(ui.available_width(), 32.0);
+        let size = egui::vec2(ui.available_width(), crate::theme::TITLE_BAR_HEIGHT);
         ui.allocate_ui_with_layout(
             size,
             egui::Layout::left_to_right(egui::Align::Center),

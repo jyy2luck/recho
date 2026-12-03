@@ -1277,6 +1277,7 @@ impl eframe::App for Recho {
             theme::Theme::modal(ui.ctx(), egui::Id::new("flush_capture_on_close")).show(
                 ui.ctx(),
                 |ui| {
+                    theme::Theme::dialog_title(ui, "保存抓包记录");
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label("正在保存抓包记录…");
@@ -1286,9 +1287,11 @@ impl eframe::App for Recho {
         } else if self.closing {
             let message = self.composer.save_error().map(str::to_owned);
             if let Some(message) = message {
-                theme::Theme::compact_window(ui.ctx(), "工作区保存失败")
-                    .collapsible(false)
-                    .show(ui.ctx(), |ui| {
+                theme::Theme::compact_window(
+                    ui.ctx(),
+                    "工作区保存失败",
+                    |window| window.collapsible(false),
+                    |ui| {
                         ui.label(message);
                         if ui.button("返回工作区").clicked() {
                             self.closing = false;
@@ -1298,7 +1301,8 @@ impl eframe::App for Recho {
                             self.discard_on_close = true;
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                    });
+                    },
+                );
             }
         }
     }

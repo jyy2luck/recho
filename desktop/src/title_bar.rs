@@ -15,7 +15,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub(super) const HEIGHT: f32 = 36.0;
+pub(super) use crate::theme::TITLE_BAR_HEIGHT as HEIGHT;
 const BUTTON_WIDTH: f32 = 46.0;
 
 pub(super) struct TitleBar {

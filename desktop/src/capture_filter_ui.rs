@@ -143,10 +143,11 @@ pub(super) fn highlight_dialog(app: &mut Recho, ctx: &egui::Context) {
     };
     let mut opened = true;
     let mut save = false;
-    Theme::compact_window(ctx, "自动高亮")
-        .open(&mut opened)
-        .default_width(640.0)
-        .show(ctx, |ui| {
+    Theme::compact_window(
+        ctx,
+        "自动高亮",
+        |window| window.open(&mut opened).default_width(640.0),
+        |ui| {
             control_row(ui);
             ui.horizontal(|ui| {
                 ui.label("高亮");
@@ -167,7 +168,8 @@ pub(super) fn highlight_dialog(app: &mut Recho, ctx: &egui::Context) {
             if let Err(error) = validation {
                 ui.label(error);
             }
-        });
+        },
+    );
     if save {
         let (conditions, color) = app.highlight_editor.take().unwrap();
         if let Some(space) = app.spaces.items.get_mut(&app.spaces.group) {
