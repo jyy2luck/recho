@@ -111,6 +111,46 @@ fn menu_item(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
         .clicked()
 }
 
+#[cfg(not(target_os = "macos"))]
+fn checkable_menu_item<'a>(ui: &egui::Ui, label: &'a str) -> egui::Button<'a> {
+    let spacing = ui.spacing();
+    let inset = spacing.icon_width - spacing.button_padding.x;
+    let check_space = egui::Atom::custom(egui::Id::new("menu_check_space"), egui::vec2(inset, 0.0));
+    egui::Button::new((check_space, label))
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[test]
+fn menu_buttons_align_with_checkbox_labels() {
+    let ctx = egui::Context::default();
+    let mut checked = true;
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        top_menu_style(ui.style_mut());
+        ui.add(checkable_menu_item(ui, "Regular"));
+        ui.add(checkbox(&mut checked, "Checkbox"));
+        ui.add(checkable_menu_item(ui, "Submenu").right_text("⏵"));
+    });
+    output.textures_delta.clear();
+    let positions: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| {
+            if let egui::Shape::Text(text) = &shape.shape
+                && matches!(text.galley.text(), "Regular" | "Checkbox" | "Submenu")
+            {
+                Some(text.pos.x)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(positions.len(), 3);
+    assert!(
+        positions.iter().all(|&x| (x - positions[0]).abs() <= 1.0),
+        "{positions:?}"
+    );
+}
+
 pub(super) fn outlined_menu_style(style: &mut egui::Style) {
     let stroke = style.visuals.widgets.hovered.bg_stroke;
     egui::containers::menu::menu_style(style);
@@ -393,12 +433,16 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                         }
                     }),
                     ("视图", |app, ui| {
-                        if ui.button("规则").clicked() {
+                        use egui::containers::menu::SubMenuButton;
+
+                        if ui.add(checkable_menu_item(ui, "规则")).clicked() {
                             app.navigate(Navigation::Rules);
                             ui.close();
                         }
                         ui.add(checkbox(&mut app.sidebar_visible, "显示侧边栏"));
-                        ui.menu_button("主题", |ui| {
+                        let theme =
+                            checkable_menu_item(ui, "主题").right_text(SubMenuButton::RIGHT_ARROW);
+                        SubMenuButton::from_button(theme).ui(ui, |ui| {
                             #[cfg(windows)]
                             ui.set_min_width(MENU_CONTENT_WIDTH);
                             for (color, label) in theme::ThemeColor::OPTIONS {
@@ -411,7 +455,9 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                                 }
                             }
                         });
-                        ui.menu_button("外观", |ui| {
+                        let appearance =
+                            checkable_menu_item(ui, "外观").right_text(SubMenuButton::RIGHT_ARROW);
+                        SubMenuButton::from_button(appearance).ui(ui, |ui| {
                             #[cfg(windows)]
                             ui.set_min_width(MENU_CONTENT_WIDTH);
                             for (appearance, label) in theme::Appearance::OPTIONS {
@@ -447,11 +493,14 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                         if ui
                             .add_enabled(
                                 app.ready,
-                                egui::Button::new(if app.running {
-                                    "停止调试"
-                                } else {
-                                    "启动调试"
-                                })
+                                checkable_menu_item(
+                                    ui,
+                                    if app.running {
+                                        "停止调试"
+                                    } else {
+                                        "启动调试"
+                                    },
+                                )
                                 .shortcut_text("Ctrl+G"),
                             )
                             .clicked()
@@ -460,7 +509,7 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                             ui.close();
                         }
                         if ui
-                            .add_enabled(app.ready, egui::Button::new("清空捕获"))
+                            .add_enabled(app.ready, checkable_menu_item(ui, "清空捕获"))
                             .clicked()
                         {
                             app.clear_capture_space();
@@ -483,7 +532,7 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                             NetworkSection::Mirror,
                             NetworkSection::Gateway,
                         ] {
-                            if ui.button(section.label()).clicked() {
+                            if ui.add(checkable_menu_item(ui, section.label())).clicked() {
                                 app.open_network(section);
                                 ui.close();
                             }
@@ -494,7 +543,7 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                             RuleCategory::Breakpoint,
                             RuleCategory::Script,
                         ] {
-                            if ui.button(category.label()).clicked() {
+                            if ui.add(checkable_menu_item(ui, category.label())).clicked() {
                                 app.rules.open(category);
                                 ui.close();
                             }
@@ -502,7 +551,7 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                         if ui
                             .add_enabled(
                                 app.spaces.current().is_some(),
-                                egui::Button::new("自动高亮"),
+                                checkable_menu_item(ui, "自动高亮"),
                             )
                             .clicked()
                         {
@@ -511,14 +560,14 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                         }
                         ui.separator();
                         for section in [NetworkSection::Reverse, NetworkSection::Access] {
-                            if ui.button(section.label()).clicked() {
+                            if ui.add(checkable_menu_item(ui, section.label())).clicked() {
                                 app.open_network(section);
                                 ui.close();
                             }
                         }
                     }),
                     ("代理", |app, ui| {
-                        if ui.button("连接设置").clicked() {
+                        if ui.add(checkable_menu_item(ui, "连接设置")).clicked() {
                             app.connection_open = true;
                             ui.close();
                         }
@@ -531,7 +580,7 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                         }
                         if app.system_proxy.1
                             && !app.system_proxy.0
-                            && ui.button("恢复系统代理").clicked()
+                            && ui.add(checkable_menu_item(ui, "恢复系统代理")).clicked()
                         {
                             app.send(Command::SystemProxy(false));
                         }
