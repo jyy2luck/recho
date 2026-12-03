@@ -587,7 +587,10 @@ impl Tree {
         let colors = Theme::current_palette(ui.ctx());
         let key_width = (ui.available_width() * 0.34).clamp(96.0, 220.0);
         let mut toggled = None;
-        ui.scope(|ui| {
+        let horizontal = egui::ScrollArea::horizontal()
+            .id_salt("response_tree_horizontal")
+            .auto_shrink([false, false]);
+        horizontal.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let painter = ui.painter().clone();
             let line = egui::Stroke::new(1.0, colors.line);
@@ -600,11 +603,10 @@ impl Tree {
                 .column(
                     Column::initial(key_width)
                         .at_least(82.0)
-                        .at_most(260.0)
                         .clip(true)
                         .resizable(true),
                 )
-                .column(Column::remainder().clip(true));
+                .column(Column::remainder().at_least(120.0).clip(true));
             let table = if let Some(row) = scroll_to {
                 table.scroll_to_row(row, Some(egui::Align::Center))
             } else {
@@ -622,16 +624,22 @@ impl Tree {
                     });
                     painter.line_segment([key.rect.left_bottom(), value.rect.right_bottom()], line);
                 })
-                .body(|body| {
+                .body(|mut body| {
+                    let ui = body.ui_mut();
+                    let painter = ui.painter().clone();
+                    let stroke = ui.visuals().widgets.hovered.bg_stroke;
+                    let pointer_present = ui.ctx().pointer_hover_pos().is_some();
                     body.rows(22.0, self.visible.len(), |mut row| {
                         let index = self.visible[row.index()];
                         let node = &self.nodes[index];
                         row.set_selected(search.active() == Some(index));
+                        let mut row_rect = egui::Rect::NOTHING;
                         row.col(|ui| {
                             const DEPTH_STEP: f32 = 14.0;
                             const KEY_INSET: f32 = 7.0;
                             const ARROW_WIDTH: f32 = 14.0;
                             let rect = ui.max_rect();
+                            row_rect = rect;
                             let max_depth = ((rect.width() - 44.0) / DEPTH_STEP).max(0.0) as u8;
                             let depth = node.depth.min(max_depth);
                             for level in 0..depth {
@@ -674,6 +682,7 @@ impl Tree {
                             );
                         });
                         row.col(|ui| {
+                            row_rect = row_rect.union(ui.max_rect());
                             ui.add_space(7.0);
                             let color = match node.value {
                                 Value::Number(_) => colors.warning,
@@ -689,6 +698,19 @@ impl Tree {
                                 .selectable(false),
                             );
                         });
+                        if pointer_present
+                            && painter.ctx().rect_contains_pointer(
+                                painter.layer_id(),
+                                row_rect.intersect(painter.clip_rect()),
+                            )
+                        {
+                            painter.rect_stroke(
+                                row_rect,
+                                crate::theme::CONTROL_RADIUS,
+                                stroke,
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                         let response = row.response().on_hover_cursor(egui::CursorIcon::Default);
                         if node.entries > 0 && response.clicked() {
                             toggled = Some(index);
@@ -788,6 +810,74 @@ mod tests {
         frame(vec![pointer_button(pos, true)]);
         frame(vec![pointer_button(pos, false)]);
         assert_eq!(tree.visible, [0, 1]);
+    }
+
+    #[test]
+    fn tree_outlines_hover_and_scrolls_after_widening_the_key_column() {
+        let ctx = egui::Context::default();
+        Theme::default().apply(&ctx);
+        let key = "a_long_nested_configuration_field_in_the_response";
+        let mut tree = Tree::new(json!({(key): "value"}));
+        let mut search = Search::default();
+        let mut frame = |events, scroll| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.input_mut(|input| input.smooth_scroll_delta.x = scroll);
+                    tree.show(ui, &mut search);
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let divider = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes
+                .iter()
+                .find_map(|clip| match &clip.shape {
+                    egui::Shape::LineSegment { points, .. }
+                        if points[0].x == points[1].x && points[1].y - points[0].y > 60.0 =>
+                    {
+                        Some(points[0].x)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let hovered = frame(
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, 36.0))],
+            0.0,
+        );
+        assert!(hovered.iter().any(|clip| matches!(
+            &clip.shape,
+            egui::Shape::Rect(rect) if rect.rect.width() > 350.0 && rect.rect.height() == 22.0
+                && rect.stroke.color == Theme::current_palette(&ctx).accent
+        )));
+        let start = egui::pos2(divider(&hovered), 12.0);
+        let end = egui::pos2(365.0, 12.0);
+        frame(
+            vec![
+                egui::Event::PointerMoved(start),
+                pointer_button(start, true),
+            ],
+            0.0,
+        );
+        frame(vec![egui::Event::PointerMoved(end)], 0.0);
+        frame(vec![pointer_button(end, false)], 0.0);
+        let widened = frame(vec![], 0.0);
+        assert!((divider(&widened) - end.x).abs() < 1.0);
+        frame(
+            vec![egui::Event::PointerMoved(egui::pos2(310.0, 36.0))],
+            -160.0,
+        );
+        let scrolled = frame(vec![], 0.0);
+        assert!(divider(&scrolled) < end.x - 40.0);
     }
 
     #[test]

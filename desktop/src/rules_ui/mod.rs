@@ -647,24 +647,47 @@ impl RulesUi {
                     });
                 }
             })
-            .body(|body| {
+            .body(|mut body| {
+                let ui = body.ui_mut();
+                let painter = ui.painter().clone();
+                let stroke = ui.visuals().widgets.hovered.bg_stroke;
+                let pointer_present = ui.ctx().pointer_hover_pos().is_some();
+                let outline = |rect: egui::Rect| {
+                    if pointer_present
+                        && painter.ctx().rect_contains_pointer(
+                            painter.layer_id(),
+                            rect.intersect(painter.clip_rect()),
+                        )
+                    {
+                        painter.rect_stroke(
+                            rect,
+                            crate::theme::CONTROL_RADIUS,
+                            stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                };
                 body.rows(25.0, visible.len() + visible_files.len(), |mut row| {
+                    let mut rect = egui::Rect::NOTHING;
                     if row.index() >= visible.len() {
                         let index = visible_files[row.index() - visible.len()];
                         let item = &file_lines[index];
                         row.set_selected(selected_file == Some(index));
                         row.col(|ui| {
+                            rect = rect.union(ui.max_rect());
                             let mut enabled = item.enabled;
-                            ui.add_enabled(false, egui::Checkbox::without_text(&mut enabled))
+                            ui.add_enabled(false, crate::theme::checkbox(&mut enabled, ()))
                                 .on_disabled_hover_text("可在规则文件中启用或停用此文件");
                         });
                         for value in file_rule::columns(item) {
                             row.col(|ui| {
+                                rect = rect.union(ui.max_rect());
                                 ui.add(egui::Label::new(value).truncate().selectable(false))
                                     .on_hover_text(&item.source.text);
                             });
                         }
                         let response = row.response();
+                        outline(rect);
                         if response.clicked() {
                             self.selected = None;
                             self.selected_file_line =
@@ -688,9 +711,10 @@ impl RulesUi {
                     let mut enabled = old;
                     row.set_selected(self.selected.as_deref() == Some(id));
                     row.col(|ui| {
+                        rect = rect.union(ui.max_rect());
                         ui.spacing_mut().interact_size.y = ui.available_height();
                         if ui
-                            .add_enabled(ready, egui::Checkbox::without_text(&mut enabled))
+                            .add_enabled(ready, crate::theme::checkbox(&mut enabled, ()))
                             .changed()
                         {
                             toggle = Some((id.to_owned(), old, enabled));
@@ -706,10 +730,12 @@ impl RulesUi {
                         behavior(item),
                     ] {
                         row.col(|ui| {
+                            rect = rect.union(ui.max_rect());
                             ui.add(egui::Label::new(value).truncate().selectable(false));
                         });
                     }
                     let response = row.response();
+                    outline(rect);
                     if response.clicked() {
                         self.selected = Some(id.to_owned());
                         self.selected_file_line = None;
