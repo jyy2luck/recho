@@ -1617,8 +1617,7 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
             }
         }
     }
-    let viewport_width = ui.available_width();
-    if viewport_width <= 0.0 {
+    if ui.available_width() <= 0.0 {
         return;
     }
     let mut choose = None;
@@ -1640,17 +1639,9 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
     if !history && rows.is_empty() {
         ui.weak("没有符合当前筛选条件的请求");
     }
-    let compact_url_limit = compact_capture_url_limit(viewport_width, ui.spacing().item_spacing.x);
-    let compact = compact_url_limit.is_some();
-    let columns = capture_columns(compact);
-    let scroll_id = if compact {
-        "compact_table_horizontal"
-    } else {
-        "table_horizontal"
-    };
     let application_icons = &mut app.application_icons;
     egui::ScrollArea::horizontal()
-        .id_salt((scroll_id, history))
+        .id_salt(("table_horizontal", history))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.visuals_mut().widgets.hovered.bg_fill = colors.chrome;
@@ -1663,8 +1654,8 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
             };
             let header_painter = ui.painter().clone();
             let header_gap = ui.spacing().item_spacing.x;
-            let mut sort_headers = Vec::with_capacity(columns.len());
-            let table = capture_table_builder(ui, history, all_history_dates, compact_url_limit);
+            let mut sort_headers = Vec::with_capacity(9);
+            let table = capture_table_builder(ui, history, all_history_dates);
             let table = if let Some(row) = scroll_to {
                 table.scroll_to_row(row, None)
             } else {
@@ -1689,23 +1680,22 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                         "时长",
                         "大小",
                     ];
-                    for (position, index) in columns.into_iter().enumerate() {
+                    for (index, title) in titles.into_iter().enumerate() {
                         row.col(|ui| {
                             if !history {
                                 let mut rect = ui.max_rect();
-                                if position + 1 < columns.len() {
+                                if index + 1 < titles.len() {
                                     rect.max.x += header_gap;
                                 }
                                 sort_headers.push((
                                     index,
-                                    titles[index],
+                                    title,
                                     rect,
                                     header_painter.add(egui::Shape::Noop),
                                 ));
                             }
                             capture_cell(ui, index, |ui| {
-                                let title =
-                                    RichText::new(titles[index]).font(crate::semibold_font(13.0));
+                                let title = RichText::new(title).font(crate::semibold_font(13.0));
                                 if history {
                                     ui.add(egui::Label::new(title).truncate());
                                     return;
@@ -1733,10 +1723,6 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                     }
                 })
                 .body(|mut body| {
-                    if compact_url_limit.is_some_and(|limit| body.widths()[1] > limit) {
-                        // egui_extras applies new width limits after drawing the body.
-                        body.ui_mut().ctx().request_repaint();
-                    }
                     let ui = body.ui_mut();
                     let painter = ui.painter().clone();
                     let hover_stroke = ui.visuals().widgets.hovered.bg_stroke;
@@ -1749,7 +1735,7 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                         } else {
                             colors.green
                         };
-                        let mut cells = [
+                        let cells = [
                             if history {
                                 match (row.history_id, row.history_date.as_deref()) {
                                     (Some(id), Some(date)) if all_history_dates => {
@@ -1790,8 +1776,7 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                             _ => None,
                         };
                         let mut row_rect = egui::Rect::NOTHING;
-                        for (position, index) in columns.into_iter().enumerate() {
-                            let text = std::mem::take(&mut cells[index]);
+                        for (index, text) in cells.into_iter().enumerate() {
                             table_row.col(|ui| {
                                 row_rect = row_rect.union(ui.max_rect());
                                 capture_cell(ui, index, |ui| {
@@ -1829,7 +1814,7 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                                     }
                                     ui.add(egui::Label::new(text).truncate().selectable(false));
                                 });
-                                if position == 0 && row.rule_hit {
+                                if index == 0 && row.rule_hit {
                                     let rect = ui.max_rect();
                                     let center = egui::pos2(rect.left() + 4.0, rect.center().y);
                                     ui.painter().circle_filled(center, 2.5, colors.accent);
@@ -1864,10 +1849,6 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                             choose = Some((row.id.clone(), egui::Modifiers::NONE));
                         }
                         action_menu(egui::Popup::context_menu(&response), |ui| {
-                            if menu_item(ui, "查看详情", true) {
-                                choose = Some((row.id.clone(), egui::Modifiers::NONE));
-                                ui.close();
-                            }
                             if menu_item(ui, "编辑并重发", true) {
                                 edit = Some(row.id.clone());
                                 ui.close();
@@ -2007,68 +1988,33 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
     }
 }
 
-const COMPACT_METHOD_WIDTH: f32 = 84.0;
-const COMPACT_STATUS_WIDTH: f32 = 76.0;
-
-fn compact_capture_url_limit(viewport_width: f32, gap: f32) -> Option<f32> {
-    (viewport_width < 600.0).then(|| {
-        (viewport_width - COMPACT_METHOD_WIDTH - COMPACT_STATUS_WIDTH - 2.0 * gap).max(72.0)
-    })
-}
-
-fn capture_columns(compact: bool) -> [usize; 9] {
-    if compact {
-        [2, 3, 5, 0, 1, 4, 6, 7, 8]
-    } else {
-        [0, 1, 2, 3, 4, 5, 6, 7, 8]
-    }
-}
-
 fn capture_table_builder(
     ui: &mut egui::Ui,
     history: bool,
     all_history_dates: bool,
-    compact_url_limit: Option<f32>,
 ) -> TableBuilder<'_> {
     ui.set_min_width(980.0);
-    let compact = compact_url_limit.is_some();
-    let table_id = match (all_history_dates, compact) {
-        (true, true) => "compact_all_history_dates",
-        (true, false) => "all_history_dates",
-        (false, true) => "compact_captures",
-        (false, false) => "captures",
+    let table_id = if all_history_dates {
+        "all_history_dates"
+    } else {
+        "captures"
     };
     let id_width = if all_history_dates { 132.0 } else { 60.0 };
     let mut widths: [f32; 9] = [id_width, 60.0, 80.0, 230.0, 108.0, 65.0, 112.0, 75.0, 75.0];
-    if let Some(limit) = compact_url_limit {
-        widths[3] = widths[3].min(limit);
-    } else {
-        let spacing = ui.spacing();
-        let default_table_width = widths.iter().sum::<f32>()
-            + spacing.item_spacing.x * (widths.len() - 1) as f32
-            + spacing.scroll.allocated_width();
-        // Give the URL the extra space at first, then let the table retain the dragged width.
-        widths[3] += (ui.available_width() - default_table_width).max(0.0);
-    }
+    let spacing = ui.spacing();
+    let default_table_width = widths.iter().sum::<f32>()
+        + spacing.item_spacing.x * (widths.len() - 1) as f32
+        + spacing.scroll.allocated_width();
+    // Give the URL the extra space at first, then let the table retain the dragged width.
+    widths[3] += (ui.available_width() - default_table_width).max(0.0);
     let mut table = TableBuilder::new(ui)
         .id_salt((table_id, history))
         .striped(true)
         .sense(egui::Sense::click())
         .auto_shrink([false, false])
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-    for index in capture_columns(compact) {
-        let mut column = Column::initial(widths[index])
-            .clip(true)
-            .resizable(index != 8);
-        if let Some(url_limit) = compact_url_limit {
-            column = match index {
-                2 => column.at_most(COMPACT_METHOD_WIDTH),
-                3 => column.at_most(url_limit),
-                5 => column.at_most(COMPACT_STATUS_WIDTH),
-                _ => column,
-            };
-        }
-        table = table.column(column);
+    for (index, width) in widths.into_iter().enumerate() {
+        table = table.column(Column::initial(width).clip(true).resizable(index != 8));
     }
     table
 }
@@ -2126,17 +2072,14 @@ fn capture_navigation(input: &mut egui::InputState, page: isize) -> isize {
 #[cfg(test)]
 mod selection_tests {
     use super::{
-        capture_columns, capture_table_builder, clear_capture_pressed, compact_capture_url_limit,
-        egui, moved_index, select_list_item,
+        capture_table_builder, clear_capture_pressed, egui, moved_index, select_list_item,
     };
 
     #[test]
-    fn compact_capture_keeps_method_url_and_status_within_the_viewport() {
+    fn narrow_capture_keeps_column_layout_and_scrolls_horizontally() {
         let ctx = egui::Context::default();
-        assert_eq!(capture_columns(true), [2, 3, 5, 0, 1, 4, 6, 7, 8]);
-        assert!(compact_capture_url_limit(650.0, 8.0).is_none());
-        for width in [550.0, 360.0, 280.0] {
-            for settled in [false, true] {
+        for width in [1200.0, 550.0, 280.0] {
+            for scroll in [0.0, 400.0] {
                 ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -2147,17 +2090,19 @@ mod selection_tests {
                     },
                     |ui| {
                         let viewport = ui.available_width();
-                        let gap = ui.spacing().item_spacing.x;
-                        let url_limit = compact_capture_url_limit(viewport, gap);
-                        egui::ScrollArea::horizontal().show(ui, |ui| {
-                            capture_table_builder(ui, false, false, url_limit).body(|body| {
-                                if settled {
-                                    assert_eq!(body.widths().len(), 9);
-                                    let width = body.widths()[..3].iter().sum::<f32>() + 2.0 * gap;
-                                    assert!(width <= viewport + 0.1, "{width} > {viewport}");
-                                }
+                        let table = egui::ScrollArea::horizontal()
+                            .horizontal_scroll_offset(scroll)
+                            .show(ui, |ui| {
+                                capture_table_builder(ui, false, false).body(|body| {
+                                    let widths = body.widths();
+                                    assert_eq!(&widths[..3], &[60.0, 60.0, 80.0]);
+                                    assert_eq!(&widths[4..], &[108.0, 65.0, 112.0, 75.0, 75.0]);
+                                });
                             });
-                        });
+                        if width < 600.0 {
+                            assert!(table.content_size.x > viewport);
+                            assert_eq!(table.state.offset.x, scroll);
+                        }
                     },
                 )
                 .textures_delta
@@ -2190,7 +2135,7 @@ mod selection_tests {
                 |ui| {
                     egui::ScrollArea::horizontal().show(ui, |ui| {
                         let gap = ui.spacing().item_spacing.x;
-                        capture_table_builder(ui, false, false, None)
+                        capture_table_builder(ui, false, false)
                             .header(28.0, |mut row| {
                                 for index in 0..9 {
                                     row.col(|ui| {
