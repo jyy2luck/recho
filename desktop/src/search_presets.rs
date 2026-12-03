@@ -2,9 +2,10 @@ use crate::{
     capture_filter_ui::{MAX_CONDITIONS, MAX_VALUE_CHARS},
     sharing::{self, ShareUi},
     theme::{Theme, dialog_footer, dialog_header, input_text},
-    workbench::icon,
+    workbench::{icon, outlined_menu_style},
 };
 use eframe::egui;
+use egui::containers::menu::{MenuButton, MenuConfig};
 use recho_core::native::ConditionSet;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -91,7 +92,8 @@ impl SearchPresets {
             |name| format!("已保存搜索 · {name}"),
         );
         let mut action = None;
-        let response = ui.menu_button(button, |ui| {
+        let config = MenuConfig::new().style(outlined_menu_style);
+        let (response, _) = MenuButton::new(button).config(config).ui(ui, |ui| {
             ui.set_min_width(176.0);
             if let Some(error) = self.load_error.as_ref().or(self.error.as_ref()) {
                 ui.colored_label(ui.visuals().error_fg_color, error);
@@ -175,8 +177,8 @@ impl SearchPresets {
             }
         });
         ui.ctx()
-            .accesskit_node_builder(response.response.id, |node| node.set_label(title.as_str()));
-        response.response.on_hover_text(title);
+            .accesskit_node_builder(response.id, |node| node.set_label(title.as_str()));
+        response.on_hover_text(title);
         action
     }
 

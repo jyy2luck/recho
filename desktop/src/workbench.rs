@@ -92,13 +92,17 @@ fn action_menu(popup: egui::Popup<'_>, content: impl FnOnce(&mut egui::Ui)) {
         .corner_radius(7)
         .fill(colors.side)
         .stroke(egui::Stroke::new(1.0, colors.line));
-    popup.width(210.0).frame(frame).show(|ui| {
-        ui.set_min_width(198.0);
-        ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
-        ui.spacing_mut().interact_size.y = 26.0;
-        ui.spacing_mut().item_spacing.y = 2.0;
-        content(ui);
-    });
+    popup
+        .width(210.0)
+        .frame(frame)
+        .style(outlined_menu_style)
+        .show(|ui| {
+            ui.set_min_width(198.0);
+            ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
+            ui.spacing_mut().interact_size.y = 26.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
+            content(ui);
+        });
 }
 
 fn menu_item(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
@@ -107,14 +111,28 @@ fn menu_item(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
         .clicked()
 }
 
-#[cfg(windows)]
-fn top_menu_style(style: &mut egui::Style) {
+pub(super) fn outlined_menu_style(style: &mut egui::Style) {
+    let stroke = style.visuals.widgets.hovered.bg_stroke;
     egui::containers::menu::menu_style(style);
-    style.override_font_id = Some(egui::FontId::proportional(MENU_FONT_SIZE));
-    style.wrap_mode = Some(egui::TextWrapMode::Extend);
-    style.spacing.interact_size.y = 30.0;
-    style.spacing.button_padding = egui::vec2(10.0, 0.0);
-    style.spacing.item_spacing.y = 0.0;
+    let widgets = &mut style.visuals.widgets;
+    for state in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+        state.bg_stroke = stroke;
+        state.corner_radius = egui::CornerRadius::same(CONTROL_RADIUS);
+        state.expansion = 0.0;
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn top_menu_style(style: &mut egui::Style) {
+    outlined_menu_style(style);
+    #[cfg(windows)]
+    {
+        style.override_font_id = Some(egui::FontId::proportional(MENU_FONT_SIZE));
+        style.wrap_mode = Some(egui::TextWrapMode::Extend);
+        style.spacing.interact_size.y = 30.0;
+        style.spacing.button_padding = egui::vec2(10.0, 0.0);
+        style.spacing.item_spacing.y = 0.0;
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -137,7 +155,7 @@ fn show_menu_titles<const N: usize>(
                 .min_size(egui::vec2(MENU_WIDTH, MENU_HEIGHT))
                 .selected(active == Some(index))
                 .frame_when_inactive(false)
-                .stroke(egui::Stroke::NONE),
+                .corner_radius(CONTROL_RADIUS),
         )
     });
     let next = match buttons.iter().position(egui::Response::clicked) {
@@ -158,16 +176,20 @@ fn show_menu_titles<const N: usize>(
         }
     }
     if let Some(index) = next {
-        let popup = egui::Popup::menu(&buttons[index])
+        use egui::containers::menu::MenuConfig;
+        egui::Popup::menu(&buttons[index])
             .id(ids[index])
-            .open_memory(None);
-        #[cfg(windows)]
-        let popup = popup.style(top_menu_style);
-        popup.show(|ui| {
-            #[cfg(windows)]
-            ui.set_min_width(MENU_CONTENT_WIDTH);
-            show_contents(index, ui);
-        });
+            .open_memory(None)
+            .style(top_menu_style)
+            .info(egui::UiStackInfo::new(egui::UiKind::Menu).with_tag_value(
+                MenuConfig::MENU_CONFIG_TAG,
+                MenuConfig::new().style(top_menu_style),
+            ))
+            .show(|ui| {
+                #[cfg(windows)]
+                ui.set_min_width(MENU_CONTENT_WIDTH);
+                show_contents(index, ui);
+            });
     }
     ui.cursor().min.x
 }
@@ -183,6 +205,8 @@ fn top_menus_switch_on_hover_after_a_click() {
 #[cfg(all(test, not(target_os = "macos")))]
 fn check_top_menus_at_scale(scale: f32) {
     let ctx = egui::Context::default();
+    Theme::default().apply(&ctx);
+    let accent = Theme::current_palette(&ctx).accent;
     let frame = |events| {
         let mut shown = None;
         let mut input = egui::RawInput {
@@ -204,6 +228,7 @@ fn check_top_menus_at_scale(scale: f32) {
             ui.horizontal(|ui| {
                 show_menu_titles(ui, ["A", "B", "C"], |index, ui| {
                     shown = Some(index);
+                    assert_eq!(ui.visuals().widgets.hovered.bg_stroke.color, accent);
                     let short = ui.button("MCP");
                     let long = ui.button("Install the CA certificate on this computer");
                     #[cfg(windows)]
