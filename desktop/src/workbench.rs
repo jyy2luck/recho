@@ -6,6 +6,7 @@ use crate::theme::{
 };
 use egui_extras::{Column, TableBuilder};
 use recho_core::native::{RuleChange, RulePart};
+use std::borrow::Cow;
 
 const NEW_HTTP: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::T);
@@ -1612,39 +1613,64 @@ fn history(app: &mut Recho, ui: &mut egui::Ui) {
 
 fn capture_panes(app: &mut Recho, ui: &mut egui::Ui, divider_top: Option<f32>) {
     let panel_id = egui::Id::new(("details", &app.history_scope));
-    let width = ui.available_width();
+    let sash_id = panel_id.with("sash");
+    let available = ui.available_rect_before_wrap();
+    let width = available.width();
     let minimum = (width * 0.4).min(330.0);
-    let top_spacing = ui.spacing().item_spacing.y;
-    let style = ui.style().clone();
-    detail_divider_style(ui);
+    let mut ratio: f32 = ui.data_mut(|data| data.get_temp(panel_id)).unwrap_or(0.5);
+    let sash = ui.ctx().read_response(sash_id);
+    if let Some(response) = &sash
+        && (response.dragged() || response.drag_stopped())
+        && let Some(pointer) = response.interact_pointer_pos()
+        && width > 0.0
+    {
+        ratio = (available.right() - pointer.x).clamp(minimum, width - minimum) / width;
+        ui.data_mut(|data| data.insert_temp(panel_id, ratio));
+    }
+    let size = (width * ratio).clamp(minimum, width - minimum);
+    let fit_size = sash.is_some_and(|response| response.double_clicked());
     let panel = egui::Panel::right(panel_id)
-        .default_size((width * 0.5).max(360.0))
-        .min_size(minimum)
-        .max_size(width - minimum)
-        .resizable(true)
-        .frame(egui::Frame::side_top_panel(&style).inner_margin(egui::Margin::symmetric(0, 2)))
+        .exact_size(size)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(0, 2)))
         .show(ui, |ui| {
-            ui.set_style(style.clone());
             ui.take_available_space();
             details(app, ui);
         });
     let rect = panel.response.rect;
-    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    egui::CentralPanel::no_frame().show(ui, |ui| {
+        with_faster_vertical_scroll(ui, |ui| capture_table(app, ui, fit_size));
+    });
+    let radius = ui.style().interaction.resize_grab_radius_side;
+    let hit = egui::Rect::from_min_max(
+        egui::pos2(rect.left() - radius, rect.top()),
+        egui::pos2(rect.left() + radius, rect.bottom()),
+    );
+    let response = ui.interact(hit, sash_id, egui::Sense::click_and_drag());
+    let widgets = &ui.visuals().widgets;
+    let mut stroke = if response.dragged() {
+        widgets.active.fg_stroke
+    } else if response.hovered() {
+        widgets.hovered.fg_stroke
+    } else {
+        widgets.noninteractive.bg_stroke
+    };
+    stroke.width = 3.0;
     ui.painter().vline(
         rect.left() + stroke.width / 2.0,
-        divider_top.unwrap_or(rect.top() - top_spacing)..=rect.top(),
+        divider_top.unwrap_or(rect.top() - ui.spacing().item_spacing.y)..=rect.bottom(),
         stroke,
     );
-    ui.set_style(style);
-    egui::CentralPanel::no_frame().show(ui, |ui| {
-        with_faster_vertical_scroll(ui, |ui| capture_table(app, ui));
-    });
+    if response.hovered() || response.dragged() {
+        ui.set_cursor_icon(egui::CursorIcon::ResizeColumn);
+    }
 }
 
 const CAPTURE_HEADER_HEIGHT: f32 = 28.0;
 const CAPTURE_ROW_HEIGHT: f32 = 26.0;
 
-fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
+fn capture_table(app: &mut Recho, ui: &mut egui::Ui, fit_size: bool) {
     let colors = app.theme.palette(ui.ctx());
     let history = app.history_scope.is_some();
     let all_history_dates = app.history_scope == Some(HistoryScope::All);
@@ -1771,7 +1797,18 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
             let header_painter = ui.painter().clone();
             let header_gap = ui.spacing().item_spacing.x;
             let mut sort_headers = Vec::with_capacity(9);
-            let table = capture_table_builder(ui, history, all_history_dates);
+            let fit = |ui: &egui::Ui, index| {
+                fitted_capture_width(
+                    ui,
+                    &rows,
+                    index,
+                    history,
+                    all_history_dates,
+                    app.sort_column == index,
+                )
+            };
+            let columns = CaptureColumns::new(ui, history, all_history_dates, fit_size, fit);
+            let table = columns.table(ui);
             let table = if let Some(row) = scroll_to {
                 table.scroll_to_row(row, None)
             } else {
@@ -1781,21 +1818,7 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
             let mut focus_outline = None;
             table
                 .header(CAPTURE_HEADER_HEIGHT, |mut row| {
-                    let titles = [
-                        if all_history_dates {
-                            "日期 / ID"
-                        } else {
-                            "ID"
-                        },
-                        "图标",
-                        "方法",
-                        "URL",
-                        "应用程序",
-                        "状态码",
-                        "服务器 IP",
-                        "时长",
-                        "大小",
-                    ];
+                    let titles = capture_column_titles(all_history_dates);
                     for (index, title) in titles.into_iter().enumerate() {
                         row.col(|ui| {
                             if !history {
@@ -1851,35 +1874,6 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                         } else {
                             colors.green
                         };
-                        let cells = [
-                            if history {
-                                match (row.history_id, row.history_date.as_deref()) {
-                                    (Some(id), Some(date)) if all_history_dates => {
-                                        format!("{date} / {id}")
-                                    }
-                                    (Some(id), _) => id.to_string(),
-                                    _ => "—".into(),
-                                }
-                            } else {
-                                row.live_id.map_or_else(|| "—".into(), |id| id.to_string())
-                            },
-                            if row.url.starts_with("https:") {
-                                "♢".into()
-                            } else {
-                                "↔".into()
-                            },
-                            row.method.clone(),
-                            row.url.clone(),
-                            row.application.clone(),
-                            if row.status == 0 {
-                                "…".into()
-                            } else {
-                                row.status.to_string()
-                            },
-                            row.server_ip.clone(),
-                            format!("{} ms", row.duration_ms),
-                            format!("{} B", row.response_bytes),
-                        ];
                         let highlight = (!history && app.spaces.marked.contains(&row.id))
                             .then(|| app.spaces.current().map(|space| space.highlight_color()))
                             .flatten();
@@ -1892,15 +1886,14 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                             _ => None,
                         };
                         let mut row_rect = egui::Rect::NOTHING;
-                        for (index, text) in cells.into_iter().enumerate() {
+                        for index in 0..CAPTURE_COLUMN_COUNT {
                             table_row.col(|ui| {
                                 row_rect = row_rect.union(ui.max_rect());
                                 capture_cell(ui, index, |ui| {
+                                    let text =
+                                        capture_column_text(row, index, history, all_history_dates);
                                     let mut text = RichText::new(text)
-                                        .font(egui::FontId::new(
-                                            13.0,
-                                            egui::FontFamily::Name(crate::TABULAR_FAMILY.into()),
-                                        ))
+                                        .font(capture_cell_font())
                                         .color(if index == 5 {
                                             color
                                         } else {
@@ -2026,10 +2019,19 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
                         });
                     });
                 });
-            // Register the click targets after the dividers so clicks sort and drags resize.
+            columns.dividers(ui, fit);
             for (index, title, rect, background) in sort_headers {
+                let mut click_rect = rect;
+                let inset =
+                    (ui.style().interaction.resize_grab_radius_side - header_gap * 0.5).max(0.0);
+                if index > 0 {
+                    click_rect.min.x += inset;
+                }
+                if index + 1 < CAPTURE_COLUMN_COUNT {
+                    click_rect.max.x -= inset + header_gap;
+                }
                 let response = ui.interact(
-                    rect,
+                    click_rect,
                     ui.id().with(("capture_sort", index)),
                     egui::Sense::click(),
                 );
@@ -2104,35 +2106,268 @@ fn capture_table(app: &mut Recho, ui: &mut egui::Ui) {
     }
 }
 
-fn capture_table_builder(
-    ui: &mut egui::Ui,
+const CAPTURE_COLUMN_COUNT: usize = 9;
+const CAPTURE_URL_COLUMN: usize = 3;
+const CAPTURE_SIZE_COLUMN: usize = CAPTURE_COLUMN_COUNT - 1;
+const CAPTURE_URL_MIN_WIDTH: f32 = 64.0;
+const CAPTURE_CELL_PADDING: i8 = 7;
+
+struct CaptureColumns {
+    id: egui::Id,
+    start: egui::Pos2,
+    gap: f32,
+    layout: CaptureColumnLayout,
+}
+
+#[derive(Clone, Copy)]
+struct CaptureColumnLayout {
+    available: f32,
+    widths: [f32; CAPTURE_COLUMN_COUNT],
+    url_cap: Option<f32>,
+}
+
+impl CaptureColumnLayout {
+    fn resize(&mut self, available: f32, fit: impl Fn(usize) -> f32) {
+        let mut delta = available - self.widths.iter().sum::<f32>();
+        if available < self.available && delta < 0.0 {
+            for (index, width) in self.widths.iter_mut().enumerate().rev() {
+                if index == CAPTURE_URL_COLUMN {
+                    continue;
+                }
+                let reduction = (*width - fit(index)).max(0.0).min(-delta);
+                *width -= reduction;
+                delta += reduction;
+                if delta >= 0.0 {
+                    break;
+                }
+            }
+        } else if available > self.available && delta > 0.0 {
+            for (index, width) in self.widths.iter_mut().enumerate() {
+                if index == CAPTURE_URL_COLUMN {
+                    continue;
+                }
+                let increase = (fit(index) - *width).max(0.0).min(delta);
+                *width += increase;
+                delta -= increase;
+                if delta <= 0.0 {
+                    break;
+                }
+            }
+        }
+        let minimum = self
+            .url_cap
+            .unwrap_or(CAPTURE_URL_MIN_WIDTH)
+            .min(CAPTURE_URL_MIN_WIDTH);
+        let url = &mut self.widths[CAPTURE_URL_COLUMN];
+        *url = (*url + delta).clamp(minimum, self.url_cap.unwrap_or(f32::INFINITY));
+        self.available = available;
+    }
+}
+
+impl CaptureColumns {
+    fn new(
+        ui: &egui::Ui,
+        history: bool,
+        all_history_dates: bool,
+        fit_size: bool,
+        fit: impl Fn(&egui::Ui, usize) -> f32,
+    ) -> Self {
+        let id = ui
+            .id()
+            .with(("capture_columns", history, all_history_dates));
+        let gap = ui.spacing().item_spacing.x;
+        let available = ui.available_width()
+            - ui.spacing().scroll.allocated_width()
+            - gap * CAPTURE_SIZE_COLUMN as f32;
+        let previous: Option<CaptureColumnLayout> = ui.data_mut(|data| data.get_temp(id));
+        let mut layout = previous.unwrap_or_else(|| {
+            let id_width = if all_history_dates { 132.0 } else { 60.0 };
+            let widths = [
+                id_width,
+                60.0,
+                80.0,
+                CAPTURE_URL_MIN_WIDTH,
+                108.0,
+                65.0,
+                112.0,
+                75.0,
+                75.0,
+            ];
+            CaptureColumnLayout {
+                available: widths.iter().sum(),
+                widths,
+                url_cap: None,
+            }
+        });
+        if fit_size {
+            layout.widths[CAPTURE_SIZE_COLUMN] = fit(ui, CAPTURE_SIZE_COLUMN);
+        }
+        if previous.is_none() || available != layout.available || fit_size {
+            layout.resize(available, |index| fit(ui, index));
+            ui.data_mut(|data| data.insert_temp(id, layout));
+        }
+        Self {
+            id,
+            start: ui.cursor().min,
+            gap,
+            layout,
+        }
+    }
+
+    fn table<'a>(&self, ui: &'a mut egui::Ui) -> TableBuilder<'a> {
+        let mut table = TableBuilder::new(ui)
+            .id_salt(self.id)
+            .striped(true)
+            .sense(egui::Sense::click())
+            .auto_shrink([false, false])
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+        for width in self.layout.widths {
+            table = table.column(Column::exact(width));
+        }
+        table
+    }
+
+    fn dividers(&self, ui: &mut egui::Ui, fit: impl Fn(&egui::Ui, usize) -> f32) {
+        let mut x = self.start.x - self.gap * 0.5;
+        let bottom = ui.min_rect().bottom();
+        let radius = ui.style().interaction.resize_grab_radius_side;
+        for (index, width) in self.layout.widths[..CAPTURE_SIZE_COLUMN].iter().enumerate() {
+            x += width + self.gap;
+            let line = [egui::pos2(x, self.start.y), egui::pos2(x, bottom)];
+            let mut hit = egui::Rect::from_min_max(line[0], line[1]).expand(radius);
+            hit.max.x = hit.max.x.min(ui.clip_rect().right() - radius);
+            let response = ui.interact(hit, self.id.with(index), egui::Sense::click_and_drag());
+            let fit_requested = response.double_clicked();
+            let new_width = if fit_requested {
+                Some(fit(ui, index))
+            } else if response.dragged() || response.drag_stopped() {
+                ui.ctx()
+                    .pointer_latest_pos()
+                    .map(|pointer| width + pointer.x - x)
+            } else {
+                None
+            };
+            let minimum = if fit_requested {
+                0.0
+            } else if index == CAPTURE_URL_COLUMN {
+                CAPTURE_URL_MIN_WIDTH
+            } else {
+                28.0
+            };
+            if let Some(new_width) = new_width.map(|value| value.max(minimum))
+                && (new_width != *width || fit_requested)
+            {
+                let mut layout = self.layout;
+                layout.widths[index] = new_width;
+                if index == CAPTURE_URL_COLUMN {
+                    layout.url_cap = fit_requested.then_some(new_width);
+                } else if new_width < *width {
+                    let available = layout.available;
+                    layout.resize(available, |index| fit(ui, index));
+                }
+                ui.data_mut(|data| data.insert_temp(self.id, layout));
+                ui.request_repaint();
+            }
+            if response.hovered() || response.dragged() {
+                ui.set_cursor_icon(egui::CursorIcon::ResizeColumn);
+            }
+            let visuals = &ui.visuals().widgets;
+            let stroke = if response.dragged() {
+                visuals.active.bg_stroke
+            } else if response.hovered() {
+                visuals.hovered.bg_stroke
+            } else {
+                visuals.noninteractive.bg_stroke
+            };
+            ui.painter().line_segment(line, stroke);
+        }
+    }
+}
+
+fn capture_column_titles(all_history_dates: bool) -> [&'static str; CAPTURE_COLUMN_COUNT] {
+    [
+        if all_history_dates {
+            "日期 / ID"
+        } else {
+            "ID"
+        },
+        "图标",
+        "方法",
+        "URL",
+        "应用程序",
+        "状态码",
+        "服务器 IP",
+        "时长",
+        "大小",
+    ]
+}
+
+fn capture_cell_font() -> egui::FontId {
+    egui::FontId::new(13.0, egui::FontFamily::Name(crate::TABULAR_FAMILY.into()))
+}
+
+fn capture_column_text(
+    row: &Row,
+    index: usize,
     history: bool,
     all_history_dates: bool,
-) -> TableBuilder<'_> {
-    ui.set_min_width(980.0);
-    let table_id = if all_history_dates {
-        "all_history_dates"
-    } else {
-        "captures"
-    };
-    let id_width = if all_history_dates { 132.0 } else { 60.0 };
-    let mut widths: [f32; 9] = [id_width, 60.0, 80.0, 230.0, 108.0, 65.0, 112.0, 75.0, 75.0];
-    let spacing = ui.spacing();
-    let default_table_width = widths.iter().sum::<f32>()
-        + spacing.item_spacing.x * (widths.len() - 1) as f32
-        + spacing.scroll.allocated_width();
-    // Give the URL the extra space at first, then let the table retain the dragged width.
-    widths[3] += (ui.available_width() - default_table_width).max(0.0);
-    let mut table = TableBuilder::new(ui)
-        .id_salt((table_id, history))
-        .striped(true)
-        .sense(egui::Sense::click())
-        .auto_shrink([false, false])
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-    for (index, width) in widths.into_iter().enumerate() {
-        table = table.column(Column::initial(width).clip(true).resizable(index != 8));
+) -> Cow<'_, str> {
+    match index {
+        0 if history => match (row.history_id, row.history_date.as_deref()) {
+            (Some(id), Some(date)) if all_history_dates => format!("{date} / {id}").into(),
+            (Some(id), _) => id.to_string().into(),
+            _ => "—".into(),
+        },
+        0 => row.live_id.map_or("—".into(), |id| id.to_string().into()),
+        1 if row.url.starts_with("https:") => "♢".into(),
+        1 => "↔".into(),
+        2 => row.method.as_str().into(),
+        CAPTURE_URL_COLUMN => row.url.as_str().into(),
+        4 => row.application.as_str().into(),
+        5 if row.status == 0 => "…".into(),
+        5 => row.status.to_string().into(),
+        6 => row.server_ip.as_str().into(),
+        7 => format!("{} ms", row.duration_ms).into(),
+        CAPTURE_SIZE_COLUMN => format!("{} B", row.response_bytes).into(),
+        _ => unreachable!(),
     }
-    table
+}
+
+fn fitted_capture_width(
+    ui: &egui::Ui,
+    rows: &[&Row],
+    index: usize,
+    history: bool,
+    all_history_dates: bool,
+    sorted: bool,
+) -> f32 {
+    let header = capture_column_titles(all_history_dates)[index];
+    let cell_font = capture_cell_font();
+    let width = ui.fonts_mut(|fonts| {
+        let mut header_width = fonts
+            .layout_no_wrap(
+                header.into(),
+                crate::semibold_font(13.0),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x;
+        if !history {
+            header_width += 6.0;
+            if sorted {
+                header_width += 13.0;
+            }
+        }
+        rows.iter().fold(header_width, |width, row| {
+            let text = capture_column_text(row, index, history, all_history_dates);
+            let text_width = fonts
+                .layout_no_wrap(text.into(), cell_font.clone(), egui::Color32::WHITE)
+                .size()
+                .x;
+            width.max(text_width + if index == 4 { 19.0 } else { 0.0 })
+        })
+    });
+    (width + f32::from(CAPTURE_CELL_PADDING) * 2.0).ceil()
 }
 
 fn capture_cell(ui: &mut egui::Ui, column: usize, contents: impl FnOnce(&mut egui::Ui)) {
@@ -2144,7 +2379,7 @@ fn capture_cell(ui: &mut egui::Ui, column: usize, contents: impl FnOnce(&mut egu
         _ => egui::Layout::left_to_right(egui::Align::Center),
     };
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(7, 0))
+        .inner_margin(egui::Margin::symmetric(CAPTURE_CELL_PADDING, 0))
         .show(ui, |ui| {
             ui.with_layout(layout, contents);
         });
@@ -2188,13 +2423,15 @@ fn capture_navigation(input: &mut egui::InputState, page: isize) -> isize {
 #[cfg(test)]
 mod selection_tests {
     use super::{
-        capture_table_builder, clear_capture_pressed, egui, moved_index, select_list_item,
+        CAPTURE_COLUMN_COUNT, CAPTURE_SIZE_COLUMN, CAPTURE_URL_COLUMN, CAPTURE_URL_MIN_WIDTH,
+        CaptureColumnLayout, CaptureColumns, Row, clear_capture_pressed, egui,
+        fitted_capture_width, moved_index, select_list_item,
     };
 
     #[test]
     fn narrow_capture_keeps_column_layout_and_scrolls_horizontally() {
         let ctx = egui::Context::default();
-        for width in [1200.0, 550.0, 280.0] {
+        for width in [1200.0, 900.0, 700.0, 550.0, 280.0] {
             for scroll in [0.0, 400.0] {
                 ctx.run_ui(
                     egui::RawInput {
@@ -2209,15 +2446,39 @@ mod selection_tests {
                         let table = egui::ScrollArea::horizontal()
                             .horizontal_scroll_offset(scroll)
                             .show(ui, |ui| {
-                                capture_table_builder(ui, false, false).body(|body| {
-                                    let widths = body.widths();
-                                    assert_eq!(&widths[..3], &[60.0, 60.0, 80.0]);
-                                    assert_eq!(&widths[4..], &[108.0, 65.0, 112.0, 75.0, 75.0]);
-                                });
+                                let columns =
+                                    CaptureColumns::new(ui, false, false, false, |_, index| {
+                                        [60.0, 60.0, 80.0, 64.0, 108.0, 65.0, 112.0, 75.0, 75.0]
+                                            [index]
+                                    });
+                                columns
+                                    .table(ui)
+                                    .header(28.0, |mut row| {
+                                        for _ in 0..CAPTURE_COLUMN_COUNT {
+                                            row.col(|_| {});
+                                        }
+                                    })
+                                    .body(|body| {
+                                        let widths = body.widths();
+                                        assert_eq!(&widths[..3], &[60.0, 60.0, 80.0]);
+                                        assert_eq!(&widths[4..], &[108.0, 65.0, 112.0, 75.0, 75.0]);
+                                        let full_width =
+                                            widths.iter().sum::<f32>() + columns.gap * 8.0;
+                                        if width >= 900.0 {
+                                            assert!((full_width - viewport).abs() <= 1.0);
+                                        } else {
+                                            assert_eq!(
+                                                widths[CAPTURE_URL_COLUMN],
+                                                CAPTURE_URL_MIN_WIDTH
+                                            );
+                                            assert!(full_width > viewport);
+                                        }
+                                    });
                             });
                         if width < 600.0 {
                             assert!(table.content_size.x > viewport);
-                            assert_eq!(table.state.offset.x, scroll);
+                            let end = table.content_size.x - table.inner_rect.width();
+                            assert!((table.state.offset.x - scroll.min(end)).abs() <= 1.0);
                         }
                     },
                 )
@@ -2225,6 +2486,33 @@ mod selection_tests {
                 .clear();
             }
         }
+    }
+
+    #[test]
+    fn pane_resize_favors_non_url_fit_before_adjusting_url() {
+        let mut layout = CaptureColumnLayout {
+            available: 660.0,
+            widths: [55.0, 50.0, 66.0, 210.0, 67.0, 60.0, 66.0, 40.0, 46.0],
+            url_cap: None,
+        };
+        let fits = [45.0, 50.0, 60.0, 120.0, 67.0, 60.0, 66.0, 40.0, 35.0];
+        layout.resize(640.0, |index| fits[index]);
+        assert_eq!(layout.widths[CAPTURE_URL_COLUMN], 210.0);
+        assert_eq!(layout.widths[CAPTURE_SIZE_COLUMN], 35.0);
+        layout.resize(600.0, |index| fits[index]);
+        assert_eq!(layout.widths[CAPTURE_URL_COLUMN], 177.0);
+        layout.resize(420.0, |index| fits[index]);
+        assert_eq!(layout.widths[CAPTURE_URL_COLUMN], CAPTURE_URL_MIN_WIDTH);
+        assert!(layout.widths.iter().sum::<f32>() > 420.0);
+        layout.widths[0] = 34.0;
+        layout.resize(600.0, |index| fits[index]);
+        assert_eq!(layout.widths[0], fits[0]);
+        assert_eq!(layout.widths[CAPTURE_URL_COLUMN], 177.0);
+        layout.widths[CAPTURE_URL_COLUMN] = 120.0;
+        layout.url_cap = Some(120.0);
+        layout.resize(720.0, |index| fits[index]);
+        assert_eq!(layout.widths[CAPTURE_URL_COLUMN], 120.0);
+        assert_eq!(layout.widths[CAPTURE_SIZE_COLUMN], 35.0);
     }
 
     #[test]
@@ -2251,9 +2539,11 @@ mod selection_tests {
                 |ui| {
                     egui::ScrollArea::horizontal().show(ui, |ui| {
                         let gap = ui.spacing().item_spacing.x;
-                        capture_table_builder(ui, false, false)
+                        let columns = CaptureColumns::new(ui, false, false, false, |_, _| 0.0);
+                        columns
+                            .table(ui)
                             .header(28.0, |mut row| {
-                                for index in 0..9 {
+                                for index in 0..CAPTURE_COLUMN_COUNT {
                                     row.col(|ui| {
                                         if index == column {
                                             let cell = ui.max_rect();
@@ -2266,6 +2556,7 @@ mod selection_tests {
                                 }
                             })
                             .body(|body| width = body.widths()[column]);
+                        columns.dividers(ui, |_, _| unreachable!());
                     });
                 },
             )
@@ -2291,6 +2582,85 @@ mod selection_tests {
             let (width, separator) = frame(vec![]);
             assert!((width - initial_width - distance).abs() < 1.0, "{width}");
             assert!((separator.x - pointer.x).abs() < 1.0, "{separator:?}");
+        }
+    }
+
+    #[test]
+    fn double_click_fits_capture_url_to_the_longest_row() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::desktop_fonts());
+        let short = Row {
+            url: "https://example.org/short".into(),
+            ..Default::default()
+        };
+        let long = Row {
+            url: format!("https://example.org/{}", "segment/".repeat(12)),
+            ..Default::default()
+        };
+        let mut time = 0.0;
+        let mut frame = |rows: &[&Row], events, elapsed| {
+            time += elapsed;
+            let mut actual = 0.0;
+            let mut fitted = 0.0;
+            let mut divider = egui::Pos2::ZERO;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 400.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::ScrollArea::horizontal().show(ui, |ui| {
+                        let columns = CaptureColumns::new(ui, false, false, false, |_, _| 0.0);
+                        fitted =
+                            fitted_capture_width(ui, rows, CAPTURE_URL_COLUMN, false, false, false);
+                        actual = columns.layout.widths[CAPTURE_URL_COLUMN];
+                        divider = columns.start
+                            + egui::vec2(
+                                columns.layout.widths[..=CAPTURE_URL_COLUMN]
+                                    .iter()
+                                    .sum::<f32>()
+                                    + (CAPTURE_URL_COLUMN as f32 + 0.5) * columns.gap,
+                                14.0,
+                            );
+                        ui.set_min_height(28.0);
+                        columns.dividers(ui, |_, index| {
+                            assert_eq!(index, CAPTURE_URL_COLUMN);
+                            fitted
+                        });
+                    });
+                },
+            )
+            .textures_delta
+            .clear();
+            (actual, fitted, divider)
+        };
+        for rows in [&[&short, &long][..], &[&short][..]] {
+            let (before, fitted, divider) = frame(rows, vec![], 1.0);
+            if rows.len() == 2 {
+                assert!(fitted > before);
+            } else {
+                assert!(fitted < before);
+            }
+            frame(rows, vec![egui::Event::PointerMoved(divider)], 0.04);
+            for pressed in [true, false, true, false] {
+                frame(
+                    rows,
+                    vec![egui::Event::PointerButton {
+                        pos: divider,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    0.04,
+                );
+            }
+            let (after, _, _) = frame(rows, vec![], 0.04);
+            assert_eq!(after, fitted);
         }
     }
 
