@@ -116,6 +116,7 @@ impl FolderTarget {
 pub(super) struct RulesUi {
     workspace: workspace::Workspace,
     open: bool,
+    refresh_on_open: bool,
     category: RuleCategory,
     rules: Option<Vec<Value>>,
     rules_reply: Option<(RuleReply, RequestHandle)>,
@@ -158,6 +159,9 @@ impl RulesUi {
     pub(super) fn open(&mut self, category: RuleCategory) {
         if !self.child_open() {
             self.select_category(category);
+            if !self.open {
+                self.refresh_on_open = true;
+            }
             self.open = true;
         }
     }
@@ -348,8 +352,9 @@ impl RulesUi {
     }
 
     fn rules_dialog(&mut self, ctx: &egui::Context, worker: &Worker) {
-        if self.rules.is_none() && self.rules_reply.is_none() && self.error.is_none() {
-            self.refresh(worker);
+        if self.refresh_on_open && self.rules_reply.is_none() && self.settings_reply.is_none() {
+            self.refresh_on_open = false;
+            self.refresh_workspace(worker);
         }
         if self.category.shows_file_rules() {
             self.workspace.files.ensure_loaded(worker);
@@ -1182,4 +1187,75 @@ fn behavior(rule: &Value) -> String {
         }
     }
     actions.join(" / ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn reopening_local_rules_loads_engine_changes() {
+        let ctx = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let worker = Worker::start(directory.path().into(), Some(0), ctx.clone());
+        let mut rules = RulesUi::default();
+        let frame = |rules: &mut RulesUi, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| rules.dialogs(ui.ctx(), &worker),
+            );
+            output.textures_delta.clear();
+        };
+        let wait = |rules: &mut RulesUi| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while rules.rules_reply.is_some() || rules.settings_reply.is_some() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+                rules.poll();
+            }
+        };
+
+        rules.open(RuleCategory::Script);
+        frame(&mut rules, vec![]);
+        wait(&mut rules);
+        assert!(rules.rules.as_ref().unwrap().is_empty());
+        frame(
+            &mut rules,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!rules.open);
+
+        worker
+            .request(
+                "PUT",
+                "/rules",
+                json!({"expected": [], "rules": [{
+                    "id": "external", "match": {"url": "https://example.test/*"},
+                    "response": {"script": "response.headers['X-Test'] = '1';"}
+                }]}),
+            )
+            .unwrap()
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+
+        rules.open(RuleCategory::Script);
+        frame(&mut rules, vec![]);
+        wait(&mut rules);
+        assert_eq!(rules.rules.as_ref().unwrap()[0]["id"], "external");
+    }
 }
