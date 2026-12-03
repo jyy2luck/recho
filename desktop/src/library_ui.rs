@@ -454,7 +454,7 @@ impl LibraryUi {
                                         if ui
                                             .add_enabled(
                                                 ready,
-                                                egui::Checkbox::without_text(&mut active),
+                                                crate::theme::checkbox(&mut active, ()),
                                             )
                                             .changed()
                                         {

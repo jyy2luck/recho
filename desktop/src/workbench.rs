@@ -1,8 +1,8 @@
 use super::*;
 use crate::certificate_ui::Page as CertificatePage;
 use crate::theme::{
-    CONTROL_HEIGHT, CONTROL_RADIUS, Palette, Theme, control_row, dialog_footer, dialog_header,
-    paint_workbench_tab,
+    CONTROL_HEIGHT, CONTROL_RADIUS, Palette, Theme, checkbox, control_row, dialog_footer,
+    dialog_header, paint_workbench_tab,
 };
 use egui_extras::{Column, TableBuilder};
 use recho_core::native::{RuleChange, RulePart};
@@ -372,7 +372,7 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                             app.navigate(Navigation::Rules);
                             ui.close();
                         }
-                        ui.checkbox(&mut app.sidebar_visible, "显示侧边栏");
+                        ui.add(checkbox(&mut app.sidebar_visible, "显示侧边栏"));
                         ui.menu_button("主题", |ui| {
                             #[cfg(windows)]
                             ui.set_min_width(MENU_CONTENT_WIDTH);
@@ -445,7 +445,7 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                         if ui
                             .add_enabled(
                                 app.ready && app.spaces.settings.is_none(),
-                                egui::Checkbox::new(&mut incognito, "无痕模式"),
+                                checkbox(&mut incognito, "无痕模式"),
                             )
                             .changed()
                         {
@@ -499,7 +499,7 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                         }
                         let mut enabled = app.system_proxy.0;
                         if ui
-                            .add_enabled(app.ready, egui::Checkbox::new(&mut enabled, "系统代理"))
+                            .add_enabled(app.ready, checkbox(&mut enabled, "系统代理"))
                             .changed()
                         {
                             app.send(Command::SystemProxy(enabled));
@@ -3157,7 +3157,7 @@ fn proxy_preferences(app: &mut Recho, ui: &mut egui::Ui, in_menu: bool) {
                 if ui
                     .add_enabled(
                         protocol.supported(),
-                        egui::Checkbox::new(&mut checked, protocol.label()),
+                        checkbox(&mut checked, protocol.label()),
                     )
                     .on_disabled_hover_text("Windows 系统代理使用 WinINet，不能保证 SOCKS5")
                     .on_hover_text("下次启用系统代理时生效")
@@ -3174,7 +3174,7 @@ fn proxy_preferences(app: &mut Recho, ui: &mut egui::Ui, in_menu: bool) {
         }
         let mut automatic = app.proxy_preferences.auto;
         if ui
-            .checkbox(&mut automatic, "随调试启动启用系统代理")
+            .add(checkbox(&mut automatic, "随调试启动启用系统代理"))
             .changed()
         {
             app.toggle_proxy_auto();

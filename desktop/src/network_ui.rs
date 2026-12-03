@@ -417,7 +417,7 @@ impl NetworkUi {
                 format!("启用{}", section.label())
             };
             if ui
-                .add_enabled(available, egui::Checkbox::new(&mut enabled, caption))
+                .add_enabled(available, crate::theme::checkbox(&mut enabled, caption))
                 .changed()
             {
                 if section == NetworkSection::Ssl {
@@ -542,7 +542,7 @@ impl NetworkUi {
                         } else {
                             let mut on = entry["enabled"] != false;
                             if ui
-                                .add_enabled(available, egui::Checkbox::without_text(&mut on))
+                                .add_enabled(available, crate::theme::checkbox(&mut on, ()))
                                 .changed()
                             {
                                 row_action = Some((*index, Action::Toggle(on)));
@@ -1081,7 +1081,10 @@ fn choice(
 
 fn flag(ui: &mut egui::Ui, value: &mut Value, key: &str, title: &str) -> bool {
     let mut enabled = value[key] == true;
-    if ui.checkbox(&mut enabled, title).changed() {
+    if ui
+        .add(crate::theme::checkbox(&mut enabled, title))
+        .changed()
+    {
         value[key] = json!(enabled);
         true
     } else {

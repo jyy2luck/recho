@@ -343,7 +343,7 @@ impl McpUi {
             .is_some_and(|access| access["remoteEnabled"] == true);
         let busy = self.reply.is_some() || self.access.is_none();
         if ui
-            .add_enabled(!busy, egui::Checkbox::new(&mut enabled, "允许远程访问"))
+            .add_enabled(!busy, crate::theme::checkbox(&mut enabled, "允许远程访问"))
             .changed()
         {
             if enabled {

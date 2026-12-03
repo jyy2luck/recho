@@ -436,7 +436,7 @@ impl RuleEditor {
         if ui
             .add_enabled(
                 !self.relinking_import,
-                egui::Checkbox::new(&mut enabled, "启用规则"),
+                crate::theme::checkbox(&mut enabled, "启用规则"),
             )
             .changed()
         {
@@ -1098,7 +1098,7 @@ fn optional(
         return true;
     }
     let mut enabled = value.get(key).is_some();
-    if ui.checkbox(&mut enabled, name).changed() {
+    if ui.add(crate::theme::checkbox(&mut enabled, name)).changed() {
         if enabled {
             value[key] = initial;
         } else {
@@ -1111,7 +1111,7 @@ fn optional(
 
 fn bool_field(ui: &mut egui::Ui, object: &mut Value, key: &str, name: &str, default: bool) -> bool {
     let mut enabled = object[key].as_bool().unwrap_or(default);
-    if ui.checkbox(&mut enabled, name).changed() {
+    if ui.add(crate::theme::checkbox(&mut enabled, name)).changed() {
         object[key] = json!(enabled);
         true
     } else {

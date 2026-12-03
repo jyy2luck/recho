@@ -424,7 +424,7 @@ impl RulesUi {
                 if ui
                     .add_enabled(
                         available,
-                        egui::Checkbox::new(&mut enabled, format!("启用{}", category.label())),
+                        crate::theme::checkbox(&mut enabled, format!("启用{}", category.label())),
                     )
                     .changed()
                 {

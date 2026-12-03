@@ -234,7 +234,7 @@ fn rows(ui: &mut egui::Ui, conditions: &mut ConditionSet, height: f32, highlight
                                         ui.visuals_mut().widgets.inactive.bg_stroke =
                                             egui::Stroke::new(1.0, colors.muted);
                                         let enabled = ui
-                                            .add(egui::Checkbox::without_text(&mut item.enabled))
+                                            .add(crate::theme::checkbox(&mut item.enabled, ()))
                                             .on_hover_text("启用条件");
                                         ui.ctx().accesskit_node_builder(enabled.id, |node| {
                                             node.set_label("启用条件")

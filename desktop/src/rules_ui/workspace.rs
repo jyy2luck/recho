@@ -498,8 +498,8 @@ impl RulesUi {
                                 let old = rule["enabled"] != false;
                                 let mut enabled = old;
                                 let title = label(&rule["name"]);
-                                let checkbox = ui
-                                    .add_enabled(ready, egui::Checkbox::without_text(&mut enabled));
+                                let checkbox =
+                                    ui.add_enabled(ready, crate::theme::checkbox(&mut enabled, ()));
                                 checkbox.widget_info(|| {
                                     egui::WidgetInfo::selected(
                                         egui::WidgetType::Checkbox,

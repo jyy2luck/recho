@@ -79,6 +79,30 @@ pub(super) fn control_row(ui: &mut egui::Ui) {
     }
 }
 
+pub(super) fn checkbox<'a>(
+    checked: &'a mut bool,
+    label: impl egui::IntoAtoms<'a>,
+) -> impl egui::Widget + 'a {
+    let checkbox = egui::Checkbox::new(checked, label);
+    move |ui: &mut egui::Ui| {
+        let original = ui.visuals().widgets.clone();
+        let colors = Theme::current_palette(ui.ctx());
+        let widgets = &mut ui.visuals_mut().widgets;
+        for (state, color) in [
+            (&mut widgets.noninteractive, colors.muted),
+            (&mut widgets.inactive, colors.muted),
+            (&mut widgets.hovered, colors.accent),
+            (&mut widgets.active, colors.accent),
+        ] {
+            state.bg_stroke = egui::Stroke::new(1.0, color);
+            state.corner_radius = egui::CornerRadius::same(3);
+        }
+        let response = ui.add(checkbox);
+        ui.visuals_mut().widgets = original;
+        response
+    }
+}
+
 pub(super) fn paint_workbench_tab(
     ui: &mut egui::Ui,
     mut frame: egui::containers::frame::Prepared,
@@ -1024,5 +1048,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn checkboxes_paint_an_outline_in_all_enabled_states() {
+        let ctx = egui::Context::default();
+        Theme::default().apply(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (enabled, mut checked) in [(true, false), (true, true), (false, false)] {
+                ui.add_enabled(enabled, checkbox(&mut checked, "选项"));
+            }
+            assert!(ui.visuals().widgets.inactive.bg_stroke.is_empty());
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            output.shapes.iter().filter(|clipped| matches!(&clipped.shape,
+                egui::Shape::Rect(rect) if rect.stroke.width == 1.0 && rect.rect.width() == rect.rect.height()
+            )).count(),
+            3
+        );
     }
 }

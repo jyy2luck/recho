@@ -537,7 +537,10 @@ impl FileEditor {
                     .add_enabled(can_create_group, egui::Button::new("＋ 新建分组"))
                     .clicked();
                 let mut enabled = draft.base.enabled;
-                if ui.checkbox(&mut enabled, "启用文件规则").changed() {
+                if ui
+                    .add(crate::theme::checkbox(&mut enabled, "启用文件规则"))
+                    .changed()
+                {
                     change = Some(Change::Global(enabled));
                 }
             });
@@ -559,8 +562,9 @@ impl FileEditor {
                         ui.push_id(i, |ui| {
                             ui.horizontal(|ui| {
                                 let mut enabled = file.enabled;
-                                let toggle =
-                                    ui.checkbox(&mut enabled, "").on_hover_text("启用文件");
+                                let toggle = ui
+                                    .add(crate::theme::checkbox(&mut enabled, ()))
+                                    .on_hover_text("启用文件");
                                 ui.ctx().accesskit_node_builder(toggle.id, |node| {
                                     node.set_label(format!("启用 {}", file.name))
                                 });

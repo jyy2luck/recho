@@ -2139,7 +2139,9 @@ fn choice(ui: &mut egui::Ui, value: &mut Value, key: &str, label: &str, choices:
 }
 fn toggle(ui: &mut egui::Ui, value: &mut Value, key: &str, label: &str, default: bool) -> bool {
     let mut checked = value[key].as_bool().unwrap_or(default);
-    let changed = ui.checkbox(&mut checked, label).changed();
+    let changed = ui
+        .add(crate::theme::checkbox(&mut checked, label))
+        .changed();
     if changed {
         value[key] = json!(checked);
     }
