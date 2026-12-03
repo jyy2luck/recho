@@ -157,6 +157,7 @@ impl RulesUi {
                     !saving,
                     egui::TextEdit::multiline(&mut draft.text)
                         .font(egui::TextStyle::Monospace)
+                        .layouter(&mut crate::body::json_editor_layout)
                         .desired_width(f32::INFINITY)
                         .min_size(egui::vec2(0.0, height)),
                 );

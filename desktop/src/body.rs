@@ -548,14 +548,51 @@ enum JsonToken {
     Literal,
 }
 
+impl JsonToken {
+    fn color(self, colors: crate::theme::Palette, dark: bool) -> egui::Color32 {
+        match self {
+            Self::Key => colors.key,
+            Self::String => colors.green,
+            Self::Number => colors.warning,
+            Self::Literal if dark => egui::Color32::from_rgb(199, 180, 242),
+            Self::Literal => egui::Color32::from_rgb(101, 66, 164),
+        }
+    }
+}
+
+pub(super) fn json_editor_layout(
+    ui: &egui::Ui,
+    text: &dyn egui::TextBuffer,
+    wrap_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let text = text.as_str();
+    let colors = Theme::current_palette(ui.ctx());
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    let mut offset = 0;
+    for (token, kind) in json_tokens(text) {
+        job.append(
+            &text[offset..token.start],
+            0.0,
+            TextFormat::simple(font.clone(), colors.text),
+        );
+        let end = token.end;
+        job.append(
+            &text[token],
+            0.0,
+            TextFormat::simple(font.clone(), kind.color(colors, ui.visuals().dark_mode)),
+        );
+        offset = end;
+    }
+    job.append(&text[offset..], 0.0, TextFormat::simple(font, colors.text));
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
 impl FormattedJson {
     fn show(&self, ui: &mut egui::Ui, scroll: egui::ScrollArea, active_row: Option<usize>) {
         let colors = Theme::current_palette(ui.ctx());
-        let literal = if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(199, 180, 242)
-        } else {
-            egui::Color32::from_rgb(101, 66, 164)
-        };
+        let dark = ui.visuals().dark_mode;
         let font_id = egui::TextStyle::Monospace.resolve(ui.style());
         let height = ui.text_style_height(&egui::TextStyle::Monospace);
         let selection = if ui.input(|input| input.has_touch_screen()) {
@@ -592,12 +629,7 @@ impl FormattedJson {
                     if position < token_start {
                         job.append(&self.text[position..token_start], 0.0, format(colors.text));
                     }
-                    let color = match kind {
-                        JsonToken::Key => colors.key,
-                        JsonToken::String => colors.green,
-                        JsonToken::Number => colors.warning,
-                        JsonToken::Literal => literal,
-                    };
+                    let color = kind.color(colors, dark);
                     job.append(&self.text[token_start..token_end], 0.0, format(color));
                     position = token_end;
                 }
@@ -632,7 +664,6 @@ impl FormattedJson {
     }
 }
 
-// Tokenize the pretty print before splitting it into display rows.
 fn json_tokens(text: &str) -> Vec<(Range<usize>, JsonToken)> {
     let mut tokens = Vec::new();
     let bytes = text.as_bytes();
@@ -646,11 +677,15 @@ fn json_tokens(text: &str) -> Vec<(Range<usize>, JsonToken)> {
                     offset += 1;
                     match byte {
                         b'"' => break,
-                        b'\\' => offset += 1,
+                        b'\\' => offset = (offset + 1).min(bytes.len()),
                         _ => {}
                     }
                 }
-                if bytes.get(offset) == Some(&b':') {
+                if bytes[offset..]
+                    .iter()
+                    .find(|byte| !byte.is_ascii_whitespace())
+                    == Some(&b':')
+                {
                     JsonToken::Key
                 } else {
                     JsonToken::String
@@ -675,6 +710,25 @@ fn json_tokens(text: &str) -> Vec<(Range<usize>, JsonToken)> {
         tokens.push((start..offset, kind));
     }
     tokens
+}
+
+#[test]
+fn json_editor_highlights_keys_and_preserves_incomplete_input() {
+    let text = "{\"key\" : false, \"unclosed\\";
+    let tokens = json_tokens(text);
+    assert!(
+        tokens
+            .iter()
+            .any(|(range, kind)| *kind == JsonToken::Key && &text[range.clone()] == "\"key\"")
+    );
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert_eq!(
+            json_editor_layout(ui, &text.to_owned(), f32::INFINITY).text(),
+            text
+        );
+    });
+    output.textures_delta.clear();
 }
 
 fn formatted_json(value: &serde_json::Value) -> Result<FormattedJson, String> {
