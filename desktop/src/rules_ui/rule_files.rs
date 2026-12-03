@@ -513,10 +513,9 @@ impl FileEditor {
         worker: &Worker,
         groups: &BTreeSet<String>,
         can_create_group: bool,
-        selected: bool,
-    ) -> (bool, bool) {
+    ) -> bool {
         let Some(draft) = &mut self.draft else {
-            return (false, false);
+            return false;
         };
         let mut create_group = false;
         let mut add_to = None;
@@ -576,12 +575,9 @@ impl FileEditor {
                                 } else {
                                     file.name.clone()
                                 };
-                                let response = crate::workbench::sidebar_row(
-                                    ui,
-                                    label,
-                                    Some(selected && self.index == i),
-                                )
-                                .on_hover_text("双击保存此文件");
+                                let response =
+                                    crate::workbench::sidebar_row(ui, label, Some(self.index == i))
+                                        .on_hover_text("双击保存此文件");
                                 if response.clicked() || response.double_clicked() {
                                     click = Some((i, response.double_clicked()));
                                 }
@@ -598,7 +594,6 @@ impl FileEditor {
                     }
                 });
         });
-        let select_file = add_to.is_some() || click.is_some();
         if let Some(group) = add_to {
             self.index = draft.add_file("新规则", String::new(), true, Some(&group));
             self.generation += 1;
@@ -612,7 +607,7 @@ impl FileEditor {
         if let Some(change) = change {
             self.submit(worker, change);
         }
-        (create_group, select_file)
+        create_group
     }
 
     pub(super) fn content(&mut self, ui: &mut egui::Ui, worker: &Worker) {
@@ -904,39 +899,16 @@ fn edit_text(
                 state.store(ui.ctx(), id);
                 ui.memory_mut(|mem| mem.request_focus(id));
             }
-            let font = egui::TextStyle::Monospace.resolve(ui.style());
             let slot = ui.clip_rect().height().max(140.0);
-            let output = ui
-                .horizontal_top(|ui| {
-                    let width = (text.lines().count().max(1).ilog10() + 2) as f32 * font.size;
-                    ui.add_space(width);
-                    egui::TextEdit::multiline(text)
-                        .id(id)
-                        .code_editor()
-                        .layouter(&mut super::syntax::layout)
-                        .min_size(egui::vec2(0.0, slot))
-                        .desired_width(f32::INFINITY)
-                        .show(ui)
-                })
-                .inner;
-            let mut line = 1usize;
-            let mut first_row = true;
-            for row in &output.galley.rows {
-                let rect = row.rect().translate(output.galley_pos.to_vec2());
-                if first_row && ui.clip_rect().y_range().intersects(rect.y_range()) {
-                    ui.painter().text(
-                        egui::pos2(output.response.rect.left() - 5.0, rect.top()),
-                        egui::Align2::RIGHT_TOP,
-                        line,
-                        font.clone(),
-                        ui.visuals().weak_text_color(),
-                    );
-                }
-                first_row = row.ends_with_newline;
-                if first_row {
-                    line += 1;
-                }
-            }
+            let output = super::syntax::numbered_editor(
+                ui,
+                text.lines().count(),
+                egui::TextEdit::multiline(text)
+                    .id(id)
+                    .code_editor()
+                    .layouter(&mut super::syntax::layout)
+                    .min_size(egui::vec2(0.0, slot)),
+            );
             ui.ctx()
                 .accesskit_node_builder(output.response.id, |node| node.set_label("规则原文"));
             changed |= output.response.changed();

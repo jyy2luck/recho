@@ -129,15 +129,68 @@ pub(super) fn layout(ui: &egui::Ui, buf: &dyn TextBuffer, wrap_width: f32) -> Ar
     layout_for(ui, buf, wrap_width, highlight)
 }
 
-pub(super) fn script_layout(
-    ui: &egui::Ui,
-    buf: &dyn TextBuffer,
-    wrap_width: f32,
+pub(super) fn numbered_editor(
+    ui: &mut egui::Ui,
+    line_count: usize,
+    editor: egui::TextEdit<'_>,
+) -> egui::text_edit::TextEditOutput {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let output = ui
+        .horizontal_top(|ui| {
+            let width = (line_count.max(1).ilog10() + 2) as f32 * font.size;
+            ui.add_space(width);
+            editor.desired_width(f32::INFINITY).show(ui)
+        })
+        .inner;
+    let mut line = 1usize;
+    let mut first_row = true;
+    for row in &output.galley.rows {
+        let rect = row.rect().translate(output.galley_pos.to_vec2());
+        if first_row && ui.clip_rect().y_range().intersects(rect.y_range()) {
+            ui.painter().text(
+                egui::pos2(output.response.rect.left() - 5.0, rect.top()),
+                egui::Align2::RIGHT_TOP,
+                line,
+                font.clone(),
+                ui.visuals().weak_text_color(),
+            );
+        }
+        first_row = row.ends_with_newline;
+        if first_row {
+            line += 1;
+        }
+    }
+    output
+}
+
+pub(super) fn script_editor(
+    ui: &mut egui::Ui,
+    text: &mut String,
     python: bool,
-) -> Arc<egui::Galley> {
-    layout_for(ui, buf, wrap_width, |text, font, plain, dark| {
-        highlight_script(text, font, plain, dark, python)
-    })
+    rows: usize,
+    min_height: f32,
+) -> egui::Response {
+    let line_count = text.lines().count();
+    let mut layouter = |ui: &egui::Ui, buf: &dyn TextBuffer, wrap_width| {
+        layout_for(ui, buf, wrap_width, |text, font, plain, dark| {
+            highlight_script(text, font, plain, dark, python)
+        })
+    };
+    let editor = egui::TextEdit::multiline(text)
+        .frame(crate::theme::Theme::current_palette(ui.ctx()).input_frame())
+        .font(egui::TextStyle::Monospace)
+        .desired_rows(rows)
+        .min_size(egui::vec2(0.0, min_height))
+        .layouter(&mut layouter);
+    let response = numbered_editor(ui, line_count, editor).response.response;
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(if python {
+            "Python 源码"
+        } else {
+            "JavaScript 源码"
+        });
+    });
+    response
 }
 
 fn layout_for(

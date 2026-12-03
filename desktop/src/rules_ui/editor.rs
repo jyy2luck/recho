@@ -107,8 +107,17 @@ impl Action {
     }
 }
 
-pub(super) fn action_name(value: &Value) -> &'static str {
-    Action::of(value).name()
+pub(super) fn action_name(value: &Value) -> String {
+    let actions: Vec<_> = Action::KINDS
+        .into_iter()
+        .filter(|kind| kind.present(value))
+        .map(Action::name)
+        .collect();
+    if actions.is_empty() {
+        Action::of(value).name().to_owned()
+    } else {
+        actions.join("、")
+    }
 }
 
 fn default_mock() -> Value {
@@ -237,13 +246,15 @@ impl RuleEditor {
                 object.remove(phase);
             }
         }
-        value["match"]["exclude"] = json!(
-            self.excludes
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .collect::<Vec<_>>()
-        );
+        if value["match"].get("exclude").is_some() || !self.excludes.trim().is_empty() {
+            value["match"]["exclude"] = json!(
+                self.excludes
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .collect::<Vec<_>>()
+            );
+        }
         Ok(value)
     }
 
@@ -288,13 +299,62 @@ impl RuleEditor {
         }
     }
 
+    pub(super) fn mode_label(&self) -> &'static str {
+        if self.advanced.is_some() {
+            "返回表单"
+        } else {
+            "高级 JSON"
+        }
+    }
+
+    pub(super) fn switch_mode(&mut self) {
+        if self.advanced.is_some() {
+            match self.read_advanced() {
+                Ok(value) => {
+                    let dirty = self.dirty;
+                    let relinking_import = self.relinking_import;
+                    *self = Self::new(value, self.baseline.take());
+                    self.dirty = dirty;
+                    self.relinking_import = relinking_import;
+                }
+                Err(error) => self.error = Some(error),
+            }
+        } else {
+            match self
+                .value()
+                .and_then(|value| serde_json::to_string_pretty(&value).map_err(|e| e.to_string()))
+            {
+                Ok(text) => self.advanced = Some(text),
+                Err(error) => self.error = Some(error),
+            }
+        }
+    }
+
     pub(super) fn workspace_form(
         &mut self,
         ui: &mut egui::Ui,
         worker: &Worker,
         values: &[Value],
     ) -> Option<String> {
-        self.form(ui, worker, values, true)
+        if let Some(text) = &mut self.advanced {
+            let response = ui.add(
+                egui::TextEdit::multiline(text)
+                    .id_salt(("workspace_rule_json", self.draft["id"].as_str()))
+                    .font(egui::TextStyle::Monospace)
+                    .layouter(&mut crate::body::json_editor_layout)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(24),
+            );
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label("规则 JSON"));
+            if response.changed() {
+                self.dirty = true;
+                self.error = None;
+            }
+            None
+        } else {
+            self.form(ui, worker, values, true)
+        }
     }
 
     pub fn show(
@@ -366,13 +426,7 @@ impl RuleEditor {
                 ui.add_enabled_ui(!state.saving, |ui| {
                     cancel = ui.button("取消").clicked();
                     *refresh = ui.button("刷新规则列表").clicked();
-                    switch_mode = ui
-                        .button(if self.advanced.is_some() {
-                            "返回表单"
-                        } else {
-                            "高级 JSON"
-                        })
-                        .clicked();
+                    switch_mode = ui.button(self.mode_label()).clicked();
                 });
                 if state.can_save && state.keyboard {
                     save |= ui.input_mut(|input| {
@@ -383,25 +437,7 @@ impl RuleEditor {
             dismiss
         });
         if switch_mode {
-            if self.advanced.is_some() {
-                match self.read_advanced() {
-                    Ok(value) => {
-                        let dirty = self.dirty;
-                        let relinking_import = self.relinking_import;
-                        *self = Self::new(value, self.baseline.take());
-                        self.dirty = dirty;
-                        self.relinking_import = relinking_import;
-                    }
-                    Err(error) => self.error = Some(error),
-                }
-            } else {
-                match self.value().and_then(|value| {
-                    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
-                }) {
-                    Ok(text) => self.advanced = Some(text),
-                    Err(error) => self.error = Some(error),
-                }
-            }
+            self.switch_mode();
         }
         if save {
             match self.read_advanced() {
@@ -430,32 +466,70 @@ impl RuleEditor {
         values: &[Value],
         workspace: bool,
     ) -> Option<String> {
-        self.dirty |= string_field(ui, &mut self.draft, "name", "名称", None);
-        self.dirty |= string_field(ui, &mut self.draft, "folder", "文件夹", None);
-        let mut enabled = self.draft["enabled"] != false;
-        if ui
-            .add_enabled(
-                !self.relinking_import,
-                crate::theme::checkbox(&mut enabled, "启用规则"),
-            )
-            .changed()
-        {
-            self.draft["enabled"] = json!(enabled);
-            self.dirty = true;
+        let new_rule = self.baseline.is_none();
+        let mut properties = |ui: &mut egui::Ui| {
+            self.dirty |= string_field(ui, &mut self.draft, "name", "名称", None);
+            self.dirty |= string_field(ui, &mut self.draft, "folder", "文件夹", None);
+            let mut enabled = self.draft["enabled"] != false;
+            if ui
+                .add_enabled(
+                    !self.relinking_import,
+                    crate::theme::checkbox(&mut enabled, "启用规则"),
+                )
+                .changed()
+            {
+                self.draft["enabled"] = json!(enabled);
+                self.dirty = true;
+            }
+        };
+        if workspace {
+            egui::CollapsingHeader::new("规则属性")
+                .default_open(new_rule)
+                .show(ui, properties);
+        } else {
+            properties(ui);
         }
         ui.separator();
-        ui.strong("匹配条件");
-        self.dirty |= string_field(ui, &mut self.draft["match"], "method", "方法", Some("*"));
-        self.dirty |= string_field(
-            ui,
-            &mut self.draft["match"],
-            "url",
-            "URL",
-            Some("http://localhost:8080/*"),
-        );
-        ui.weak("* 匹配任意字符，? 匹配单字符");
-        ui.label("排除 URL（每行一个）");
-        self.dirty |= rule_text_area(ui, &mut self.excludes, 2);
+        ui.strong("匹配条件")
+            .on_hover_text("* 匹配任意字符，? 匹配单字符");
+        let mut fields = |ui: &mut egui::Ui, wide| {
+            let mut method = |ui: &mut egui::Ui| {
+                self.dirty |=
+                    string_field(ui, &mut self.draft["match"], "method", "方法", Some("*"));
+            };
+            if wide {
+                ui.vertical(|ui| {
+                    ui.set_width(104.0);
+                    method(ui);
+                });
+            } else {
+                method(ui);
+            }
+            self.dirty |= string_field(
+                ui,
+                &mut self.draft["match"],
+                "url",
+                "URL",
+                Some("http://localhost:8080/*"),
+            );
+        };
+        if workspace && ui.available_width() >= 480.0 {
+            ui.horizontal_top(|ui| fields(ui, true));
+        } else {
+            fields(ui, false);
+        }
+        if workspace {
+            egui::CollapsingHeader::new("排除 URL")
+                .default_open(!self.excludes.is_empty())
+                .show(ui, |ui| {
+                    ui.label("每行一个 URL");
+                    self.dirty |= rule_text_area(ui, &mut self.excludes, 2);
+                });
+        } else {
+            ui.weak("* 匹配任意字符，? 匹配单字符");
+            ui.label("排除 URL（每行一个）");
+            self.dirty |= rule_text_area(ui, &mut self.excludes, 2);
+        }
         ui.separator();
         const PHASES: [(&str, &str); 3] = [
             ("request", "请求"),
@@ -692,16 +766,32 @@ impl ActionEditor {
     ) -> bool {
         let was_reference = self.value.get(reference).is_some();
         let mut use_reference = was_reference;
-        egui::ComboBox::from_label("脚本来源")
-            .selected_text(if use_reference {
-                "引用 Value"
-            } else {
-                "内联"
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut use_reference, false, "内联");
-                ui.selectable_value(&mut use_reference, true, "引用 Value");
-            });
+        let id = ui.id().with("expanded_script");
+        let mut expanded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_label("脚本来源")
+                .selected_text(if use_reference {
+                    "引用 Value"
+                } else {
+                    "内联"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut use_reference, false, "内联");
+                    ui.selectable_value(&mut use_reference, true, "引用 Value");
+                });
+            if !use_reference
+                && ui
+                    .small_button(if expanded {
+                        "收起编辑区"
+                    } else {
+                        "展开编辑区"
+                    })
+                    .clicked()
+            {
+                expanded = !expanded;
+                ui.data_mut(|data| data.insert_temp(id, expanded));
+            }
+        });
         if use_reference != was_reference {
             if use_reference {
                 self.value.as_object_mut().unwrap().remove(inline);
@@ -715,33 +805,17 @@ impl ActionEditor {
         let edited = if use_reference {
             value_picker(ui, &mut self.value, reference, &[kind], form)
         } else {
-            let id = ui.id().with("expanded_script");
-            let mut expanded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
-            if ui
-                .small_button(if expanded {
-                    "收起编辑区"
-                } else {
-                    "展开编辑区"
-                })
-                .clicked()
-            {
-                expanded = !expanded;
-                ui.data_mut(|data| data.insert_temp(id, expanded));
-            }
             let mut text =
                 super::breakpoint::take_string(&mut self.value, inline).unwrap_or_default();
-            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width| {
-                super::syntax::script_layout(ui, text, width, kind == "python")
-            };
-            let changed = rule_input(
+            let response = super::syntax::script_editor(
                 ui,
-                egui::TextEdit::multiline(&mut text)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_rows(if expanded { 22 } else { 8 })
-                    .layouter(&mut layouter),
+                &mut text,
+                kind == "python",
+                if expanded { 22 } else { 8 },
+                0.0,
             );
             self.value[inline] = Value::String(text);
-            changed
+            response.changed()
         };
         use_reference != was_reference || edited
     }
@@ -1196,6 +1270,89 @@ fn rule_input(ui: &mut egui::Ui, input: egui::TextEdit<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn form_and_json_share_one_script_draft_and_keep_invalid_input() {
+        let original = json!({
+            "id": "one", "match": {"url": "*"}, "request": {"breakpoint": true},
+            "response": {"python": "def onResponse(context, response):\n    return response\n"}
+        });
+        let mut editor = RuleEditor::new(original.clone(), Some(original.clone()));
+        let source =
+            "def onResponse(context, response):\n    response.code = 203\n    return response\n";
+        editor.actions[1].value["python"] = json!(source);
+        editor.dirty = true;
+        editor.switch_mode();
+        let mut edited = editor.workspace_value().unwrap();
+        assert_eq!(edited["response"]["python"], source);
+        assert_eq!(edited["match"], original["match"]);
+        editor.advanced = Some("{".into());
+        editor.switch_mode();
+        assert_eq!(editor.advanced.as_deref(), Some("{"));
+        assert!(editor.error.is_some());
+        edited["id"] = json!("another");
+        editor.advanced = Some(edited.to_string());
+        assert!(editor.workspace_value().is_err());
+        edited["id"] = original["id"].clone();
+        edited["match"]["method"] = json!("GET");
+        editor.advanced = Some(edited.to_string());
+        editor.switch_mode();
+        assert!(editor.advanced.is_none());
+        assert!(editor.is_dirty());
+        assert_eq!(editor.workspace_value().unwrap(), edited);
+        assert_eq!(editor.baseline, Some(original));
+    }
+
+    #[test]
+    fn workspace_shows_numbered_python_source_below_the_match() {
+        let source = "def onResponse(context, response):\n    return response";
+        let rule = json!({
+            "id": "python", "name": "Response test",
+            "match": {"method":"GET", "url":"https://example.test/config*"},
+            "response": {"python": source}
+        });
+        let ctx = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let worker = Worker::start(directory.path().into(), Some(0), ctx.clone());
+        for width in [360.0, 850.0] {
+            let mut editor = RuleEditor::new(rule.clone(), Some(rule.clone()));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1000.0));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        editor.workspace_form(ui, &worker, &[]);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            let row = |expected| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == expected => {
+                            let rect = text.visual_bounding_rect();
+                            screen.contains_rect(rect).then_some(rect.top())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{expected} at width {width}"))
+            };
+            let gap = row("https://example.test/config*") - row("GET");
+            assert!(
+                gap.abs() < if width >= 480.0 { 3.0 } else { 40.0 },
+                "field gap {gap}"
+            );
+            assert!(row(source) < 320.0);
+            assert!(row("1") < row("2"));
+            assert!(!editor.is_dirty());
+            assert_eq!(editor.value().unwrap()["response"]["python"], source);
+        }
+    }
 
     #[test]
     fn guided_editor_keeps_both_phases_and_legacy_action_fields() {

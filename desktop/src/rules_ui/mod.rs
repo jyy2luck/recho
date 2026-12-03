@@ -150,7 +150,6 @@ enum RuleReply {
         selected: Option<String>,
     },
     SaveWorkspace(String),
-    SaveText(String),
     SaveScript(workspace::ScriptTarget),
     Toggle,
 }
@@ -234,7 +233,6 @@ impl RulesUi {
                         RuleReply::Load
                         | RuleReply::Save { .. }
                         | RuleReply::SaveWorkspace(_)
-                        | RuleReply::SaveText(_)
                         | RuleReply::SaveScript(_) => {
                             self.source_error = value["error"].as_str().map(str::to_owned);
                             self.rules = Some(items(&mut value, "rules"));
@@ -249,7 +247,6 @@ impl RulesUi {
                                 RuleReply::SaveWorkspace(id) => {
                                     self.workspace.finish_rule_save(&id, Ok(()))
                                 }
-                                RuleReply::SaveText(id) => self.finish_text_rule_save(&id, Ok(())),
                                 RuleReply::SaveScript(id) => {
                                     self.workspace.finish_script_save(&id, Ok(()))
                                 }
@@ -265,7 +262,6 @@ impl RulesUi {
                     RuleReply::SaveWorkspace(id) => {
                         self.workspace.finish_rule_save(&id, Err(error))
                     }
-                    RuleReply::SaveText(id) => self.finish_text_rule_save(&id, Err(error)),
                     RuleReply::SaveScript(id) => self.workspace.finish_script_save(&id, Err(error)),
                     _ => self.error = Some(error),
                 },
