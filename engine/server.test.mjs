@@ -1113,7 +1113,7 @@ test('SQLite retains older pages and restores history after a restart', async ()
   await api(`/mcp-access/${access.id}`, 'DELETE', {});
   await api('/sessions', 'DELETE');
   assert.deepEqual((await api('/history')).value, []);
-  assert.equal((await stat(path.join(directory, 'history.sqlite-wal'))).size, 0);
+  assert.equal((await stat(path.join(directory, 'capture-history.sqlite-wal'))).size, 0);
 });
 
 test('CLI prints one startup record and exits cleanly on SIGTERM', { timeout: 10_000, skip: process.platform === 'win32' ? 'POSIX signal; Windows lifecycle is tested through the embedded library' : false }, async t => {

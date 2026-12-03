@@ -191,7 +191,7 @@ try:
     wait_for(lambda: "持久化历史将保留" in tree())
     ui("click-text", "清空")
     wait_for(lambda: not api("/state")["sessions"])
-    database = sqlite3.connect(f"file:{data / 'history.sqlite'}?mode=ro", uri=True)
+    database = sqlite3.connect(f"file:{data / 'capture-history.sqlite'}?mode=ro", uri=True)
     assert database.execute("SELECT count(*) FROM sessions").fetchone()[0] == 3
     report["native"] = {"plain_and_gzip_decoded_bytes": len(text), "binary_bytes": len(binary), "exact_copy": True, "request_body_and_headers": True, "text_and_hex_scroll_to_tail": True, "quick_filters": True, "pause_resume": True, "clear_preserves_history": True}
     print("Native capture, copy, pause/resume and clear passed", flush=True)

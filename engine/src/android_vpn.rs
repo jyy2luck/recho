@@ -386,7 +386,7 @@ mod tests {
         task.await.unwrap();
         assert!(TcpListener::bind(local).await.is_ok());
         running.stop().await;
-        assert!(data.path().join("history.sqlite").exists());
+        assert!(data.path().join(crate::storage::HISTORY_DATABASE).exists());
     }
 
     #[tokio::test]

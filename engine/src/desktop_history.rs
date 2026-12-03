@@ -1,8 +1,8 @@
 use super::*;
-use crate::native::{ConditionSet, QuickFilters, Row};
+use crate::native::{ConditionSet, Field, QuickFilters, Row};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, io::Read};
+use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(crate) struct CaptureUpdates {
@@ -44,15 +44,17 @@ impl HistoryDeletePlan {
     }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct LegacySpace {
-    cleared_through: String,
-    hidden: BTreeSet<String>,
-}
-
 const GROUP: &str = "COALESCE(NULLIF(json_extract(document, '$.captureGroup'), ''), 'default')";
 const HISTORY_DATE: &str = "COALESCE(history_ids.day, date(sessions.started_at, 'localtime'))";
+const ROW_DOCUMENT: &str = "COALESCE(capture_details.summary, sessions.document)";
+
+fn stored_row(document: &str, has_summary: bool) -> Result<Row> {
+    if has_summary {
+        Ok(serde_json::from_str(document)?)
+    } else {
+        Ok(Row::from(&serde_json::from_str::<Session>(document)?))
+    }
+}
 
 impl History {
     pub(super) fn initialize_history_ids(db: &Connection) -> Result<()> {
@@ -80,54 +82,6 @@ impl History {
     }
 
     pub(crate) fn enable_desktop_captures(&mut self) -> Result<()> {
-        let has_archive = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'archived')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if !has_archive {
-            let spaces = fs::File::open(self.directory.join("desktop-captures.json"))
-                .ok()
-                .and_then(|file| {
-                    serde_json::from_reader::<_, BTreeMap<String, LegacySpace>>(
-                        file.take(4 * 1024 * 1024 + 1),
-                    )
-                    .ok()
-                });
-            let transaction = self.db.transaction()?;
-            transaction.execute(
-                "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-            if let Some(spaces) = spaces {
-                let groups: Vec<String> = transaction
-                    .prepare(&format!("SELECT DISTINCT {GROUP} FROM sessions"))?
-                    .query_map([], |row| row.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-                for group in groups {
-                    if let Some(space) = spaces.get(&group) {
-                        transaction.execute(
-                            &format!("UPDATE sessions SET archived = 1 WHERE {GROUP} = ? AND started_at <= ?"),
-                            params![group, space.cleared_through],
-                        )?;
-                        for id in &space.hidden {
-                            transaction.execute(
-                                &format!(
-                                    "UPDATE sessions SET archived = 1 WHERE id = ? AND {GROUP} = ?"
-                                ),
-                                params![id, group],
-                            )?;
-                        }
-                    } else if group != "default" && group != self.capture_group {
-                        transaction.execute(
-                            &format!("UPDATE sessions SET archived = 1 WHERE {GROUP} = ?"),
-                            [&group],
-                        )?;
-                    }
-                }
-            }
-            transaction.commit()?;
-        }
         self.db.execute(
             &format!("CREATE INDEX IF NOT EXISTS sessions_active_group ON sessions({GROUP}, started_at) WHERE archived = 0"),
             [],
@@ -160,7 +114,7 @@ impl History {
             ..Default::default()
         });
         self.pending_captures = Some(PendingCaptures::open(
-            &self.directory.join("history.sqlite"),
+            &self.directory.join(HISTORY_DATABASE),
         )?);
         Ok(())
     }
@@ -227,13 +181,15 @@ impl History {
         let replace = switched || updates.reload;
         let rows = if replace {
             let mut statement = self.db.prepare(&format!(
-                "SELECT document FROM sessions WHERE archived = 0 AND {GROUP} = ?"
+                "SELECT {ROW_DOCUMENT}, capture_details.summary IS NOT NULL
+                 FROM sessions {CAPTURE_DETAIL_JOIN} WHERE archived = 0 AND {GROUP} = ?"
             ))?;
             let mut result = statement.query([group])?;
             let mut rows = BTreeMap::new();
             while let Some(row) = result.next()? {
                 let document = row.get_ref(0)?.as_str().map_err(crate::wire::Error::bad)?;
-                let row = self.capture_row(&serde_json::from_str::<Session>(document)?);
+                let mut row = stored_row(document, row.get(1)?)?;
+                row.live_id = self.live_ids.get(&row.id).map(|(_, number)| *number);
                 rows.insert(row.id.clone(), row);
             }
             rows.extend(
@@ -365,12 +321,18 @@ impl History {
             if live_only {
                 return Ok(None);
             }
-            let match_in_history = self.db.query_row(
-                "SELECT document, day FROM history_ids JOIN sessions ON sessions.id = history_ids.session_id
-                 WHERE number = ? ORDER BY day DESC LIMIT 1",
-                [number],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            ).optional()?;
+            let match_in_history = self
+                .db
+                .query_row(
+                    &format!(
+                        "SELECT {CAPTURE_DOCUMENT}, day FROM history_ids
+                     JOIN sessions ON sessions.id = history_ids.session_id {CAPTURE_DETAIL_JOIN}
+                     WHERE number = ? ORDER BY day DESC LIMIT 1"
+                    ),
+                    [number],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
             return match_in_history
                 .map(|(document, date)| {
                     let session: Session = serde_json::from_str(&document)?;
@@ -412,11 +374,11 @@ impl History {
                     }
                 }
             }
-            let mut statement = self.db.prepare(
-                "SELECT document FROM sessions WHERE archived = 0
-                 AND (?1 = '' OR instr(lower(document), lower(?1)) > 0)
-                 ORDER BY started_at DESC, rowid DESC LIMIT ?2",
-            )?;
+            let mut statement = self.db.prepare(&format!(
+                "SELECT {CAPTURE_DOCUMENT} FROM sessions {CAPTURE_DETAIL_JOIN} WHERE archived = 0
+                 AND (?1 = '' OR instr(lower({CAPTURE_DOCUMENT}), lower(?1)) > 0)
+                 ORDER BY started_at DESC, sessions.rowid DESC LIMIT ?2"
+            ))?;
             let mut rows = statement.query(params![query, self.limit as i64])?;
             while let Some(row) = rows.next()? {
                 let document = row.get_ref(0)?.as_str().map_err(crate::wire::Error::bad)?;
@@ -475,13 +437,30 @@ impl History {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let active_filter = conditions.active() || quick.active();
+        let active_conditions = conditions.active();
+        let active_filter = active_conditions || quick.active();
         let matches = conditions.history_matcher()?;
+        let requires_preview = conditions.items.iter().any(|condition| {
+            condition.enabled
+                && !condition.value.is_empty()
+                && (matches!(condition.field, Field::RequestBody | Field::ResponseBody)
+                    || condition.field == Field::All && condition.deep)
+        });
+        let filter_document = if requires_preview {
+            CAPTURE_DOCUMENT
+        } else if active_conditions {
+            "sessions.document"
+        } else {
+            "NULL"
+        };
         let mut statement = self.db.prepare(&format!(
-            "SELECT document, {HISTORY_DATE}, history_ids.number FROM sessions
+            "SELECT capture_details.summary,
+                    CASE WHEN capture_details.summary IS NULL THEN sessions.document ELSE {filter_document} END,
+                    {HISTORY_DATE}, history_ids.number FROM sessions
              LEFT JOIN history_ids ON sessions.id = history_ids.session_id
+             {CAPTURE_DETAIL_JOIN}
              WHERE (?1 IS NULL OR {HISTORY_DATE} = ?1)
-             AND (?2 = '' OR instr(lower(document), lower(?2)) > 0)
+             AND (?2 = '' OR instr(lower({CAPTURE_DOCUMENT}), lower(?2)) > 0)
              ORDER BY started_at DESC, sessions.rowid DESC LIMIT ?3 OFFSET ?4",
         ))?;
         let (limit, sql_offset, mut skip) = if active_filter {
@@ -492,15 +471,27 @@ impl History {
         let mut result = statement.query(params![date, query, limit, sql_offset])?;
         let mut rows = Vec::new();
         while let Some(record) = result.next()? {
-            let document = record
+            let summary = record
                 .get_ref(0)?
-                .as_str()
+                .as_str_or_null()
                 .map_err(crate::wire::Error::bad)?;
-            let session = serde_json::from_str::<Session>(document)?;
-            if !matches(&session) {
+            let session = if summary.is_none() || active_conditions {
+                let document = record
+                    .get_ref(1)?
+                    .as_str()
+                    .map_err(crate::wire::Error::bad)?;
+                Some(serde_json::from_str::<Session>(document)?)
+            } else {
+                None
+            };
+            if session.as_ref().is_some_and(|session| !matches(session)) {
                 continue;
             }
-            let mut row = Row::from(&session);
+            let mut row = if let Some(summary) = summary {
+                serde_json::from_str(summary)?
+            } else {
+                Row::from(session.as_ref().unwrap())
+            };
             if !quick.matches(&row) {
                 continue;
             }
@@ -515,8 +506,8 @@ impl History {
                     has_more: true,
                 });
             }
-            row.history_date = record.get(1)?;
-            row.history_id = record.get(2)?;
+            row.history_date = record.get(2)?;
+            row.history_id = record.get(3)?;
             rows.push(row);
         }
         Ok(HistoryPage {
@@ -530,8 +521,11 @@ impl History {
         let document: Option<String> = self
             .db
             .query_row(
-                "SELECT document FROM history_ids JOIN sessions ON sessions.id = history_ids.session_id
-                 WHERE day = ? AND number = ?",
+                &format!(
+                    "SELECT {CAPTURE_DOCUMENT} FROM history_ids
+                     JOIN sessions ON sessions.id = history_ids.session_id {CAPTURE_DETAIL_JOIN}
+                     WHERE day = ? AND number = ?"
+                ),
                 params![date, id],
                 |row| row.get(0),
             )
@@ -699,6 +693,78 @@ mod tests {
         );
         assert!(!next.has_more);
         assert_eq!(next.days[0].total, 205);
+    }
+
+    #[test]
+    fn desktop_history_reads_stored_previews_only_for_body_search() {
+        use crate::native::Condition;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::open(dir.path(), 200).unwrap();
+        history.enable_desktop_captures().unwrap();
+        let writer = history.capture_writer().unwrap();
+        let mut sample = capture("history-summary", "default", "2026-11-25T12:00:00.000Z");
+        sample.response_body = "preview needle ".repeat(600);
+        sample.status = 204;
+        history.insert(&sample);
+        let shared = Arc::new(Mutex::new(history));
+        assert!(writer.flush(&shared, true).unwrap());
+        drop(writer);
+        drop(shared);
+
+        let mut history = History::open(dir.path(), 200).unwrap();
+        history.enable_desktop_captures().unwrap();
+        let conditions = |field, value: &str| ConditionSet {
+            items: vec![Condition {
+                field,
+                value: value.into(),
+                ..Condition::default()
+            }],
+            ..ConditionSet::default()
+        };
+        let by_body = conditions(Field::ResponseBody, "preview needle");
+        let by_url = conditions(Field::Url, "history-summary");
+        let quick = QuickFilters {
+            status: 2,
+            ..QuickFilters::default()
+        };
+        let page = history
+            .filtered_desktop_history_page(None, 0, "", &by_body, &quick)
+            .unwrap();
+        assert_eq!(page.rows[0].id, sample.id);
+        let date = page.rows[0].history_date.as_deref().unwrap();
+        let number = page.rows[0].history_id.unwrap();
+        let saved = history.get_by_history_id(date, number).unwrap().unwrap();
+        assert_eq!(saved.response_body, sample.response_body);
+        let page = history
+            .desktop_history_page(None, 0, "preview needle")
+            .unwrap();
+        assert_eq!(page.rows[0].id, sample.id);
+
+        let updated = history
+            .db
+            .execute(
+                "UPDATE capture_details SET codec = 999 WHERE session_id = ?",
+                [&sample.id],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+        let page = history
+            .filtered_desktop_history_page(None, 0, "", &by_url, &quick)
+            .unwrap();
+        assert_eq!(page.rows[0].id, sample.id);
+        let page = history.desktop_history_page(None, 0, "").unwrap();
+        assert_eq!(page.rows[0].status, 204);
+        let batch = history
+            .take_capture_batch("default", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.rows[&sample.id].live_id, Some(1));
+        assert!(
+            history
+                .filtered_desktop_history_page(None, 0, "", &by_body, &quick)
+                .is_err()
+        );
     }
 
     #[test]
@@ -886,40 +952,5 @@ mod tests {
         assert!(!reopened.body_path(&oldest.id, "response").exists());
         assert!(reopened.get(&additional_day.id).unwrap().is_none());
         assert!(reopened.get(&late.id).unwrap().is_some());
-    }
-
-    #[test]
-    fn previous_workspace_cutoffs_and_removed_rows_migrate() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut history = History::open(dir.path(), 200).unwrap();
-        let old = "2026-11-24T10:00:00.000Z";
-        let current = "2026-11-25T10:00:00.000Z";
-        for capture in [
-            capture("cleared", "default", old),
-            capture("removed", "default", current),
-            capture("active", "default", current),
-            capture("closed-tab", "closed", current),
-        ] {
-            history.insert(&capture);
-        }
-        fs::write(
-            dir.path().join("desktop-captures.json"),
-            format!(r#"{{"default":{{"cleared_through":"{old}","hidden":["removed"]}}}}"#),
-        )
-        .unwrap();
-        history.enable_desktop_captures().unwrap();
-        assert_eq!(
-            history
-                .take_capture_batch("default", true)
-                .unwrap()
-                .unwrap()
-                .rows
-                .into_keys()
-                .collect::<Vec<_>>(),
-            ["active"]
-        );
-        for id in ["cleared", "removed", "closed-tab"] {
-            assert_eq!(history.is_archived(id).unwrap(), Some(true));
-        }
     }
 }

@@ -1,41 +1,55 @@
 use super::*;
-use std::{collections::BTreeSet, time::Duration};
+use std::{borrow::Cow, collections::BTreeSet, sync::OnceLock, time::Duration};
 
-const BATCH_BYTES: usize = 4 * 1024 * 1024;
+const BATCH_BYTES: usize = 1024 * 1024;
 const BATCH_RECORDS: usize = 128;
-const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
-const MAX_SUMMARY_BYTES: usize = 16 * 1024 * 1024;
+const BATCH_AGE: Duration = Duration::from_secs(1);
+pub(super) const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_SUMMARY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RECORDS: usize = 4096;
 const PREVIEW_BYTES: usize = 512;
 const LIVE_BODY_BYTES: usize = 64 * 1024;
+const STORAGE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+const RECLAIM_PAGES: u32 = 256;
 
 #[derive(Clone)]
 pub(crate) struct CaptureWriter {
-    serial: Arc<Mutex<Option<(u32, Instant)>>>,
+    serial: Arc<Mutex<Maintenance>>,
     db: Arc<Mutex<(Connection, u64)>>,
+}
+
+#[derive(Default)]
+struct Maintenance {
+    last_prune: Option<(u32, Instant)>,
+    last_storage_check: Option<Instant>,
+    reclaim_to: Option<u64>,
 }
 
 impl CaptureWriter {
     pub(crate) fn flush(&self, history: &Arc<Mutex<History>>, force: bool) -> Result<bool> {
-        let mut last_prune = self.serial.lock().unwrap();
+        let mut maintenance = self.serial.lock().unwrap();
         if !force {
             let retention = history.lock().unwrap().retention_days;
             if retention != 0
-                && last_prune.is_none_or(|(days, when)| {
+                && maintenance.last_prune.is_none_or(|(days, when)| {
                     days != retention || when.elapsed() >= Duration::from_secs(60)
                 })
             {
                 self.prune(history, retention)?;
-                *last_prune = Some((retention, Instant::now()));
+                maintenance.last_prune = Some((retention, Instant::now()));
             }
         }
         loop {
-            let (generation, batch) = {
+            let (generation, candidates) = {
                 let history = history.lock().unwrap();
                 let pending = history.pending_captures.as_ref().unwrap();
-                (pending.generation, pending.batch(force))
+                (pending.generation, pending.candidates(force))
             };
+            let batch = Self::prepare_batch(candidates, force)?;
             if batch.is_empty() {
+                if !force {
+                    self.maintain_storage(history, &mut maintenance, true)?;
+                }
                 return Ok(false);
             }
             {
@@ -54,8 +68,144 @@ impl CaptureWriter {
                 .as_mut()
                 .unwrap()
                 .committed(&batch);
+            if !force {
+                self.maintain_storage(history, &mut maintenance, false)?;
+            }
             return Ok(true);
         }
+    }
+
+    fn maintain_storage(
+        &self,
+        history: &Arc<Mutex<History>>,
+        maintenance: &mut Maintenance,
+        idle: bool,
+    ) -> Result<()> {
+        if maintenance
+            .last_storage_check
+            .is_some_and(|last| last.elapsed() < STORAGE_CHECK_INTERVAL)
+        {
+            return Ok(());
+        }
+        maintenance.last_storage_check = Some(Instant::now());
+        let (directory, limit) = {
+            let history = history.lock().unwrap();
+            (
+                history.directory.clone(),
+                u64::from(history.history_storage_mib) * 1024 * 1024,
+            )
+        };
+        if limit == 0 {
+            maintenance.reclaim_to = None;
+            return Ok(());
+        }
+        let database_size = fs::metadata(directory.join(HISTORY_DATABASE))?.len();
+        let wal_size = match fs::metadata(directory.join(format!("{HISTORY_DATABASE}-wal"))) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error.into()),
+        };
+        if database_size + wal_size <= limit && maintenance.reclaim_to.is_none() {
+            return Ok(());
+        }
+        let pending = history
+            .lock()
+            .unwrap()
+            .pending_captures
+            .as_ref()
+            .unwrap()
+            .entries
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let mut db = self.db.lock().unwrap();
+        let page_size: u64 =
+            db.0.pragma_query_value(None, "page_size", |row| row.get(0))?;
+        let page_count: u64 =
+            db.0.pragma_query_value(None, "page_count", |row| row.get(0))?;
+        let free_pages: u64 =
+            db.0.pragma_query_value(None, "freelist_count", |row| row.get(0))?;
+        let occupied = page_count.saturating_sub(free_pages) * page_size;
+        let target =
+            (maintenance.reclaim_to.is_some() || occupied > limit).then_some(limit * 9 / 10);
+        maintenance.reclaim_to = target.filter(|target| occupied > *target);
+        if let Some(target) = maintenance.reclaim_to {
+            let txn = db.0.transaction()?;
+            Self::evict_payloads(&txn, &pending, (occupied - target).min(BATCH_BYTES as u64))?;
+            txn.commit()?;
+        }
+        if idle {
+            if free_pages > 0 {
+                let mut stmt =
+                    db.0.prepare(&format!("PRAGMA incremental_vacuum({RECLAIM_PAGES})"))?;
+                let mut rows = stmt.query([])?;
+                while rows.next()?.is_some() {}
+            }
+            if free_pages > 0 || wal_size > 0 {
+                db.0.pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn evict_payloads(
+        txn: &rusqlite::Transaction<'_>,
+        pending: &BTreeSet<String>,
+        mut bytes: u64,
+    ) -> Result<()> {
+        let candidates: Vec<(String, u64)> = txn.prepare(
+                "SELECT s.id, (SELECT sum(length(body)) FROM capture_bodies WHERE session_id = s.id)
+                 FROM sessions s WHERE s.archived = 1
+                   AND EXISTS (SELECT 1 FROM capture_bodies WHERE session_id = s.id)
+                 ORDER BY s.started_at, s.rowid LIMIT ?1",
+            )?
+            .query_map([BATCH_RECORDS as u32], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut mark = txn.prepare(
+            "UPDATE sessions SET document = json_replace(json_set(document, '$.captureBodiesEvicted', json('true')),
+               '$.requestBodyComplete', json('false'), '$.responseBodyComplete', json('false'),
+               '$.originalRequest.bodyComplete', json('false'), '$.originalResponse.bodyComplete', json('false'))
+             WHERE id = ?1",
+        )?;
+        let mut delete = txn.prepare("DELETE FROM capture_bodies WHERE session_id = ?1")?;
+        for (id, size) in candidates {
+            if bytes == 0 {
+                break;
+            }
+            if pending.contains(&id) {
+                continue;
+            }
+            mark.execute([&id])?;
+            delete.execute([&id])?;
+            bytes = bytes.saturating_sub(size);
+        }
+        Ok(())
+    }
+
+    fn prepare_batch(
+        mut candidates: Vec<Arc<PendingCapture>>,
+        force: bool,
+    ) -> Result<Vec<Arc<PendingCapture>>> {
+        let ready = force
+            || candidates.len() == BATCH_RECORDS
+            || candidates
+                .first()
+                .is_some_and(|item| item.queued_at.elapsed() >= BATCH_AGE);
+        let mut bytes = 0;
+        let mut count = 0;
+        for item in &candidates {
+            let packed_bytes = item.prepare()?.bytes(item);
+            if count > 0 && bytes + packed_bytes > BATCH_BYTES {
+                candidates.truncate(count);
+                return Ok(candidates);
+            }
+            bytes += packed_bytes;
+            count += 1;
+        }
+        if !ready && bytes < BATCH_BYTES {
+            candidates.clear();
+        }
+        Ok(candidates)
     }
 
     fn prune(&self, history: &Arc<Mutex<History>>, days: u32) -> Result<()> {
@@ -116,6 +266,9 @@ impl CaptureWriter {
                 (pending.generation, batch, private)
             };
             let archived = {
+                for item in &batch {
+                    item.prepare()?;
+                }
                 let mut db = self.db.lock().unwrap();
                 if db.1 != generation {
                     continue;
@@ -152,13 +305,75 @@ impl CaptureWriter {
 pub(super) struct PendingCapture {
     pub(super) session: Session,
     pub(super) bodies: [Option<Arc<[u8]>>; 4],
-    document: String,
+    summary_bytes: usize,
     queued_at: Instant,
+    prepared: OnceLock<PreparedCapture>,
 }
 
 impl PendingCapture {
     fn body_bytes(&self) -> usize {
         self.bodies.iter().flatten().map(|body| body.len()).sum()
+    }
+
+    fn prepare(&self) -> Result<&PreparedCapture> {
+        if let Some(prepared) = self.prepared.get() {
+            return Ok(prepared);
+        }
+        let mut session = self.session.clone();
+        let summary = serde_json::to_string(&crate::native::Row::from(&session))?;
+        let previews = serde_json::to_vec(&(
+            std::mem::take(&mut session.request_body),
+            std::mem::take(&mut session.response_body),
+            session.original_request.body_preview.take(),
+            session.original_response.body_preview.take(),
+        ))?;
+        let (preview_codec, packed_previews) = capture_codec::pack(&previews);
+        let preview_len = previews.len();
+        let previews = match packed_previews {
+            Cow::Borrowed(_) => previews,
+            Cow::Owned(packed) => packed,
+        };
+        let bodies = self.bodies.each_ref().map(|body| {
+            body.as_ref()
+                .and_then(|bytes| match capture_codec::pack(bytes) {
+                    (_, Cow::Borrowed(_)) => None,
+                    (codec, Cow::Owned(packed)) => Some((codec, packed)),
+                })
+        });
+        let document = serde_json::to_string(&session)?;
+        Ok(self.prepared.get_or_init(|| PreparedCapture {
+            document,
+            summary,
+            preview_codec,
+            preview_len,
+            previews,
+            bodies,
+        }))
+    }
+}
+
+struct PreparedCapture {
+    document: String,
+    summary: String,
+    preview_codec: i64,
+    preview_len: usize,
+    previews: Vec<u8>,
+    bodies: [Option<(i64, Vec<u8>)>; 4],
+}
+
+impl PreparedCapture {
+    fn bytes(&self, item: &PendingCapture) -> usize {
+        let bodies = item
+            .bodies
+            .iter()
+            .zip(&self.bodies)
+            .map(|(original, packed)| {
+                packed.as_ref().map_or_else(
+                    || original.as_ref().map_or(0, |bytes| bytes.len()),
+                    |(_, bytes)| bytes.len(),
+                )
+            });
+        self.document.len() + self.summary.len() + self.previews.len() + bodies.sum::<usize>()
     }
 }
 
@@ -175,11 +390,12 @@ impl PendingCaptures {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_millis(750))?;
         db.execute_batch(
-            "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
+            "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;
+             PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=4194304;",
         )?;
         Ok(Self {
             writer: CaptureWriter {
-                serial: Arc::new(Mutex::new(None)),
+                serial: Arc::new(Mutex::new(Maintenance::default())),
                 db: Arc::new(Mutex::new((db, 0))),
             },
             generation: 0,
@@ -197,7 +413,7 @@ impl PendingCaptures {
 
     pub(super) fn remove(&mut self, id: &str) {
         if let Some(previous) = self.entries.remove(id) {
-            self.summary_bytes -= previous.document.len();
+            self.summary_bytes -= previous.summary_bytes;
             self.body_bytes -= previous.body_bytes();
         }
     }
@@ -231,7 +447,7 @@ impl PendingCaptures {
         }
         let mut saved = session.clone();
         let mut document = serde_json::to_string(&saved)?;
-        let prior = previous.map_or(0, |value| value.document.len());
+        let prior = previous.map_or(0, |value| value.summary_bytes);
         if self.summary_bytes - prior + document.len() > MAX_SUMMARY_BYTES {
             // Keep the diagnostic summary before spending the queue on protocol transcripts.
             saved.websocket_frames.clear();
@@ -269,36 +485,30 @@ impl PendingCaptures {
         let next = Arc::new(PendingCapture {
             session: saved,
             bodies: retained,
-            document,
+            summary_bytes: document.len(),
             queued_at: previous.map_or_else(Instant::now, |value| value.queued_at),
+            prepared: OnceLock::new(),
         });
-        self.summary_bytes = self.summary_bytes - prior + next.document.len();
+        self.summary_bytes = self.summary_bytes - prior + next.summary_bytes;
         self.body_bytes = used;
         self.entries.insert(session.id.clone(), next);
         Ok(cached)
     }
 
-    fn batch(&self, force: bool) -> Vec<Arc<PendingCapture>> {
+    fn candidates(&self, force: bool) -> Vec<Arc<PendingCapture>> {
         if !force
             && self.entries.len() < BATCH_RECORDS
             && self.body_bytes + self.summary_bytes < BATCH_BYTES
+            && self
+                .entries
+                .values()
+                .all(|item| item.queued_at.elapsed() < BATCH_AGE)
         {
             return Vec::new();
         }
         let mut entries = self.entries.values().collect::<Vec<_>>();
         entries.sort_unstable_by_key(|entry| entry.queued_at);
-        let mut bytes = 0;
-        entries
-            .into_iter()
-            .take(BATCH_RECORDS)
-            .take_while(|item| {
-                let fits =
-                    bytes == 0 || bytes + item.document.len() + item.body_bytes() <= BATCH_BYTES;
-                bytes += item.document.len() + item.body_bytes();
-                fits
-            })
-            .cloned()
-            .collect()
+        entries.into_iter().take(BATCH_RECORDS).cloned().collect()
     }
 
     pub(super) fn write(
@@ -307,21 +517,48 @@ impl PendingCaptures {
     ) -> Result<()> {
         let mut summary = txn.prepare(
             "INSERT INTO sessions(id, started_at, document) VALUES (?1, ?2, ?3)
-             ON CONFLICT(id) DO UPDATE SET document = excluded.document",
+             ON CONFLICT(id) DO UPDATE SET document = CASE WHEN json_extract(sessions.document, '$.captureBodiesEvicted') THEN
+               json_replace(json_set(excluded.document, '$.captureBodiesEvicted', json('true')),
+                 '$.requestBodyComplete', json('false'), '$.responseBodyComplete', json('false'),
+                 '$.originalRequest.bodyComplete', json('false'), '$.originalResponse.bodyComplete', json('false'))
+               ELSE excluded.document END
+             RETURNING coalesce(json_extract(document, '$.captureBodiesEvicted'), 0)",
+        )?;
+        let mut details = txn.prepare(
+            "INSERT INTO capture_details(session_id, summary, previews, codec, original_len)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(session_id) DO UPDATE SET
+             summary = excluded.summary, previews = excluded.previews,
+             codec = excluded.codec, original_len = excluded.original_len",
         )?;
         let mut body = txn.prepare(
-            "INSERT INTO capture_bodies(session_id, phase, body) VALUES (?1, ?2, ?3)
-             ON CONFLICT(session_id, phase) DO UPDATE SET body = excluded.body",
+            "INSERT INTO capture_bodies(session_id, phase, body, codec, original_len)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(session_id, phase) DO UPDATE SET
+             body = excluded.body, codec = excluded.codec, original_len = excluded.original_len",
         )?;
         for item in batch {
-            summary.execute(params![
+            let prepared = item.prepare()?;
+            let evicted: bool = summary.query_row(
+                params![item.session.id, item.session.started_at, prepared.document],
+                |row| row.get(0),
+            )?;
+            details.execute(params![
                 item.session.id,
-                item.session.started_at,
-                item.document
+                prepared.summary,
+                prepared.previews,
+                prepared.preview_codec,
+                prepared.preview_len
             ])?;
-            for (phase, bytes) in CAPTURE_BODY_PHASES.into_iter().zip(&item.bodies) {
-                if let Some(bytes) = bytes {
-                    body.execute(params![item.session.id, phase, bytes.as_ref()])?;
+            if evicted {
+                continue;
+            }
+            for (index, phase) in CAPTURE_BODY_PHASES.into_iter().enumerate() {
+                if let Some(bytes) = &item.bodies[index] {
+                    let (codec, stored) = prepared.bodies[index]
+                        .as_ref()
+                        .map_or((0, bytes.as_ref()), |(codec, bytes)| {
+                            (*codec, bytes.as_slice())
+                        });
+                    body.execute(params![item.session.id, phase, stored, codec, bytes.len()])?;
                 }
             }
         }
@@ -349,7 +586,7 @@ mod tests {
     #[test]
     fn capture_batches_retry_without_losing_live_data_or_reviving_deleted_records() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("history.sqlite");
+        let path = directory.path().join(HISTORY_DATABASE);
         let mut history = History::open(directory.path(), 200).unwrap();
         history.enable_desktop_captures().unwrap();
         let writer = history.capture_writer().unwrap();
@@ -419,6 +656,110 @@ mod tests {
         let partial = reopened.get(&partial.id).unwrap().unwrap();
         assert_eq!(partial.request_body, "partial request");
         assert_eq!(partial.request_body_complete, Some(false));
+    }
+
+    #[test]
+    fn capture_batches_use_packed_size_and_save_low_traffic_after_the_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut history = History::open(directory.path(), 200).unwrap();
+        history.enable_desktop_captures().unwrap();
+        let writer = history.capture_writer().unwrap();
+        let history = Arc::new(Mutex::new(history));
+        let mut record = Recording::new_hidden(
+            history.clone(),
+            "proxy",
+            "GET",
+            "http://localhost/large-text",
+            Headers::new(),
+            64,
+            false,
+        );
+        let body = vec![b'a'; 2 * BATCH_BYTES];
+        record.response.add(&body);
+        let session = record.finish(None);
+        assert!(!writer.flush(&history, false).unwrap());
+        {
+            let mut history = history.lock().unwrap();
+            let pending = history.pending_captures.as_mut().unwrap();
+            let record = Arc::get_mut(pending.entries.get_mut(&session.id).unwrap()).unwrap();
+            record.queued_at = Instant::now() - BATCH_AGE;
+        }
+        assert!(writer.flush(&history, false).unwrap());
+        let reopened = History::open(directory.path(), 200).unwrap();
+        assert_eq!(reopened.body(&session.id, "response").unwrap().0, body);
+        let stored: usize = reopened.db.query_row(
+            "SELECT length(body) FROM capture_bodies WHERE session_id = ? AND phase = 'response'",
+            [&session.id],
+            |row| row.get(0),
+        ).unwrap();
+        assert!(stored < BATCH_BYTES);
+    }
+
+    #[test]
+    fn storage_budget_evicts_archived_payloads_and_keeps_their_previews() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut history = History::open(directory.path(), 200).unwrap();
+        history.enable_desktop_captures().unwrap();
+        history.history_storage_mib = 1;
+        let writer = history.capture_writer().unwrap();
+        let history = Arc::new(Mutex::new(history));
+        let mut record = Recording::new_hidden(
+            history.clone(),
+            "proxy",
+            "GET",
+            "http://localhost/archived",
+            Headers::new(),
+            64,
+            false,
+        );
+        let mut seed = 31u32;
+        let body = (0..2 * BATCH_BYTES)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect::<Vec<_>>();
+        record.response.add(&body);
+        let saved = record.finish(None);
+        assert!(writer.flush(&history, true).unwrap());
+        assert!(!writer.flush(&history, false).unwrap());
+        assert_eq!(
+            history
+                .lock()
+                .unwrap()
+                .body(&saved.id, "response")
+                .unwrap()
+                .0,
+            body
+        );
+
+        assert_eq!(writer.archive(&history, "default", None).unwrap(), (1, 0));
+        writer.serial.lock().unwrap().last_storage_check = None;
+        assert!(!writer.flush(&history, false).unwrap());
+        let reopened = History::open(directory.path(), 200).unwrap();
+        let expired = reopened.get(&saved.id).unwrap().unwrap();
+        assert_eq!(expired.response_body, saved.response_body);
+        assert_eq!(expired.response_body_complete, Some(false));
+        assert!(reopened.body(&saved.id, "response").is_err());
+        assert_eq!(
+            reopened
+                .db
+                .query_row("SELECT count(*) FROM capture_bodies", [], |row| row
+                    .get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+
+        history.lock().unwrap().save(&saved);
+        assert!(writer.flush(&history, true).unwrap());
+        assert_eq!(
+            reopened
+                .get(&saved.id)
+                .unwrap()
+                .unwrap()
+                .response_body_complete,
+            Some(false)
+        );
     }
 
     #[test]
@@ -495,11 +836,33 @@ impl History {
         self.pending_captures.as_ref().map(|p| p.writer.clone())
     }
 
-    pub(super) fn save_desktop(&mut self, session: &mut Session, captures: [Option<&Capture>; 4]) {
-        if !self.live_ids.contains_key(&session.id)
-            && !matches!(self.is_archived(&session.id), Ok(Some(_)))
-        {
-            return;
+    pub(super) fn save_desktop(
+        &mut self,
+        session: &mut Session,
+        mut captures: [Option<&Capture>; 4],
+    ) {
+        if !self.live_ids.contains_key(&session.id) {
+            let evicted = self
+                .db
+                .query_row(
+                    "SELECT coalesce(json_extract(document, '$.captureBodiesEvicted'), 0)
+                 FROM sessions WHERE id = ?1",
+                    [&session.id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional();
+            match evicted {
+                Ok(Some(true)) => {
+                    for (index, capture) in captures.iter_mut().enumerate() {
+                        let complete = session.body_complete_mut(index);
+                        if capture.take().is_some() || complete.is_some() {
+                            *complete = Some(false);
+                        }
+                    }
+                }
+                Ok(Some(false)) => {}
+                _ => return,
+            }
         }
         let pending = self.pending_captures.as_mut().unwrap();
         let bodies = match pending.stage(session, captures) {

@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, functions::FunctionFlags, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -16,18 +16,52 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use crate::wire::{Capture, Headers, Result};
 
+#[path = "capture_codec.rs"]
+mod capture_codec;
 #[path = "capture_persistence.rs"]
 mod capture_persistence;
 #[path = "desktop_history.rs"]
 pub(crate) mod desktop_history;
 use capture_persistence::PendingCaptures;
 
+pub(crate) const HISTORY_DATABASE: &str = "capture-history.sqlite";
+const HISTORY_BODIES: &str = "capture-bodies";
 const CAPTURE_BODY_PHASES: [&str; 4] = [
     "request",
     "response",
     "original-request",
     "original-response",
 ];
+const CAPTURE_DETAIL_JOIN: &str =
+    "LEFT JOIN capture_details ON capture_details.session_id = sessions.id";
+const CAPTURE_DOCUMENT: &str = "capture_document(sessions.document, capture_details.previews, capture_details.codec, capture_details.original_len)";
+
+fn restore_capture_document(
+    context: &rusqlite::functions::Context<'_>,
+) -> rusqlite::Result<String> {
+    let document: String = context.get(0)?;
+    if matches!(context.get_raw(1), ValueRef::Null) {
+        return Ok(document);
+    }
+    let bytes = capture_codec::unpack(
+        context.get(2)?,
+        context.get(1)?,
+        context.get(3)?,
+        capture_persistence::MAX_SUMMARY_BYTES,
+    )
+    .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+    let mut session: Session = serde_json::from_str(&document)
+        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+    (
+        session.request_body,
+        session.response_body,
+        session.original_request.body_preview,
+        session.original_response.body_preview,
+    ) = serde_json::from_slice(&bytes)
+        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+    serde_json::to_string(&session)
+        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))
+}
 
 pub fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -257,6 +291,7 @@ pub struct History {
     incognito: bool,
     capture_group: String,
     retention_days: u32,
+    history_storage_mib: u32,
     full_limit: usize,
     volatile_bodies: BTreeMap<(String, String), Arc<[u8]>>,
     volatile_body_bytes: usize,
@@ -267,18 +302,45 @@ pub struct History {
 impl History {
     pub fn open(directory: &Path, limit: usize) -> Result<Self> {
         private_dir(directory)?;
-        let path = directory.join("history.sqlite");
+        let path = directory.join(HISTORY_DATABASE);
         let db = Connection::open(&path)?;
         private_file(&path)?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, started_at TEXT NOT NULL, document TEXT NOT NULL); CREATE INDEX IF NOT EXISTS sessions_started_at ON sessions(started_at DESC);")?;
+        db.execute_batch(
+            "PRAGMA auto_vacuum=INCREMENTAL;
+             PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=FULL;
+             PRAGMA secure_delete=ON;
+             CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                started_at TEXT NOT NULL,
+                document TEXT NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS sessions_started_at ON sessions(started_at DESC);",
+        )?;
         Self::initialize_history_ids(&db)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS capture_bodies (
                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
                 phase TEXT NOT NULL,
                 body BLOB NOT NULL,
+                codec INTEGER NOT NULL,
+                original_len INTEGER NOT NULL,
                 PRIMARY KEY(session_id, phase)
-             ) WITHOUT ROWID;",
+             );
+             CREATE TABLE IF NOT EXISTS capture_details (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                summary TEXT NOT NULL,
+                previews BLOB NOT NULL,
+                codec INTEGER NOT NULL,
+                original_len INTEGER NOT NULL
+             );",
+        )?;
+        db.create_scalar_function(
+            "capture_document",
+            4,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            restore_capture_document,
         )?;
         let history = Self {
             db,
@@ -295,6 +357,7 @@ impl History {
             incognito: false,
             capture_group: "default".into(),
             retention_days: 0,
+            history_storage_mib: crate::settings::Settings::default().history_storage_mib,
             full_limit: 16 * 1024 * 1024,
             volatile_bodies: BTreeMap::new(),
             volatile_body_bytes: 0,
@@ -302,7 +365,7 @@ impl History {
             pending_captures: None,
             live_details: Default::default(),
         };
-        private_dir(&directory.join("bodies"))?;
+        private_dir(&directory.join(HISTORY_BODIES))?;
         // The live buffer belongs to this engine run. Saved records remain
         // available through page/search/get, without replaying them as live.
         Ok(history)
@@ -326,9 +389,12 @@ impl History {
         mut project: impl FnMut(Session) -> T,
     ) -> Result<Vec<T>> {
         // shortcut: substring search scans saved previews; use an FTS index if large histories stall capture.
-        let mut statement = self.db.prepare(
-            "SELECT document FROM sessions WHERE (?1 = '' OR instr(lower(document), lower(?1)) > 0) AND (?4 IS NULL OR COALESCE(NULLIF(json_extract(document, '$.captureGroup'), ''), 'default') = ?4) ORDER BY started_at DESC, rowid DESC LIMIT ?2 OFFSET ?3",
-        )?;
+        let mut statement = self.db.prepare(&format!(
+            "SELECT {CAPTURE_DOCUMENT} FROM sessions {CAPTURE_DETAIL_JOIN}
+             WHERE (?1 = '' OR instr(lower({CAPTURE_DOCUMENT}), lower(?1)) > 0)
+               AND (?4 IS NULL OR COALESCE(NULLIF(json_extract(sessions.document, '$.captureGroup'), ''), 'default') = ?4)
+             ORDER BY started_at DESC, sessions.rowid DESC LIMIT ?2 OFFSET ?3",
+        ))?;
         let mut rows = statement.query(params![query, limit as i64, offset as i64, group])?;
         let mut result = Vec::with_capacity(limit);
         while let Some(row) = rows.next()? {
@@ -516,7 +582,7 @@ impl History {
         self.volatile_bodies.clear();
         self.volatile_body_bytes = 0;
         self.reset_capture_updates();
-        for entry in fs::read_dir(self.directory.join("bodies"))? {
+        for entry in fs::read_dir(self.directory.join(HISTORY_BODIES))? {
             let entry = entry?;
             if entry.file_type()?.is_file() {
                 fs::remove_file(entry.path())?;
@@ -533,6 +599,7 @@ impl History {
         self.incognito = settings.incognito;
         self.capture_group = settings.capture_group.clone();
         self.retention_days = settings.retention_days;
+        self.history_storage_mib = settings.history_storage_mib;
         self.full_limit = full_limit;
         if self.pending_captures.is_none() {
             self.prune()
@@ -622,9 +689,9 @@ impl History {
         {
             return Ok(Some(entry.session.clone()));
         }
-        let mut statement = self
-            .db
-            .prepare("SELECT document FROM sessions WHERE id=?")?;
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT {CAPTURE_DOCUMENT} FROM sessions {CAPTURE_DETAIL_JOIN} WHERE sessions.id = ?"
+        ))?;
         let mut rows = statement.query([id])?;
         rows.next()?
             .map(|row| -> Result<Session> { Ok(serde_json::from_str(&row.get::<_, String>(0)?)?) })
@@ -634,7 +701,9 @@ impl History {
         Self::body_file_path(&self.directory, id, phase)
     }
     fn body_file_path(directory: &Path, id: &str, phase: &str) -> PathBuf {
-        directory.join("bodies").join(format!("{id}-{phase}.bin"))
+        directory
+            .join(HISTORY_BODIES)
+            .join(format!("{id}-{phase}.bin"))
     }
     pub fn body(&self, id: &str, phase: &str) -> Result<(Vec<u8>, Headers)> {
         if !["request", "response"].contains(&phase) {
@@ -695,16 +764,21 @@ impl History {
         {
             return Ok(body.to_vec());
         }
-        if let Some(body) = self
+        if let Some((body, codec, original_len)) = self
             .db
             .query_row(
-                "SELECT body FROM capture_bodies WHERE session_id = ?1 AND phase = ?2",
+                "SELECT body, codec, original_len FROM capture_bodies WHERE session_id = ?1 AND phase = ?2",
                 params![id, phase],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
         {
-            return Ok(body);
+            return Ok(capture_codec::unpack(
+                codec,
+                body,
+                original_len,
+                capture_persistence::MAX_BODY_BYTES,
+            )?);
         }
         Ok(fs::read(self.body_path(id, phase))?)
     }
@@ -1294,19 +1368,19 @@ mod tests {
     }
 
     #[test]
-    fn node_history_schema_remains_readable_and_private_without_conversion() {
+    fn saved_history_can_be_updated_and_cleared() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("history.sqlite");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at TEXT NOT NULL, document TEXT NOT NULL)").unwrap();
-        let document = json!({"id":"legacy", "source":"composer", "method":"POST", "url":"https://example.test/", "status":201, "requestHeaders":"X-Old: yes", "responseHeaders":"", "requestBody":"旧请求", "responseBody":"旧响应", "startedAt":"2026-11-12T00:00:00.000Z", "duration":10, "requestBytes":9, "responseBytes":9, "error":null, "tls":true});
-        old.execute(
-            "INSERT INTO sessions VALUES (?, ?, ?)",
-            params!["legacy", "2026-11-12T00:00:00.000Z", document.to_string()],
-        )
-        .unwrap();
-        drop(old);
+        let path = dir.path().join(HISTORY_DATABASE);
         let mut history = History::open(dir.path(), 200).unwrap();
+        assert!(path.is_file());
+        let document = json!({"id":"legacy", "source":"composer", "method":"POST", "url":"https://example.test/", "status":201, "requestHeaders":"X-Old: yes", "responseHeaders":"", "requestBody":"旧请求", "responseBody":"旧响应", "startedAt":"2026-11-12T00:00:00.000Z", "duration":10, "requestBytes":9, "responseBytes":9, "error":null, "tls":true});
+        history
+            .db
+            .execute(
+                "INSERT INTO sessions(id, started_at, document) VALUES (?, ?, ?)",
+                params!["legacy", "2026-11-12T00:00:00.000Z", document.to_string()],
+            )
+            .unwrap();
         assert_eq!(
             serde_json::to_value(&history.get("legacy").unwrap().unwrap()).unwrap(),
             document
@@ -1330,7 +1404,7 @@ mod tests {
         history.clear().unwrap();
         assert!(history.page(0, 200).unwrap().is_empty());
         assert_eq!(
-            fs::metadata(dir.path().join("history.sqlite-wal"))
+            fs::metadata(dir.path().join(format!("{HISTORY_DATABASE}-wal")))
                 .unwrap()
                 .len(),
             0

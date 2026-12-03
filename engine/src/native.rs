@@ -46,7 +46,8 @@ impl Phase {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Row {
     pub id: String,
     pub live_id: Option<u64>,
