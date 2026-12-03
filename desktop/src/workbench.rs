@@ -1152,15 +1152,15 @@ fn proxy_bar(app: &mut Recho, ui: &mut egui::Ui) {
                     .response
                     .rect
                     .height();
+                let capture_button = if app.running {
+                    egui::Button::new((icon("\u{e047}"), "停止"))
+                } else {
+                    egui::Button::new((icon("\u{e037}"), "调试"))
+                };
                 if ui
                     .add_enabled(
                         app.ready,
-                        egui::Button::new(if app.running {
-                            "■  停止"
-                        } else {
-                            "▶  调试"
-                        })
-                        .min_size(egui::vec2(stop_width, address_height)),
+                        capture_button.min_size(egui::vec2(stop_width, address_height)),
                     )
                     .clicked()
                 {
