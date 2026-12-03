@@ -1523,6 +1523,13 @@ fn history(app: &mut Recho, ui: &mut egui::Ui) {
         [(3, "3 天"), (7, "7 天"), (30, "30 天"), (0, "永久")];
     let tab = app.active_history().unwrap();
     let (offset, has_more, loading) = (tab.offset, tab.has_more, tab.load.is_some());
+    let spacing = ui.spacing();
+    let previous_height = spacing.interact_size.y;
+    let control_height = ui
+        .text_style_height(&egui::TextStyle::Button)
+        .max(spacing.icon_width)
+        + 2.0 * spacing.button_padding.y;
+    ui.spacing_mut().interact_size.y = previous_height.max(control_height);
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(
@@ -1588,6 +1595,7 @@ fn history(app: &mut Recho, ui: &mut egui::Ui) {
             }
         }
     });
+    ui.spacing_mut().interact_size.y = previous_height;
     let tab = app.active_history().unwrap();
     if tab.load.is_some() {
         ui.spinner();
