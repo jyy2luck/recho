@@ -9,6 +9,7 @@ eframe = { version = "=0.36.2", default-features = false, features = ["accesskit
 recho-engine = { path = "../engine" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros", "io-util", "process"] }
 egui_extras = { version = "=0.36.2", default-features = false }
+http = "1"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

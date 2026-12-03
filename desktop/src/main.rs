@@ -289,7 +289,7 @@ struct Viewer {
     detail: Detail,
     content: Content,
     original_content: Option<Content>,
-    showing_original: bool,
+    message_mode: Option<MessageTab>,
     structured: Option<Result<serde_json::Value, String>>,
     response: body::response::View,
 }
@@ -393,7 +393,7 @@ impl MessagePanel {
                     detail,
                     content,
                     original_content,
-                    showing_original: false,
+                    message_mode: None,
                     structured: None,
                     response: body::response::View::default(),
                 });
@@ -449,7 +449,7 @@ struct Recho {
     highlight_editor: Option<(recho_core::native::ConditionSet, String)>,
     capture_positions: BTreeMap<String, usize>,
     har_file: Option<(files::FilePick, Option<Vec<String>>)>,
-    response_save: Option<body::response::SaveHandle>,
+    response_save: Option<(Phase, body::response::SaveHandle)>,
     notice: Option<String>,
     certificates: certificate_ui::CertificateUi,
     system_proxy: (bool, bool),
@@ -842,7 +842,7 @@ impl Recho {
         }
     }
     fn poll_response_save(&mut self) {
-        let Some(request) = &mut self.response_save else {
+        let Some((phase, request)) = &mut self.response_save else {
             return;
         };
         let result = match request.try_recv() {
@@ -850,11 +850,16 @@ impl Recho {
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return,
             Err(error) => Err(error.to_string()),
         };
+        let label = if *phase == Phase::Request {
+            "原始请求"
+        } else {
+            "响应正文"
+        };
         self.response_save = None;
         match result {
-            Ok(true) => self.notice = Some("响应正文已保存".into()),
+            Ok(true) => self.notice = Some(format!("{label}已保存")),
             Ok(false) => {}
-            Err(error) => self.error = Some(format!("保存响应正文失败：{error}")),
+            Err(error) => self.error = Some(format!("保存{label}失败：{error}")),
         }
     }
     fn edit_capture(&mut self, id: &str) {

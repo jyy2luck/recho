@@ -2855,10 +2855,43 @@ fn detail_divider_style(ui: &mut egui::Ui) {
 }
 
 fn details(app: &mut Recho, ui: &mut egui::Ui) {
-    if app.selected.is_none() {
+    let Some(row) = app
+        .active_rows()
+        .iter()
+        .find(|row| app.selected.as_ref() == Some(&row.id))
+    else {
         ui.centered_and_justified(|ui| ui.weak("选择一条抓包查看详情"));
         return;
-    }
+    };
+    let panel = &app.messages[0];
+    let url = if matches!(
+        panel.tab,
+        MessageTab::OriginalOverview | MessageTab::OriginalRaw
+    ) {
+        let original = panel
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.detail.original.start_line.as_deref());
+        request_target(row, original).1
+    } else {
+        &row.url
+    };
+    let colors = app.theme.palette(ui.ctx());
+    detail_content(ui, |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), body::response::ACTION_HEIGHT),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                body::response::copy(ui, "复制 URL", !url.is_empty(), || url.to_owned());
+                ui.vertical(|ui| {
+                    ui.take_available_width();
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    ui.add(egui::Label::new(url_layout(url, font, colors)).wrap());
+                });
+            },
+        );
+        detail_separator(ui);
+    });
     let response_gap = 8.0;
     let height = (ui.available_height() - response_gap).max(0.0);
     let minimum = 120.0_f32.min(height / 2.0);
@@ -2953,6 +2986,124 @@ fn url_layout_preserves_encoded_and_repeated_parameters() {
     ] {
         assert!(sections.contains(&(text, color)));
     }
+}
+
+fn request_target<'a>(row: &'a Row, original: Option<&'a str>) -> (&'a str, &'a str) {
+    original
+        .and_then(|line| line.split_once(' '))
+        .unwrap_or((&row.method, &row.url))
+}
+
+fn raw_head(row: &Row, request: bool, original: Option<&str>, headers: &str) -> String {
+    fn version(protocol: &str) -> &str {
+        match protocol {
+            "HTTP/2" => "HTTP/2.0",
+            "HTTP/3" => "HTTP/3.0",
+            _ => protocol,
+        }
+    }
+
+    let (mut head, header_name, url) = if request {
+        let (method, url) = request_target(row, original);
+        (
+            format!("{method} {url} {}", version(&row.protocol))
+                .trim_end()
+                .to_owned(),
+            "host",
+            url,
+        )
+    } else {
+        let original = original.unwrap_or_default();
+        let (protocol, status) = original
+            .split_once(' ')
+            .filter(|(protocol, _)| protocol.starts_with("HTTP/"))
+            .unwrap_or((&row.protocol, original));
+        let (code, phrase) = status.split_once(' ').unwrap_or((status, ""));
+        let code = code.parse().unwrap_or(row.status);
+        let line = if code == 0 {
+            String::new()
+        } else {
+            let phrase = if phrase.is_empty() {
+                http::StatusCode::from_u16(code)
+                    .ok()
+                    .and_then(|status| status.canonical_reason())
+                    .unwrap_or_default()
+            } else {
+                phrase
+            };
+            format!("{} {code} {phrase}", version(protocol))
+                .trim()
+                .to_owned()
+        };
+        (line, "date", "")
+    };
+    let mut append = |line: &str| {
+        if !head.is_empty() {
+            head.push_str("\r\n");
+        }
+        head.push_str(line);
+    };
+    let preferred = headers.lines().enumerate().find(|(_, line)| {
+        line.split_once(':')
+            .is_some_and(|(name, _)| name.eq_ignore_ascii_case(header_name))
+    });
+    if let Some((_, line)) = preferred {
+        append(line);
+    } else if request
+        && let Ok(url) = url::Url::parse(url)
+        && url.has_host()
+    {
+        let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
+        append(&format!("host: {authority}"));
+    }
+    for (index, line) in headers.lines().enumerate() {
+        if preferred.is_none_or(|(preferred, _)| index != preferred) {
+            append(line);
+        }
+    }
+    head
+}
+
+#[cfg(test)]
+#[test]
+fn raw_message_heads_place_host_and_date_after_start_lines() {
+    let row = Row {
+        method: "GET".into(),
+        url: "https://[::1]:8443/path?q=1".into(),
+        protocol: "HTTP/2".into(),
+        status: 200,
+        ..Default::default()
+    };
+    assert_eq!(
+        raw_head(&row, true, None, "accept: */*"),
+        "GET https://[::1]:8443/path?q=1 HTTP/2.0\r\nhost: [::1]:8443\r\naccept: */*"
+    );
+    assert_eq!(
+        raw_head(
+            &row,
+            true,
+            Some("POST https://original.test/"),
+            "accept: */*\r\nHost: override.test"
+        ),
+        "POST https://original.test/ HTTP/2.0\r\nHost: override.test\r\naccept: */*"
+    );
+    assert_eq!(
+        raw_head(
+            &row,
+            false,
+            None,
+            "set-cookie: a\r\ndate: now\r\nset-cookie: b"
+        ),
+        "HTTP/2.0 200 OK\r\ndate: now\r\nset-cookie: a\r\nset-cookie: b"
+    );
+    assert_eq!(
+        raw_head(&row, false, Some("404"), ""),
+        "HTTP/2.0 404 Not Found"
+    );
+    assert_eq!(
+        raw_head(&row, false, Some("HTTP/1.1 418 Custom"), ""),
+        "HTTP/1.1 418 Custom"
+    );
 }
 
 fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
@@ -3097,33 +3248,19 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         panel.tab,
         MessageTab::Overview | MessageTab::OriginalOverview
     ) {
-        let (method, url) = if panel.tab == MessageTab::OriginalOverview {
-            original_line
-                .and_then(|line| line.split_once(' '))
-                .unwrap_or((&row.method, &row.url))
-        } else {
-            (row.method.as_str(), row.url.as_str())
-        };
+        let (method, _) = request_target(
+            row,
+            original_line.filter(|_| panel.tab == MessageTab::OriginalOverview),
+        );
         let mut open_source = None;
         egui::ScrollArea::vertical()
             .id_salt("request_overview")
             .min_scrolled_height(0.0)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if icon_button(ui, "\u{e14d}", "复制 URL", !url.is_empty()).clicked() {
-                        ui.ctx().copy_text(url.to_owned());
-                    }
-                    ui.vertical(|ui| {
-                        ui.take_available_width();
-                        let font = egui::TextStyle::Body.resolve(ui.style());
-                        ui.add(egui::Label::new(url_layout(url, font, colors)).wrap());
-                    });
-                });
                 if let Some(error) = &row.error {
                     ui.colored_label(colors.red, error);
                 }
-                detail_separator(ui);
                 for (key, value) in [
                     ("方法", method),
                     ("协议", row.protocol.as_str()),
@@ -3159,16 +3296,7 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         }
         return;
     }
-    if request {
-        let url = if panel.tab == MessageTab::OriginalRaw {
-            original_line
-                .and_then(|line| line.split_once(' '))
-                .map_or(row.url.as_str(), |(_, url)| url)
-        } else {
-            &row.url
-        };
-        ui.add(egui::Label::new(url).truncate());
-    } else {
+    if !request {
         ui.horizontal(|ui| {
             ui.weak(format!("{} ms", row.duration_ms));
             ui.separator();
@@ -3178,7 +3306,9 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
     if let Some(error) = &row.error {
         ui.colored_label(colors.red, error);
     }
-    detail_separator(ui);
+    if !request || row.error.is_some() {
+        detail_separator(ui);
+    }
     let Some(viewer) = &mut panel.viewer else {
         if panel.load.is_some() {
             ui.label(if history {
@@ -3189,6 +3319,9 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         }
         return;
     };
+    if !request || matches!(panel.tab, MessageTab::Raw | MessageTab::OriginalRaw) {
+        ui.spacing_mut().scroll.fade.strength = 0.0;
+    }
     if matches!(panel.tab, MessageTab::Headers | MessageTab::OriginalHeaders) {
         let headers = if panel.tab == MessageTab::OriginalHeaders {
             viewer
@@ -3228,46 +3361,36 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         panel.tab,
         MessageTab::OriginalRaw | MessageTab::OriginalBody
     );
-    let headers = if original && raw {
-        viewer
-            .detail
-            .original
-            .headers
-            .as_deref()
-            .unwrap_or(&viewer.detail.headers)
-    } else {
-        &viewer.detail.headers
-    };
-    if raw && let Some(line) = &viewer.detail.original.start_line {
-        if original {
-            ui.monospace(line);
-        } else if request {
-            ui.monospace(format!("{} {}", row.method, row.url));
-        } else {
-            ui.monospace(row.status.to_string());
-        }
-    }
+    let raw_head = raw.then(|| {
+        let original = original.then_some(&viewer.detail.original);
+        raw_head(
+            row,
+            request,
+            original.and_then(|message| message.start_line.as_deref()),
+            original
+                .and_then(|message| message.headers.as_deref())
+                .unwrap_or(&viewer.detail.headers),
+        )
+    });
+    let empty = Content::Binary(Vec::new());
     let (content, notice) = if original && original_body {
         let notice = viewer.detail.original.body_notice.as_deref();
-        let Some(content) = &viewer.original_content else {
-            if raw {
-                body::show_raw_headers(ui, headers, false);
-            }
-            if let Some(notice) = notice {
-                ui.colored_label(colors.warning, notice);
-            }
-            return;
-        };
-        (content, notice)
+        (viewer.original_content.as_ref().unwrap_or(&empty), notice)
     } else {
         (&viewer.content, viewer.detail.notice.as_deref())
     };
-    if viewer.showing_original != original {
-        viewer.showing_original = original;
+    if viewer.message_mode != Some(panel.tab) {
+        viewer.message_mode = Some(panel.tab);
         viewer.structured = None;
         viewer.response = body::response::View::default();
     }
     if !request {
+        if raw {
+            let scroll = &mut ui.spacing_mut().scroll;
+            scroll.floating = false;
+            scroll.bar_width = 6.0;
+            scroll.bar_inner_margin = 4.0;
+        }
         let mime = if original {
             viewer
                 .detail
@@ -3287,16 +3410,34 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         } else {
             &row.content_type
         };
-        ui.push_id((&viewer.detail.id, "response", original), |ui| {
+        ui.push_id((&viewer.detail.id, "response", original, raw), |ui| {
             viewer.response.show(
                 ui,
                 &mut panel.format,
                 content,
                 notice,
-                raw.then_some(headers),
+                raw_head.as_deref(),
                 mime,
                 &mut app.response_save,
             );
+        });
+        return;
+    }
+    if let Some(head) = raw_head {
+        ui.push_id((&viewer.detail.id, "request_raw", original), |ui| {
+            viewer
+                .response
+                .show_raw_request(ui, &head, content, notice, &mut app.response_save);
+        });
+        return;
+    }
+    if content.bytes().is_empty() {
+        ui.centered_and_justified(|ui| {
+            if let Some(notice) = notice {
+                ui.colored_label(colors.warning, notice);
+            } else {
+                ui.weak("无请求体");
+            }
         });
         return;
     }
@@ -3305,58 +3446,53 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
     if !is_text {
         *format = BodyFormat::Hex;
     }
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(2, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                for (option, label) in [
-                    (BodyFormat::Raw, "Raw"),
-                    (BodyFormat::Json, "JSON"),
-                    (BodyFormat::Tree, "Tree"),
-                    (BodyFormat::Hex, "Hex"),
-                ] {
-                    if ui
-                        .add_enabled(
-                            is_text || option == BodyFormat::Hex,
-                            egui::Button::selectable(*format == option, label)
-                                .min_size(egui::vec2(38.0, 27.0)),
-                        )
-                        .clicked()
-                    {
-                        *format = option;
-                    }
-                }
-                if let Content::Text { text, .. } = content {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if notice.is_none() {
-                            "复制完整正文"
-                        } else {
-                            "复制预览"
-                        };
+    {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(2, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for (option, label) in [
+                        (BodyFormat::Raw, "Raw"),
+                        (BodyFormat::Json, "JSON"),
+                        (BodyFormat::Tree, "Tree"),
+                        (BodyFormat::Hex, "Hex"),
+                    ] {
                         if ui
-                            .add(
-                                egui::Button::new(label)
-                                    .min_size(egui::vec2(0.0, 27.0))
-                                    .frame_when_inactive(false),
+                            .add_enabled(
+                                is_text || option == BodyFormat::Hex,
+                                egui::Button::selectable(*format == option, label)
+                                    .min_size(egui::vec2(38.0, 27.0)),
                             )
                             .clicked()
                         {
-                            ui.ctx().copy_text(text.clone());
+                            *format = option;
                         }
-                    });
-                }
+                    }
+                    if let Content::Text { text, .. } = content {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let label = if notice.is_none() {
+                                "复制完整正文"
+                            } else {
+                                "复制预览"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(label)
+                                        .min_size(egui::vec2(0.0, 27.0))
+                                        .frame_when_inactive(false),
+                                )
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(text.clone());
+                            }
+                        });
+                    }
+                });
             });
-        });
+    }
     if let Some(notice) = notice {
         ui.colored_label(colors.warning, notice);
-    }
-    if raw {
-        let has_body = !content.bytes().is_empty();
-        body::show_raw_headers(ui, headers, has_body);
-        if !has_body {
-            return;
-        }
     }
     if matches!(*format, BodyFormat::Json | BodyFormat::Tree) {
         let parsed = viewer.structured.get_or_insert_with(|| {

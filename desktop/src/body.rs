@@ -125,30 +125,6 @@ pub fn hex_row(bytes: &[u8], row: usize) -> String {
     text
 }
 
-pub(super) fn show_raw_headers(ui: &mut egui::Ui, headers: &str, has_body: bool) {
-    if headers.is_empty() {
-        return;
-    }
-    let height = ui.available_height();
-    let body_space = if has_body {
-        let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
-        (3.0 * (row_height + ui.spacing().item_spacing.y)).min(height / 2.0)
-    } else {
-        0.0
-    };
-    show_raw_text(
-        ui,
-        egui::ScrollArea::vertical()
-            .id_salt("raw_message_headers")
-            .max_height(height - body_space)
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, true]),
-        headers,
-        None,
-        false,
-    );
-}
-
 pub(super) fn show_raw_text(
     ui: &mut egui::Ui,
     scroll: egui::ScrollArea,
@@ -156,37 +132,39 @@ pub(super) fn show_raw_text(
     highlight: Option<Range<usize>>,
     reveal: bool,
 ) {
-    scroll.show(ui, |ui| {
-        let colors = Theme::current_palette(ui.ctx());
-        let font = egui::TextStyle::Monospace.resolve(ui.style());
-        let plain = TextFormat::simple(font, colors.text);
-        let mut job = LayoutJob::default();
-        job.wrap.max_width = ui.available_width();
-        job.keep_trailing_whitespace = true;
-        if let Some(range) = &highlight {
-            job.append(&text[..range.start], 0.0, plain.clone());
-            job.append(
-                &text[range.clone()],
-                0.0,
-                TextFormat {
-                    background: colors.selected,
-                    ..plain.clone()
-                },
-            );
-            job.append(&text[range.end..], 0.0, plain);
-        } else {
-            job.append(text, 0.0, plain);
-        }
-        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-        let response = ui.add(egui::Label::new(galley.clone()));
-        if reveal && let Some(range) = highlight {
-            let start = egui::text::CCursor::new(text[..range.start].chars().count());
-            let rect = galley
-                .pos_from_cursor(start)
-                .translate(response.rect.min.to_vec2());
-            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-        }
-    });
+    scroll.show(ui, |ui| raw_text(ui, text, highlight, reveal));
+}
+
+fn raw_text(ui: &mut egui::Ui, text: &str, highlight: Option<Range<usize>>, reveal: bool) {
+    let colors = Theme::current_palette(ui.ctx());
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let plain = TextFormat::simple(font, colors.text);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = ui.available_width();
+    job.keep_trailing_whitespace = true;
+    if let Some(range) = &highlight {
+        job.append(&text[..range.start], 0.0, plain.clone());
+        job.append(
+            &text[range.clone()],
+            0.0,
+            TextFormat {
+                background: colors.selected,
+                ..plain.clone()
+            },
+        );
+        job.append(&text[range.end..], 0.0, plain);
+    } else {
+        job.append(text, 0.0, plain);
+    }
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let response = ui.add(egui::Label::new(galley.clone()));
+    if reveal && let Some(range) = highlight {
+        let start = egui::text::CCursor::new(text[..range.start].chars().count());
+        let rect = galley
+            .pos_from_cursor(start)
+            .translate(response.rect.min.to_vec2());
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+    }
 }
 
 #[derive(Default)]

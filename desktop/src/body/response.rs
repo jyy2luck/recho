@@ -1,4 +1,4 @@
-use super::{Content, FormattedJson, RawBody, TextRows, formatted_json, hex_row, show_raw_headers};
+use super::{Content, FormattedJson, RawBody, TextRows, formatted_json, hex_row, raw_text};
 use crate::{BodyFormat, files, theme::Theme, with_faster_vertical_scroll};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 pub type SaveHandle = oneshot::Receiver<Result<bool, String>>;
 
 const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
+pub(crate) const ACTION_HEIGHT: f32 = 25.0;
 
 #[derive(Default)]
 pub struct View {
@@ -16,7 +17,7 @@ pub struct View {
     tree: Option<Result<Tree, String>>,
     pretty: Option<Result<FormattedJson, String>>,
     pub(crate) raw: RawBody,
-    copied_until: f64,
+    raw_message: Option<String>,
 }
 
 impl View {
@@ -24,17 +25,15 @@ impl View {
         &mut self,
         content: &Content,
         selected_format: Option<BodyFormat>,
-        has_raw_headers: bool,
     ) -> BodyFormat {
         if matches!(content, Content::Binary(_)) {
             return BodyFormat::Hex;
         }
         selected_format.unwrap_or_else(|| {
-            if !has_raw_headers
-                && self
-                    .pretty
-                    .get_or_insert_with(|| prepare_json(content.bytes()))
-                    .is_ok()
+            if self
+                .pretty
+                .get_or_insert_with(|| prepare_json(content.bytes()))
+                .is_ok()
             {
                 BodyFormat::Json
             } else {
@@ -49,13 +48,17 @@ impl View {
         selected_format: &mut Option<BodyFormat>,
         content: &Content,
         notice: Option<&str>,
-        raw_headers: Option<&str>,
+        raw_head: Option<&str>,
         mime: &str,
-        saving: &mut Option<SaveHandle>,
+        saving: &mut Option<(crate::Phase, SaveHandle)>,
     ) {
         let bytes = content.bytes();
         let is_text = matches!(content, Content::Text { .. });
-        let mut format = self.body_format(content, *selected_format, raw_headers.is_some());
+        let mut format = if raw_head.is_some() {
+            BodyFormat::Raw
+        } else {
+            self.body_format(content, *selected_format)
+        };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             for (option, label) in [
@@ -63,7 +66,10 @@ impl View {
                 (BodyFormat::Tree, "Tree"),
                 (BodyFormat::Raw, "Raw"),
                 (BodyFormat::Hex, "Hex"),
-            ] {
+            ]
+            .into_iter()
+            .filter(|_| raw_head.is_none())
+            {
                 if ui
                     .add_enabled(
                         is_text || option == BodyFormat::Hex,
@@ -105,7 +111,10 @@ impl View {
                 )
                 .clicked()
                 {
-                    *saving = Some(save(ui.ctx(), content, mime, notice.is_some()));
+                    *saving = Some((
+                        crate::Phase::Response,
+                        save_response(ui.ctx(), content, mime, notice.is_some()),
+                    ));
                 }
                 let json = if format == BodyFormat::Json {
                     self.pretty
@@ -121,53 +130,40 @@ impl View {
                     (_, true, true) => "复制正文预览",
                     (_, true, false) => "复制正文",
                 };
-                let copy = action_button(
+                copy(
                     ui,
-                    "\u{e14d}",
                     copy_title,
                     !bytes.is_empty() && (format != BodyFormat::Json || json.is_some()),
+                    || clipboard_text(content, json),
                 );
-                let now = ui.input(|input| input.time);
-                if copy.clicked() {
-                    ui.ctx().copy_text(clipboard_text(content, json));
-                    self.copied_until = now + COPY_FEEDBACK_DURATION.as_secs_f64();
-                }
-                if now < self.copied_until {
-                    ui.ctx()
-                        .request_repaint_after(Duration::from_secs_f64(self.copied_until - now));
-                    egui::Tooltip::for_widget(&copy).show(|ui| ui.label("已复制"));
-                } else {
-                    copy.on_hover_text(copy_title);
-                }
-                let collapse = action(ui, "\u{e5d6}", "收起全部节点", can_collapse).clicked();
-                let expand = action(ui, "\u{e5d7}", "展开全部节点", can_expand).clicked();
-                if let Some(Ok(tree)) = tree {
-                    if collapse || expand {
+                if raw_head.is_none() {
+                    let collapse = action(ui, "\u{e5d6}", "收起全部节点", can_collapse).clicked();
+                    let expand = action(ui, "\u{e5d7}", "展开全部节点", can_expand).clicked();
+                    if let Some(Ok(tree)) = tree
+                        && (collapse || expand)
+                    {
                         tree.expanded_by_default = expand;
                         tree.toggled.clear();
                         tree.rebuild_visible();
                     }
                 }
-                if action(ui, "\u{e8b6}", "搜索正文", !bytes.is_empty()).clicked() {
-                    self.search.open = !self.search.open;
-                    self.search.focus = self.search.open;
-                    if !self.search.open {
-                        self.search.query.clear();
-                    }
-                }
+                self.search.button(ui, "搜索正文", !bytes.is_empty());
             });
         });
+        if raw_head.is_none() {
+            ui.add_space(3.0);
+            ui.separator();
+            ui.add_space(3.0);
+        }
         if self.search.open {
             self.search.controls(ui);
         }
         if let Some(notice) = notice {
             ui.colored_label(ui.visuals().warn_fg_color, notice);
         }
-        if let Some(headers) = raw_headers {
-            show_raw_headers(ui, headers, !bytes.is_empty());
-            if bytes.is_empty() {
-                return;
-            }
+        if let Some(head) = raw_head {
+            self.show_raw_message(ui, head, content, false);
+            return;
         }
         with_faster_vertical_scroll(ui, |ui| match format {
             BodyFormat::Tree => match self.tree.as_mut().expect("tree format was prepared") {
@@ -190,7 +186,7 @@ impl View {
             },
             BodyFormat::Raw => {
                 if let Content::Text { text, .. } = content {
-                    show_text(ui, &mut self.raw, &mut self.search, text);
+                    show_text(ui, &mut self.raw, &mut self.search, text, 0);
                 }
             }
             BodyFormat::Hex => {
@@ -209,6 +205,166 @@ impl View {
             }
         });
     }
+
+    pub(crate) fn show_raw_request(
+        &mut self,
+        ui: &mut egui::Ui,
+        head: &str,
+        content: &Content,
+        notice: Option<&str>,
+        saving: &mut Option<(crate::Phase, SaveHandle)>,
+    ) {
+        let enabled = !head.is_empty() || !content.bytes().is_empty();
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), ACTION_HEIGHT),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                if action(ui, "\u{e2c4}", "保存原始请求", enabled && saving.is_none()).clicked()
+                {
+                    let name = if notice.is_some() {
+                        "request-preview"
+                    } else {
+                        "request"
+                    };
+                    *saving = Some((
+                        crate::Phase::Request,
+                        save(
+                            ui.ctx(),
+                            request_text(head, content).into_bytes(),
+                            "txt",
+                            name,
+                        ),
+                    ));
+                }
+                copy(ui, "复制原始请求", enabled, || {
+                    request_text(head, content)
+                });
+                self.search.button(ui, "搜索原始请求", enabled);
+            },
+        );
+        if self.search.open {
+            self.search.controls(ui);
+        }
+        if let Some(notice) = notice {
+            ui.colored_label(ui.visuals().warn_fg_color, notice);
+        }
+        self.show_raw_message(ui, head, content, true);
+    }
+
+    fn show_raw_message(
+        &mut self,
+        ui: &mut egui::Ui,
+        head: &str,
+        content: &Content,
+        search_head: bool,
+    ) {
+        with_faster_vertical_scroll(ui, |ui| match content {
+            Content::Text { text, .. } => {
+                let separator = message_separator(head, content);
+                let body_start = head.len() + separator.len();
+                if self.raw_message.as_ref().is_none_or(|message| {
+                    message.len() != body_start + text.len() || !message.starts_with(head)
+                }) {
+                    self.raw_message = Some(format!("{head}{separator}{text}"));
+                    self.raw = RawBody::default();
+                    self.search.format = None;
+                }
+                let message = self.raw_message.as_ref().unwrap();
+                show_text(
+                    ui,
+                    &mut self.raw,
+                    &mut self.search,
+                    message,
+                    if search_head { 0 } else { body_start },
+                );
+            }
+            Content::Binary(bytes) => self.show_raw_binary(ui, head, bytes, search_head),
+        });
+    }
+
+    fn show_raw_binary(&mut self, ui: &mut egui::Ui, head: &str, bytes: &[u8], search_head: bool) {
+        let count = bytes.len().div_ceil(16);
+        let body_start = if search_head { head.len() } else { 0 };
+        self.search.refresh(BodyFormat::Hex, |query| {
+            text_matches(&head[..body_start], 0, query)
+                .chain(
+                    (0..count)
+                        .filter(|&row| hex_row(bytes, row).to_ascii_lowercase().contains(query))
+                        .map(|row| row + body_start),
+                )
+                .collect()
+        });
+        let reveal = self.search.scroll_target();
+        raw_scroll().show_viewport(ui, |ui, viewport| {
+            let origin = ui.max_rect().min;
+            let font_height = ui.text_style_height(&egui::TextStyle::Monospace);
+            if !head.is_empty() {
+                let highlight = self
+                    .search
+                    .active()
+                    .filter(|&offset| offset < body_start)
+                    .map(|offset| line_range(head, offset));
+                raw_text(
+                    ui,
+                    head,
+                    highlight,
+                    reveal.is_some_and(|offset| offset < body_start),
+                );
+                if count > 0 {
+                    ui.add_space(font_height);
+                }
+            }
+            let height = font_height + ui.spacing().item_spacing.y;
+            let top = ui.next_widget_position().y;
+            let view = viewport.translate(origin.to_vec2());
+            let first = (((view.min.y - top) / height).floor() as usize).min(count);
+            let last = (((view.max.y - top) / height).ceil() as usize + 1).min(count);
+            let rows = |start: usize, end: usize| {
+                egui::Rect::from_x_y_ranges(
+                    ui.max_rect().x_range(),
+                    top + start as f32 * height..=top + end as f32 * height,
+                )
+            };
+            let visible = rows(first, last);
+            if let Some(row) = reveal.and_then(|offset| offset.checked_sub(body_start)) {
+                ui.scroll_to_rect(rows(row, row + 1), Some(egui::Align::Center));
+            }
+            ui.set_min_height(top - origin.y + count as f32 * height);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(visible), |ui| {
+                ui.skip_ahead_auto_ids(first);
+                for row in first..last {
+                    self.search.label(ui, row + body_start, hex_row(bytes, row));
+                }
+            });
+        });
+    }
+}
+
+fn message_separator(head: &str, content: &Content) -> &'static str {
+    if head.is_empty() || content.bytes().is_empty() {
+        ""
+    } else {
+        "\r\n\r\n"
+    }
+}
+
+fn request_text(head: &str, content: &Content) -> String {
+    use std::fmt::Write;
+
+    let mut text = format!("{head}{}", message_separator(head, content));
+    match content {
+        Content::Text { text: body, .. } => text.push_str(body),
+        Content::Binary(bytes) => {
+            for row in 0..bytes.len().div_ceil(16) {
+                if row > 0 {
+                    text.push_str("\r\n");
+                }
+                let _ = write!(text, "{}", hex_row(bytes, row));
+            }
+        }
+    }
+    text
 }
 
 fn clipboard_text(content: &Content, json: Option<&FormattedJson>) -> String {
@@ -243,18 +399,36 @@ pub fn action(ui: &mut egui::Ui, glyph: &str, title: &str, enabled: bool) -> egu
     action_button(ui, glyph, title, enabled).on_hover_text(title)
 }
 
+pub(crate) fn copy(ui: &mut egui::Ui, title: &str, enabled: bool, text: impl FnOnce() -> String) {
+    let button = action_button(ui, "\u{e14d}", title, enabled);
+    let now = ui.input(|input| input.time);
+    let id = button.id.with("copied_until");
+    if button.clicked() {
+        ui.ctx().copy_text(text());
+        ui.data_mut(|data| data.insert_temp(id, now + COPY_FEEDBACK_DURATION.as_secs_f64()));
+    }
+    let copied_until = ui.data(|data| data.get_temp(id)).unwrap_or(0.0);
+    if now < copied_until {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(copied_until - now));
+        egui::Tooltip::for_widget(&button).show(|ui| ui.label("已复制"));
+    } else {
+        button.on_hover_text(title);
+    }
+}
+
 fn action_button(ui: &mut egui::Ui, glyph: &str, title: &str, enabled: bool) -> egui::Response {
     let response = ui.add_enabled(
         enabled,
         egui::Button::new(crate::workbench::icon(glyph).size(16.0))
-            .min_size(egui::vec2(23.0, 25.0))
+            .min_size(egui::vec2(23.0, ACTION_HEIGHT))
             .frame_when_inactive(false),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, title));
     response
 }
 
-fn save(ctx: &egui::Context, content: &Content, mime: &str, preview: bool) -> SaveHandle {
+fn save_response(ctx: &egui::Context, content: &Content, mime: &str, preview: bool) -> SaveHandle {
     let extension = match mime {
         "application/json" => "json",
         "text/html" => "html",
@@ -270,8 +444,11 @@ fn save(ctx: &egui::Context, content: &Content, mime: &str, preview: bool) -> Sa
     } else {
         "response"
     };
+    save(ctx, content.bytes().to_vec(), extension, name)
+}
+
+fn save(ctx: &egui::Context, bytes: Vec<u8>, extension: &'static str, name: &str) -> SaveHandle {
     let pick = files::pick_named(extension, name.into(), ctx);
-    let bytes = content.bytes().to_vec();
     let ctx = ctx.clone();
     let (send, result) = oneshot::channel();
     std::thread::spawn(move || {
@@ -305,6 +482,16 @@ struct Search {
 }
 
 impl Search {
+    fn button(&mut self, ui: &mut egui::Ui, title: &str, enabled: bool) {
+        if action(ui, "\u{e8b6}", title, enabled).clicked() {
+            self.open = !self.open;
+            self.focus = self.open;
+            if !self.open {
+                self.query.clear();
+            }
+        }
+    }
+
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let edit = ui.add(
@@ -399,34 +586,47 @@ impl Search {
     }
 }
 
-fn show_text(ui: &mut egui::Ui, raw: &mut RawBody, search: &mut Search, text: &str) {
+fn raw_scroll() -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .id_salt(("response_body", BodyFormat::Raw))
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, false])
+}
+
+fn show_text(
+    ui: &mut egui::Ui,
+    raw: &mut RawBody,
+    search: &mut Search,
+    text: &str,
+    body_start: usize,
+) {
     search.refresh(BodyFormat::Raw, |query| {
-        let mut offset = 0;
-        text.split_inclusive('\n')
-            .filter_map(|line| {
-                let start = offset;
-                offset += line.len();
-                line.to_lowercase().contains(query).then_some(start)
-            })
-            .collect()
+        text_matches(text, body_start, query).collect()
     });
     let reveal = search.scroll_target().is_some();
-    let highlight = search.active().map(|start| {
-        let end = text[start..]
+    let highlight = search.active().map(|start| line_range(text, start));
+    raw.show(ui, raw_scroll(), text, highlight, reveal);
+}
+
+fn text_matches<'a>(
+    text: &'a str,
+    mut offset: usize,
+    query: &'a str,
+) -> impl Iterator<Item = usize> + 'a {
+    text[offset..]
+        .split_inclusive('\n')
+        .filter_map(move |line| {
+            let start = offset;
+            offset += line.len();
+            line.to_lowercase().contains(query).then_some(start)
+        })
+}
+
+fn line_range(text: &str, start: usize) -> std::ops::Range<usize> {
+    start
+        ..text[start..]
             .find('\n')
-            .map_or(text.len(), |end| start + end);
-        start..end
-    });
-    raw.show(
-        ui,
-        egui::ScrollArea::vertical()
-            .id_salt(("response_body", BodyFormat::Raw))
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, false]),
-        text,
-        highlight,
-        reveal,
-    );
+            .map_or(text.len(), |end| start + end)
 }
 
 enum Key {
@@ -944,12 +1144,11 @@ mod tests {
         let original = r#"{"field":[1,2]}"#;
         let content = Content::new(original.as_bytes().to_vec());
         let mut view = View::default();
-        assert_eq!(view.body_format(&content, None, false), BodyFormat::Json);
+        assert_eq!(view.body_format(&content, None), BodyFormat::Json);
         assert_eq!(
-            view.body_format(&content, Some(BodyFormat::Raw), false),
+            view.body_format(&content, Some(BodyFormat::Raw)),
             BodyFormat::Raw
         );
-        assert_eq!(view.body_format(&content, None, true), BodyFormat::Raw);
 
         let json = view.pretty.as_ref().unwrap().as_ref().unwrap();
         assert_eq!(
@@ -958,13 +1157,51 @@ mod tests {
         );
         assert_eq!(clipboard_text(&content, None), original);
         assert_eq!(
-            View::default().body_format(&Content::new(b"{".to_vec()), None, false),
+            View::default().body_format(&Content::new(b"{".to_vec()), None),
             BodyFormat::Raw
         );
         assert_eq!(
-            View::default().body_format(&Content::Binary(vec![0xff]), None, false),
+            View::default().body_format(&Content::Binary(vec![0xff]), None),
             BodyFormat::Hex
         );
+    }
+
+    #[test]
+    fn raw_response_renders_head_and_body_together_without_format_buttons() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::desktop_fonts());
+        let mut view = View::default();
+        let mut format = Some(BodyFormat::Json);
+        let mut saving = None;
+        let head = "HTTP/2.0 200 OK\r\ndate: Thu, 03 Dec 2026 08:44:44 GMT";
+        let body = r#"{"field":[1,2]}"#;
+        let content = Content::new(body.as_bytes().to_vec());
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            view.show(
+                ui,
+                &mut format,
+                &content,
+                None,
+                Some(head),
+                "application/json",
+                &mut saving,
+            );
+        });
+        output.textures_delta.clear();
+        let labels: Vec<_> = output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some(text.galley),
+                _ => None,
+            })
+            .collect();
+        let expected = format!("{head}\r\n\r\n{body}");
+        assert!(labels.iter().any(|label| label.text() == expected));
+        for label in labels {
+            assert!(!matches!(label.text(), "JSON" | "Tree" | "Raw" | "Hex"));
+        }
+        assert_eq!(format, Some(BodyFormat::Json));
     }
 
     #[test]
@@ -985,6 +1222,28 @@ mod tests {
         tree.expanded_by_default = true;
         tree.rebuild_visible();
         assert_eq!(labels(&tree), ["$", "items", "0", "needle", "other"]);
+    }
+
+    #[test]
+    fn raw_request_search_and_export_include_headers_and_binary_rows() {
+        let content = Content::Binary(vec![0xff, 0xfe]);
+        let head = "POST https://example.test HTTP/2.0\r\nhost: example.test";
+        assert_eq!(
+            request_text(head, &content),
+            format!("{head}\r\n\r\n{}", hex_row(content.bytes(), 0))
+        );
+        let ctx = egui::Context::default();
+        let mut view = View::default();
+        for (query, expected) in [
+            ("host:", head.find("host:").unwrap()),
+            ("ff fe", head.len()),
+        ] {
+            view.search.query = query.into();
+            show_frame(&ctx, vec![], |ui| {
+                view.show_raw_message(ui, head, &content, true)
+            });
+            assert_eq!(view.search.active(), Some(expected));
+        }
     }
 
     #[test]
