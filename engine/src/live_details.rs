@@ -1,6 +1,6 @@
-use super::{Detail, Phase, RuleChange, RuleSource};
+use super::{Detail, OriginalDetail, Phase, RuleChange, RuleSource};
 use crate::{
-    storage::Session,
+    storage::{OriginalMessage, Session},
     wire::{decoded, parse_headers},
 };
 use std::{
@@ -23,6 +23,7 @@ struct Message {
 struct Entry {
     id: String,
     messages: [Option<Message>; 2],
+    originals: [(OriginalMessage, Option<Arc<[u8]>>); 2],
     sources: Vec<RuleSource>,
     changes: Vec<RuleChange>,
     size: usize,
@@ -48,17 +49,28 @@ pub struct LiveDetails(Arc<Mutex<Recent>>);
 
 impl LiveDetails {
     pub fn get(&self, id: &str, phase: Phase) -> Option<Detail> {
-        let (message, rule_sources, rule_changes) = {
+        let (message, original, original_body, rule_sources, rule_changes) = {
             let recent = self.0.lock().unwrap();
             let entry = recent.entries.iter().rev().find(|entry| entry.id == id)?;
-            let message = entry.messages[usize::from(phase == Phase::Response)].clone()?;
+            let index = usize::from(phase == Phase::Response);
+            let message = entry.messages[index].clone()?;
+            let (original, original_body) = &entry.originals[index];
+            if original.body_complete == Some(true) && original_body.is_none() {
+                return None;
+            }
             let changes = entry
                 .changes
                 .iter()
                 .filter(|change| change.response == (phase == Phase::Response))
                 .cloned()
                 .collect();
-            (message, entry.sources.clone(), changes)
+            (
+                message,
+                original.clone(),
+                original_body.clone(),
+                entry.sources.clone(),
+                changes,
+            )
         };
         let bytes = if message.notice.is_some() {
             message.body.to_vec()
@@ -66,6 +78,11 @@ impl LiveDetails {
             let headers = parse_headers(&message.headers).ok()?;
             decoded(&message.body, &headers, MAX_BODY_BYTES).ok()?
         };
+        let original =
+            OriginalDetail::from_capture(original, original_body.as_deref(), MAX_BODY_BYTES);
+        if original_body.is_some() && original.body_notice.is_some() {
+            return None;
+        }
         Some(Detail {
             id: id.into(),
             phase,
@@ -75,14 +92,31 @@ impl LiveDetails {
             notice: message.notice.map(str::to_owned),
             rule_sources,
             rule_changes,
+            original,
         })
     }
 
-    pub(crate) fn publish(&self, session: &Session, bodies: [Option<Arc<[u8]>>; 2]) {
-        let [request, response] = bodies;
+    pub(crate) fn publish(&self, session: &Session, bodies: [Option<Arc<[u8]>>; 4]) {
+        let [request, response, original_request, original_response] = bodies;
         let mut recent = self.0.lock().unwrap();
-        let mut previous = recent
-            .remove(&session.id)
+        let previous = recent.remove(&session.id);
+        let mut previous_originals = previous
+            .as_ref()
+            .into_iter()
+            .flat_map(|entry| &entry.originals);
+        let originals = [
+            (session.original_request.clone(), original_request),
+            (session.original_response.clone(), original_response),
+        ]
+        .map(|(original, body)| {
+            let cached = previous_originals.next();
+            let bytes = body.or_else(|| cached.and_then(|(_, bytes)| bytes.clone()));
+            (
+                original,
+                bytes.filter(|bytes| bytes.len() <= MAX_BODY_BYTES),
+            )
+        });
+        let mut previous = previous
             .map_or([None, None], |entry| entry.messages)
             .into_iter();
         let messages = [
@@ -143,6 +177,10 @@ impl LiveDetails {
                 .flatten()
                 .map(|message| message.headers.len() + message.trailers.len() + message.body.len())
                 .sum::<usize>()
+            + originals
+                .iter()
+                .map(|(message, body)| message.size() + body.as_deref().map_or(0, <[u8]>::len))
+                .sum::<usize>()
             + session
                 .rule_sources
                 .iter()
@@ -163,6 +201,7 @@ impl LiveDetails {
         recent.entries.push_back(Entry {
             id: session.id.clone(),
             messages,
+            originals,
             sources: session.rule_sources.clone(),
             changes: session.rule_changes.clone(),
             size,
@@ -190,17 +229,20 @@ mod tests {
             response_body: "preview".into(),
             ..Default::default()
         };
-        cache.publish(&session, [None, None]);
+        cache.publish(&session, std::array::from_fn(|_| None));
         let preview = cache.get(&session.id, Phase::Response).unwrap();
         assert_eq!(preview.bytes, b"preview");
         assert!(preview.notice.is_some());
 
         session.response_body_complete = Some(true);
-        cache.publish(&session, [None, Some(Arc::from([0xff, 0, 0x20]))]);
+        cache.publish(
+            &session,
+            [None, Some(Arc::from([0xff, 0, 0x20])), None, None],
+        );
         let complete = cache.get(&session.id, Phase::Response).unwrap();
         assert_eq!(complete.bytes, [0xff, 0, 0x20]);
         assert!(complete.notice.is_none());
-        cache.publish(&session, [None, None]);
+        cache.publish(&session, std::array::from_fn(|_| None));
         assert_eq!(
             cache.get(&session.id, Phase::Response).unwrap().bytes,
             [0xff, 0, 0x20]
@@ -208,7 +250,12 @@ mod tests {
 
         cache.publish(
             &session,
-            [None, Some(Arc::from(vec![0; MAX_BODY_BYTES + 1]))],
+            [
+                None,
+                Some(Arc::from(vec![0; MAX_BODY_BYTES + 1])),
+                None,
+                None,
+            ],
         );
         assert!(cache.get(&session.id, Phase::Response).is_none());
         cache.remove(&session.id);

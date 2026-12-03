@@ -141,11 +141,59 @@ impl HttpRules {
     }
 }
 
-fn bodyless_reply(
-    client_head: bool,
-    response: &mut ResponseData,
-    record: &Record,
-) -> Result<Option<Reply>> {
+fn remember_request_original(
+    recording: &mut Recording,
+    original: &RequestData,
+    changed: &RequestData,
+    compare_headers: bool,
+    original_body: Option<&[u8]>,
+) {
+    let start_line = (original.method != changed.method || original.url != changed.url)
+        .then(|| format!("{} {}", original.method, original.url));
+    let headers = (compare_headers
+        && original
+            .headers
+            .iter()
+            .filter(|(name, _)| name.as_str() != "proxy-authorization")
+            .ne(changed
+                .headers
+                .iter()
+                .filter(|(name, _)| name.as_str() != "proxy-authorization")))
+    .then(|| {
+        let mut visible = original.headers.clone();
+        visible.remove("proxy-authorization");
+        header_text(&visible)
+    });
+    recording.remember_original(
+        true,
+        start_line,
+        headers,
+        original_body.map(|bytes| (bytes, &original.headers)),
+    );
+}
+
+fn remember_response_original(
+    recording: &mut Recording,
+    original: &ResponseData,
+    changed: &ResponseData,
+    compare_headers: bool,
+    original_body: Option<&[u8]>,
+) {
+    let start_line = (original.status != changed.status).then(|| {
+        hyper::StatusCode::from_u16(original.status)
+            .map_or_else(|_| original.status.to_string(), |status| status.to_string())
+    });
+    let headers = (compare_headers && original.headers != changed.headers)
+        .then(|| header_text(&original.headers));
+    recording.remember_original(
+        false,
+        start_line,
+        headers,
+        original_body.map(|bytes| (bytes, &original.headers)),
+    );
+}
+
+fn suppress_response_body(client_head: bool, response: &mut ResponseData) -> bool {
     match response.status {
         204 => {
             response.headers.remove("content-length");
@@ -155,8 +203,12 @@ fn bodyless_reply(
         }
         304 => {}
         _ if client_head => {}
-        _ => return Ok(None),
+        _ => return false,
     }
+    true
+}
+
+fn bodyless_reply(response: &mut ResponseData, record: &Record) -> Result<Reply> {
     let mut reply = Response::builder()
         .status(response.status)
         .body(full(Bytes::new()))
@@ -168,7 +220,7 @@ fn bodyless_reply(
     recording.response_headers = std::mem::take(&mut response.headers);
     recording.session.response_trailers.clear();
     recording.finish(None);
-    Ok(Some(reply))
+    Ok(reply)
 }
 
 enum UpstreamSender {
@@ -1807,9 +1859,9 @@ impl Engine {
                     let record_history = input.get("autoSaveHistory").and_then(Value::as_bool).unwrap_or(true);
                     let settings = self.settings.snapshot();
                     let _permit = self.requests.clone().try_acquire_owned().map_err(|_| Error::new(503, "At most 100 requests may run concurrently"))?;
-                    let mut value = crate::raw_client::request(input, self.client_tls.clone(), self.config.request, self.config.timeout, &settings.python_executable, settings.python_timeout_ms).await?;
-                    if record_history { crate::raw_client::record(&mut value, self.history.clone(), self.config.preview)?; }
-                    else { value["incognito"] = json!(settings.incognito); }
+                    let history = record_history.then(|| (self.history.clone(), self.config.preview));
+                    let mut value = crate::raw_client::request_with_history(input, self.client_tls.clone(), self.config.request, self.config.timeout, &settings.python_executable, settings.python_timeout_ms, history).await?;
+                    if !record_history { value["incognito"] = json!(settings.incognito); }
                     Ok(json_reply(200, value))
                 }
                 ("POST", "/request/raw/cancel") => {
@@ -2211,7 +2263,7 @@ impl Engine {
         };
         let compiled = self.rules.compiled_files();
         let mut changes = Vec::new();
-        let (req, selected) = self.rules.prepare(req, &mut changes)?;
+        let (prepared, selected) = self.rules.prepare(req.clone(), &mut changes)?;
         {
             let mut recording = record.lock().unwrap();
             if !changes.is_empty() {
@@ -2222,9 +2274,9 @@ impl Engine {
             }
         }
         let mut shared = json!({});
-        let (mut req, mock) = self
+        let (changed, mock) = self
             .rules
-            .apply_request_flow(req, &selected, &mut shared, &mut changes)
+            .apply_request_flow(prepared, &selected, &mut shared, &mut changes)
             .await?;
         {
             let mut recording = record.lock().unwrap();
@@ -2232,13 +2284,15 @@ impl Engine {
             recording.rule_logs(&mut shared);
         }
         if mock.is_some()
-            || req.binary_body.is_some()
-            || req.body.as_ref().is_some_and(|b| !b.is_empty())
+            || changed.binary_body.is_some()
+            || changed.body.as_ref().is_some_and(|b| !b.is_empty())
         {
             return Err(Error::bad(
                 "WebSocket handshakes cannot replace the body or use a local response",
             ));
         }
+        remember_request_original(&mut record.lock().unwrap(), &req, &changed, true, None);
+        let mut req = changed;
         let url = parse_url(&req.url)?;
         let host = url.host_str().unwrap();
         let port = url.port_or_known_default().unwrap();
@@ -2331,6 +2385,7 @@ impl Engine {
         }
         {
             let mut recording = record.lock().unwrap();
+            recording.session.method = req.method.clone();
             recording.session.url = url.to_string();
             recording.session.protocol = "WebSocket".into();
             recording.session.request_headers = header_text(&capture_headers(outgoing.headers()));
@@ -2362,23 +2417,19 @@ impl Engine {
             *reply.headers_mut() = wire::forward_headers(&headers)?;
             return Ok(reply);
         }
+        let original = ResponseData {
+            status: 101,
+            headers: from_headers(response.headers()),
+            body: Some(String::new()),
+            binary_body: None,
+        };
         let changed = self
             .rules
-            .apply_response_flow(
-                &req,
-                ResponseData {
-                    status: 101,
-                    headers: from_headers(response.headers()),
-                    body: Some(String::new()),
-                    binary_body: None,
-                },
-                &selected,
-                &mut shared,
-                &mut changes,
-            )
+            .apply_response_flow(&req, original.clone(), &selected, &mut shared, &mut changes)
             .await?;
         {
             let mut recording = record.lock().unwrap();
+            remember_response_original(&mut recording, &original, &changed, true, None);
             recording.session.rule_changes.extend(changes);
             recording.rule_logs(&mut shared);
         }
@@ -2827,6 +2878,7 @@ impl Engine {
         let original_url = req.url.clone();
         let client_head = req.method == "HEAD";
         let original_method = req.method.clone();
+        let before_rules = req.clone();
         let mut changes = Vec::new();
         let (prepared, legacy, files, compiled) =
             self.rules.prepare_with_files(req, &mut changes)?;
@@ -2855,6 +2907,7 @@ impl Engine {
                 bytes = Some(data);
             }
         }
+        let before_bytes = bytes.clone();
         let (original, original_binary) = if matched.legacy.iter().any(Rule::request_body) {
             if let Some(bytes) = &bytes {
                 wire::script_body(bytes, &req.headers, self.config.request).or_else(|error| {
@@ -2917,6 +2970,12 @@ impl Engine {
                 "Rewritten request body exceeds the request limit",
             ));
         }
+        let prior_body = before_bytes.as_deref().unwrap_or_default();
+        let encoding_changed =
+            before_rules.headers.get("content-encoding") != req.headers.get("content-encoding");
+        let body_changed = prior_body != bytes.as_deref().unwrap_or_default()
+            || (!prior_body.is_empty() && encoding_changed);
+        let compare_headers = before_rules.headers != req.headers || body_changed;
         let url = parse_url(&req.url)?;
         req.headers.entry("host".into()).or_insert(json!(
             &url[url::Position::BeforeHost..url::Position::AfterPort]
@@ -2927,6 +2986,18 @@ impl Engine {
         }
         {
             let mut recording = record.lock().unwrap();
+            remember_request_original(
+                &mut recording,
+                &before_rules,
+                &req,
+                compare_headers,
+                body_changed.then_some(prior_body),
+            );
+            if (mock.is_some() || encoding_changed)
+                && incoming.as_ref().is_some_and(|body| !body.is_end_stream())
+            {
+                recording.mark_original_body_unavailable(true);
+            }
             recording.session.method = req.method.clone();
             recording.session.url = req.url.clone();
             recording.session.tls = url.scheme() == "https";
@@ -2946,7 +3017,7 @@ impl Engine {
                     .unwrap_or_else(|| mock.body.clone().unwrap_or_default().into_bytes()),
             );
             return self
-                .buffered_response(&req, mock, bytes, matched, record)
+                .buffered_response(&req, mock, bytes, matched, record, false)
                 .await;
         }
         let route = if req.url == original_url && req.method == original_method {
@@ -2988,7 +3059,7 @@ impl Engine {
             )
             .await?;
             return self
-                .buffered_response(&req, response, bytes, matched, record)
+                .buffered_response(&req, response, bytes, matched, record, true)
                 .await;
         }
         let body = if let Some(bytes) = bytes {
@@ -3163,14 +3234,24 @@ impl Engine {
                 read_body_with_trailers(&mut incoming, self.config.request, self.config.timeout)
                     .await?;
             record.lock().unwrap().session.response_trailers = header_text(&trailers);
-            self.buffered_response(&req, original, bytes, matched, record)
+            self.buffered_response(&req, original, bytes, matched, record, true)
                 .await
         } else {
             let mut changed = matched
-                .response(&self.rules, &req, original, &record)
+                .response(&self.rules, &req, original.clone(), &record)
                 .await?;
-            if let Some(reply) = bodyless_reply(matched.client_head, &mut changed, &record)? {
-                return Ok(reply);
+            let suppresses_body = suppress_response_body(matched.client_head, &mut changed);
+            {
+                let mut recording = record.lock().unwrap();
+                remember_response_original(&mut recording, &original, &changed, true, None);
+                let encoding_changed = original.headers.get("content-encoding")
+                    != changed.headers.get("content-encoding");
+                if !incoming.is_end_stream() && (encoding_changed || suppresses_body) {
+                    recording.mark_original_body_unavailable(false);
+                }
+            }
+            if suppresses_body {
+                return bodyless_reply(&mut changed, &record);
             }
             {
                 let mut recording = record.lock().unwrap();
@@ -3209,7 +3290,10 @@ impl Engine {
         mut bytes: Bytes,
         mut matched: HttpRules,
         record: Record,
+        has_upstream: bool,
     ) -> Result<Reply> {
+        let before_rules = has_upstream.then(|| original.clone());
+        let before_bytes = has_upstream.then(|| bytes.clone());
         let (text, binary) = if matched.legacy.iter().any(Rule::response_body) {
             wire::script_body(&bytes, &original.headers, self.config.request).or_else(|error| {
                 if matched.legacy.iter().any(Rule::replaces_response_body) {
@@ -3241,13 +3325,31 @@ impl Engine {
                 "Rewritten response body exceeds the request limit",
             ));
         }
+        let compare_headers = before_rules.as_ref().is_some_and(|original| {
+            original.headers != changed.headers || original.status != changed.status
+        });
         if !bytes.is_empty() || !matched.client_head && changed.status != 304 {
             changed
                 .headers
                 .insert("content-length".into(), json!(bytes.len().to_string()));
         }
-        if let Some(reply) = bodyless_reply(matched.client_head, &mut changed, &record)? {
-            return Ok(reply);
+        let suppresses_body = suppress_response_body(matched.client_head, &mut changed);
+        if let (Some(original), Some(prior_body)) = (before_rules, before_bytes) {
+            let changed_body = if suppresses_body { &[][..] } else { &bytes };
+            let encoding_changed =
+                original.headers.get("content-encoding") != changed.headers.get("content-encoding");
+            let body_changed =
+                changed_body != prior_body.as_ref() || (!prior_body.is_empty() && encoding_changed);
+            remember_response_original(
+                &mut record.lock().unwrap(),
+                &original,
+                &changed,
+                compare_headers || body_changed,
+                body_changed.then_some(prior_body.as_ref()),
+            );
+        }
+        if suppresses_body {
+            return bodyless_reply(&mut changed, &record);
         }
         let mut response = Response::builder()
             .status(changed.status)

@@ -230,6 +230,53 @@ pub struct Detail {
     pub notice: Option<String>,
     pub rule_sources: Vec<RuleSource>,
     pub rule_changes: Vec<RuleChange>,
+    pub original: OriginalDetail,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OriginalDetail {
+    pub start_line: Option<String>,
+    pub headers: Option<String>,
+    pub bytes: Option<Vec<u8>>,
+    pub body_notice: Option<String>,
+}
+
+impl OriginalDetail {
+    fn from_capture(
+        snapshot: crate::storage::OriginalMessage,
+        body: Option<&[u8]>,
+        decode_limit: usize,
+    ) -> Self {
+        let (bytes, body_notice) = if let Some(body) = body {
+            let headers = snapshot
+                .body_encoding
+                .into_iter()
+                .map(|encoding| ("content-encoding".into(), Value::String(encoding)))
+                .collect();
+            match wire::decoded(body, &headers, decode_limit) {
+                Ok(bytes) => (Some(bytes), None),
+                Err(_) => (
+                    Some(body.to_vec()),
+                    Some("原始正文解码失败，显示原始字节。".into()),
+                ),
+            }
+        } else if let Some(preview) = snapshot.body_preview {
+            (
+                Some(preview.into_bytes()),
+                Some("仅显示预览：原始正文未完整归档。".into()),
+            )
+        } else if snapshot.body_complete == Some(false) {
+            (None, Some("原始正文未捕获。".into()))
+        } else {
+            (None, None)
+        };
+        Self {
+            start_line: snapshot.start_line,
+            headers: snapshot.headers,
+            bytes,
+            body_notice,
+        }
+    }
 }
 
 pub struct DesktopEngine {
@@ -529,6 +576,10 @@ impl DesktopEngine {
             let session = history
                 .get(id)?
                 .ok_or_else(|| Error::new(404, "Capture no longer available"))?;
+            let original_bytes = history
+                .original_body(&session, phase == Phase::Response)
+                .ok()
+                .flatten();
             let (headers, trailers, preview, complete) = match phase {
                 Phase::Request => (
                     session.request_headers,
@@ -543,13 +594,11 @@ impl DesktopEngine {
                     session.response_body_complete,
                 ),
             };
+            let decode_limit = self.running.engine.config.request;
             let (bytes, notice) = if complete == Some(true) {
                 let (bytes, parsed_headers) = history.body(id, phase.name())?;
                 drop(history);
-                (
-                    wire::decoded(&bytes, &parsed_headers, self.running.engine.config.request)?,
-                    None,
-                )
+                (wire::decoded(&bytes, &parsed_headers, decode_limit)?, None)
             } else {
                 (
                     preview.into_bytes(),
@@ -569,6 +618,14 @@ impl DesktopEngine {
                     .into_iter()
                     .filter(|change| change.response == (phase == Phase::Response))
                     .collect(),
+                original: OriginalDetail::from_capture(
+                    match phase {
+                        Phase::Request => session.original_request,
+                        Phase::Response => session.original_response,
+                    },
+                    original_bytes.as_deref(),
+                    decode_limit,
+                ),
             })
         };
         result().map_err(|e| e.to_string())

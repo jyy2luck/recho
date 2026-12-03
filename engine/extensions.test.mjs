@@ -87,6 +87,12 @@ test('rule files apply atomically to real traffic and retain capture provenance'
   assert.equal(forwarded.headers.get('x-origin-saw'), 'file');
   assert.equal(forwarded.headers.get('x-test'), 'hit');
   assert.equal(upstreamHits, 3);
+  const forwardedCapture = (await api('/state')).value.sessions[0];
+  const forwardedHistory = (await api('/history/' + forwardedCapture.id)).value;
+  assert.match(forwardedHistory.originalRequest.headers, /host: 127\.0\.0\.1:/);
+  assert.doesNotMatch(forwardedHistory.originalRequest.headers, /x-marker:/);
+  assert.equal(forwardedHistory.originalResponse.startLine, '201 Created');
+  assert.equal(forwardedHistory.originalResponse.bodyPreview, undefined);
 
   const broken = structuredClone(workspace);
   broken.files[0].text += '\n* unsupported://broken';
@@ -106,6 +112,11 @@ test('rule files apply atomically to real traffic and retain capture provenance'
     const capture = (await api('/state')).value.sessions[0];
     assert.equal(capture.responseBytes, 0);
     assert.equal(capture.error, null);
+    if (path === '/empty') {
+      const original = (await api('/history/' + capture.id)).value.originalResponse;
+      assert.equal(original.startLine, '201 Created');
+      assert.equal(original.bodyComplete, false);
+    }
   }
   const disabled = { ...workspace, enabled: false };
   assert.equal((await publish(workspace, disabled)).status, 200);
@@ -149,9 +160,16 @@ test('shared Values update rewritten and local responses without editing their r
     assert.equal(rewrite.status, 403);
     assert.equal(rewrite.headers.get('x-message'), message);
     assert.deepEqual(await rewrite.json(), { message });
+    const capture = (await api('/state')).value.sessions[0];
+    const archived = (await api('/history/' + capture.id)).value;
+    assert.equal(archived.originalRequest, undefined);
+    assert.equal(archived.originalResponse.startLine, '200 OK');
+    assert.equal(archived.originalResponse.bodyPreview, 'upstream');
     const mock = await fetch(proxy, { path: base + '/mock', headers: { host: authority } });
     assert.equal(mock.status, 202);
     assert.deepEqual(await mock.json(), { message });
+    const mockCapture = (await api('/state')).value.sessions[0];
+    assert.equal((await api('/history/' + mockCapture.id)).value.originalResponse, undefined);
   }
   await check(engine.proxyPort, 'first');
   const updated = [{ ...values[0], name: 'renamed.json', text: '{"message":"second"}' }, values[1]];

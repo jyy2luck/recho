@@ -240,6 +240,7 @@ impl Message {
 }
 
 /// Returns the same JSON session shape as /request, plus exact raw response bytes.
+#[cfg(test)]
 pub async fn request(
     input: Value,
     tls: Arc<ClientConfig>,
@@ -247,6 +248,27 @@ pub async fn request(
     default_timeout: Duration,
     python_executable: &str,
     python_timeout_ms: u64,
+) -> Result<Value> {
+    request_with_history(
+        input,
+        tls,
+        limit,
+        default_timeout,
+        python_executable,
+        python_timeout_ms,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn request_with_history(
+    input: Value,
+    tls: Arc<ClientConfig>,
+    limit: usize,
+    default_timeout: Duration,
+    python_executable: &str,
+    python_timeout_ms: u64,
+    history: Option<(Arc<Mutex<History>>, usize)>,
 ) -> Result<Value> {
     let id = input
         .get("requestID")
@@ -280,15 +302,36 @@ pub async fn request(
     if !timeout.is_finite() || !(0.05..=3600.0).contains(&timeout) {
         return Err(Error::bad("请求超时应在 0.05 到 3600 秒之间"));
     }
-    tokio::select! {
+    let (mut value, originals) = tokio::select! {
         _ = token.cancelled() => Err(Error::new(499, "请求已取消")),
-        result = tokio::time::timeout(Duration::from_secs_f64(timeout), execute(&input, tls, limit, python_executable, python_timeout_ms)) => result.map_err(|_| Error::new(504, "HTTP 报文请求超时"))?,
+        result = tokio::time::timeout(Duration::from_secs_f64(timeout), execute(&input, tls, limit, python_executable, python_timeout_ms, history.is_some())) => result.map_err(|_| Error::new(504, "HTTP 报文请求超时"))?,
+    }?;
+    if let Some((history, preview)) = history {
+        record_with_originals(&mut value, history, preview, originals)?;
     }
+    Ok(value)
+}
+
+#[derive(Default)]
+struct Original {
+    start_line: Option<String>,
+    headers: Option<String>,
+    body: Option<(Vec<u8>, wire::Headers)>,
 }
 
 /// Archive bodies through the same path as capture/composer requests. The return
 /// value keeps complete display bodies; persisted history uses bounded previews.
+#[cfg(test)]
 pub fn record(value: &mut Value, history: Arc<Mutex<History>>, preview: usize) -> Result<()> {
+    record_with_originals(value, history, preview, Default::default())
+}
+
+fn record_with_originals(
+    value: &mut Value,
+    history: Arc<Mutex<History>>,
+    preview: usize,
+    originals: [Original; 2],
+) -> Result<()> {
     let original: Session = serde_json::from_value(value.clone())?;
     let request_bytes = base64::engine::general_purpose::STANDARD
         .decode(value["requestBodyBase64"].as_str().unwrap_or(""))
@@ -320,6 +363,17 @@ pub fn record(value: &mut Value, history: Arc<Mutex<History>>, preview: usize) -
     recording.response_headers = response_headers;
     recording.request.add(&request_bytes);
     recording.response.add(&response_bytes);
+    for (request, original) in [true, false].into_iter().zip(originals) {
+        recording.remember_original(
+            request,
+            original.start_line,
+            original.headers,
+            original
+                .body
+                .as_ref()
+                .map(|(body, headers)| (body.as_slice(), headers)),
+        );
+    }
     let mut saved = recording.finish(original.error.clone());
     saved.duration = original.duration;
     history.lock().unwrap().save(&saved);
@@ -347,7 +401,8 @@ async fn execute(
     limit: usize,
     python_executable: &str,
     python_timeout_ms: u64,
-) -> Result<Value> {
+    retain_originals: bool,
+) -> Result<(Value, [Original; 2])> {
     let began = Instant::now();
     let started_at = chrono::Utc::now().to_rfc3339();
     let raw = input
@@ -382,6 +437,13 @@ async fn execute(
         .get("beforeScript")
         .and_then(Value::as_str)
         .unwrap_or("");
+    let python = input
+        .get("pythonScript")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let original_request = (retain_originals
+        && (!before.trim().is_empty() || !python.trim().is_empty()))
+    .then(|| (req.clone(), message.headers.join("\r\n")));
     if !before.trim().is_empty() {
         let result = crate::api_scripts::execute(before, &req, None, &variables)?;
         message.apply_script(&req, &result.request)?;
@@ -390,10 +452,6 @@ async fn execute(
         logs.extend(result.logs);
         tests.extend(result.tests);
     }
-    let python = input
-        .get("pythonScript")
-        .and_then(Value::as_str)
-        .unwrap_or("");
     if !python.trim().is_empty() {
         shared["_context"]["env"] = variables.clone();
         let (next, _, updated) = crate::python::execute(
@@ -418,6 +476,19 @@ async fn execute(
             413,
             "Script request body exceeds the request limit",
         ));
+    }
+    let mut original_request_snapshot = Original::default();
+    if let Some((original, original_headers)) = original_request {
+        let original_body = original
+            .binary_body
+            .or_else(|| original.body.map(String::into_bytes))
+            .unwrap_or_default();
+        original_request_snapshot = Original {
+            start_line: (original.method != req.method || original.url != req.url)
+                .then(|| format!("{} {}", original.method, original.url)),
+            headers: (original_headers != message.headers.join("\r\n")).then_some(original_headers),
+            body: (original_body != message.body).then_some((original_body, original.headers)),
+        };
     }
     url = wire::parse_url(&req.url)?;
     let bytes = message.encode(&url);
@@ -513,6 +584,17 @@ async fn execute(
         ));
     }
     let response_binary = script_response.binary_body.is_some();
+    let mut original_response_snapshot = Original::default();
+    if retain_originals && changed_response {
+        original_response_snapshot = Original {
+            start_line: (initial_response.status != script_response.status)
+                .then(|| response.start_line.clone()),
+            headers: (initial_response.headers != script_response.headers)
+                .then(|| response.headers.join("\r\n")),
+            body: (response.body != archive_response)
+                .then(|| (response.body.clone(), initial_response.headers)),
+        };
+    }
     let body_text = script_response.body.unwrap_or_else(|| {
         format!(
             "[base64]\n{}",
@@ -533,7 +615,7 @@ async fn execute(
     } else {
         String::from_utf8_lossy(&message.body).into_owned()
     };
-    Ok(
+    Ok((
         json!({"id":uuid::Uuid::new_v4().to_string(),"source":"raw-http","method":message.method,"url":url.as_str(),"status":script_response.status,
         "requestHeaders":message.headers.join("\r\n"),"responseHeaders":response_headers,"requestBody":request_text,"responseBody":body_text,
         "startedAt":started_at,"duration":began.elapsed().as_millis() as u64,"requestBytes":message.body.len(),"responseBytes":response.body.len(),"error":null,"tls":url.scheme()=="https",
@@ -541,7 +623,8 @@ async fn execute(
         "requestBodyEncoding":if request_binary {"base64"} else {"utf8"}, "responseBodyEncoding":if response_binary {"base64"} else {"utf8"},
         "requestBodyBase64":base64::engine::general_purpose::STANDARD.encode(&message.body),"responseBodyBase64":base64::engine::general_purpose::STANDARD.encode(&archive_response),
         "rawResponseBase64":base64::engine::general_purpose::STANDARD.encode(&response.raw),"scriptLogs":logs,"tests":tests,"variables":variables}),
-    )
+        [original_request_snapshot, original_response_snapshot],
+    ))
 }
 
 #[derive(Debug)]
@@ -661,6 +744,7 @@ impl Reader<'_> {
 }
 struct Received {
     status: u16,
+    start_line: String,
     version: String,
     headers: Vec<String>,
     trailers: Vec<String>,
@@ -674,7 +758,7 @@ async fn read_response(socket: &mut Box<dyn Io>, method: &str, limit: usize) -> 
         raw: vec![],
         wire_limit: limit.saturating_mul(2).saturating_add(HEADER_LIMIT * 4),
     };
-    let (status, version, headers) = loop {
+    let (status, version, status_line, headers) = loop {
         let line = reader.line().await?;
         let mut parts = line.splitn(3, ' ');
         let version = parts.next().unwrap_or("");
@@ -688,7 +772,8 @@ async fn read_response(socket: &mut Box<dyn Io>, method: &str, limit: usize) -> 
         }
         let headers = reader.headers().await?;
         if !(100..200).contains(&status) || status == 101 {
-            break (status, version.to_string(), headers);
+            let status_line = line[version.len()..].trim_start().to_owned();
+            break (status, version.to_string(), status_line, headers);
         }
         if reader.raw.len() > HEADER_LIMIT * 4 {
             return Err(Error::upstream("Too many informational HTTP responses"));
@@ -758,6 +843,7 @@ async fn read_response(socket: &mut Box<dyn Io>, method: &str, limit: usize) -> 
     reader.raw.truncate(reader.raw.len() - reader.buffer.len());
     Ok(Received {
         status,
+        start_line: status_line,
         version,
         headers,
         trailers,

@@ -288,6 +288,8 @@ struct HistoryTab {
 struct Viewer {
     detail: Detail,
     content: Content,
+    original_content: Option<Content>,
+    showing_original: bool,
     structured: Option<Result<serde_json::Value, String>>,
     response: body::response::View,
 }
@@ -304,6 +306,10 @@ enum MessageTab {
     Raw,
     Headers,
     Body,
+    OriginalOverview,
+    OriginalRaw,
+    OriginalHeaders,
+    OriginalBody,
 }
 struct MessagePanel {
     tab: MessageTab,
@@ -364,23 +370,30 @@ impl MessagePanel {
         match result {
             Ok(mut detail) => {
                 self.error = None;
+                let original_bytes = detail.original.bytes.take();
                 if self.viewer.as_ref().is_some_and(|viewer| {
                     viewer.detail.headers == detail.headers
                         && viewer.detail.trailers == detail.trailers
                         && viewer.detail.notice == detail.notice
                         && viewer.detail.rule_sources == detail.rule_sources
                         && viewer.detail.rule_changes == detail.rule_changes
+                        && viewer.detail.original == detail.original
+                        && viewer.original_content.as_ref().map(Content::bytes)
+                            == original_bytes.as_deref()
                         && viewer.content.bytes() == detail.bytes
                 }) {
                     return;
                 }
                 let content = Content::new(std::mem::take(&mut detail.bytes));
+                let original_content = original_bytes.map(Content::new);
                 if detail.phase == Phase::Request && matches!(content, Content::Binary(_)) {
                     self.format = Some(BodyFormat::Hex);
                 }
                 self.viewer = Some(Viewer {
                     detail,
                     content,
+                    original_content,
+                    showing_original: false,
                     structured: None,
                     response: body::response::View::default(),
                 });
@@ -410,6 +423,7 @@ fn archive_load_error_stays_with_its_panel_and_clears_on_success() {
         notice: None,
         rule_sources: Vec::new(),
         rule_changes: Vec::new(),
+        original: Default::default(),
     }));
     assert!(request.error.is_none());
     assert!(request.viewer.is_some());

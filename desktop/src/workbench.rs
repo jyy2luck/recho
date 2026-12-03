@@ -2244,8 +2244,8 @@ mod selection_tests {
     }
 
     #[test]
-    fn details_tab_icon_switches_tabs_and_shows_its_rule_without_hover_delay() {
-        use super::{MessageTab, RichText, message_tab};
+    fn details_tabs_show_both_versions_and_explain_the_star() {
+        use super::{MessageTab, message_versions};
         let ctx = egui::Context::default();
         let mut current = MessageTab::Raw;
         let mut frame = |events| {
@@ -2256,24 +2256,15 @@ mod selection_tests {
                     ..Default::default()
                 },
                 |ui| {
+                    ui.add_space(80.0);
                     ui.horizontal(|ui| {
-                        message_tab(
+                        message_versions(
                             ui,
                             &mut current,
-                            MessageTab::Raw,
-                            "原始",
-                            std::iter::empty(),
-                        );
-                        message_tab(
-                            ui,
-                            &mut current,
-                            MessageTab::Headers,
+                            (MessageTab::Headers, MessageTab::OriginalHeaders),
                             "响应头",
-                            std::iter::once((
-                                true,
-                                RichText::new("</>").monospace(),
-                                "Rule name".into(),
-                            )),
+                            true,
+                            "Rule name",
                         );
                     });
                 },
@@ -2288,16 +2279,23 @@ mod selection_tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let icon = frame(vec![])
-            .into_iter()
-            .find(|text| text.galley.text() == "</>")
+        let tabs = frame(vec![]);
+        assert!(tabs.iter().any(|text| text.galley.text() == "响应头"));
+        let actual = tabs
+            .iter()
+            .find(|text| text.galley.text() == "响应头*")
             .unwrap();
-        let position = icon.pos + icon.galley.size() / 2.0;
+        let position = actual.pos + actual.galley.size() / 2.0;
         frame(vec![egui::Event::PointerMoved(position)]);
+        let tooltip = frame(vec![])
+            .into_iter()
+            .find(|text| text.galley.text() == "Rule name")
+            .unwrap();
         assert!(
-            frame(vec![])
-                .iter()
-                .any(|text| text.galley.text() == "Rule name")
+            tooltip.pos.y + tooltip.galley.size().y < actual.pos.y,
+            "tooltip at {:?}, tab label at {:?}",
+            tooltip.pos,
+            actual.pos
         );
         for pressed in [true, false] {
             frame(vec![egui::Event::PointerButton {
@@ -2426,24 +2424,6 @@ fn detail_divider_style(ui: &mut egui::Ui) {
 }
 
 fn details(app: &mut Recho, ui: &mut egui::Ui) {
-    detail_content(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.strong("详情");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        app.selected.is_some(),
-                        egui::Button::new("重新读取").frame_when_inactive(false),
-                    )
-                    .clicked()
-                {
-                    app.load_details();
-                }
-            });
-        })
-        .inner
-    });
-    ui.separator();
     if app.selected.is_none() {
         ui.centered_and_justified(|ui| ui.weak("选择一条抓包查看详情"));
         return;
@@ -2563,6 +2543,13 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         .viewer
         .as_ref()
         .map_or(&[][..], |viewer| viewer.detail.rule_changes.as_slice());
+    let original = panel.viewer.as_ref().map(|viewer| &viewer.detail.original);
+    let original_line = original.and_then(|original| original.start_line.as_deref());
+    let original_headers = original.and_then(|original| original.headers.as_deref());
+    let original_body = panel.viewer.as_ref().is_some_and(|viewer| {
+        viewer.original_content.is_some() || viewer.detail.original.body_notice.is_some()
+    });
+    let original_raw = original_line.is_some() || original_headers.is_some() || original_body;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(if request { "请求" } else { "响应" }).font(crate::semibold_font(14.0)),
@@ -2600,9 +2587,9 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
                     } else {
                         colors.green
                     };
-                    for (_, glyph, names) in rule_marks(changes, RulePart::StartLine, colors.accent)
-                    {
-                        let mark = ui.add(egui::Label::new(glyph).selectable(false));
+                    let names = rule_names(changes, &[RulePart::StartLine]);
+                    if !names.is_empty() {
+                        let mark = ui.colored_label(colors.accent, "*");
                         immediate_tooltip(ui, mark.id, mark.rect, &names);
                     }
                     response_badge(ui, row.status.to_string(), color, colors.bg, "HTTP 状态码");
@@ -2618,41 +2605,49 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
             });
         }
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if request {
-            message_tab(
+            message_versions(
                 ui,
                 &mut panel.tab,
-                MessageTab::Overview,
+                (MessageTab::Overview, MessageTab::OriginalOverview),
                 "总览",
-                rule_marks(changes, RulePart::StartLine, colors.accent),
+                original_line.is_some(),
+                &rule_names(changes, &[RulePart::StartLine]),
             );
         }
-        message_tab(
+        message_versions(
             ui,
             &mut panel.tab,
-            MessageTab::Raw,
+            (MessageTab::Raw, MessageTab::OriginalRaw),
             "原始",
-            std::iter::empty(),
+            original_raw,
+            &rule_names(
+                changes,
+                &[RulePart::StartLine, RulePart::Headers, RulePart::Body],
+            ),
         );
-        for (tab, label, part) in [
+        for (tabs, label, part, available) in [
             (
-                MessageTab::Headers,
+                (MessageTab::Headers, MessageTab::OriginalHeaders),
                 if request { "请求头" } else { "响应头" },
                 RulePart::Headers,
+                original_headers.is_some(),
             ),
             (
-                MessageTab::Body,
+                (MessageTab::Body, MessageTab::OriginalBody),
                 if request { "请求体" } else { "响应体" },
                 RulePart::Body,
+                original_body,
             ),
         ] {
-            message_tab(
+            message_versions(
                 ui,
                 &mut panel.tab,
-                tab,
+                tabs,
                 label,
-                rule_marks(changes, part, colors.accent),
+                available,
+                &rule_names(changes, &[part]),
             );
         }
     });
@@ -2667,7 +2662,17 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
             egui::Label::new(RichText::new(format!("{title}：{error}")).color(colors.red)).wrap(),
         );
     }
-    if panel.tab == MessageTab::Overview {
+    if matches!(
+        panel.tab,
+        MessageTab::Overview | MessageTab::OriginalOverview
+    ) {
+        let (method, url) = if panel.tab == MessageTab::OriginalOverview {
+            original_line
+                .and_then(|line| line.split_once(' '))
+                .unwrap_or((&row.method, &row.url))
+        } else {
+            (row.method.as_str(), row.url.as_str())
+        };
         let mut open_source = None;
         egui::ScrollArea::vertical()
             .id_salt("request_overview")
@@ -2675,13 +2680,13 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if icon_button(ui, "\u{e14d}", "复制 URL", !row.url.is_empty()).clicked() {
-                        ui.ctx().copy_text(row.url.clone());
+                    if icon_button(ui, "\u{e14d}", "复制 URL", !url.is_empty()).clicked() {
+                        ui.ctx().copy_text(url.to_owned());
                     }
                     ui.vertical(|ui| {
                         ui.take_available_width();
                         let font = egui::TextStyle::Body.resolve(ui.style());
-                        ui.add(egui::Label::new(url_layout(&row.url, font, colors)).wrap());
+                        ui.add(egui::Label::new(url_layout(url, font, colors)).wrap());
                     });
                 });
                 if let Some(error) = &row.error {
@@ -2689,7 +2694,7 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
                 }
                 detail_separator(ui);
                 for (key, value) in [
-                    ("方法", row.method.as_str()),
+                    ("方法", method),
                     ("协议", row.protocol.as_str()),
                     ("应用程序", row.application.as_str()),
                     ("服务器 IP", row.server_ip.as_str()),
@@ -2724,7 +2729,14 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         return;
     }
     if request {
-        ui.add(egui::Label::new(&row.url).truncate());
+        let url = if panel.tab == MessageTab::OriginalRaw {
+            original_line
+                .and_then(|line| line.split_once(' '))
+                .map_or(row.url.as_str(), |(_, url)| url)
+        } else {
+            &row.url
+        };
+        ui.add(egui::Label::new(url).truncate());
     } else {
         ui.horizontal(|ui| {
             ui.weak(format!("{} ms", row.duration_ms));
@@ -2746,16 +2758,26 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         }
         return;
     };
-    if panel.tab == MessageTab::Headers {
+    if matches!(panel.tab, MessageTab::Headers | MessageTab::OriginalHeaders) {
+        let headers = if panel.tab == MessageTab::OriginalHeaders {
+            viewer
+                .detail
+                .original
+                .headers
+                .as_deref()
+                .unwrap_or_default()
+        } else {
+            &viewer.detail.headers
+        };
         egui::ScrollArea::both()
-            .id_salt(("headers", index))
+            .id_salt(("headers", index, panel.tab == MessageTab::OriginalHeaders))
             .min_scrolled_height(0.0)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Grid::new(("header_grid", index))
                     .striped(true)
                     .show(ui, |ui| {
-                        for line in viewer.detail.headers.lines() {
+                        for line in headers.lines() {
                             let (name, value) = line.split_once(':').unwrap_or((line, ""));
                             ui.label(RichText::new(name).color(colors.key));
                             ui.label(value.trim());
@@ -2770,27 +2792,93 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
             });
         return;
     }
+    let raw = matches!(panel.tab, MessageTab::Raw | MessageTab::OriginalRaw);
+    let original = matches!(
+        panel.tab,
+        MessageTab::OriginalRaw | MessageTab::OriginalBody
+    );
+    let headers = if original && raw {
+        viewer
+            .detail
+            .original
+            .headers
+            .as_deref()
+            .unwrap_or(&viewer.detail.headers)
+    } else {
+        &viewer.detail.headers
+    };
+    if raw && let Some(line) = &viewer.detail.original.start_line {
+        if original {
+            ui.monospace(line);
+        } else if request {
+            ui.monospace(format!("{} {}", row.method, row.url));
+        } else {
+            ui.monospace(row.status.to_string());
+        }
+    }
+    let (content, notice) = if original && original_body {
+        let notice = viewer.detail.original.body_notice.as_deref();
+        let Some(content) = &viewer.original_content else {
+            if raw {
+                body::show_raw_headers(ui, headers, false);
+            }
+            if let Some(notice) = notice {
+                ui.colored_label(colors.warning, notice);
+            }
+            return;
+        };
+        (content, notice)
+    } else {
+        (&viewer.content, viewer.detail.notice.as_deref())
+    };
+    if viewer.showing_original != original {
+        viewer.showing_original = original;
+        viewer.structured = None;
+        viewer.response = body::response::View::default();
+    }
     if !request {
-        ui.push_id((&viewer.detail.id, "response"), |ui| {
+        let mime = if original {
+            viewer
+                .detail
+                .original
+                .headers
+                .as_deref()
+                .and_then(|headers| {
+                    headers
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find_map(|(name, value)| {
+                            name.eq_ignore_ascii_case("content-type")
+                                .then_some(value.trim())
+                        })
+                })
+                .unwrap_or(&row.content_type)
+        } else {
+            &row.content_type
+        };
+        ui.push_id((&viewer.detail.id, "response", original), |ui| {
             viewer.response.show(
                 ui,
                 &mut panel.format,
-                &viewer.content,
-                viewer.detail.notice.as_deref(),
-                (panel.tab == MessageTab::Raw).then_some(viewer.detail.headers.as_str()),
-                &row.content_type,
+                content,
+                notice,
+                raw.then_some(headers),
+                mime,
                 &mut app.response_save,
             );
         });
         return;
     }
     let format = panel.format.get_or_insert(BodyFormat::Raw);
+    let is_text = matches!(content, Content::Text { .. });
+    if !is_text {
+        *format = BodyFormat::Hex;
+    }
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(2, 3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                let is_text = matches!(viewer.content, Content::Text { .. });
                 for (option, label) in [
                     (BodyFormat::Raw, "Raw"),
                     (BodyFormat::Json, "JSON"),
@@ -2808,9 +2896,9 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
                         *format = option;
                     }
                 }
-                if let Content::Text { text, .. } = &viewer.content {
+                if let Content::Text { text, .. } = content {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if viewer.detail.notice.is_none() {
+                        let label = if notice.is_none() {
                             "复制完整正文"
                         } else {
                             "复制预览"
@@ -2829,19 +2917,19 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
                 }
             });
         });
-    if let Some(notice) = &viewer.detail.notice {
+    if let Some(notice) = notice {
         ui.colored_label(colors.warning, notice);
     }
-    if panel.tab == MessageTab::Raw {
-        let has_body = !viewer.content.bytes().is_empty();
-        body::show_raw_headers(ui, &viewer.detail.headers, has_body);
+    if raw {
+        let has_body = !content.bytes().is_empty();
+        body::show_raw_headers(ui, headers, has_body);
         if !has_body {
             return;
         }
     }
     if matches!(*format, BodyFormat::Json | BodyFormat::Tree) {
         let parsed = viewer.structured.get_or_insert_with(|| {
-            let bytes = viewer.content.bytes();
+            let bytes = content.bytes();
             if bytes.len() > 8 * 1024 * 1024 {
                 return Err("结构化视图支持最多 8 MiB，完整正文可在 Raw / Hex 查看".into());
             }
@@ -2860,11 +2948,11 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         return;
     }
     if *format == BodyFormat::Raw {
-        if let Content::Text { text, .. } = &viewer.content {
+        if let Content::Text { text, .. } = content {
             viewer.response.raw.show(
                 ui,
                 egui::ScrollArea::vertical()
-                    .id_salt(("body", index, &viewer.detail.id, false))
+                    .id_salt(("body", index, &viewer.detail.id, original, false))
                     .min_scrolled_height(0.0)
                     .auto_shrink([false, false]),
                 text,
@@ -2875,21 +2963,40 @@ fn message(app: &mut Recho, ui: &mut egui::Ui, index: usize) {
         return;
     }
     let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
-    let count = viewer.content.bytes().len().div_ceil(16);
+    let count = content.bytes().len().div_ceil(16);
     egui::ScrollArea::both()
-        .id_salt(("body", index, &viewer.detail.id, true))
+        .id_salt(("body", index, &viewer.detail.id, original, true))
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
         .show_rows(ui, row_height, count, |ui, range| {
             for row in range {
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(hex_row(viewer.content.bytes(), row)).monospace(),
-                    )
-                    .extend(),
+                    egui::Label::new(RichText::new(hex_row(content.bytes(), row)).monospace())
+                        .extend(),
                 );
             }
         });
+}
+
+fn message_versions(
+    ui: &mut egui::Ui,
+    current: &mut MessageTab,
+    (actual, original): (MessageTab, MessageTab),
+    label: &str,
+    available: bool,
+    rules: &str,
+) {
+    if available {
+        message_tab(ui, current, original, label, "");
+    } else if *current == original {
+        *current = actual;
+    }
+    let rules = if available && rules.is_empty() {
+        "规则处理后的报文"
+    } else {
+        rules
+    };
+    message_tab(ui, current, actual, label, rules);
 }
 
 fn message_tab(
@@ -2897,62 +3004,43 @@ fn message_tab(
     current: &mut MessageTab,
     tab: MessageTab,
     label: &str,
-    marks: impl Iterator<Item = (bool, RichText, String)>,
+    rules: &str,
 ) -> egui::Response {
-    use egui::AtomExt as _;
-    let mut atoms = egui::Atoms::new(label);
-    let id = ui.next_auto_id();
-    let mut tooltips = Vec::new();
-    for (script, glyph, names) in marks {
-        let mark_id = id.with(script);
-        atoms.push_right(glyph.atom_id(mark_id));
-        tooltips.push((mark_id, names));
+    let label = if rules.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label}*")
+    };
+    let button = ui.add(
+        egui::Button::selectable(*current == tab, label).min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
+    );
+    if !rules.is_empty() {
+        immediate_tooltip(ui, button.id, button.rect, rules);
     }
-    let button = egui::Button::selectable(*current == tab, atoms)
-        .min_size(egui::vec2(0.0, CONTROL_HEIGHT))
-        .atom_ui(ui);
-    for (id, names) in tooltips {
-        if let Some(rect) = button.rect(id) {
-            immediate_tooltip(ui, id, rect, &names);
-        }
-    }
-    if button.response.clicked() {
+    if button.clicked() {
         *current = tab;
     }
-    button.response
+    button
 }
 
 fn immediate_tooltip(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, text: &str) {
     let rect = rect.intersect(ui.clip_rect());
     if ui.ctx().rect_contains_pointer(ui.layer_id(), rect) {
-        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), id, rect)
-            .show(|ui| ui.label(text));
+        let mut tooltip = egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), id, rect);
+        tooltip.popup = tooltip.popup.align(egui::RectAlign::TOP_START).gap(8.0);
+        tooltip.show(|ui| ui.label(text));
     }
 }
 
-fn rule_marks(
-    changes: &[RuleChange],
-    part: RulePart,
-    accent: egui::Color32,
-) -> impl Iterator<Item = (bool, RichText, String)> + '_ {
-    [false, true].into_iter().filter_map(move |script| {
-        let mut names = Vec::new();
-        for change in changes {
-            let name = change.name.as_str();
-            if change.script == script && change.parts.contains(&part) && !names.contains(&name) {
-                names.push(name);
-            }
+fn rule_names(changes: &[RuleChange], parts: &[RulePart]) -> String {
+    let mut names = Vec::new();
+    for change in changes {
+        let name = change.name.as_str();
+        if change.parts.iter().any(|part| parts.contains(part)) && !names.contains(&name) {
+            names.push(name);
         }
-        if names.is_empty() {
-            return None;
-        }
-        let glyph = if script {
-            RichText::new("</>").monospace().size(12.0)
-        } else {
-            icon("\u{e3c9}").size(14.0)
-        };
-        Some((script, glyph.color(accent), names.join("\n")))
-    })
+    }
+    names.join("\n")
 }
 
 fn response_badge(

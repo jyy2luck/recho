@@ -22,6 +22,13 @@ mod capture_persistence;
 pub(crate) mod desktop_history;
 use capture_persistence::PendingCaptures;
 
+const CAPTURE_BODY_PHASES: [&str; 4] = [
+    "request",
+    "response",
+    "original-request",
+    "original-response",
+];
+
 pub fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -121,6 +128,43 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct OriginalMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_encoding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_complete: Option<bool>,
+}
+
+impl OriginalMessage {
+    fn is_empty(&self) -> bool {
+        self.start_line.is_none()
+            && self.headers.is_none()
+            && self.body_preview.is_none()
+            && self.body_complete.is_none()
+    }
+
+    pub(crate) fn size(&self) -> usize {
+        [
+            &self.start_line,
+            &self.headers,
+            &self.body_preview,
+            &self.body_encoding,
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::len)
+        .sum()
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Session {
     pub id: String,
     pub source: String,
@@ -131,6 +175,10 @@ pub struct Session {
     pub response_headers: String,
     pub request_body: String,
     pub response_body: String,
+    #[serde(default, skip_serializing_if = "OriginalMessage::is_empty")]
+    pub(crate) original_request: OriginalMessage,
+    #[serde(default, skip_serializing_if = "OriginalMessage::is_empty")]
+    pub(crate) original_response: OriginalMessage,
     pub started_at: String,
     pub duration: u64,
     pub request_bytes: usize,
@@ -181,6 +229,17 @@ pub struct Session {
     pub capture_list_matches: BTreeMap<String, bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_list_filter_error: Option<String>,
+}
+
+impl Session {
+    fn body_complete_mut(&mut self, index: usize) -> &mut Option<bool> {
+        match index {
+            0 => &mut self.request_body_complete,
+            1 => &mut self.response_body_complete,
+            2 => &mut self.original_request.body_complete,
+            _ => &mut self.original_response.body_complete,
+        }
+    }
 }
 
 pub struct History {
@@ -313,7 +372,7 @@ impl History {
             return;
         }
         if let Some(pending) = &mut self.pending_captures {
-            if let Err(error) = pending.stage(&mut session.clone(), [None, None]) {
+            if let Err(error) = pending.stage(&mut session.clone(), [None; 4]) {
                 self.error = Some(error.to_string());
             }
             self.publish_capture(session);
@@ -334,7 +393,7 @@ impl History {
     }
     pub fn save(&mut self, session: &Session) {
         if self.pending_captures.is_some() && !session.incognito {
-            self.save_desktop(&mut session.clone(), [None, None]);
+            self.save_desktop(&mut session.clone(), [None; 4]);
             return;
         }
         if let Some(item) = self.sessions.iter_mut().find(|s| s.id == session.id) {
@@ -528,7 +587,7 @@ impl History {
         if id.contains('/') || id.contains('\\') {
             return Err(crate::wire::Error::bad("Invalid history ID"));
         }
-        for phase in ["request", "response"] {
+        for phase in CAPTURE_BODY_PHASES {
             match fs::remove_file(Self::body_file_path(directory, id, phase)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -595,19 +654,48 @@ impl History {
                 "A complete body is unavailable for this record",
             ));
         }
-        let data = if session.incognito {
-            self.volatile_bodies
+        let data = self.body_bytes(id, usize::from(phase == "response"), session.incognito)?;
+        let headers = crate::wire::parse_headers(if phase == "request" {
+            &session.request_headers
+        } else {
+            &session.response_headers
+        })?;
+        Ok((data, headers))
+    }
+
+    pub(crate) fn original_body(
+        &self,
+        session: &Session,
+        response: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let original = if response {
+            &session.original_response
+        } else {
+            &session.original_request
+        };
+        (original.body_complete == Some(true))
+            .then(|| self.body_bytes(&session.id, 2 + usize::from(response), session.incognito))
+            .transpose()
+    }
+
+    fn body_bytes(&self, id: &str, index: usize, incognito: bool) -> Result<Vec<u8>> {
+        let phase = CAPTURE_BODY_PHASES[index];
+        if incognito {
+            return self
+                .volatile_bodies
                 .get(&(id.into(), phase.into()))
                 .map(|body| body.to_vec())
-                .ok_or_else(|| crate::wire::Error::new(404, "Incognito body has expired"))?
-        } else if let Some(body) = self
+                .ok_or_else(|| crate::wire::Error::new(404, "Incognito body has expired"));
+        }
+        if let Some(body) = self
             .pending_captures
             .as_ref()
             .and_then(|pending| pending.entries.get(id))
-            .and_then(|entry| entry.bodies[usize::from(phase == "response")].as_ref())
+            .and_then(|entry| entry.bodies[index].as_ref())
         {
-            body.to_vec()
-        } else if let Some(body) = self
+            return Ok(body.to_vec());
+        }
+        if let Some(body) = self
             .db
             .query_row(
                 "SELECT body FROM capture_bodies WHERE session_id = ?1 AND phase = ?2",
@@ -616,16 +704,9 @@ impl History {
             )
             .optional()?
         {
-            body
-        } else {
-            fs::read(self.body_path(id, phase))?
-        };
-        let headers = crate::wire::parse_headers(if phase == "request" {
-            &session.request_headers
-        } else {
-            &session.response_headers
-        })?;
-        Ok((data, headers))
+            return Ok(body);
+        }
+        Ok(fs::read(self.body_path(id, phase))?)
     }
     fn archive(&mut self, session: &Session, phase: &str, capture: &Capture) -> Result<bool> {
         // A deleted in-flight record must not resurrect a file when it completes.
@@ -660,6 +741,19 @@ impl History {
         }
         Ok(complete)
     }
+
+    fn archive_originals(&mut self, session: &mut Session, captures: [Option<&Capture>; 2]) {
+        for (index, capture) in captures.into_iter().enumerate() {
+            if let Some(capture) = capture {
+                match self.archive(session, CAPTURE_BODY_PHASES[2 + index], capture) {
+                    Ok(complete) => *session.body_complete_mut(2 + index) = Some(complete),
+                    Err(error) => {
+                        self.error = Some(format!("Cannot archive original body: {error}"))
+                    }
+                }
+            }
+        }
+    }
     fn drop_volatile_bodies(&mut self, removed: &std::collections::BTreeSet<String>) {
         Self::retain_volatile_bodies(
             &mut self.volatile_bodies,
@@ -693,6 +787,7 @@ pub struct Recording {
     desktop: bool,
     pub request: Capture,
     pub response: Capture,
+    original_bodies: [Option<Capture>; 2],
     pub request_headers: Headers,
     pub response_headers: Headers,
     pub receiving_request: bool,
@@ -702,6 +797,57 @@ pub struct Recording {
     filter_body_limit: usize,
 }
 impl Recording {
+    pub fn remember_original(
+        &mut self,
+        request: bool,
+        start_line: Option<String>,
+        headers: Option<String>,
+        body: Option<(&[u8], &Headers)>,
+    ) {
+        if self.suppressed {
+            return;
+        }
+        let index = usize::from(!request);
+        let original = if request {
+            &mut self.session.original_request
+        } else {
+            &mut self.session.original_response
+        };
+        if original.start_line.is_none() {
+            original.start_line = start_line;
+        }
+        if original.headers.is_none() {
+            original.headers = headers;
+        }
+        if let Some((bytes, headers)) = body
+            && original.body_preview.is_none()
+        {
+            let mut capture = Capture::with_archive(self.request.limit, self.filter_body_limit);
+            capture.add(bytes);
+            original.body_preview = Some(capture.preview(headers));
+            original.body_complete = None;
+            original.body_encoding = headers
+                .get("content-encoding")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            self.original_bodies[index] = Some(capture);
+        }
+    }
+
+    pub fn mark_original_body_unavailable(&mut self, request: bool) {
+        if self.suppressed {
+            return;
+        }
+        let original = if request {
+            &mut self.session.original_request
+        } else {
+            &mut self.session.original_response
+        };
+        if original.body_preview.is_none() {
+            original.body_complete = Some(false);
+        }
+    }
+
     pub fn rule_logs(&mut self, shared: &mut serde_json::Value) {
         for context in shared
             .as_object_mut()
@@ -772,6 +918,8 @@ impl Recording {
             response_headers: String::new(),
             request_body: String::new(),
             response_body: String::new(),
+            original_request: OriginalMessage::default(),
+            original_response: OriginalMessage::default(),
             started_at: now(),
             duration: 0,
             request_bytes: 0,
@@ -815,6 +963,7 @@ impl Recording {
             desktop,
             request: Capture::with_archive(preview, full_limit),
             response: Capture::with_archive(preview, full_limit),
+            original_bodies: [None, None],
             request_headers: headers,
             response_headers: Headers::new(),
             receiving_request: false,
@@ -877,11 +1026,22 @@ impl Recording {
         self.session.response_bytes = bytes.len();
         if !self.suppressed {
             let mut history = self.history.lock().unwrap();
+            let [original_request, original_response] =
+                self.original_bodies.each_ref().map(Option::as_ref);
             if self.desktop && !self.session.incognito {
-                history.save_desktop(&mut self.session, [None, Some(&self.response)]);
+                history.save_desktop(
+                    &mut self.session,
+                    [
+                        None,
+                        Some(&self.response),
+                        original_request,
+                        original_response,
+                    ],
+                );
             } else {
                 self.session.response_body_complete =
                     Some(history.archive(&self.session, "response", &self.response)?);
+                history.archive_originals(&mut self.session, [original_request, original_response]);
                 history.save(&self.session);
             }
         }
@@ -950,7 +1110,16 @@ impl Recording {
             if self.desktop && !self.session.incognito && self.session.method != "CONNECT" {
                 let request = (!self.receiving_request).then_some(&self.request);
                 let response = self.session.error.is_none().then_some(&self.response);
-                history.save_desktop(&mut self.session, [request, response]);
+                let [original_request, original_response] = &self.original_bodies;
+                history.save_desktop(
+                    &mut self.session,
+                    [
+                        request,
+                        response,
+                        original_request.as_ref(),
+                        original_response.as_ref(),
+                    ],
+                );
                 return self.session.clone();
             }
             if self.session.method != "CONNECT" {
@@ -970,6 +1139,10 @@ impl Recording {
                         }
                     }
                 }
+                history.archive_originals(
+                    &mut self.session,
+                    self.original_bodies.each_ref().map(Option::as_ref),
+                );
             }
             history.save(&self.session);
         }

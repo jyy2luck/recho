@@ -8,7 +8,6 @@ const MAX_SUMMARY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RECORDS: usize = 4096;
 const PREVIEW_BYTES: usize = 512;
 const LIVE_BODY_BYTES: usize = 64 * 1024;
-const PHASES: [&str; 2] = ["request", "response"];
 
 #[derive(Clone)]
 pub(crate) struct CaptureWriter {
@@ -152,7 +151,7 @@ impl CaptureWriter {
 
 pub(super) struct PendingCapture {
     pub(super) session: Session,
-    pub(super) bodies: [Option<Arc<[u8]>>; 2],
+    pub(super) bodies: [Option<Arc<[u8]>>; 4],
     document: String,
     queued_at: Instant,
 }
@@ -212,10 +211,10 @@ impl PendingCaptures {
     pub(super) fn stage(
         &mut self,
         session: &mut Session,
-        captures: [Option<&Capture>; 2],
-    ) -> Result<[Option<Arc<[u8]>>; 2]> {
+        captures: [Option<&Capture>; 4],
+    ) -> Result<[Option<Arc<[u8]>>; 4]> {
         let previous = self.entries.get(&session.id);
-        let mut retained = previous.map_or([None, None], |entry| entry.bodies.clone());
+        let mut retained = previous.map_or([None, None, None, None], |entry| entry.bodies.clone());
         let mut used = self.body_bytes;
         let mut cached = retained.clone();
         for (index, capture) in captures.into_iter().enumerate() {
@@ -228,12 +227,7 @@ impl PendingCaptures {
             cached[index] = body.clone();
             retained[index] = body.filter(|_| fits);
             used += retained[index].as_ref().map_or(0, |body| body.len());
-            let complete = Some(retained[index].is_some());
-            if index == 0 {
-                session.request_body_complete = complete;
-            } else {
-                session.response_body_complete = complete;
-            }
+            *session.body_complete_mut(index) = Some(retained[index].is_some());
         }
         let mut saved = session.clone();
         let mut document = serde_json::to_string(&saved)?;
@@ -248,6 +242,19 @@ impl PendingCaptures {
             saved.variables = None;
             for preview in [&mut saved.request_body, &mut saved.response_body] {
                 preview.truncate(preview.floor_char_boundary(PREVIEW_BYTES));
+            }
+            for original in [&mut saved.original_request, &mut saved.original_response] {
+                if let Some(preview) = &mut original.body_preview {
+                    preview.truncate(preview.floor_char_boundary(PREVIEW_BYTES));
+                }
+            }
+            document = serde_json::to_string(&saved)?;
+        }
+        if self.summary_bytes - prior + document.len() > MAX_SUMMARY_BYTES {
+            saved.original_request = OriginalMessage::default();
+            saved.original_response = OriginalMessage::default();
+            for original in &mut retained[2..] {
+                used -= original.take().map_or(0, |body| body.len());
             }
             document = serde_json::to_string(&saved)?;
         }
@@ -312,7 +319,7 @@ impl PendingCaptures {
                 item.session.started_at,
                 item.document
             ])?;
-            for (phase, bytes) in PHASES.into_iter().zip(&item.bodies) {
+            for (phase, bytes) in CAPTURE_BODY_PHASES.into_iter().zip(&item.bodies) {
                 if let Some(bytes) = bytes {
                     body.execute(params![item.session.id, phase, bytes.as_ref()])?;
                 }
@@ -413,6 +420,74 @@ mod tests {
         assert_eq!(partial.request_body, "partial request");
         assert_eq!(partial.request_body_complete, Some(false));
     }
+
+    #[test]
+    fn original_bodies_survive_reopen_and_follow_capture_privacy() {
+        use crate::native::Phase;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut history = History::open(directory.path(), 200).unwrap();
+        history.enable_desktop_captures().unwrap();
+        let writer = history.capture_writer().unwrap();
+        let history = Arc::new(Mutex::new(history));
+        let capture = |history: &Arc<Mutex<History>>, incognito| {
+            history.lock().unwrap().incognito = incognito;
+            let mut record = Recording::new_hidden(
+                history.clone(),
+                "proxy",
+                "GET",
+                "http://localhost/after",
+                Headers::new(),
+                64,
+                false,
+            );
+            record.remember_original(
+                true,
+                Some("GET http://localhost/before".into()),
+                None,
+                Some((b"", &Headers::new())),
+            );
+            record.remember_original(
+                false,
+                None,
+                Some("x-before: yes\r\n".into()),
+                Some((&[0xff, 0x00], &Headers::new())),
+            );
+            record.request.add(b"actual request");
+            record.response.add(b"actual response");
+            record.finish(None).id
+        };
+
+        let public = capture(&history, false);
+        let private = capture(&history, true);
+        for id in [&public, &private] {
+            let store = history.lock().unwrap();
+            let request = store.live_details.get(id, Phase::Request).unwrap();
+            assert_eq!(
+                request.original.start_line.as_deref(),
+                Some("GET http://localhost/before")
+            );
+            assert_eq!(request.original.bytes, Some(vec![]));
+            let response = store.live_details.get(id, Phase::Response).unwrap();
+            assert_eq!(
+                response.original.headers.as_deref(),
+                Some("x-before: yes\r\n")
+            );
+            assert_eq!(response.original.bytes, Some(vec![0xff, 0x00]));
+        }
+        assert!(writer.flush(&history, true).unwrap());
+        let reopened = History::open(directory.path(), 200).unwrap();
+        let session = reopened.get(&public).unwrap().unwrap();
+        assert_eq!(
+            reopened.original_body(&session, true).unwrap(),
+            Some(vec![0xff, 0x00])
+        );
+        assert_eq!(
+            reopened.body(&public, "response").unwrap().0,
+            b"actual response"
+        );
+        assert!(reopened.get(&private).unwrap().is_none());
+    }
 }
 
 impl History {
@@ -420,7 +495,7 @@ impl History {
         self.pending_captures.as_ref().map(|p| p.writer.clone())
     }
 
-    pub(super) fn save_desktop(&mut self, session: &mut Session, captures: [Option<&Capture>; 2]) {
+    pub(super) fn save_desktop(&mut self, session: &mut Session, captures: [Option<&Capture>; 4]) {
         if !self.live_ids.contains_key(&session.id)
             && !matches!(self.is_archived(&session.id), Ok(Some(_)))
         {
@@ -431,13 +506,12 @@ impl History {
             Ok(bodies) => bodies,
             Err(error) => {
                 self.error = Some(error.to_string());
-                if captures[0].is_some() {
-                    session.request_body_complete = Some(false);
+                for (index, capture) in captures.into_iter().enumerate() {
+                    if capture.is_some() {
+                        *session.body_complete_mut(index) = Some(false);
+                    }
                 }
-                if captures[1].is_some() {
-                    session.response_body_complete = Some(false);
-                }
-                [None, None]
+                [None, None, None, None]
             }
         };
         if let Some(item) = self.sessions.iter_mut().find(|s| s.id == session.id) {
@@ -448,11 +522,10 @@ impl History {
         }
         if self.live_ids.contains_key(&session.id) {
             let mut live = session.clone();
-            if bodies[0].is_some() {
-                live.request_body_complete = Some(true);
-            }
-            if bodies[1].is_some() {
-                live.response_body_complete = Some(true);
+            for (index, body) in bodies.iter().enumerate() {
+                if body.is_some() {
+                    *live.body_complete_mut(index) = Some(true);
+                }
             }
             self.publish_capture_with_bodies(&live, bodies);
         }

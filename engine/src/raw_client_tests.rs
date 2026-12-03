@@ -157,7 +157,19 @@ async fn python_hooks_use_raw_target_and_preserve_binary_body_and_shared_environ
     )
     .await;
     let python = "from recho import *\ndef onRequest(context, request):\n    assert request.path == '/raw%2Fpath'\n    request.headers['X-Python'] = 'yes'\n    request.body = bytes([0,255,10,13])\n    context.shared = {'ok': 'kept'}\n    print('before')\n    return request\ndef onResponse(context, response):\n    assert context.shared['ok'] == 'kept'\n    response.body = 'changed-response'\n    print('after')\n    return response\n";
-    let session = request(json!({"url":url,"raw":"POST /raw%2Fpath HTTP/1.1\nX-Keep: one\nX-Keep: two\n\n","pythonScript":python}), tls(), 1024, Duration::from_secs(5), "", 2000).await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let history = Arc::new(Mutex::new(History::open(directory.path(), 100).unwrap()));
+    let session = request_with_history(
+        json!({"url":url,"raw":"POST /raw%2Fpath HTTP/1.1\nX-Keep: one\nX-Keep: two\n\n","pythonScript":python}),
+        tls(),
+        1024,
+        Duration::from_secs(5),
+        "",
+        2000,
+        Some((history.clone(), 1024)),
+    )
+    .await
+    .unwrap();
     let received = server.await.unwrap();
     assert!(received.starts_with(b"POST /raw%2Fpath HTTP/1.1\r\nX-Keep: one\r\nX-Keep: two\r\n"));
     assert!(received.ends_with(&[0, 255, 10, 13]));
@@ -165,6 +177,22 @@ async fn python_hooks_use_raw_target_and_preserve_binary_body_and_shared_environ
     let logs = session["scriptLogs"].as_array().unwrap();
     assert!(logs.iter().any(|s| s.as_str().unwrap().contains("before")));
     assert!(logs.iter().any(|s| s.as_str().unwrap().contains("after")));
+    let history = history.lock().unwrap();
+    let id = session["id"].as_str().unwrap();
+    let capture = history.get(id).unwrap().unwrap();
+    assert_eq!(capture.original_request.start_line, None);
+    assert_eq!(
+        capture.original_request.headers.as_deref(),
+        Some("X-Keep: one\r\nX-Keep: two")
+    );
+    assert_eq!(
+        history.original_body(&capture, false).unwrap().unwrap(),
+        b""
+    );
+    assert_eq!(
+        history.original_body(&capture, true).unwrap().unwrap(),
+        b"yes"
+    );
 }
 
 #[tokio::test]

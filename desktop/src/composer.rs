@@ -578,6 +578,7 @@ impl Composer {
             notice: (!complete).then(|| "快照仅保留预览".into()),
             rule_sources: Vec::new(),
             rule_changes: Vec::new(),
+            original: Default::default(),
         };
         request["url"] = record["url"].clone();
         request["method"] = record["method"].clone();
@@ -2508,6 +2509,7 @@ mod tests {
             notice: None,
             rule_sources: Vec::new(),
             rule_changes: Vec::new(),
+            original: Default::default(),
         };
         let command = capture_curl(&row, &detail, &detail.bytes).unwrap();
 
