@@ -361,28 +361,35 @@ impl RulesUi {
         ui.add_space(5.0);
         self.workspace
             .sync_selection(self.rules.as_deref().unwrap_or_default());
-        if self.workspace.showing_values {
-            let can_save = self.workspace_can_save();
-            list_save |= self.workspace.value_content(
-                ui,
-                worker,
-                self.rules.as_deref().unwrap_or_default(),
-                self.rules_reply
-                    .as_ref()
-                    .is_some_and(|(reply, _)| matches!(reply, RuleReply::SaveScript(_))),
-                can_save,
-            );
-        } else if self.workspace.forms {
-            self.workspace_rule_content(ui, worker);
-        } else {
-            if self.workspace.showing_manual_file || self.workspace.text_rule_id.is_none() {
-                self.workspace.files.content(ui, worker);
-            } else {
-                self.workspace
-                    .sync_text_selection(self.rules.as_deref().unwrap_or_default());
-                self.text_rule_content(ui, worker);
-            }
-        }
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: if sidebar_visible { 8 } else { 0 },
+                ..egui::Margin::ZERO
+            })
+            .show(ui, |ui| {
+                if self.workspace.showing_values {
+                    let can_save = self.workspace_can_save();
+                    list_save |= self.workspace.value_content(
+                        ui,
+                        worker,
+                        self.rules.as_deref().unwrap_or_default(),
+                        self.rules_reply
+                            .as_ref()
+                            .is_some_and(|(reply, _)| matches!(reply, RuleReply::SaveScript(_))),
+                        can_save,
+                    );
+                } else if self.workspace.forms {
+                    self.workspace_rule_content(ui, worker);
+                } else if self.workspace.showing_manual_file
+                    || self.workspace.text_rule_id.is_none()
+                {
+                    self.workspace.files.content(ui, worker);
+                } else {
+                    self.workspace
+                        .sync_text_selection(self.rules.as_deref().unwrap_or_default());
+                    self.text_rule_content(ui, worker);
+                }
+            });
         let keyboard_save = self.workspace_can_save()
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         if list_save || keyboard_save {
