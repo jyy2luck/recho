@@ -1243,7 +1243,7 @@ test('incognito requests remain in memory without SQLite records or body files',
   assert.equal(result.value.incognito,true);assert.equal(result.value.captureGroup,'private-test');
   assert.equal((await api('/library/snapshots', 'POST', { ids: [result.value.id] })).status, 400);
   assert.equal((await api('/history?limit=200')).value.some(item=>item.id===result.value.id),false);
-  const files=await readdir(path.join(directory,'bodies'));assert.equal(files.some(name=>name.startsWith(result.value.id)),false);
+  const files=await readdir(path.join(directory,'capture-bodies'));assert.equal(files.some(name=>name.startsWith(result.value.id)),false);
   const body=await request({host:'127.0.0.1',port:engine.controlPort,path:`/history/${result.value.id}/body?phase=request`,headers:{authorization:`Bearer ${token}`}});assert.equal(body.body.toString(),'private-body');
   assert.deepEqual((await api(`/history/${result.value.id}`)).value,result.value);
   assert.deepEqual((await api('/history?query=private-body')).value,[]);
@@ -1265,10 +1265,10 @@ test('gateway rules block before upstream and bypass capture without persisting 
   const base=`http://127.0.0.1:${origin.address().port}`;
   const gateways=[{id:'block',name:'block',enabled:true,layer:'l7',mode:'blockRequest',patterns:[`${base}/blocked`],showBlocked:false},{id:'bypass',name:'bypass',enabled:true,layer:'l7',mode:'bypass',patterns:[`${base}/bypass`]}];
   await api('/settings','PATCH',{gateways,gatewayEnabled:true});
-  const before=originHits;const records=(await api('/history?limit=200')).value.length;const files=(await readdir(path.join(directory,'bodies'))).length;
+  const before=originHits;const records=(await api('/history?limit=200')).value.length;const files=(await readdir(path.join(directory,'capture-bodies'))).length;
   assert.equal((await request({host:'127.0.0.1',port:engine.proxyPort,path:`${base}/blocked`})).status,403);assert.equal(originHits,before);
   assert.equal((await request({host:'127.0.0.1',port:engine.proxyPort,path:`${base}/bypass`})).status,200);assert.equal(originHits,before+1);
-  assert.equal((await api('/history?limit=200')).value.length,records);assert.equal((await readdir(path.join(directory,'bodies'))).length,files);
+  assert.equal((await api('/history?limit=200')).value.length,records);assert.equal((await readdir(path.join(directory,'capture-bodies'))).length,files);
 });
 
 test('mirror maps host and port while Host policy remains selectable', async t => {
@@ -1436,7 +1436,7 @@ test('the reserved certificate URL serves only the current public CA through the
   });
   await api('/settings', 'PATCH', { upstreamEnabled: true, upstreamProfiles: [{ id: 'ca-upstream', name: 'CA forwarding guard', host: '127.0.0.1', port, mode: 'allow', patterns: ['*'] }], activeUpstreamProfile: 'ca-upstream' });
   const history = (await api('/history?limit=200')).value;
-  const bodyFiles = await readdir(path.join(directory, 'bodies'));
+  const bodyFiles = await readdir(path.join(directory, 'capture-bodies'));
   const expected = new X509Certificate(await readFile(engine.caPath));
   const download = (url = 'http://cert.recho.local/ca', method = 'GET') => request({ host: '127.0.0.1', port: engine.proxyPort, path: url, method, signal: AbortSignal.timeout(3000) });
   const certificate = await download();
@@ -1476,7 +1476,7 @@ test('the reserved certificate URL serves only the current public CA through the
   assert.equal(rejectedMethod.headers.allow, 'GET, HEAD');
   assert.equal(forwarded, 0);
   assert.deepEqual((await api('/history?limit=200')).value, history);
-  assert.deepEqual(await readdir(path.join(directory, 'bodies')), bodyFiles);
+  assert.deepEqual(await readdir(path.join(directory, 'capture-bodies')), bodyFiles);
   assert.equal((await request({ host: '127.0.0.1', port: engine.controlPort, path: '/ca' })).status, 401);
   assert.equal((await download('http://cert.recho.local.evil/ca')).body.toString(), 'ordinary forwarded response');
   assert.equal(forwarded, 1);

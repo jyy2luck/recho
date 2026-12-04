@@ -1434,11 +1434,16 @@ fn main() -> eframe::Result {
             .with_app_id("io.github.jyy2luck.recho")
             .with_decorations(!cfg!(windows))
             .with_icon(icon.clone()),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         renderer: eframe::Renderer::Wgpu,
         #[cfg(windows)]
         wgpu_options: windows_wgpu_options(),
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        wgpu_options: eframe::WgpuConfiguration {
+            surface: eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY,
+            ..Default::default()
+        },
+        #[cfg(not(any(windows, target_os = "macos")))]
         renderer: eframe::Renderer::Glow,
         multisampling: 0,
         depth_buffer: 0,

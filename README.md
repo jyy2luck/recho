@@ -11,7 +11,7 @@ Windows/macOS 抓包工具的纯 Rust 重写，使用 **egui/eframe** 构建界�
 - macOS 使用原生系统菜单，Windows 使用窗口菜单。两个平台均提供代理、证书入口和六种配色。每种配色都有深浅两版，默认使用黑白配色并跟随系统外观。
 
 抓包列表只同步摘要，打开详情时读取正文。列表与长文本使用虚拟滚动，空闲时按事件重绘。
-Windows 使用 wgpu/Direct3D 12 渲染，macOS 使用 Glow/OpenGL。
+Windows 使用 wgpu/Direct3D 12 渲染，macOS 使用 wgpu/Metal 渲染。
 
 ![recho 工作台](research/workbench.png)
 
