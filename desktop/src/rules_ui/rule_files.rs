@@ -4,9 +4,11 @@ use eframe::egui::{
     self,
     text::{CCursor, CCursorRange},
 };
-use recho_core::native::{RuleFile, RuleFileLine, RuleWorkspace, SUPPORTED_OPERATIONS};
+use recho_core::native::{
+    RuleFile, RuleFileDiagnostic, RuleFileLine, RuleWorkspace, SUPPORTED_OPERATIONS,
+};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
 struct FileDraft {
@@ -52,6 +54,14 @@ impl Draft {
     fn from_workspace(base: RuleWorkspace) -> Self {
         let rows = base.files.iter().map(FileDraft::saved).collect();
         Self { base, rows }
+    }
+
+    fn display_rows(&self) -> impl Iterator<Item = (usize, &FileDraft)> {
+        // Default is pinned in the sidebar. Indices still address the saved execution order.
+        let rows = self.rows.iter().enumerate();
+        rows.clone()
+            .filter(|(_, row)| row.file.name == "Default")
+            .chain(rows.filter(|(_, row)| row.file.name != "Default"))
     }
 
     fn add_file(&mut self, name: &str, text: String, enabled: bool, group: Option<&str>) -> usize {
@@ -211,6 +221,7 @@ fn unique_name(label: &str, exists: impl Fn(&str) -> bool) -> String {
 
 enum Target {
     Capture(String, String),
+    Imported(String),
     Source {
         file: String,
         line: usize,
@@ -224,6 +235,7 @@ pub(super) struct FileEditor {
     draft: Option<Draft>,
     pub(super) references: std::collections::BTreeMap<String, Vec<recho_core::native::RuleSource>>,
     pub(super) lines: Vec<RuleFileLine>,
+    diagnostics: BTreeMap<String, Vec<RuleFileDiagnostic>>,
     index: usize,
     reply: Option<(Change, RequestHandle)>,
     target: Option<Target>,
@@ -264,6 +276,16 @@ impl FileEditor {
                 .as_ref()
                 .and_then(|d| d.rows.get(self.index))
                 .is_some_and(FileDraft::dirty)
+    }
+
+    pub(super) fn has_draft(&self, name: &str) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            draft.rows.iter().any(|row| {
+                row.dirty()
+                    && (row.file.name == name
+                        || row.original.as_ref().is_some_and(|file| file.name == name))
+            })
+        })
     }
 
     pub(super) fn status_available(&self) -> bool {
@@ -314,11 +336,27 @@ impl FileEditor {
         });
     }
 
+    pub(super) fn select_imported(&mut self, name: &str) {
+        self.load = true;
+        self.target = Some(Target::Imported(name.to_owned()));
+    }
+
     pub(super) fn read_references(&mut self, value: &mut Value) -> Result<(), String> {
         self.references = match value.get_mut("valueReferences") {
             Some(map) => serde_json::from_value(map.take()).map_err(|e| e.to_string())?,
             None => Default::default(),
         };
+        self.diagnostics.clear();
+        if let Some(items) = value.get_mut("diagnostics") {
+            let items = serde_json::from_value::<Vec<RuleFileDiagnostic>>(items.take())
+                .map_err(|e| e.to_string())?;
+            for item in items {
+                self.diagnostics
+                    .entry(item.file.clone())
+                    .or_default()
+                    .push(item);
+            }
+        }
         Ok(())
     }
 
@@ -378,6 +416,18 @@ impl FileEditor {
         self.generation += 1;
         self.highlight = None;
         match target {
+            Target::Imported(name) => {
+                if let Some(index) = draft
+                    .rows
+                    .iter()
+                    .position(|row| row.original.as_ref().is_some_and(|file| file.name == name))
+                {
+                    self.index = index;
+                    self.delete = false;
+                    self.discard = false;
+                    self.notice = None;
+                }
+            }
             Target::Capture(method, url) => {
                 let host = url::Url::parse(&url)
                     .ok()
@@ -543,18 +593,25 @@ impl FileEditor {
                     change = Some(Change::Global(enabled));
                 }
             });
+            let enabled = draft
+                .base
+                .files
+                .iter()
+                .filter(|file| file.enabled && draft.base.enabled)
+                .count();
+            ui.weak(format!("已启用 {enabled} 个规则集"));
             ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt("rule_files_list")
                 .show(ui, |ui| {
                     let mut group = None;
                     let mut occupied = BTreeSet::new();
-                    for (i, row) in draft.rows.iter().enumerate() {
+                    for (i, row) in draft.display_rows() {
                         let file = &row.file;
                         if group != Some(&file.group) {
                             group = Some(&file.group);
                             occupied.insert(file.group.as_str());
-                            if group_header(ui, &file.group) {
+                            if !file.group.is_empty() && group_header(ui, &file.group) {
                                 add_to = Some(file.group.clone());
                             }
                         }
@@ -570,14 +627,20 @@ impl FileEditor {
                                 if toggle.changed() {
                                     change = Some(Change::Toggle(i, enabled));
                                 }
-                                let label = if row.dirty() {
-                                    format!("{} *", file.name)
-                                } else {
-                                    file.name.clone()
-                                };
+                                let mut label = file.name.clone();
+                                if row.dirty() {
+                                    label.push_str(" *");
+                                }
+                                if row
+                                    .original
+                                    .as_ref()
+                                    .is_some_and(|f| self.diagnostics.contains_key(&f.name))
+                                {
+                                    label.push_str(" · 待修复");
+                                }
                                 let response =
                                     crate::workbench::sidebar_row(ui, label, Some(self.index == i))
-                                        .on_hover_text("双击保存此文件");
+                                        .on_hover_text(format!("{}\n双击保存此文件", file.name));
                                 if response.clicked() || response.double_clicked() {
                                     click = Some((i, response.double_clicked()));
                                 }
@@ -613,6 +676,12 @@ impl FileEditor {
     pub(super) fn content(&mut self, ui: &mut egui::Ui, worker: &Worker) {
         ui.horizontal_wrapped(|ui| {
             ui.strong("规则文件");
+            if ui
+                .add_enabled(self.can_save(), egui::Button::new("保存"))
+                .clicked()
+            {
+                self.request(worker, true);
+            }
             ui.menu_button("语法帮助", |ui| {
                 ui.set_max_width(400.0);
                 ui.label(
@@ -666,11 +735,12 @@ impl FileEditor {
             let label = ui.label("分组");
             ui.text_edit_singleline(&mut row.file.group)
                 .labelled_by(label.id);
-            if ui.add_enabled(i > 0, egui::Button::new("上移")).clicked() {
+            ui.label(format!("执行顺序 {}", i + 1));
+            if ui.add_enabled(i > 0, egui::Button::new("提前")).clicked() {
                 change = Some(Change::Move(i, i - 1));
             }
             if ui
-                .add_enabled(i + 1 < len, egui::Button::new("下移"))
+                .add_enabled(i + 1 < len, egui::Button::new("延后"))
                 .clicked()
             {
                 change = Some(Change::Move(i, i + 1));
@@ -722,6 +792,45 @@ impl FileEditor {
                 }
             }
             return change;
+        }
+        if let Some(original) = &row.original
+            && let Some(issues) = self.diagnostics.get(&original.name)
+        {
+            let saved_text = draft
+                .base
+                .files
+                .iter()
+                .find(|f| f.name == original.name)
+                .is_some_and(|f| f.text == row.file.text);
+            egui::CollapsingHeader::new(format!("待修复 · {} 处", issues.len()))
+                .id_salt(("rule_file_issues", &original.name))
+                .default_open(true)
+                .show(ui, |ui| {
+                    if !saved_text {
+                        ui.weak("以下行号来自已保存的版本。");
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(108.0)
+                        .id_salt("issues")
+                        .show(ui, |ui| {
+                            for issue in issues {
+                                if ui
+                                    .add_enabled(
+                                        saved_text,
+                                        egui::Link::new(format!(
+                                            "第 {} 行 · {}",
+                                            issue.line, issue.message
+                                        )),
+                                    )
+                                    .clicked()
+                                    && let Some(line) =
+                                        row.file.text.lines().nth(issue.line.saturating_sub(1))
+                                {
+                                    self.highlight = source_range(&row.file.text, issue.line, line);
+                                }
+                            }
+                        });
+                });
         }
         edit_text(
             ui,
@@ -929,6 +1038,37 @@ mod tests {
 
     fn reply(workspace: &RuleWorkspace) -> Value {
         json!({"files":workspace.files, "enabled":workspace.enabled,"error":null})
+    }
+
+    #[test]
+    fn imported_default_is_pinned_without_moving_rules_or_losing_drafts() {
+        let mut editor = FileEditor::default();
+        let workspace: RuleWorkspace = serde_json::from_value(json!({"files":[
+            {"name":"2","text":"# first"},
+            {"name":"Default","text":""},
+            {"name":"Test","text":"# second"}
+        ]}))
+        .unwrap();
+        editor.receive(Change::Load, reply(&workspace)).unwrap();
+        editor.draft.as_mut().unwrap().rows[0].file.text.push('!');
+        editor.select_imported("Default");
+        editor.load = false;
+        let mut result = reply(&workspace);
+        result["diagnostics"] = json!([{"file":"Test","line":1,"message":"缺少引用"}]);
+        editor.receive(Change::Load, result).unwrap();
+        let draft = editor.draft.as_ref().unwrap();
+        assert_eq!(editor.index, 1);
+        assert_eq!(
+            draft.display_rows().map(|(i, _)| i).collect::<Vec<_>>(),
+            vec![1, 0, 2]
+        );
+        assert!(editor.has_draft("2"));
+        assert_eq!(draft.base.files, workspace.files);
+        assert_eq!(editor.diagnostics["Test"][0].line, 1);
+        editor
+            .read_references(&mut json!({"diagnostics":[]}))
+            .unwrap();
+        assert!(editor.diagnostics.is_empty());
     }
 
     #[test]

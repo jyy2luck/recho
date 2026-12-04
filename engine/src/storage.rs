@@ -548,7 +548,11 @@ impl History {
         self.revision += 1;
         self.reset_capture_updates();
     }
-    pub(crate) fn discard_captures(&mut self, group: Option<&str>, ids: Option<&[String]>) -> usize {
+    pub(crate) fn discard_captures(
+        &mut self,
+        group: Option<&str>,
+        ids: Option<&[String]>,
+    ) -> usize {
         let removed: Vec<_> = self
             .live_ids
             .iter()

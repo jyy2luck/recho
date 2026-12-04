@@ -318,8 +318,11 @@ impl History {
                  {CAPTURE_DETAIL_JOIN} WHERE (?1 = '' OR instr(lower({CAPTURE_DOCUMENT}), lower(?1)) > 0)
                  ORDER BY started_at DESC, sessions.rowid DESC LIMIT ?2"
             ))?;
-            let mut rows =
-                statement.query(params![query, self.limit as i64, serde_json::to_string(&ids)?])?;
+            let mut rows = statement.query(params![
+                query,
+                self.limit as i64,
+                serde_json::to_string(&ids)?
+            ])?;
             while let Some(row) = rows.next()? {
                 let document = row.get_ref(0)?.as_str().map_err(crate::wire::Error::bad)?;
                 let session: Session = serde_json::from_str(document)?;
@@ -720,7 +723,13 @@ mod tests {
         history.insert(&capture("old-first", "default", time));
         history.insert(&capture("old-second", "default", time));
         assert_eq!(history.discard_captures(Some("default"), None), 2);
-        assert!(history.desktop_history_page(None, 0, "").unwrap().rows.is_empty());
+        assert!(
+            history
+                .desktop_history_page(None, 0, "")
+                .unwrap()
+                .rows
+                .is_empty()
+        );
         let first = capture("new-first", "default", time);
         let second = capture("new-second", "default", time);
         history.insert(&first);
@@ -809,7 +818,12 @@ mod tests {
         assert_eq!((selected.count(), selected.active), (1, 1));
         drop(history);
         let mut history = shared.lock().unwrap();
-        assert!(history.find_capture(&live_id.to_string(), true).unwrap().is_some());
+        assert!(
+            history
+                .find_capture(&live_id.to_string(), true)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(history.discard_captures(Some("default"), None), 207);
         assert!(
             history

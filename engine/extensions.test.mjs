@@ -129,6 +129,46 @@ test('rule files apply atomically to real traffic and retain capture provenance'
   assert.deepEqual((await api('/history/' + session.id)).value.ruleSources, [hit]);
 });
 
+test('handwritten resBody replaces an unfinished upstream body and its stale headers', async t => {
+  const { engine, api } = await fixture(t);
+  const origin = http.createServer((req, res) => {
+    if (req.method !== 'HEAD') res.setHeader('trailer', 'Digest');
+    res.writeHead(202, {
+      'content-type': 'text/plain', 'content-encoding': 'gzip', etag: '"upstream"',
+    });
+    if (req.method === 'HEAD') res.end();
+    else res.write(gzipSync('original chunk'));
+  });
+  const authority = '127.0.0.1:' + await listen(origin);
+  t.after(() => { origin.closeAllConnections(); origin.close(); });
+  const replacement = '修改后的正文';
+  const values = [{ id: 'body', name: 'new-body', kind: 'text', text: replacement }];
+  assert.equal((await api('/rules/values', 'PUT', { values, expected: [] })).status, 200);
+  const text = `${authority} resBody://{new-body}\n${authority} resBody://(fallback)`;
+  const files = [{ name: 'migration', text, group: '', enabled: true }];
+  assert.equal((await api('/rule-files', 'PUT', {
+    files, enabled: true, expected: { files: [], enabled: true },
+  })).status, 200);
+  const send = method => fetch('http://127.0.0.1:' + engine.proxyPort, {
+    method, path: `http://${authority}/stream`, headers: { host: authority },
+  });
+  const response = await send('GET');
+  assert.equal(response.status, 202);
+  assert.equal(response.headers.get('content-type'), 'text/plain');
+  assert.equal(response.headers.get('content-length'), String(Buffer.byteLength(replacement)));
+  for (const header of ['content-encoding', 'etag', 'trailer']) {
+    assert.equal(response.headers.get(header), null);
+  }
+  assert.equal(await response.text(), replacement);
+  const capture = (await api('/state')).value.sessions[0];
+  const history = (await api('/history/' + capture.id)).value;
+  assert.deepEqual(history.ruleSources, [{ file: 'migration', line: 1, text: text.split('\n')[0] }]);
+  assert.equal(history.originalResponse.bodyComplete, false);
+  const head = await send('HEAD');
+  assert.equal(head.status, 202);
+  assert.equal(await head.text(), '');
+});
+
 test('shared Values update rewritten and local responses without editing their rules', async t => {
   const { engine, api, restart } = await fixture(t);
   let upstreamHits = 0;

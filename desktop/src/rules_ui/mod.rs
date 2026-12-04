@@ -4,6 +4,7 @@ mod file_rule;
 mod rule_files;
 mod share;
 mod syntax;
+mod transfer;
 mod workspace;
 
 use crate::sharing::ShareUi;
@@ -139,7 +140,8 @@ pub(super) struct RulesUi {
     settings_error: Option<String>,
     logs: Option<Vec<Value>>,
     log_reply: Option<RequestHandle>,
-    file: Option<(bool, crate::files::FilePick)>,
+    legacy_export: Option<crate::files::FilePick>,
+    transfer: transfer::Transfer,
     sharing: ShareUi<Value>,
 }
 
@@ -180,7 +182,8 @@ impl RulesUi {
             || self.delete.is_some()
             || self.new_folder.is_some()
             || self.logs.is_some()
-            || self.file.is_some()
+            || self.legacy_export.is_some()
+            || self.transfer.is_open()
             || self.sharing.is_open()
             || self.breakpoint.is_some()
     }
@@ -451,6 +454,7 @@ impl RulesUi {
                 });
             }
         });
+        self.transfer.status(ui);
         for error in [&self.source_error, &self.settings_error, &self.error]
             .into_iter()
             .flatten()
@@ -482,7 +486,8 @@ impl RulesUi {
 
         let ready = self.rules_reply.is_none()
             && self.source_error.is_none()
-            && self.file.is_none()
+            && self.legacy_export.is_none()
+            && !self.transfer.is_open()
             && !self.sharing.is_open();
         let folders = self.folders(FolderTarget::Category(self.category));
         let mut edit_index = None;
@@ -553,11 +558,11 @@ impl RulesUi {
                             ui.close();
                         }
                     });
-                    if ui.button("导入").clicked() {
-                        self.file = Some((false, crate::files::pick("json", false, ui.ctx())));
+                    if ui.button("导入…").clicked() {
+                        self.transfer.open_import();
                     }
-                    if ui.button("导出").clicked() {
-                        self.file = Some((true, crate::files::pick("json", true, ui.ctx())));
+                    if ui.button("导出本地规则…").clicked() {
+                        self.legacy_export = Some(crate::files::pick("json", true, ui.ctx()));
                     }
                 });
             });
@@ -868,9 +873,12 @@ impl RulesUi {
     }
 
     pub(super) fn dialogs(&mut self, ctx: &egui::Context, worker: &Worker) {
-        self.finish_file(worker);
+        self.finish_legacy_export();
         if self.open {
             self.rules_dialog(ctx, worker);
+        }
+        if let Some(imported) = self.transfer.poll(ctx, worker, &self.workspace) {
+            self.show_imported(worker, imported);
         }
         self.file_rule_dialog(ctx, worker);
         if let Some(rule) = self.sharing.poll(ctx, share::preview_rule) {
@@ -1109,59 +1117,24 @@ impl RulesUi {
         }
     }
 
-    fn finish_file(&mut self, worker: &Worker) {
-        let Some((save, result)) = self
-            .file
-            .as_mut()
-            .and_then(|(save, reply)| finished(reply).map(|result| (*save, result)))
-        else {
+    fn finish_legacy_export(&mut self) {
+        let Some(result) = self.legacy_export.as_mut().and_then(finished) else {
             return;
         };
-        self.file = None;
+        self.legacy_export = None;
         let result = (|| -> Result<(), String> {
             let Some(path) = result? else { return Ok(()) };
             let Some(rules) = &self.rules else {
                 return Err("请先加载规则列表。".into());
             };
-            if save {
-                let values = self.workspace.values.as_deref().unwrap_or_default();
-                let exported = rules
-                    .iter()
-                    .map(|rule| share::inline_values(rule, values))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let bytes = serde_json::to_vec_pretty(&json!({"rules": exported}))
-                    .map_err(|e| e.to_string())?;
-                recho_core::native::write_local_file(&path, &bytes)?;
-            } else {
-                use std::io::Read;
-                let file = std::fs::File::open(path).map_err(|err| err.to_string())?;
-                let mut bytes = Vec::new();
-                const LIMIT: u64 = 16 * 1024 * 1024;
-                file.take(LIMIT + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|err| err.to_string())?;
-                if bytes.len() as u64 > LIMIT {
-                    return Err("规则文件超过 16 MiB。".into());
-                }
-                let mut value: Value =
-                    serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
-                if value.is_object() {
-                    value = value["rules"].take();
-                }
-                let Value::Array(imported) = value else {
-                    return Err("规则文件需要 JSON 数组。".into());
-                };
-                let mut next = rules.clone();
-                for mut item in imported {
-                    let object = item.as_object_mut().ok_or("规则必须为 JSON 对象。")?;
-                    object.insert("id".into(), json!(uuid::Uuid::new_v4().to_string()));
-                    // Imported scripts and broad matches require an explicit enable action.
-                    object.insert("enabled".into(), json!(false));
-                    next.push(item);
-                }
-                self.save_list(worker, next, None, false);
-            }
-            Ok(())
+            let values = self.workspace.values.as_deref().unwrap_or_default();
+            let exported = rules
+                .iter()
+                .map(|rule| share::inline_values(rule, values))
+                .collect::<Result<Vec<_>, _>>()?;
+            let bytes = serde_json::to_vec_pretty(&json!({"rules": exported}))
+                .map_err(|e| e.to_string())?;
+            recho_core::native::write_local_file(&path, &bytes)
         })();
         if let Err(error) = result {
             self.error = Some(error);

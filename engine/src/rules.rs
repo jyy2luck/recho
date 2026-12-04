@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 #[path = "rule_edits.rs"]
 mod edits;
+mod transfer;
+pub const MAX_RULE_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
 use edits::Modification;
 pub use edits::preview as preview_edit;
 
@@ -175,7 +177,7 @@ enum ValueKind {
     Python,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RuleValue {
     id: String,
@@ -986,7 +988,7 @@ fn compile_files(files: &Workspace, values: &[RuleValue]) -> Result<Arc<Compiled
 
 impl Saved {
     fn files_reply(&self) -> Value {
-        self.compiled.add_value_references(json!({
+        self.compiled.add_source_details(json!({
             "files": self.files.files,
             "enabled": self.files.enabled,
             "error": self.error,
@@ -1000,7 +1002,7 @@ impl Saved {
 
     fn values_reply(&self) -> Value {
         self.compiled
-            .add_value_references(json!({"values": self.values, "error": self.error}))
+            .add_source_details(json!({"values": self.values, "error": self.error}))
     }
 }
 
@@ -1193,6 +1195,7 @@ impl Rules {
             rule.resolve(&sources)?;
         }
         let compiled = compile_files(&saved.files, &values)?;
+        compiled.reject_new_diagnostics(&saved.compiled, |_| true)?;
         self.store(&rules, &values, &saved.files)?;
         saved.compiled = compiled;
         saved.rules = rules;

@@ -18,6 +18,7 @@ use crate::{
 pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "reqHeaders",
     "resHeaders",
+    "resBody",
     "file",
     "host",
     "statusCode",
@@ -97,6 +98,13 @@ pub struct RuleFileStatus {
     pub code: u16,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleFileDiagnostic {
+    pub file: String,
+    pub line: usize,
+    pub message: String,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Resolved {
     pub host: Option<HostRoute>,
@@ -104,6 +112,7 @@ pub(crate) struct Resolved {
     pub response_headers: Headers,
     pub direct: Option<(u16, String)>,
     pub replace_status: Option<u16>,
+    response_body: Option<(Arc<str>, usize)>,
     pub sources: Vec<Source>,
     pub request_sources: Vec<Source>,
     request_header_sources: BTreeMap<String, usize>,
@@ -148,6 +157,42 @@ impl Resolved {
         }
     }
 
+    pub(crate) fn replaces_response_body(&self) -> bool {
+        self.response_body.is_some()
+    }
+
+    pub(crate) fn rewrite_body(
+        &self,
+        response: &mut ResponseData,
+        changes: &mut Vec<RuleChange>,
+    ) -> bool {
+        let Some((body, source)) = &self.response_body else {
+            return false;
+        };
+        let body_changed = response.body.as_deref() != Some(body)
+            || response.binary_body.is_some()
+            || response.headers.contains_key("content-encoding");
+        response.body = Some(body.to_string());
+        response.binary_body = None;
+        let mut headers_changed = false;
+        for name in [
+            "content-encoding",
+            "content-length",
+            "content-md5",
+            "content-digest",
+            "digest",
+            "etag",
+            "trailer",
+            "transfer-encoding",
+        ] {
+            headers_changed |= response.headers.remove(name).is_some();
+        }
+        if body_changed || headers_changed {
+            self.record_rewrite(*source, changes, true, false, headers_changed, body_changed);
+        }
+        true
+    }
+
     pub(crate) fn take_direct(&mut self, changes: &mut Vec<RuleChange>) -> Option<ResponseData> {
         let (status, body) = self.direct.take()?;
         if let Some(index) = self.direct_source {
@@ -187,6 +232,7 @@ impl Resolved {
 pub(crate) struct Compiled {
     lines: Vec<Line>,
     pub(crate) rule_lines: Vec<RuleFileLine>,
+    pub(crate) diagnostics: Vec<RuleFileDiagnostic>,
     // Include inactive files so a shared Value cannot be removed from underneath them.
     references: Vec<(Source, HashSet<String>)>,
 }
@@ -206,6 +252,7 @@ enum Action {
     Host(HostTarget),
     RequestHeaders(Arc<Headers>),
     ResponseHeaders(Arc<Headers>),
+    ResponseBody(Arc<str>),
     File { body: Arc<str>, key: Option<String> },
     Status(u16),
     ReplaceStatus(u16),
@@ -217,6 +264,7 @@ impl Action {
             Self::Host(_) => "host",
             Self::RequestHeaders(_) => "reqHeaders",
             Self::ResponseHeaders(_) => "resHeaders",
+            Self::ResponseBody(_) => "resBody",
             Self::File { .. } => "file",
             Self::Status(_) => "statusCode",
             Self::ReplaceStatus(_) => "replaceStatus",
@@ -425,6 +473,27 @@ fn valid_key(key: &str) -> bool {
     valid_name(key) && !key.chars().any(char::is_whitespace) && !key.contains(['{', '}', '`'])
 }
 
+fn windows_file_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let prefix = bytes[..bytes.len().min(7)].to_ascii_lowercase();
+    if prefix.starts_with(b"\\\\") || prefix.starts_with(b"%5c%5c") {
+        return true;
+    }
+    let Some((drive, rest)) = prefix.split_first() else {
+        return false;
+    };
+    drive.is_ascii_alphabetic()
+        && rest
+            .strip_prefix(b":")
+            .or_else(|| rest.strip_prefix(b"%3a"))
+            .is_some_and(|path| {
+                path.starts_with(b"/")
+                    || path.starts_with(b"\\")
+                    || path.starts_with(b"%2f")
+                    || path.starts_with(b"%5c")
+            })
+}
+
 impl Compiled {
     pub(crate) fn compile<'a>(
         workspace: &Workspace,
@@ -436,6 +505,7 @@ impl Compiled {
         let mut lines = vec![];
         let mut rule_lines = vec![];
         let mut references = vec![];
+        let mut diagnostics = vec![];
         let mut names = HashSet::new();
         let mut values = BTreeMap::new();
         for (key, text) in shared {
@@ -455,6 +525,18 @@ impl Compiled {
                     file.name
                 )));
             }
+            let first_diagnostic = diagnostics.len();
+            let mut report = |line: usize, message: String| {
+                if file.enabled {
+                    return Err(Error::bad(format!("{}:{line} {message}", file.name)));
+                }
+                diagnostics.push(RuleFileDiagnostic {
+                    file: file.name.clone(),
+                    line,
+                    message,
+                });
+                Ok(())
+            };
             let mut embedded = BTreeMap::new();
             let mut rules = vec![];
             let mut input = file.text.lines().enumerate();
@@ -462,28 +544,24 @@ impl Compiled {
                 let text = raw.trim();
                 if let Some(name) = text.strip_prefix("```") {
                     let name = name.trim();
-                    if !valid_key(name) || embedded.contains_key(name) {
-                        return Err(Error::bad(format!(
-                            "{}:{} 无效或重复的内嵌值名称",
-                            file.name,
-                            n + 1
-                        )));
+                    let valid = valid_key(name) && !embedded.contains_key(name);
+                    if !valid {
+                        report(n + 1, "无效或重复的内嵌值名称".into())?;
                     }
                     let mut body = Vec::new();
-                    loop {
+                    let closed = loop {
                         match input.next() {
-                            Some((_, end)) if end.trim() == "```" => break,
+                            Some((_, end)) if end.trim() == "```" => break true,
                             Some((_, body_line)) => body.push(body_line),
                             None => {
-                                return Err(Error::bad(format!(
-                                    "{}:{} 内嵌值缺少结束标记",
-                                    file.name,
-                                    n + 1
-                                )));
+                                report(n + 1, "内嵌值缺少结束标记".into())?;
+                                break false;
                             }
                         }
+                    };
+                    if valid && closed {
+                        embedded.insert(name.to_owned(), Operand::new(body.join("\n")));
                     }
-                    embedded.insert(name.to_owned(), Operand::new(body.join("\n")));
                 } else if !text.is_empty() && !text.starts_with('#') {
                     rules.push((n + 1, raw));
                 }
@@ -496,8 +574,13 @@ impl Compiled {
                 };
                 let mut keys = HashSet::new();
                 let (parsed, patterns, editable_status) =
-                    Line::parse(source, &embedded, &values, &mut keys)
-                        .map_err(|e| Error::bad(format!("{}:{} {}", file.name, line, e)))?;
+                    match Line::parse(source, &embedded, &values, &mut keys) {
+                        Ok(parsed) => parsed,
+                        Err(error) => {
+                            report(line, error.message)?;
+                            continue;
+                        }
+                    };
                 if !keys.is_empty() {
                     references.push((parsed.source.clone(), keys));
                 }
@@ -517,6 +600,7 @@ impl Compiled {
                     lines.push(parsed);
                 }
             }
+            diagnostics[first_diagnostic..].sort_by_key(|item| item.line);
         }
         // Stable within each priority level, including actions on the same line.
         lines.sort_by_key(|line| !line.important);
@@ -524,10 +608,35 @@ impl Compiled {
             lines,
             rule_lines,
             references,
+            diagnostics,
         })
     }
 
-    pub(crate) fn add_value_references(&self, mut reply: Value) -> Value {
+    pub(crate) fn reject_new_diagnostics(
+        &self,
+        previous: &Self,
+        retained_file: impl Fn(&str) -> bool,
+    ) -> Result<()> {
+        let previous: HashSet<_> = previous
+            .diagnostics
+            .iter()
+            .map(|item| (item.file.as_str(), item.line))
+            .collect();
+        if let Some(item) = self.diagnostics.iter().find(|item| {
+            retained_file(&item.file) && !previous.contains(&(item.file.as_str(), item.line))
+        }) {
+            return Err(Error::bad(format!(
+                "{}:{} {}",
+                item.file, item.line, item.message
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_source_details(&self, mut reply: Value) -> Value {
+        if !self.diagnostics.is_empty() {
+            reply["diagnostics"] = serde_json::json!(self.diagnostics);
+        }
         if !self.references.is_empty() {
             let mut names: BTreeMap<&str, Vec<&Source>> = BTreeMap::new();
             for (source, keys) in &self.references {
@@ -591,6 +700,10 @@ impl Compiled {
                             &mut result.response_header_sources,
                             source,
                         );
+                    }
+                    Action::ResponseBody(body) if result.response_body.is_none() => {
+                        result.response_body = Some((body.clone(), source));
+                        response_hit = true;
                     }
                     Action::Status(code) if result.direct.is_none() => {
                         result.direct = Some((*code, String::new()));
@@ -731,6 +844,11 @@ impl Line {
                 actions.push(Action::Host(HostTarget::parse(token)?));
                 continue;
             }
+            if windows_file_path(token) {
+                return Err(Error::bad(
+                    "当前不读取外部文件路径，请改用 file://{Value} 或内联值",
+                ));
+            }
             let (name, raw) = token.split_once("://").ok_or_else(|| {
                 Error::bad(format!("不支持的操作 {token}，含空格的内容请放入 Values"))
             })?;
@@ -790,7 +908,12 @@ impl Line {
                 inline = Operand::new(value);
                 (&inline, None)
             } else {
-                if name == "file"
+                if matches!(name, "file" | "resBody") && windows_file_path(raw) {
+                    return Err(Error::bad(format!(
+                        "{name} 当前不读取外部文件路径，请改用 {name}://{{Value}} 或内联值"
+                    )));
+                }
+                if matches!(name, "file" | "resBody")
                     || raw.starts_with(['{', '(', '<', '`', '/', '.', '~'])
                     || raw.contains("://")
                     || raw.contains('\\')
@@ -805,6 +928,7 @@ impl Line {
             actions.push(match name {
                 "reqHeaders" => Action::RequestHeaders(value.headers()?),
                 "resHeaders" => Action::ResponseHeaders(value.headers()?),
+                "resBody" => Action::ResponseBody(value.text.clone()),
                 "file" => Action::File {
                     body: value.text.clone(),
                     key: key.map(str::to_owned),
@@ -1222,5 +1346,40 @@ mod tests {
             let error = Compiled::compile(&workspace(&format!("# rule\n{text}")), []).unwrap_err();
             assert!(error.message.contains("Demo:2"), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn disabled_files_preserve_valid_metadata_and_report_invalid_lines() {
+        let mut ws = workspace(concat!(
+            "example.test file://{body}\n",
+            "example.test C%3A%5Cexample.json\n",
+            "example.test resBody://{missing}\n",
+            "``` invalid key\nvalue\n```\n",
+            "example.test replaceStatus://503\n",
+            "``` unclosed\nvalue",
+        ));
+        let values = [("body", "demo")];
+        ws.enabled = false;
+        assert!(Compiled::compile(&ws, values).is_err());
+        ws.enabled = true;
+        ws.files[0].enabled = false;
+        let compiled = Compiled::compile(&ws, values).unwrap();
+        assert_eq!(
+            compiled
+                .diagnostics
+                .iter()
+                .map(|d| d.line)
+                .collect::<Vec<_>>(),
+            [2, 3, 4, 8]
+        );
+        assert!(compiled.diagnostics[0].message.contains("外部文件路径"));
+        assert_eq!(compiled.rule_lines.len(), 2);
+        assert!(compiled.rule_lines.iter().all(|line| !line.enabled));
+        assert_eq!(
+            compiled.add_source_details(json!({}))["valueReferences"]["body"][0]["line"],
+            1
+        );
+        let resolved = compiled.resolve(&request("http://example.test/", "GET"));
+        assert!(resolved.direct.is_none() && resolved.replace_status.is_none());
     }
 }

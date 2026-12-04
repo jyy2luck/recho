@@ -10,13 +10,13 @@ mod live_details;
 pub use crate::certificates::PublicCertificate;
 pub use crate::identity::CERTIFICATE_DOWNLOAD_URL;
 pub use crate::local_network::proxy_addresses;
-pub use crate::rules::{RuleChange, RulePart};
+pub use crate::rules::{MAX_RULE_TRANSFER_BYTES, RuleChange, RulePart};
 pub use crate::storage::desktop_history::{
     CaptureBatch, HistoryDay, HistoryDeletePlan, HistoryDeletion, HistoryPage,
 };
 pub use crate::whistle::{
-    RuleFile, RuleFileLine, RuleFileStatus, SUPPORTED_OPERATIONS, Source as RuleSource,
-    Workspace as RuleWorkspace,
+    RuleFile, RuleFileDiagnostic, RuleFileLine, RuleFileStatus, SUPPORTED_OPERATIONS,
+    Source as RuleSource, Workspace as RuleWorkspace,
 };
 pub use capture_conditions::{CaptureMatches, Condition, ConditionSet, Field, Operator};
 pub use live_details::LiveDetails;

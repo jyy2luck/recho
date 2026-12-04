@@ -868,11 +868,17 @@ test('disconnecting a composer or proxy request cancels its breakpoint before an
     outgoing.on('error', () => {});
     outgoing.end(source === 'composer' ? JSON.stringify({ url, method: 'POST', body: 'cancel' }) : 'cancel');
     let pending = [];
-    for (let attempt = 0; attempt < 20 && !pending.length; attempt += 1) pending = (await api('/breakpoints')).value.pending;
-    assert.equal(pending.length, 1);
+    for (const deadline = Date.now() + 3000; Date.now() < deadline && !pending.length;) {
+      pending = (await api('/breakpoints')).value.pending;
+      if (!pending.length) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(pending.length, 1, source);
     outgoing.destroy();
     let remaining = pending;
-    for (let attempt = 0; attempt < 20 && remaining.length; attempt += 1) remaining = (await api('/breakpoints')).value.pending;
+    for (const deadline = Date.now() + 3000; Date.now() < deadline && remaining.length;) {
+      remaining = (await api('/breakpoints')).value.pending;
+      if (remaining.length) await new Promise(resolve => setTimeout(resolve, 10));
+    }
     assert.deepEqual(remaining, []);
     assert.equal((await api(`/breakpoints/${pending[0].id}`, 'POST', { action: 'continue' })).status, 404);
     assert.equal(originHits, before);

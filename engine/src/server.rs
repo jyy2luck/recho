@@ -116,7 +116,7 @@ impl HttpRules {
         req: &RequestData,
         response: ResponseData,
         record: &Record,
-    ) -> Result<ResponseData> {
+    ) -> Result<(ResponseData, bool)> {
         let mut changes = Vec::new();
         let mut response = rules
             .apply_response_flow(
@@ -130,6 +130,9 @@ impl HttpRules {
         self.files
             .rewrite_headers(true, &mut response.headers, &mut changes);
         self.files.rewrite_status(&mut response, &mut changes);
+        let replaced_body = !self.client_head
+            && !matches!(response.status, 204 | 205 | 304)
+            && self.files.rewrite_body(&mut response, &mut changes);
         let mut recording = record.lock().unwrap();
         recording.session.rule_changes.extend(changes);
         recording.rule_logs(&mut self.script_context);
@@ -137,7 +140,7 @@ impl HttpRules {
         if !recording.session.rule_sources.is_empty() {
             recording.intercepted_by("规则文件");
         }
-        Ok(response)
+        Ok((response, replaced_body))
     }
 }
 
@@ -1735,6 +1738,17 @@ impl Engine {
                     Ok(json_reply(200, json!({"ok":true})))
                 }
                 ("GET", "/rules") => Ok(json_reply(200, self.rules.get())),
+                ("GET", path @ ("/rules/export" | "/rules/export/values")) => {
+                    Ok(json_reply(200, self.rules.export_bundle(path.ends_with("/values"))?))
+                }
+                ("POST", path @ ("/rules/import/preview" | "/rules/import")) => {
+                    let commit = path == "/rules/import";
+                    let input = self.read_json(&mut request).await?;
+                    let rules = self.rules.clone();
+                    let result = tokio::task::spawn_blocking(move || rules.import_bundle(input, commit))
+                        .await.map_err(Error::bad)??;
+                    Ok(json_reply(200, result))
+                }
                 ("GET", "/rule-files") => Ok(json_reply(200, self.rules.get_files())),
                 ("PUT", "/rule-files") => {
                     let input = self.read_json(&mut request).await?;
@@ -2048,23 +2062,21 @@ impl Engine {
         if content_type != "application/json" && !content_type.starts_with("application/json;") {
             return Err(Error::new(415, "Content-Type must be application/json"));
         }
-        let archive = matches!(
-            request.uri().path(),
-            "/workspace/archive" | "/library/archive" | "/platform/archive"
-        );
-        let bytes = read_body(
-            request.body_mut(),
-            if archive {
+        let limit = match request.uri().path() {
+            "/workspace/archive" | "/library/archive" | "/platform/archive" => {
                 128 * 1024 * 1024 + 64 * 1024
-            } else {
-                self.config
-                    .request
-                    .saturating_mul(2)
-                    .saturating_add(64 * 1024)
-            },
-            self.config.timeout,
-        )
-        .await?;
+            }
+            // Both source files travel as JSON strings alongside conflict choices.
+            "/rules/import" | "/rules/import/preview" => {
+                3 * crate::rules::MAX_RULE_TRANSFER_BYTES + 64 * 1024
+            }
+            _ => self
+                .config
+                .request
+                .saturating_mul(2)
+                .saturating_add(64 * 1024),
+        };
+        let bytes = read_body(request.body_mut(), limit, self.config.timeout).await?;
         let value: Value = serde_json::from_slice(&bytes)?;
         if !value.is_object() {
             return Err(Error::bad("Expected a JSON object"));
@@ -3017,7 +3029,7 @@ impl Engine {
                     .unwrap_or_else(|| mock.body.clone().unwrap_or_default().into_bytes()),
             );
             return self
-                .buffered_response(&req, mock, bytes, matched, record, false)
+                .buffered_response(&req, mock, Some(bytes), matched, record, false)
                 .await;
         }
         let route = if req.url == original_url && req.method == original_method {
@@ -3059,7 +3071,7 @@ impl Engine {
             )
             .await?;
             return self
-                .buffered_response(&req, response, bytes, matched, record, true)
+                .buffered_response(&req, response, Some(bytes), matched, record, true)
                 .await;
         }
         let body = if let Some(bytes) = bytes {
@@ -3234,10 +3246,15 @@ impl Engine {
                 read_body_with_trailers(&mut incoming, self.config.request, self.config.timeout)
                     .await?;
             record.lock().unwrap().session.response_trailers = header_text(&trailers);
+            self.buffered_response(&req, original, Some(bytes), matched, record, true)
+                .await
+        } else if matched.files.replaces_response_body() {
+            // The replacement does not depend on the upstream body, which may never finish.
+            let bytes = incoming.is_end_stream().then(Bytes::new);
             self.buffered_response(&req, original, bytes, matched, record, true)
                 .await
         } else {
-            let mut changed = matched
+            let (mut changed, _) = matched
                 .response(&self.rules, &req, original.clone(), &record)
                 .await?;
             let suppresses_body = suppress_response_body(matched.client_head, &mut changed);
@@ -3287,13 +3304,14 @@ impl Engine {
         &self,
         req: &RequestData,
         mut original: ResponseData,
-        mut bytes: Bytes,
+        bytes: Option<Bytes>,
         mut matched: HttpRules,
         record: Record,
         has_upstream: bool,
     ) -> Result<Reply> {
         let before_rules = has_upstream.then(|| original.clone());
-        let before_bytes = has_upstream.then(|| bytes.clone());
+        let before_bytes = bytes.as_ref().filter(|_| has_upstream).cloned();
+        let mut bytes = bytes.unwrap_or_default();
         let (text, binary) = if matched.legacy.iter().any(Rule::response_body) {
             wire::script_body(&bytes, &original.headers, self.config.request).or_else(|error| {
                 if matched.legacy.iter().any(Rule::replaces_response_body) {
@@ -3307,10 +3325,13 @@ impl Engine {
         };
         original.body = text.clone();
         original.binary_body = binary.clone();
-        let mut changed = matched
+        let (mut changed, replaced_body) = matched
             .response(&self.rules, req, original, &record)
             .await?;
-        if let Some(updated) = &changed.binary_body {
+        if replaced_body {
+            bytes = Bytes::from(changed.body.take().unwrap_or_default());
+            record.lock().unwrap().session.response_trailers.clear();
+        } else if let Some(updated) = &changed.binary_body {
             if Some(updated) != binary.as_ref() {
                 bytes = Bytes::copy_from_slice(updated);
                 changed.headers.remove("content-encoding");
@@ -3334,18 +3355,23 @@ impl Engine {
                 .insert("content-length".into(), json!(bytes.len().to_string()));
         }
         let suppresses_body = suppress_response_body(matched.client_head, &mut changed);
-        if let (Some(original), Some(prior_body)) = (before_rules, before_bytes) {
+        if let Some(original) = before_rules {
             let changed_body = if suppresses_body { &[][..] } else { &bytes };
             let encoding_changed =
                 original.headers.get("content-encoding") != changed.headers.get("content-encoding");
-            let body_changed =
-                changed_body != prior_body.as_ref() || (!prior_body.is_empty() && encoding_changed);
+            let prior_body = before_bytes.as_deref();
+            let original_body = prior_body
+                .filter(|bytes| *bytes != changed_body || (!bytes.is_empty() && encoding_changed));
+            let mut recording = record.lock().unwrap();
+            if prior_body.is_none() {
+                recording.mark_original_body_unavailable(false);
+            }
             remember_response_original(
-                &mut record.lock().unwrap(),
+                &mut recording,
                 &original,
                 &changed,
-                compare_headers || body_changed,
-                body_changed.then_some(prior_body.as_ref()),
+                compare_headers || original_body.is_some(),
+                original_body,
             );
         }
         if suppresses_body {

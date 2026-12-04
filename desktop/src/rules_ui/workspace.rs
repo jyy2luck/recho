@@ -125,6 +125,23 @@ impl RulesUi {
         self.workspace.files.refresh(worker);
     }
 
+    pub(super) fn show_imported(&mut self, worker: &Worker, imported: super::transfer::Preview) {
+        if let Some(file) = imported.first_file {
+            self.workspace.showing_values = false;
+            self.workspace.showing_manual_file = true;
+            self.workspace.files.select_imported(&file);
+        } else if imported.counts.rules > 0 {
+            self.workspace.showing_values = false;
+            self.workspace.showing_manual_file = false;
+            self.workspace.rule_search.clear();
+        } else if imported.counts.values > 0 {
+            self.workspace.showing_values = true;
+            self.workspace.script_id = None;
+            self.workspace.value_search.clear();
+        }
+        self.refresh_workspace(worker);
+    }
+
     pub(crate) fn workspace_can_save(&self) -> bool {
         if self.open
             || self.child_open()
@@ -265,8 +282,12 @@ impl RulesUi {
                 if ui.button("刷新").clicked() {
                     self.refresh_workspace(worker);
                 }
+                let ready = !self.child_open() && !self.open;
+                self.transfer
+                    .toolbar(ui, self.workspace.showing_values, ready);
             });
         });
+        self.transfer.status(ui);
         ui.separator();
 
         let mut list_save = false;
@@ -576,6 +597,34 @@ fn rule_groups<'a>(rules: &'a [Value], search: &str) -> Vec<(&'a str, Vec<&'a Va
 }
 
 impl Workspace {
+    pub(super) fn has_import_draft(&self, key: &str, name: &str) -> bool {
+        let Some((kind, id)) = key.split_once(':') else {
+            return false;
+        };
+        match kind {
+            "file" => self.files.has_draft(name),
+            "rule" => {
+                self.rule_drafts
+                    .get(id)
+                    .is_some_and(|draft| draft.is_dirty() || draft.baseline.is_none())
+                    || self
+                        .script_drafts
+                        .iter()
+                        .any(|(target, draft)| target.rule_id == id && draft.is_dirty())
+            }
+            "value" => self.value_drafts.iter().any(|(draft_id, draft)| {
+                (draft.dirty || draft.baseline.is_none())
+                    && (draft_id == id
+                        || draft.value["name"] == name
+                        || draft
+                            .baseline
+                            .as_ref()
+                            .is_some_and(|value| value["name"] == name))
+            }),
+            _ => false,
+        }
+    }
+
     pub(super) fn finish_script_save(&mut self, id: &ScriptTarget, result: Result<(), String>) {
         match result {
             Ok(()) => {
