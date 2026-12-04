@@ -95,12 +95,9 @@ fn desktop_fonts() -> egui::FontDefinitions {
 
     let mut fonts = egui::FontDefinitions::default();
     #[cfg(windows)]
-    let windows_fonts =
-        std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("Fonts"));
+    let [yahei, segoe_ui, yahei_bold] = windows_font_bytes();
     #[cfg(windows)]
-    if let Some(directory) = &windows_fonts {
-        prefer_windows_fonts(&mut fonts, directory);
-    }
+    prefer_windows_fonts(&mut fonts, yahei.as_deref(), segoe_ui.as_deref());
     for (name, bytes) in [
         (
             "geist",
@@ -138,10 +135,10 @@ fn desktop_fonts() -> egui::FontDefinitions {
     let mut tabular = proportional.clone();
     tabular.insert(0, "geist-tabular-digits".into());
     #[cfg(windows)]
-    if let Some(bytes) = windows_fonts.and_then(|dir| std::fs::read(dir.join("msyhbd.ttc")).ok()) {
+    if let Some(bytes) = yahei_bold.as_deref() {
         fonts.font_data.insert(
             "msyh-bold".into(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            std::sync::Arc::new(egui::FontData::from_static(bytes)),
         );
         semibold.insert(1, "msyh-bold".into());
     }
@@ -185,14 +182,32 @@ fn capture_table_font_uses_tabular_digits_with_text_fallback() {
 }
 
 #[cfg(windows)]
-fn prefer_windows_fonts(fonts: &mut egui::FontDefinitions, directory: &std::path::Path) {
+fn windows_font_bytes() -> &'static [Option<Vec<u8>>; 3] {
+    // epaint retains a second copy of owned font data when it builds the glyph cache.
+    static FONTS: std::sync::OnceLock<[Option<Vec<u8>>; 3]> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let Some(root) = std::env::var_os("SystemRoot") else {
+            return [None, None, None];
+        };
+        let directory = PathBuf::from(root).join("Fonts");
+        ["msyh.ttc", "segoeui.ttf", "msyhbd.ttc"]
+            .map(|name| std::fs::read(directory.join(name)).ok())
+    })
+}
+
+#[cfg(any(windows, test))]
+fn prefer_windows_fonts(
+    fonts: &mut egui::FontDefinitions,
+    yahei: Option<&'static [u8]>,
+    segoe_ui: Option<&'static [u8]>,
+) {
     use egui::FontFamily::{Monospace, Proportional};
 
-    if let Ok(bytes) = std::fs::read(directory.join("msyh.ttc")) {
+    if let Some(bytes) = yahei {
         // Face 0 of the collection is Microsoft YaHei Regular.
         fonts.font_data.insert(
             "msyh".into(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            std::sync::Arc::new(egui::FontData::from_static(bytes)),
         );
         fonts
             .families
@@ -205,10 +220,10 @@ fn prefer_windows_fonts(fonts: &mut egui::FontDefinitions, directory: &std::path
             .or_default()
             .push("msyh".into());
     }
-    if let Ok(bytes) = std::fs::read(directory.join("segoeui.ttf")) {
+    if let Some(bytes) = segoe_ui {
         fonts.font_data.insert(
             "segoe-ui".into(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            std::sync::Arc::new(egui::FontData::from_static(bytes)),
         );
         fonts
             .families
@@ -218,20 +233,20 @@ fn prefer_windows_fonts(fonts: &mut egui::FontDefinitions, directory: &std::path
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[test]
 fn windows_fonts_preserve_builtin_fallbacks() {
-    let directory = tempfile::tempdir().unwrap();
     let defaults = egui::FontDefinitions::default();
     let mut fonts = defaults.clone();
-    prefer_windows_fonts(&mut fonts, directory.path());
+    prefer_windows_fonts(&mut fonts, None, None);
     assert_eq!(fonts.families, defaults.families);
 
     let fixture = include_bytes!("../assets/fonts/DroidSansFallback.ttf");
-    for name in ["segoeui.ttf", "msyh.ttc"] {
-        std::fs::write(directory.path().join(name), fixture).unwrap();
+    prefer_windows_fonts(&mut fonts, Some(fixture), Some(fixture));
+    for key in ["msyh", "segoe-ui"] {
+        let font = fonts.font_data[key].as_ref().clone();
+        assert_eq!(font.font.as_ptr(), fixture.as_ptr());
     }
-    prefer_windows_fonts(&mut fonts, directory.path());
     let proportional = &fonts.families[&egui::FontFamily::Proportional];
     assert_eq!(&proportional[..2], ["segoe-ui", "msyh"]);
     assert_eq!(
