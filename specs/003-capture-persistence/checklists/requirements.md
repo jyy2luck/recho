@@ -1,8 +1,10 @@
-# Specification Quality Checklist: 实时抓包与批量保存
+# Specification Quality Checklist: 实时抓包与归档
 
 **Purpose** 验证需求是否完整并可执行
 
 **Created** 2026-12-02
+
+**Updated** 2026-12-04
 
 **Feature** [spec.md](../spec.md)
 
@@ -30,3 +32,7 @@
 - [x] 用户故事覆盖主要流程
 - [x] 成功标准覆盖关键结果
 - [x] 规范和技术设计分离
+
+## Notes
+
+- 已校对手动归档、独立清空、混合模式、超限计时和退出场景。实施验收见 [验证指南](../quickstart.md)。

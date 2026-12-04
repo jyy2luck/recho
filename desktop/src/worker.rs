@@ -77,7 +77,8 @@ pub enum Command {
         running: Option<bool>,
         intercept_tls: Option<bool>,
     },
-    Archive {
+    ArchiveCaptures(String),
+    DiscardCaptures {
         group: String,
         ids: Option<Vec<String>>,
         close: bool,
@@ -270,18 +271,28 @@ impl Worker {
                                         }
                                     }
                                 },
-                                Command::Archive { group, ids, close } => engine.archive_captures(&group, ids.as_deref()).await.map(|(saved, discarded)| {
+                                Command::ArchiveCaptures(group) => engine.archive_captures(&group, None).await.map(|(saved, skipped)| {
+                                    publish(&mut |inbox| {
+                                        inbox.history_changed |= saved > 0;
+                                        inbox.notice = Some(match (saved, skipped) {
+                                            (0, 0) => "当前没有可归档的捕获".into(),
+                                            (0, skipped) => format!("没有新增归档，已跳过 {skipped} 条"),
+                                            (saved, 0) => format!("已归档 {saved} 条，按 F4 查看"),
+                                            (saved, skipped) => format!("已归档 {saved} 条，已跳过 {skipped} 条，按 F4 查看"),
+                                        });
+                                    });
+                                }),
+                                Command::DiscardCaptures { group, ids, close } => engine.discard_captures(&group, ids.as_deref()).map(|count| {
                                     publish(&mut |inbox| {
                                         if close {
                                             inbox.closed_captures.push(group.clone());
+                                        } else {
+                                            inbox.notice = Some(if ids.is_none() {
+                                                "当前捕获已清空".into()
+                                            } else {
+                                                format!("已移除 {count} 条捕获记录")
+                                            });
                                         }
-                                        inbox.history_changed = true;
-                                        inbox.notice = Some(match (saved, discarded) {
-                                            (0, 0) => "当前捕获已清空".into(),
-                                            (0, n) => format!("已清空 {n} 条无痕记录"),
-                                            (n, 0) => format!("已归档 {n} 条，按 F4 查看"),
-                                            (n, m) => format!("已归档 {n} 条，按 F4 查看。已清空 {m} 条无痕记录"),
-                                        });
                                     });
                                 }),
                                 Command::PrepareHistoryDelete(target) => {
@@ -427,6 +438,9 @@ impl Worker {
                         snapshot.history_error.clone(),
                         snapshot.group.clone(),
                         snapshot.incognito,
+                        snapshot.auto_save_captures,
+                        snapshot.live_capture_limit,
+                        snapshot.capture_archive_interval_secs,
                         snapshot.enabled_list_filters.clone(),
                         snapshot.retention_days,
                         snapshot.history_expiration_revision,

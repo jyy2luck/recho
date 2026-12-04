@@ -221,6 +221,9 @@ pub struct Snapshot {
     pub retention_days: u32,
     pub group: String,
     pub incognito: bool,
+    pub auto_save_captures: bool,
+    pub live_capture_limit: usize,
+    pub capture_archive_interval_secs: u64,
     pub enabled_list_filters: Vec<String>,
 }
 
@@ -402,6 +405,9 @@ impl DesktopEngine {
             retention_days: settings.retention_days,
             group: settings.capture_group,
             incognito: settings.incognito,
+            auto_save_captures: settings.auto_save_captures,
+            live_capture_limit: settings.live_capture_limit,
+            capture_archive_interval_secs: settings.capture_archive_interval_secs,
             enabled_list_filters: history
                 .capture_list_filters
                 .items
@@ -463,6 +469,20 @@ impl DesktopEngine {
             .unwrap()
             .clear_group(group);
         Ok(())
+    }
+
+    pub fn discard_captures(
+        &self,
+        group: &str,
+        ids: Option<&[String]>,
+    ) -> std::result::Result<usize, String> {
+        Ok(self
+            .running
+            .engine
+            .history
+            .lock()
+            .unwrap()
+            .discard_captures(Some(group), ids))
     }
 
     pub fn capture_batch(
@@ -644,6 +664,7 @@ impl DesktopEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
@@ -651,19 +672,104 @@ mod tests {
         let fresh = tempfile::tempdir().unwrap();
         let engine = DesktopEngine::start(fresh.path().into(), 0).await.unwrap();
         assert_eq!(engine.status().await.retention_days, 7);
+        let defaults = engine.status().await;
+        assert!(!defaults.incognito && !defaults.auto_save_captures);
+        assert_eq!(defaults.live_capture_limit, 1500);
+        assert_eq!(defaults.capture_archive_interval_secs, 10);
+        assert!(
+            engine
+                .request("PATCH", "/settings", json!({"liveCaptureLimit": 501}))
+                .await
+                .is_err()
+        );
+        assert!(
+            engine
+                .request(
+                    "PATCH",
+                    "/settings",
+                    json!({"captureArchiveIntervalSecs": 11})
+                )
+                .await
+                .is_err()
+        );
         engine
-            .request("PATCH", "/settings", json!({"retentionDays": 0}))
+            .request("PATCH", "/settings", json!({"retentionDays": 0, "liveCaptureLimit": 500, "captureArchiveIntervalSecs": 5, "autoSaveCaptures": true}))
             .await
             .unwrap();
         engine.stop().await;
         let engine = DesktopEngine::start(fresh.path().into(), 0).await.unwrap();
-        assert_eq!(engine.status().await.retention_days, 0);
+        let reopened = engine.status().await;
+        assert_eq!(reopened.retention_days, 0);
+        assert_eq!(reopened.live_capture_limit, 500);
+        assert_eq!(reopened.capture_archive_interval_secs, 5);
+        assert!(reopened.auto_save_captures);
         engine.stop().await;
 
         let legacy = tempfile::tempdir().unwrap();
         drop(History::open(legacy.path(), 200).unwrap());
         let engine = DesktopEngine::start(legacy.path().into(), 0).await.unwrap();
         assert_eq!(engine.status().await.retention_days, 0);
+        engine.stop().await;
+    }
+
+    #[tokio::test]
+    async fn live_limit_retires_ordinary_and_private_rows_on_the_configured_delay() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(directory.path().into(), 0)
+            .await
+            .unwrap();
+        engine
+            .request(
+                "PATCH",
+                "/settings",
+                json!({"liveCaptureLimit": 500, "captureArchiveIntervalSecs": 5}),
+            )
+            .await
+            .unwrap();
+        {
+            let mut history = engine.running.engine.history.lock().unwrap();
+            for (group, incognito) in [("manual", false), ("private", true)] {
+                for number in 0..505 {
+                    history.insert(&crate::storage::Session {
+                        id: format!("{group}-{number}"),
+                        capture_group: group.into(),
+                        started_at: crate::storage::now(),
+                        incognito,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        let count = |group| {
+            engine
+                .capture_batch(group, true)
+                .unwrap()
+                .unwrap()
+                .rows
+                .len()
+        };
+        assert_eq!(count("manual"), 505);
+        assert_eq!(count("private"), 505);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(count("manual"), 505);
+        assert_eq!(count("private"), 505);
+        assert!(engine.history_rows(0, 200, "", None).unwrap().is_empty());
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while count("manual") != 500 || count("private") != 500 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let persisted = engine.history_rows(0, 200, "", None).unwrap();
+        let ids = persisted
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            ids,
+            BTreeSet::from(["manual-0", "manual-1", "manual-2", "manual-3", "manual-4"])
+        );
         engine.stop().await;
     }
 
@@ -746,6 +852,8 @@ mod tests {
         let settings = crate::settings::SettingsStore::open(directory.path());
         assert_eq!(settings.snapshot().proxy_port, Some(suggested));
         assert!(settings.snapshot().intercept_tls_configured);
+        assert!(engine.history_rows(0, 100, "", None).unwrap().is_empty());
+        assert_eq!(engine.archive_captures("default", None).await.unwrap().0, 1);
         engine.clear().unwrap();
         assert!(
             engine

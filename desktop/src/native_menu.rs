@@ -1,5 +1,6 @@
 use super::{
     Navigation, Recho,
+    capture_spaces::{CAPTURE_ARCHIVE_INTERVALS, CaptureSaveMode, LIVE_CAPTURE_LIMITS},
     platform::ProxyProtocol,
     theme::{Appearance, Theme, ThemeColor},
     worker::Command,
@@ -38,8 +39,11 @@ enum Action {
     ThemeColor(ThemeColor),
     Appearance(Appearance),
     ToggleCapture,
+    ArchiveCaptures,
     Clear,
-    Incognito,
+    CaptureSaveMode(CaptureSaveMode),
+    LiveCaptureLimit(usize),
+    CaptureArchiveInterval(u64),
     Rules(RuleCategory),
     Network(NetworkSection),
     Highlights,
@@ -56,6 +60,7 @@ enum Action {
 struct MenuTargetState {
     pending: RefCell<Vec<Action>>,
     items: RefCell<Vec<(Action, Retained<NSMenuItem>)>>,
+    capture_interval_item: RefCell<Option<Retained<NSMenuItem>>>,
     ctx: egui::Context,
 }
 
@@ -108,6 +113,7 @@ fn install(mtm: MainThreadMarker, ctx: &egui::Context) -> Retained<RechoMenuTarg
     let target = RechoMenuTarget::alloc(mtm).set_ivars(MenuTargetState {
         pending: RefCell::new(Vec::new()),
         items: RefCell::new(Vec::new()),
+        capture_interval_item: RefCell::new(None),
         ctx: ctx.clone(),
     });
     // NSObject's init takes no parameters and initializes the allocated subclass.
@@ -193,8 +199,33 @@ fn install(mtm: MainThreadMarker, ctx: &egui::Context) -> Retained<RechoMenuTarg
     }
     let debug = top(mtm, &menu, "调试");
     add(&debug, "启动调试", "g", Action::ToggleCapture);
+    add(&debug, "归档捕获", "", Action::ArchiveCaptures);
     add(&debug, "清空捕获", "", Action::Clear);
-    add(&debug, "无痕模式", "", Action::Incognito);
+    let capture = top(mtm, &debug, "抓包保存");
+    for mode in CaptureSaveMode::ALL {
+        add(&capture, mode.label(), "", Action::CaptureSaveMode(mode));
+    }
+    sep(&capture);
+    let limit = top(mtm, &capture, "实时列表上限");
+    for value in LIVE_CAPTURE_LIMITS {
+        add(
+            &limit,
+            &format!("{value} 条"),
+            "",
+            Action::LiveCaptureLimit(value),
+        );
+    }
+    let interval = top(mtm, &capture, "自动归档间隔");
+    *target.ivars().capture_interval_item.borrow_mut() =
+        capture.itemAtIndex(capture.numberOfItems() - 1);
+    for seconds in CAPTURE_ARCHIVE_INTERVALS {
+        add(
+            &interval,
+            &format!("{seconds} 秒"),
+            "",
+            Action::CaptureArchiveInterval(seconds),
+        );
+    }
     sep(&debug);
     add(&debug, "SSL 配置", "", Action::Network(NetworkSection::Ssl));
     add(&debug, "镜像", "", Action::Network(NetworkSection::Mirror));
@@ -261,6 +292,12 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
     for action in actions {
         run(app, ui.ctx(), mtm, action);
     }
+    let capture_mode = app.spaces.save_mode();
+    if let Some(item) = target.ivars().capture_interval_item.borrow().as_ref()
+        && item.title().to_string() != capture_mode.interval_label()
+    {
+        item.setTitle(&NSString::from_str(capture_mode.interval_label()));
+    }
     for (action, item) in target.ivars().items.borrow().iter() {
         let enabled = match action {
             Action::Http
@@ -274,6 +311,7 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
             | Action::Clear
             | Action::Certificates(_)
             | Action::ExportCertificate(_) => app.ready,
+            Action::ArchiveCaptures => app.can_archive_capture_space(),
             Action::Save if app.navigation == Navigation::Rules => app.rules.workspace_can_save(),
             Action::Save => app.composer.active(),
             Action::CloseTab => {
@@ -291,7 +329,9 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                 protocol.supported() && app.ready && !app.proxy_preferences_saving
             }
             Action::ProxyAuto => app.ready && !app.proxy_preferences_saving,
-            Action::Incognito => app.ready && app.spaces.settings.is_none(),
+            Action::CaptureSaveMode(_)
+            | Action::LiveCaptureLimit(_)
+            | Action::CaptureArchiveInterval(_) => app.ready && app.spaces.settings.is_none(),
             Action::Highlights => app.spaces.current().is_some(),
             _ => true,
         };
@@ -305,7 +345,11 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
             Action::Sidebar => app.sidebar_visible,
             Action::ThemeColor(color) => app.theme.color == *color,
             Action::Appearance(appearance) => app.theme.appearance == *appearance,
-            Action::Incognito => app.spaces.incognito,
+            Action::CaptureSaveMode(mode) => capture_mode == *mode,
+            Action::LiveCaptureLimit(value) => app.spaces.live_capture_limit == *value,
+            Action::CaptureArchiveInterval(seconds) => {
+                app.spaces.capture_archive_interval_secs == *seconds
+            }
             _ => false,
         };
         if item.state() != isize::from(checked) {
@@ -390,8 +434,11 @@ fn run(app: &mut Recho, ctx: &egui::Context, mtm: MainThreadMarker, action: Acti
             ctx,
         ),
         Action::ToggleCapture => app.toggle_capture(),
+        Action::ArchiveCaptures => app.archive_capture_space(),
         Action::Clear => app.clear_capture_space(),
-        Action::Incognito => app.set_incognito(!app.spaces.incognito),
+        Action::CaptureSaveMode(mode) => app.set_capture_save_mode(mode),
+        Action::LiveCaptureLimit(limit) => app.set_live_capture_limit(limit),
+        Action::CaptureArchiveInterval(seconds) => app.set_capture_archive_interval(seconds),
         Action::Rules(category) => app.rules.open(category),
         Action::Network(section) => app.open_network(section),
         Action::Highlights => app.edit_highlights(),

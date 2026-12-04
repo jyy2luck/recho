@@ -1,26 +1,27 @@
-# Implementation Plan: 实时抓包与批量保存
+# Implementation Plan: 实时抓包与归档
 
-**Branch** `feat/rules-values-workspace` · **Date** 2026-12-02 · **Spec** [spec.md](spec.md)
+**Branch** `feat/capture-write-batching` · **Date** 2026-12-04 · **Spec** [spec.md](spec.md)
 
 ## Summary
 
-桌面端先发布内存中的抓包状态和正文。后台接收待保存的最新状态，达到数据水位后合并提交。正常退出和手动归档等待写入结果。详情缓存、待保存数据以及写入中的批次都计入相应的内存限制。
+桌面实时抓包优先使用内存。显式归档、自动模式的后台批次和标签超限处理复用同一 SQLite 写入路径。按 ID 保存的快照与实时列表独立。清空和关闭标签清理实时状态，退出只等待符合自动保存条件的记录。
 
 ## Technical Context
 
 - Rust 2024，桌面最低 1.95，核心最低 1.85。复用 Tokio、rusqlite 和 eframe。
-- 独立 SQLite 写入连接将字节预算内的正文与摘要合入后台事务。旧记录及 HAR 导入沿用外部文件读取路径。长流保存可用摘要。
-- Windows 为主要交互验证平台，保留共用桌面代码的 macOS 兼容性。
-- 验证使用 Rust 回归测试和隔离的本机代理测试。近期缓存详情应绕过磁盘等待。转发和详情读取均独立于后台写入。
-- 定期保留策略清理和保存重试不占据转发的关键路径。无痕记录保持在内存中。
+- 同一记录使用一个捕获 ID。显式归档批次使用事务写入快照，历史已有该 ID 时去重。旧历史及 HAR 导入沿用兼容读取路径。
+- 设置保存模式、实时列表上限和超限处理间隔。引擎在捕获开始时确定写入资格，并按标签维护实时 ID、在途状态和延迟。共享延迟用于超限处理，普通自动归档使用 5 秒批次窗口及 1 MiB、128 条水位。
+- 超限处理从已完成记录中按捕获顺序选择最早的记录。普通记录在提交或确认历史已有快照后移出，无痕记录只释放内存。写入失败保留普通记录，晚到事件受删除状态约束。
+- 背景写入、历史保留维护和近期详情缓存独立于代理转发。测试使用隔离目录和本地 HTTP 流量，覆盖设置、重启、超限时序、失败重试与混合模式。
 
 ## Constitution Check
 
-项目当前章程仍是未实例化的模板。设计复用现有引擎、工作台和归档界面，保留无痕模式与已有历史，并为正常关闭与写入失败设可验证的行为。设计复核通过。
+项目章程仍使用模板。设计沿用既有桌面引擎、历史结构和设置入口。复核覆盖持久化资格、旧历史兼容、写入失败和测试边界。
 
 ## Project Structure
 
-- `engine/src/storage.rs` 与 `engine/src/desktop_history.rs` 负责内存更新、持久化、归档、查询和兼容读取。
-- `engine/src/server.rs` 与 `engine/src/native.rs` 负责引擎生命周期、详情接口和正常关闭前的保存。
-- `desktop/src/worker.rs`、`desktop/src/main.rs` 与 `desktop/src/workbench.rs` 负责详情展示、选择隔离和等待保存结果。详情和筛选各保留最新待执行任务，常规控制命令单独排队。
+- `engine/src/settings.rs` 管理保存模式、上限和延迟，负责加载默认值和校验设置。
+- `engine/src/storage.rs`、`engine/src/capture_persistence.rs` 与 `engine/src/desktop_history.rs` 管理实时状态、批次事务、超限处理、历史和旧数据读取。
+- `engine/src/server.rs` 与 `engine/src/native.rs` 接通引擎生命周期、维护循环和桌面调用。
+- `desktop/src/capture_spaces.rs`、`desktop/src/worker.rs`、`desktop/src/workbench.rs` 和 `desktop/src/native_menu.rs` 接通模式、归档、清空与状态反馈。
 - [可观察行为](contracts/capture.md)、[数据模型](data-model.md)、[决策](research.md)和[验证指南](quickstart.md)记录各层边界。

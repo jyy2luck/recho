@@ -157,6 +157,9 @@ pub struct Settings {
     pub script_enabled: bool,
     pub breakpoint_enabled: bool,
     pub incognito: bool,
+    pub auto_save_captures: bool,
+    pub live_capture_limit: usize,
+    pub capture_archive_interval_secs: u64,
     pub retention_days: u32,
     pub history_storage_mib: u32,
     pub capture_group: String,
@@ -190,6 +193,9 @@ impl Default for Settings {
             script_enabled: true,
             breakpoint_enabled: true,
             incognito: false,
+            auto_save_captures: false,
+            live_capture_limit: 1500,
+            capture_archive_interval_secs: 10,
             retention_days: 0,
             history_storage_mib: 1024,
             capture_group: default_group(),
@@ -241,6 +247,12 @@ fn active_valid<'a>(active: &Option<String>, ids: impl Iterator<Item = &'a str>)
 }
 impl Settings {
     pub fn validate(&self) -> Result<()> {
+        if ![500, 1000, 1500, 2000, 2500, 3000].contains(&self.live_capture_limit) {
+            return Err(Error::bad("Invalid liveCaptureLimit"));
+        }
+        if ![5, 10, 20, 30, 60].contains(&self.capture_archive_interval_secs) {
+            return Err(Error::bad("Invalid captureArchiveIntervalSecs"));
+        }
         if self.capture_group.is_empty() || self.capture_group.len() > 256 {
             return Err(Error::bad("captureGroup must have 1 to 256 bytes"));
         }

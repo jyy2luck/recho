@@ -741,14 +741,43 @@ impl Recho {
         }
         self.history_tabs.remove(scope);
     }
-    fn set_incognito(&mut self, enabled: bool) {
-        match self.worker.request(
-            "PATCH",
-            "/settings",
-            serde_json::json!({
-                "incognito": enabled, "_expected": {"incognito": self.spaces.incognito}
-            }),
-        ) {
+    fn set_capture_save_mode(&mut self, mode: capture_spaces::CaptureSaveMode) {
+        use capture_spaces::CaptureSaveMode;
+        if mode == self.spaces.save_mode() {
+            return;
+        }
+        self.set_capture_settings(serde_json::json!({
+            "incognito": mode == CaptureSaveMode::Incognito,
+            "autoSaveCaptures": mode == CaptureSaveMode::Automatic,
+            "_expected": {
+                "incognito": self.spaces.incognito,
+                "autoSaveCaptures": self.spaces.auto_save_captures,
+            },
+        }));
+    }
+    fn set_live_capture_limit(&mut self, limit: usize) {
+        if limit != self.spaces.live_capture_limit {
+            self.set_capture_settings(serde_json::json!({
+                "liveCaptureLimit": limit,
+                "_expected": {"liveCaptureLimit": self.spaces.live_capture_limit},
+            }));
+        }
+    }
+    fn set_capture_archive_interval(&mut self, seconds: u64) {
+        if seconds != self.spaces.capture_archive_interval_secs {
+            self.set_capture_settings(serde_json::json!({
+                "captureArchiveIntervalSecs": seconds,
+                "_expected": {
+                    "captureArchiveIntervalSecs": self.spaces.capture_archive_interval_secs,
+                },
+            }));
+        }
+    }
+    fn set_capture_settings(&mut self, patch: Value) {
+        if !self.ready || self.spaces.settings.is_some() {
+            return;
+        }
+        match self.worker.request("PATCH", "/settings", patch) {
             Ok(reply) => self.spaces.settings = Some(reply),
             Err(error) => self.error = Some(error),
         }
@@ -1058,6 +1087,9 @@ impl Recho {
                 self.history_expiration_revision != snapshot.history_expiration_revision;
             self.history_expiration_revision = snapshot.history_expiration_revision;
             self.spaces.incognito = snapshot.incognito;
+            self.spaces.auto_save_captures = snapshot.auto_save_captures;
+            self.spaces.live_capture_limit = snapshot.live_capture_limit;
+            self.spaces.capture_archive_interval_secs = snapshot.capture_archive_interval_secs;
             self.open_capture_space(snapshot.group);
             if self.capture_filters != snapshot.enabled_list_filters {
                 self.capture_filters = snapshot.enabled_list_filters;

@@ -394,7 +394,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for Observed<T> {
             record.session.websocket_frames.extend(frames);
             let remove = record.session.websocket_frames.len().saturating_sub(1000);
             record.session.websocket_frames.drain(..remove);
-            record.publish();
+            record.publish_stream();
         }
         result
     }

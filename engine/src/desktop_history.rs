@@ -44,7 +44,6 @@ impl HistoryDeletePlan {
     }
 }
 
-const GROUP: &str = "COALESCE(NULLIF(json_extract(document, '$.captureGroup'), ''), 'default')";
 const HISTORY_DATE: &str = "COALESCE(history_ids.day, date(sessions.started_at, 'localtime'))";
 const ROW_DOCUMENT: &str = "COALESCE(capture_details.summary, sessions.document)";
 
@@ -82,33 +81,6 @@ impl History {
     }
 
     pub(crate) fn enable_desktop_captures(&mut self) -> Result<()> {
-        self.db.execute(
-            &format!("CREATE INDEX IF NOT EXISTS sessions_active_group ON sessions({GROUP}, started_at) WHERE archived = 0"),
-            [],
-        )?;
-        let active_ids = self
-            .db
-            .prepare(&format!(
-                "SELECT id, {GROUP} FROM sessions WHERE archived = 0 ORDER BY started_at, id"
-            ))?
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        self.live_ids.clear();
-        self.next_live_ids.clear();
-        for (id, group) in active_ids {
-            self.assign_live_id(&id, &group);
-        }
-        let incognito: Vec<_> = self
-            .sessions
-            .iter()
-            .filter(|row| row.incognito)
-            .map(|row| (row.id.clone(), row.capture_group.clone()))
-            .collect();
-        for (id, group) in incognito {
-            self.assign_live_id(&id, &group);
-        }
         self.desktop_updates = Some(CaptureUpdates {
             reload: true,
             ..Default::default()
@@ -180,11 +152,17 @@ impl History {
         };
         let replace = switched || updates.reload;
         let rows = if replace {
+            let ids: Vec<_> = self
+                .live_ids
+                .iter()
+                .filter(|(_, (current, _))| current == group)
+                .map(|(id, _)| id)
+                .collect();
             let mut statement = self.db.prepare(&format!(
                 "SELECT {ROW_DOCUMENT}, capture_details.summary IS NOT NULL
-                 FROM sessions {CAPTURE_DETAIL_JOIN} WHERE archived = 0 AND {GROUP} = ?"
+                 FROM json_each(?1) JOIN sessions ON sessions.id = json_each.value {CAPTURE_DETAIL_JOIN}"
             ))?;
-            let mut result = statement.query([group])?;
+            let mut result = statement.query([serde_json::to_string(&ids)?])?;
             let mut rows = BTreeMap::new();
             while let Some(row) = result.next()? {
                 let document = row.get_ref(0)?.as_str().map_err(crate::wire::Error::bad)?;
@@ -225,36 +203,6 @@ impl History {
             replace,
             rows,
         }))
-    }
-
-    pub(super) fn mark_captures_archived(
-        transaction: &rusqlite::Transaction<'_>,
-        group: &str,
-        ids: Option<&[String]>,
-    ) -> Result<Vec<String>> {
-        let archived = if let Some(ids) = ids {
-            let mut update = transaction.prepare(&format!(
-                "UPDATE sessions SET archived = 1 WHERE archived = 0 AND {GROUP} = ? AND id = ? RETURNING id"
-            ))?;
-            let mut archived = Vec::new();
-            for id in ids {
-                if let Some(id) = update
-                    .query_row(params![group, id], |row| row.get::<_, String>(0))
-                    .optional()?
-                {
-                    archived.push(id);
-                }
-            }
-            archived
-        } else {
-            transaction
-                .prepare(&format!(
-                    "UPDATE sessions SET archived = 1 WHERE archived = 0 AND {GROUP} = ? RETURNING id"
-                ))?
-                .query_map([group], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        Ok(archived)
     }
 
     pub(super) fn assign_live_id(&mut self, id: &str, group: &str) {
@@ -374,12 +322,14 @@ impl History {
                     }
                 }
             }
+            let ids: Vec<_> = self.live_ids.keys().collect();
             let mut statement = self.db.prepare(&format!(
-                "SELECT {CAPTURE_DOCUMENT} FROM sessions {CAPTURE_DETAIL_JOIN} WHERE archived = 0
-                 AND (?1 = '' OR instr(lower({CAPTURE_DOCUMENT}), lower(?1)) > 0)
+                "SELECT {CAPTURE_DOCUMENT} FROM json_each(?3) JOIN sessions ON sessions.id = json_each.value
+                 {CAPTURE_DETAIL_JOIN} WHERE (?1 = '' OR instr(lower({CAPTURE_DOCUMENT}), lower(?1)) > 0)
                  ORDER BY started_at DESC, sessions.rowid DESC LIMIT ?2"
             ))?;
-            let mut rows = statement.query(params![query, self.limit as i64])?;
+            let mut rows =
+                statement.query(params![query, self.limit as i64, serde_json::to_string(&ids)?])?;
             while let Some(row) = rows.next()? {
                 let document = row.get_ref(0)?.as_str().map_err(crate::wire::Error::bad)?;
                 let session: Session = serde_json::from_str(document)?;
@@ -542,7 +492,7 @@ impl History {
             HistoryDeletion::Dates(dates) => (HISTORY_DATE, dates),
         };
         let mut statement = self.db.prepare(&format!(
-            "SELECT sessions.id, archived FROM sessions
+            "SELECT sessions.id FROM sessions
              LEFT JOIN history_ids ON sessions.id = history_ids.session_id
              WHERE {field} IN (SELECT value FROM json_each(?1))"
         ))?;
@@ -550,8 +500,9 @@ impl History {
         let mut ids = Vec::new();
         let mut active = 0;
         while let Some(row) = rows.next()? {
-            ids.push(row.get(0)?);
-            active += usize::from(!row.get::<_, bool>(1)?);
+            let id: String = row.get(0)?;
+            active += usize::from(self.live_ids.contains_key(&id));
+            ids.push(id);
         }
         if ids.is_empty() {
             return Err(crate::wire::Error::bad("所选范围已没有可删除的历史记录"));
@@ -704,6 +655,7 @@ mod tests {
         history.enable_desktop_captures().unwrap();
         let writer = history.capture_writer().unwrap();
         let mut sample = capture("history-summary", "default", "2026-11-25T12:00:00.000Z");
+        sample.auto_save = true;
         sample.response_body = "preview needle ".repeat(600);
         sample.status = 204;
         history.insert(&sample);
@@ -759,7 +711,7 @@ mod tests {
             .take_capture_batch("default", true)
             .unwrap()
             .unwrap();
-        assert_eq!(batch.rows[&sample.id].live_id, Some(1));
+        assert!(batch.rows.is_empty());
         assert!(
             history
                 .filtered_desktop_history_page(None, 0, "", &by_body, &quick)
@@ -772,16 +724,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut history = History::open(dir.path(), 200).unwrap();
         history.enable_desktop_captures().unwrap();
-        let writer = history.capture_writer().unwrap();
         let time = "2026-11-25T12:00:00.000Z";
         let other = capture("other", "other-tab", time);
         history.insert(&other);
         history.insert(&capture("old-first", "default", time));
         history.insert(&capture("old-second", "default", time));
-        let shared = Arc::new(Mutex::new(history));
-
-        writer.archive(&shared, "default", None).unwrap();
-        let mut history = shared.lock().unwrap();
+        assert_eq!(history.discard_captures(Some("default"), None), 2);
+        assert!(history.desktop_history_page(None, 0, "").unwrap().rows.is_empty());
         let first = capture("new-first", "default", time);
         let second = capture("new-second", "default", time);
         history.insert(&first);
@@ -817,7 +766,8 @@ mod tests {
         let mut private = capture("private", "default", time);
         private.incognito = true;
         history.insert(&private);
-        let other = capture("other", "other-tab", time);
+        let mut other = capture("other", "other-tab", time);
+        other.auto_save = true;
         history.insert(&other);
         let mut completed = oldest.clone();
         completed.status = 200;
@@ -857,6 +807,8 @@ mod tests {
         );
         drop(history);
         while writer.flush(&shared, true).unwrap() {}
+        assert_eq!(writer.archive(&shared, "default", None).unwrap().0, 206);
+        assert_eq!(writer.archive(&shared, "default", None).unwrap().0, 0);
         let history = shared.lock().unwrap();
         let selected = history
             .prepare_history_delete(HistoryDeletion::Selected(vec![
@@ -866,8 +818,9 @@ mod tests {
             .unwrap();
         assert_eq!((selected.count(), selected.active), (1, 1));
         drop(history);
-        assert_eq!(writer.archive(&shared, "default", None).unwrap(), (206, 1));
         let mut history = shared.lock().unwrap();
+        assert!(history.find_capture(&live_id.to_string(), true).unwrap().is_some());
+        assert_eq!(history.discard_captures(Some("default"), None), 207);
         assert!(
             history
                 .find_capture(&live_id.to_string(), true)
@@ -916,7 +869,7 @@ mod tests {
                 .unwrap()
                 .rows
                 .len(),
-            1
+            0
         );
         let days = reopened.desktop_history_page(None, 0, "").unwrap().days;
         assert_eq!(days.len(), 1);
@@ -929,14 +882,14 @@ mod tests {
         let first_plan = reopened
             .prepare_history_delete(HistoryDeletion::Selected(vec![other.id.clone()]))
             .unwrap();
-        assert_eq!((first_plan.count(), first_plan.active), (1, 1));
+        assert_eq!((first_plan.count(), first_plan.active), (1, 0));
         assert_eq!(reopened.delete_history(first_plan).unwrap(), 1);
         assert!(reopened.get(&other.id).unwrap().is_none());
         let additional_day = capture("second-day", "other-tab", "2026-11-26T12:00:00.000Z");
         reopened.insert(&additional_day);
         let writer = reopened.capture_writer().unwrap();
         let shared = Arc::new(Mutex::new(reopened));
-        assert!(writer.flush(&shared, true).unwrap());
+        assert_eq!(writer.archive(&shared, "other-tab", None).unwrap().0, 1);
         let mut reopened = shared.lock().unwrap();
         let days = reopened.desktop_history_page(None, 0, "").unwrap().days;
         assert_eq!(days.len(), 2);

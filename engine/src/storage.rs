@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -263,6 +263,8 @@ pub struct Session {
     pub capture_group: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incognito: bool,
+    #[serde(skip)]
+    pub(crate) auto_save: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_body_complete: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,11 +295,15 @@ pub struct History {
     session_revisions: BTreeMap<String, u64>,
     live_ids: BTreeMap<String, (String, u64)>,
     next_live_ids: BTreeMap<String, u64>,
+    inflight_captures: BTreeSet<String>,
     pub capture_list_filters: crate::capture_filters::Filters,
     limit: usize,
     pub error: Option<String>,
     directory: PathBuf,
     incognito: bool,
+    auto_save_captures: bool,
+    live_capture_limit: usize,
+    capture_archive_interval_secs: u64,
     capture_group: String,
     retention_days: u32,
     history_storage_mib: u32,
@@ -360,11 +366,15 @@ impl History {
             session_revisions: BTreeMap::new(),
             live_ids: BTreeMap::new(),
             next_live_ids: BTreeMap::new(),
+            inflight_captures: BTreeSet::new(),
             capture_list_filters: crate::capture_filters::Filters::load(directory)?,
             limit,
             error: None,
             directory: directory.to_path_buf(),
             incognito: false,
+            auto_save_captures: false,
+            live_capture_limit: 1500,
+            capture_archive_interval_secs: 10,
             capture_group: "default".into(),
             retention_days: 0,
             history_storage_mib: crate::settings::Settings::default().history_storage_mib,
@@ -414,6 +424,13 @@ impl History {
         Ok(result)
     }
     pub fn insert(&mut self, session: &Session) {
+        if !session.incognito
+            && let Some(pending) = &mut self.pending_captures
+            && pending.stage(&mut session.clone(), [None; 4], false).is_err()
+        {
+            self.error = Some("抓包缓存已满，部分新记录未进入实时列表".into());
+            return;
+        }
         if self.pending_captures.is_none()
             && let Err(error) = self.prune()
         {
@@ -447,10 +464,7 @@ impl History {
             self.publish_capture(session);
             return;
         }
-        if let Some(pending) = &mut self.pending_captures {
-            if let Err(error) = pending.stage(&mut session.clone(), [None; 4]) {
-                self.error = Some(error.to_string());
-            }
+        if self.pending_captures.is_some() {
             self.publish_capture(session);
             return;
         }
@@ -468,8 +482,11 @@ impl History {
         }
     }
     pub fn save(&mut self, session: &Session) {
+        self.save_update(session, false);
+    }
+    fn save_update(&mut self, session: &Session, preview_only: bool) {
         if self.pending_captures.is_some() && !session.incognito {
-            self.save_desktop(&mut session.clone(), [None; 4]);
+            self.save_desktop(&mut session.clone(), [None; 4], preview_only);
             return;
         }
         if let Some(item) = self.sessions.iter_mut().find(|s| s.id == session.id) {
@@ -499,15 +516,12 @@ impl History {
     }
     pub fn clear_live(&mut self) {
         if self.desktop_updates.is_some() {
-            for session in &self.sessions {
-                if session.incognito || matches!(self.is_archived(&session.id), Ok(None)) {
-                    self.live_ids.remove(&session.id);
-                }
-            }
-        } else {
-            self.live_ids.clear();
-            self.next_live_ids.clear();
+            self.discard_captures(None, None);
+            return;
         }
+        self.live_ids.clear();
+        self.next_live_ids.clear();
+        self.inflight_captures.clear();
         self.sessions.clear();
         self.revision += 1;
         self.session_revisions.clear();
@@ -517,16 +531,17 @@ impl History {
         self.reset_capture_updates();
     }
     pub fn clear_group(&mut self, group: &str) {
-        let desktop = self.desktop_updates.is_some();
+        if self.desktop_updates.is_some() {
+            self.discard_captures(Some(group), None);
+            return;
+        }
         self.sessions.retain(|session| {
             let remove = session.capture_group == group
                 || (group == "default" && session.capture_group.is_empty());
             if remove {
                 self.live_details.remove(&session.id);
                 self.session_revisions.remove(&session.id);
-                if !desktop || session.incognito {
-                    self.live_ids.remove(&session.id);
-                }
+                self.live_ids.remove(&session.id);
             }
             !remove
         });
@@ -537,6 +552,31 @@ impl History {
         );
         self.revision += 1;
         self.reset_capture_updates();
+    }
+    pub(crate) fn discard_captures(&mut self, group: Option<&str>, ids: Option<&[String]>) -> usize {
+        let removed: Vec<_> = self
+            .live_ids
+            .iter()
+            .filter(|(id, (current, _))| {
+                group.is_none_or(|group| current == group) && ids.is_none_or(|ids| ids.contains(id))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let count = removed.len();
+        if count > 0 {
+            if let Some(pending) = &mut self.pending_captures {
+                pending.invalidate_writes();
+            }
+            self.forget_captures(removed);
+        }
+        if ids.is_none() {
+            if let Some(group) = group {
+                self.restart_live_ids(group);
+            } else {
+                self.next_live_ids.clear();
+            }
+        }
+        count
     }
     pub fn import_records(
         &mut self,
@@ -589,6 +629,7 @@ impl History {
         self.session_revisions.clear();
         self.live_ids.clear();
         self.next_live_ids.clear();
+        self.inflight_captures.clear();
         self.volatile_bodies.clear();
         self.volatile_body_bytes = 0;
         self.reset_capture_updates();
@@ -607,6 +648,9 @@ impl History {
         full_limit: usize,
     ) -> Result<()> {
         self.incognito = settings.incognito;
+        self.auto_save_captures = settings.auto_save_captures;
+        self.live_capture_limit = settings.live_capture_limit;
+        self.capture_archive_interval_secs = settings.capture_archive_interval_secs;
         self.capture_group = settings.capture_group.clone();
         self.retention_days = settings.retention_days;
         self.history_storage_mib = settings.history_storage_mib;
@@ -681,6 +725,7 @@ impl History {
             }
             self.live_details.remove(id);
             self.live_ids.remove(id);
+            self.inflight_captures.remove(id);
             self.session_revisions.remove(id);
         }
         self.revision += 1;
@@ -974,10 +1019,11 @@ impl Recording {
         suppressed: bool,
         application: Option<crate::application::Application>,
     ) -> Self {
-        let (incognito, capture_group, full_limit, desktop, capture_list_filters) = {
+        let (incognito, auto_save, capture_group, full_limit, desktop, capture_list_filters) = {
             let history = history.lock().unwrap();
             (
                 history.incognito,
+                !history.incognito && history.auto_save_captures,
                 history.capture_group.clone(),
                 history.full_limit,
                 history.pending_captures.is_some(),
@@ -1025,6 +1071,7 @@ impl Recording {
             variables: None,
             protocol: String::new(),
             incognito,
+            auto_save,
             capture_group,
             request_body_complete: None,
             response_body_complete: None,
@@ -1035,7 +1082,11 @@ impl Recording {
             capture_list_filter_error: None,
         };
         if !suppressed {
-            history.lock().unwrap().insert(&session);
+            let mut store = history.lock().unwrap();
+            store.insert(&session);
+            if desktop && store.live_ids.contains_key(&session.id) {
+                store.inflight_captures.insert(session.id.clone());
+            }
         }
         Self {
             session,
@@ -1119,6 +1170,7 @@ impl Recording {
                         original_request,
                         original_response,
                     ],
+                    false,
                 );
             } else {
                 self.session.response_body_complete =
@@ -1140,15 +1192,26 @@ impl Recording {
         self.last_preview = Instant::now();
         self.session.request_body = self.request.preview(&self.request_headers);
         self.session.response_body = self.response.preview(&self.response_headers);
-        self.publish();
+        self.publish_stream();
     }
 
     pub fn publish(&mut self) {
+        self.publish_update(false);
+    }
+
+    pub fn publish_stream(&mut self) {
+        self.publish_update(true);
+    }
+
+    fn publish_update(&mut self, preview_only: bool) {
         if !self.suppressed {
             self.session.duration = self.began.elapsed().as_millis() as u64;
             self.session.request_bytes = self.request.length;
             self.session.response_bytes = self.response.length;
-            self.history.lock().unwrap().save(&self.session);
+            self.history
+                .lock()
+                .unwrap()
+                .save_update(&self.session, preview_only);
         }
     }
     pub fn finish(&mut self, error: Option<String>) -> Session {
@@ -1181,6 +1244,7 @@ impl Recording {
             if self.suppressed {
                 return self.session.clone();
             }
+            history.inflight_captures.remove(&self.session.id);
             if self.desktop && self.session.method != "CONNECT" {
                 if self.receiving_request {
                     self.session.request_body_complete = Some(false);
@@ -1201,6 +1265,7 @@ impl Recording {
                         original_request.as_ref(),
                         original_response.as_ref(),
                     ],
+                    false,
                 );
                 return self.session.clone();
             }

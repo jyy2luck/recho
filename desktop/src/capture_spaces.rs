@@ -10,6 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const LIVE_CAPTURE_LIMITS: [usize; 6] = [500, 1000, 1500, 2000, 2500, 3000];
+pub(super) const CAPTURE_ARCHIVE_INTERVALS: [u64; 5] = [5, 10, 20, 30, 60];
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Space {
@@ -36,10 +39,47 @@ impl Space {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CaptureSaveMode {
+    Manual,
+    Automatic,
+    Incognito,
+}
+
+impl CaptureSaveMode {
+    pub(super) const ALL: [Self; 3] = [Self::Manual, Self::Automatic, Self::Incognito];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "手动归档",
+            Self::Automatic => "自动归档",
+            Self::Incognito => "无痕抓包",
+        }
+    }
+
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            Self::Manual => "点击归档可保存当前捕获。超出上限的记录会自动归档。",
+            Self::Automatic => "抓包期间分批保存到历史。",
+            Self::Incognito => "新记录仅在本次会话可用，清空后无法找回。",
+        }
+    }
+
+    pub(super) fn interval_label(self) -> &'static str {
+        match self {
+            Self::Incognito => "自动清理间隔",
+            _ => "自动归档间隔",
+        }
+    }
+}
+
 pub(super) struct Spaces {
     path: PathBuf,
     pub group: String,
     pub incognito: bool,
+    pub auto_save_captures: bool,
+    pub live_capture_limit: usize,
+    pub capture_archive_interval_secs: u64,
     pub items: BTreeMap<String, Space>,
     saved: BTreeMap<String, Space>,
     pub settings: Option<RequestHandle>,
@@ -52,6 +92,18 @@ pub(super) struct Spaces {
     pub filter_error: Option<String>,
     pub matches: Option<BTreeSet<String>>,
     pub marked: BTreeSet<String>,
+}
+
+impl Spaces {
+    pub(super) fn save_mode(&self) -> CaptureSaveMode {
+        if self.incognito {
+            CaptureSaveMode::Incognito
+        } else if self.auto_save_captures {
+            CaptureSaveMode::Automatic
+        } else {
+            CaptureSaveMode::Manual
+        }
+    }
 }
 
 #[derive(Default)]
@@ -144,6 +196,9 @@ impl Spaces {
             path,
             group: String::new(),
             incognito: false,
+            auto_save_captures: false,
+            live_capture_limit: 1500,
+            capture_archive_interval_secs: 10,
             saved: items.clone(),
             items,
             settings: None,
@@ -228,7 +283,7 @@ impl Recho {
         }
         self.remember_capture();
         if let Some(closed) = self.spaces.closing_group.take() {
-            self.archive_closed_space(closed);
+            self.discard_closed_space(closed);
         }
         self.spaces.group = group;
         self.capture_positions.clear();
@@ -387,12 +442,12 @@ impl Recho {
                 self.spaces.closing_group = Some(group.into());
             }
         } else {
-            self.archive_closed_space(group.into());
+            self.discard_closed_space(group.into());
         }
     }
 
-    fn archive_closed_space(&mut self, group: String) {
-        self.send(crate::Command::Archive {
+    fn discard_closed_space(&mut self, group: String) {
+        self.send(crate::Command::DiscardCaptures {
             group,
             ids: None,
             close: true,
@@ -401,7 +456,7 @@ impl Recho {
 
     pub(super) fn clear_capture_space(&mut self) {
         if self.ready && !self.spaces.group.is_empty() {
-            self.send(crate::Command::Archive {
+            self.send(crate::Command::DiscardCaptures {
                 group: self.spaces.group.clone(),
                 ids: None,
                 close: false,
@@ -411,11 +466,24 @@ impl Recho {
 
     pub(super) fn hide_selection(&mut self) {
         if !self.selection.is_empty() {
-            self.send(crate::Command::Archive {
+            self.send(crate::Command::DiscardCaptures {
                 group: self.spaces.group.clone(),
                 ids: Some(self.selection.iter().cloned().collect()),
                 close: false,
             });
+        }
+    }
+
+    pub(super) fn can_archive_capture_space(&self) -> bool {
+        self.ready
+            && !self.spaces.incognito
+            && self.spaces.settings.is_none()
+            && self.rows.iter().any(|row| !row.incognito)
+    }
+
+    pub(super) fn archive_capture_space(&mut self) {
+        if self.can_archive_capture_space() {
+            self.send(crate::Command::ArchiveCaptures(self.spaces.group.clone()));
         }
     }
 

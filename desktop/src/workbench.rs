@@ -1,4 +1,5 @@
 use super::*;
+use crate::capture_spaces::{CAPTURE_ARCHIVE_INTERVALS, CaptureSaveMode, LIVE_CAPTURE_LIMITS};
 use crate::certificate_ui::Page as CertificatePage;
 use crate::theme::{
     CONTROL_HEIGHT, CONTROL_RADIUS, Palette, Theme, checkbox, control_row, dialog_footer,
@@ -510,23 +511,25 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                             ui.close();
                         }
                         if ui
+                            .add_enabled(
+                                app.can_archive_capture_space(),
+                                checkable_menu_item(ui, "归档捕获"),
+                            )
+                            .clicked()
+                        {
+                            app.archive_capture_space();
+                            ui.close();
+                        }
+                        if ui
                             .add_enabled(app.ready, checkable_menu_item(ui, "清空捕获"))
                             .clicked()
                         {
                             app.clear_capture_space();
                             ui.close();
                         }
-                        let mut incognito = app.spaces.incognito;
-                        if ui
-                            .add_enabled(
-                                app.ready && app.spaces.settings.is_none(),
-                                checkbox(&mut incognito, "无痕模式"),
-                            )
-                            .changed()
-                        {
-                            app.set_incognito(incognito);
-                            ui.close();
-                        }
+                        ui.add_enabled_ui(app.ready && app.spaces.settings.is_none(), |ui| {
+                            ui.menu_button("抓包保存", |ui| capture_save_menu(app, ui));
+                        });
                         ui.separator();
                         for section in [
                             NetworkSection::Ssl,
@@ -1015,14 +1018,16 @@ fn proxy_bar(app: &mut Recho, ui: &mut egui::Ui) {
                     "启动中…".into()
                 };
                 let stop_width = 75.0;
-                let clear_width = 33.0;
+                let action_width = 33.0;
+                let mode_width = 100.0;
                 let gap = ui.spacing().item_spacing.x;
                 let address = egui::Frame::new()
                     .fill(colors.chrome)
                     .stroke(egui::Stroke::new(1.0, colors.line))
                     .corner_radius(4)
                     .inner_margin(egui::Margin::symmetric(10, 2));
-                let address_width = ui.available_width() - stop_width - clear_width - 2.0 * gap;
+                let address_width =
+                    ui.available_width() - stop_width - mode_width - 2.0 * action_width - 4.0 * gap;
                 let address_height = address
                     .show(ui, |ui| {
                         let width = (address_width - address.total_margin().sum().x).max(120.0);
@@ -1035,7 +1040,7 @@ fn proxy_bar(app: &mut Recho, ui: &mut egui::Ui) {
                             let (dot, painter) =
                                 ui.allocate_painter(egui::vec2(6.0, 6.0), egui::Sense::hover());
                             painter.circle_filled(dot.rect.center(), 3.0, status);
-                            let text_width = (ui.available_width() - 5.0 * (28.0 + gap)).max(0.0);
+                            let text_width = (ui.available_width() - 4.0 * (28.0 + gap)).max(0.0);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(text_width, 28.0),
                                 layout,
@@ -1112,40 +1117,6 @@ fn proxy_bar(app: &mut Recho, ui: &mut egui::Ui) {
                                     {
                                         ui.ctx().copy_text(app.proxy_address());
                                     }
-                                    let enabled = app.ready && app.spaces.settings.is_none();
-                                    let active = app.spaces.incognito;
-                                    let button = egui::Button::selectable(
-                                        active,
-                                        if active {
-                                            icon("\u{e8f5}").color(colors.bg)
-                                        } else {
-                                            icon("\u{e8f5}")
-                                        },
-                                    )
-                                    .min_size(egui::vec2(28.0, 28.0));
-                                    let toggle = ui.add_enabled(
-                                        enabled,
-                                        if active {
-                                            button.fill(colors.accent)
-                                        } else {
-                                            button
-                                        },
-                                    );
-                                    toggle.widget_info(|| {
-                                        egui::WidgetInfo::selected(
-                                            egui::WidgetType::Button,
-                                            enabled,
-                                            active,
-                                            "无痕抓包",
-                                        )
-                                    });
-                                    if toggle.on_hover_text(if active {
-                                        "无痕抓包已开启。新记录仅保存在内存中，清空后无法找回。"
-                                    } else {
-                                        "无痕抓包。开启后，新记录仅保存在内存中，清空后无法找回。"
-                                    }).clicked() {
-                                        app.set_incognito(!active);
-                                    }
                                 },
                             );
                         });
@@ -1167,19 +1138,105 @@ fn proxy_bar(app: &mut Recho, ui: &mut egui::Ui) {
                 {
                     app.toggle_capture();
                 }
+                capture_save_mode(app, ui, mode_width, address_height);
+                let can_archive = app.can_archive_capture_space();
+                let archive = ui.add_enabled(
+                    can_archive,
+                    egui::Button::new(icon("\u{e149}"))
+                        .min_size(egui::vec2(action_width, address_height)),
+                );
+                archive.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, can_archive, "归档捕获")
+                });
+                if archive
+                    .on_hover_text("归档当前捕获，保留实时列表")
+                    .on_disabled_hover_text(if app.spaces.incognito {
+                        "无痕抓包时无法归档"
+                    } else {
+                        "当前没有可归档的捕获"
+                    })
+                    .clicked()
+                {
+                    app.archive_capture_space();
+                }
                 let clear = ui.add_enabled(
                     app.ready,
                     egui::Button::new(icon("\u{e92e}"))
-                        .min_size(egui::vec2(clear_width, address_height)),
+                        .min_size(egui::vec2(action_width, address_height)),
                 );
                 clear.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, app.ready, "清空捕获")
                 });
-                if clear.on_hover_text("清空捕获（Ctrl+X）").clicked() {
+                if clear
+                    .on_hover_text("清空捕获（Ctrl+X），丢弃未归档记录")
+                    .clicked()
+                {
                     app.clear_capture_space();
                 }
             });
         });
+}
+
+fn capture_save_mode(app: &mut Recho, ui: &mut egui::Ui, width: f32, height: f32) {
+    let current = app.spaces.save_mode();
+    let button = ui
+        .add_enabled(
+            app.ready && app.spaces.settings.is_none(),
+            egui::Button::new((current.label(), icon("\u{e5cf}")))
+                .min_size(egui::vec2(width, height)),
+        )
+        .on_hover_text(current.description());
+    action_menu(egui::Popup::menu(&button), |ui| capture_save_menu(app, ui));
+}
+
+fn capture_save_menu(app: &mut Recho, ui: &mut egui::Ui) {
+    for mode in CaptureSaveMode::ALL {
+        if ui
+            .selectable_label(app.spaces.save_mode() == mode, mode.label())
+            .on_hover_text(mode.description())
+            .clicked()
+        {
+            app.set_capture_save_mode(mode);
+            ui.close_kind(egui::UiKind::Menu);
+        }
+    }
+    ui.separator();
+    let limit = app.spaces.live_capture_limit;
+    ui.menu_button(format!("实时列表上限 · {limit} 条"), |ui| {
+        for value in LIVE_CAPTURE_LIMITS {
+            if ui
+                .selectable_label(limit == value, format!("{value} 条"))
+                .clicked()
+            {
+                app.set_live_capture_limit(value);
+                ui.close_kind(egui::UiKind::Menu);
+            }
+        }
+    })
+    .response
+    .on_hover_text("超过上限时按设定间隔处理最早的实时记录。");
+    let interval = app.spaces.capture_archive_interval_secs;
+    let mode = app.spaces.save_mode();
+    ui.menu_button(
+        format!("{} · {interval} 秒", mode.interval_label()),
+        |ui| {
+            for seconds in CAPTURE_ARCHIVE_INTERVALS {
+                if ui
+                    .selectable_label(interval == seconds, format!("{seconds} 秒"))
+                    .clicked()
+                {
+                    app.set_capture_archive_interval(seconds);
+                    ui.close_kind(egui::UiKind::Menu);
+                }
+            }
+        },
+    )
+    .response
+    .on_hover_text(match mode {
+        CaptureSaveMode::Incognito => "超出上限的无痕记录按此间隔清理。",
+        CaptureSaveMode::Manual => "超出上限的普通记录按此间隔归档。",
+        CaptureSaveMode::Automatic => "超出上限的普通记录按此间隔移入历史。",
+    });
 }
 
 fn filters(app: &mut Recho, ui: &mut egui::Ui) {

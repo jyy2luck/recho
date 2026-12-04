@@ -63,9 +63,40 @@ def tree():
     return json.dumps(json.loads(ui("tree")), ensure_ascii=False)
 
 
+def windows_tree():
+    return [node for node in json.loads(ui("tree")).get("children", []) if node.get("AXRole") == "AXWindow"]
+
+
+def window_contains(*texts):
+    window = json.dumps(windows_tree(), ensure_ascii=False)
+    return all(text in window for text in texts)
+
+
+def click_prefix(prefix):
+    def caption(node):
+        for name in ("AXTitle", "AXDescription", "AXValue"):
+            value = node.get(name, "")
+            if value.startswith(prefix):
+                return value
+        for child in node.get("children", []):
+            if value := caption(child):
+                return value
+        return None
+
+    title = None
+
+    def find():
+        nonlocal title
+        title = next((value for node in windows_tree() if (value := caption(node))), None)
+        return title is not None
+
+    wait_for(find)
+    ui("click-text", title)
+
+
 def copy_body(expected):
     ui("clear-clipboard")
-    ui("press", "复制完整正文")
+    ui("press", "复制正文")
     wait_for(lambda: subprocess.check_output(["pbpaste"]) == expected, timeout=3)
 
 
@@ -104,6 +135,10 @@ try:
             return json.load(response)
 
     initial = api("/state")
+    settings = api("/settings")
+    assert settings["autoSaveCaptures"] is False and settings["incognito"] is False
+    assert settings["liveCaptureLimit"] == 1500
+    assert settings["captureArchiveIntervalSecs"] == 10
     port = initial["proxyPort"]
     report["proxy_port"] = port
     wait_for(lambda: bool(json.loads(ui("windows"))))
@@ -127,13 +162,61 @@ try:
         assert received == body
         connection.close()
 
+    database = sqlite3.connect(f"file:{data / 'capture-history.sqlite'}?mode=ro", uri=True)
+
+    def history_count():
+        return database.execute("SELECT count(*) FROM sessions").fetchone()[0]
+
+    phase = "capture_controls"
+    click_prefix("手动归档")
+    click_prefix("实时列表上限")
+    row_options = [f'"{count} 条"' for count in (500, 1000, 1500, 2000, 2500, 3000)]
+    wait_for(lambda: window_contains(*row_options))
+    ui("click-text", "500 条")
+    wait_for(lambda: api("/settings")["liveCaptureLimit"] == 500)
+    ui("key", 53)
+    click_prefix("手动归档")
+    click_prefix("自动归档间隔")
+    interval_options = [f'"{seconds} 秒"' for seconds in (5, 10, 20, 30, 60)]
+    wait_for(lambda: window_contains(*interval_options))
+    ui("click-text", "5 秒")
+    wait_for(lambda: api("/settings")["captureArchiveIntervalSecs"] == 5)
+    ui("key", 53)
+    click_prefix("手动归档")
+    ui("click-text", "自动归档")
+    wait_for(lambda: api("/settings")["autoSaveCaptures"])
+    click_prefix("自动归档")
+    ui("click-text", "无痕抓包")
+    wait_for(lambda: api("/settings")["incognito"])
+    assert not api("/settings")["autoSaveCaptures"]
+    proxy("/private", b"incognito")
+    wait_for(lambda: "/private" in tree())
+    click_prefix("无痕抓包")
+    wait_for(lambda: window_contains("自动清理间隔 · 5 秒"))
+    ui("key", 53)
+    ui("click-text", "归档捕获")
+    assert history_count() == 0 and api("/state")["sessions"]
+    ui("click-text", "清空捕获")
+    wait_for(lambda: not api("/state")["sessions"])
+    assert history_count() == 0
+    click_prefix("无痕抓包")
+    ui("click-text", "手动归档")
+    wait_for(lambda: not api("/settings")["incognito"])
+    report["capture_controls"] = {
+        "manual_by_default": True,
+        "row_and_interval_presets": True,
+        "auto_and_incognito_modes": True,
+        "incognito_archive_disabled": True,
+    }
+    print("Capture mode and settings controls passed", flush=True)
+
     text = ("native-start\n" + ("abcdefghijklmnopqrstuvwxyz0123456789" * 2 + "\n") * 1100 + "中文正文\nnative-tail-END\n").encode()
     phase = "native_interaction"
     proxy("/plain", text)
     url = f"http://127.0.0.1:{origin.server_port}/plain"
     wait_for(lambda: url in tree())
     ui("double-click-text", url)
-    wait_for(lambda: "复制完整正文" in tree())
+    wait_for(lambda: "复制正文" in tree())
     copy_body(text)
     screenshot("plain-detail")
     ui("click-text", "请求体")
@@ -159,7 +242,7 @@ try:
     gzip_url = f"http://127.0.0.1:{origin.server_port}/gzip"
     wait_for(lambda: gzip_url in tree())
     ui("double-click-text", gzip_url)
-    wait_for(lambda: "复制完整正文" in tree())
+    wait_for(lambda: "复制正文" in tree())
     copy_body(text)
     screenshot("gzip-detail")
     ui("click-text", "JSON")
@@ -182,19 +265,25 @@ try:
     wait_for(lambda: tree().count(gzip_url) >= 2)
     ui("key", 125)
     wait_for(lambda: tree().count(binary_url) >= 2)
-    ui("click-text", "■  停止")
+    ui("click-text", "\ue047 停止")
     wait_for(lambda: not api("/state")["running"])
-    ui("click-text", "▶  调试")
+    ui("click-text", "\ue037 调试")
     wait_for(lambda: api("/state")["running"])
     screenshot("resumed")
+    assert history_count() == 0
+    ui("click-text", "归档捕获")
+    wait_for(lambda: history_count() == 3)
+    assert len(api("/state")["sessions"]) == 3
+    ui("click-text", "归档捕获")
+    wait_for(lambda: "没有新增归档" in tree())
+    assert history_count() == 3
+    proxy("/discard", b"unarchived")
+    wait_for(lambda: len(api("/state")["sessions"]) == 4)
     ui("click-text", "清空捕获")
-    wait_for(lambda: "持久化历史将保留" in tree())
-    ui("click-text", "清空")
     wait_for(lambda: not api("/state")["sessions"])
-    database = sqlite3.connect(f"file:{data / 'capture-history.sqlite'}?mode=ro", uri=True)
-    assert database.execute("SELECT count(*) FROM sessions").fetchone()[0] == 3
-    report["native"] = {"plain_and_gzip_decoded_bytes": len(text), "binary_bytes": len(binary), "exact_copy": True, "request_body_and_headers": True, "text_and_hex_scroll_to_tail": True, "quick_filters": True, "pause_resume": True, "clear_preserves_history": True}
-    print("Native capture, copy, pause/resume and clear passed", flush=True)
+    assert history_count() == 3
+    report["native"] = {"plain_and_gzip_decoded_bytes": len(text), "binary_bytes": len(binary), "exact_copy": True, "request_body_and_headers": True, "text_and_hex_scroll_to_tail": True, "quick_filters": True, "pause_resume": True, "archive_preserves_live_and_deduplicates": True, "clear_discards_unarchived_and_preserves_history": True}
+    print("Native capture, copy, pause/resume, archive and clear passed", flush=True)
 
     payload = ("p" * 400 + "\n") * 160
     payload = payload.encode()
@@ -205,7 +294,7 @@ try:
     phase = "loaded"
     time.sleep(5)
     screenshot("loaded200")
-    assert database.execute("SELECT count(*) FROM sessions").fetchone()[0] == 203
+    assert history_count() == 3
     report["workload"] = {"sequential_posts": 200, "request_and_response_bytes_each": len(payload), "spacing_ms": 30, "stable_window_seconds": 3}
     phase = "keyboard"
     first = f"http://127.0.0.1:{origin.server_port}/load/0"
@@ -218,10 +307,11 @@ try:
     screenshot("keyboard-scrolled")
     report["native"]["keyboard_detail_and_cross_viewport"] = True
     ui("click-text", "＋")
-    wait_for(lambda: "新建临时捕获" in tree())
+    wait_for(lambda: window_contains("新建临时捕获"))
     ui("click-text", "新建临时捕获")
     wait_for(lambda: api("/settings")["captureGroup"] != "default")
     group = api("/settings")["captureGroup"]
+    wait_for(lambda: window_contains("◉  调试 2 (0)"))
     proxy("/second-space", b"independent capture")
     second = f"http://127.0.0.1:{origin.server_port}/second-space"
     wait_for(lambda: second in tree() and target not in tree())
@@ -236,13 +326,14 @@ try:
     ui("key", 118)  # F4 opens persisted history, including the previously cleared rows.
     wait_for(lambda: "第 1 页" in tree())
     assert any(row["url"] == url for row in api(f"/history?query=127.0.0.1:{origin.server_port}/plain"))
-    assert any(row["url"] == second for row in api(f"/history?query=127.0.0.1:{origin.server_port}/second-space"))
+    assert not any(row["url"] == second for row in api(f"/history?query=127.0.0.1:{origin.server_port}/second-space"))
     report["native"]["independent_capture_tabs_and_history"] = True
     phase = "shutdown"
     ui("close")
     app.wait(timeout=10)
     assert app.returncode == 0
     assert not (data / "control.json").exists()
+    assert history_count() == 3
     with socket.socket() as probe:
         probe.bind(("0.0.0.0", port))
     report["clean_shutdown"] = True
