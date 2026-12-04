@@ -649,6 +649,7 @@ impl Composer {
             .iter()
             .position(|entry| text(entry, "id") == id)
     }
+    #[cfg(target_os = "macos")]
     pub(super) fn save_active(&mut self, worker: &Worker) {
         let Some(index) = self.request_index(&self.active) else {
             return;
@@ -666,6 +667,7 @@ impl Composer {
             self.save_dialog(index, false, false);
         }
     }
+    #[cfg(target_os = "macos")]
     pub(super) fn close_active(&mut self, worker: &Worker) {
         if let Some(index) = self.request_index(&self.active) {
             self.request_close(index, false, worker);

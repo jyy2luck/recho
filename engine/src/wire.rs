@@ -392,6 +392,32 @@ pub fn script_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_limits_preview_and_archive_independently() {
+        let headers = Headers::new();
+        for (preview_limit, archive_limit) in [(3, 6), (6, 3), (6, 6), (0, 6), (6, 0)] {
+            let mut capture = Capture::with_archive(preview_limit, archive_limit);
+            capture.add(b"ab");
+            capture.add(b"cdef");
+            assert_eq!(capture.length, 6);
+            assert_eq!(capture.archive(), &b"abcdef"[..archive_limit]);
+            let preview = match preview_limit {
+                0 => "\n[Preview truncated at 0 bytes; 6 bytes transferred]",
+                3 => "abc\n[Preview truncated at 3 bytes; 6 bytes transferred]",
+                _ => "abcdef",
+            };
+            assert_eq!(capture.preview(&headers), preview);
+
+            capture.add(b"gh");
+            assert_eq!(capture.length, 8);
+            assert_eq!(capture.bytes.len(), preview_limit.max(archive_limit));
+            capture.reset(b"x");
+            assert_eq!(capture.length, 1);
+            assert_eq!(capture.archive(), &b"x"[..archive_limit.min(1)]);
+        }
+    }
+
     #[test]
     fn utf8_valid_binary_bodies_remain_binary_for_scripts_and_breakpoints() {
         let headers = Headers::new();
@@ -426,9 +452,8 @@ pub fn rules_text(bytes: &[u8], headers: &Headers, limit: usize) -> Result<Strin
 #[derive(Default)]
 pub struct Capture {
     pub length: usize,
-    pub bytes: Vec<u8>,
+    bytes: Vec<u8>,
     pub limit: usize,
-    pub archive: Vec<u8>,
     archive_limit: usize,
 }
 impl Capture {
@@ -442,21 +467,20 @@ impl Capture {
     pub fn reset(&mut self, bytes: &[u8]) {
         self.length = 0;
         self.bytes.clear();
-        self.archive.clear();
         self.add(bytes);
     }
     pub fn add(&mut self, bytes: &[u8]) {
-        let archived = bytes
-            .len()
-            .min(self.archive_limit.saturating_sub(self.archive.len()));
-        self.archive.extend_from_slice(&bytes[..archived]);
         self.length += bytes.len();
-        let remaining = self.limit.saturating_sub(self.bytes.len());
+        let remaining = self.limit.max(self.archive_limit) - self.bytes.len();
         self.bytes
             .extend_from_slice(&bytes[..bytes.len().min(remaining)]);
     }
+    pub fn archive(&self) -> &[u8] {
+        &self.bytes[..self.archive_limit.min(self.bytes.len())]
+    }
     pub fn preview(&self, headers: &Headers) -> String {
-        let bytes = match decoded(&self.bytes, headers, self.limit) {
+        let prefix = &self.bytes[..self.limit.min(self.bytes.len())];
+        let bytes = match decoded(prefix, headers, self.limit) {
             Ok(bytes) => bytes,
             Err(_) => {
                 return format!(
@@ -485,7 +509,7 @@ impl Capture {
             return format!("[Binary body: {} bytes, {content_type}]", self.length);
         }
         let mut result = String::from_utf8_lossy(&bytes).into_owned();
-        if self.length > self.bytes.len() {
+        if self.length > prefix.len() {
             result.push_str(&format!(
                 "\n[Preview truncated at {} bytes; {} bytes transferred]",
                 self.limit, self.length

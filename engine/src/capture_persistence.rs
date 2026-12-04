@@ -597,10 +597,10 @@ impl PendingCaptures {
         for (index, capture) in captures.into_iter().enumerate() {
             let Some(capture) = capture else { continue };
             used -= retained[index].as_ref().map_or(0, |body| body.len());
-            let full = capture.length == capture.archive.len();
+            let full = capture.length == capture.archive().len();
             let fits = capture.length <= MAX_BODY_BYTES.saturating_sub(used);
             let body = (full && (fits || capture.length <= LIVE_BODY_BYTES))
-                .then(|| Arc::<[u8]>::from(capture.archive.as_slice()));
+                .then(|| Arc::<[u8]>::from(capture.archive()));
             cached[index] = body.clone();
             retained[index] = body.filter(|_| fits);
             used += retained[index].as_ref().map_or(0, |body| body.len());

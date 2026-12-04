@@ -840,7 +840,7 @@ impl History {
         if self.get(&session.id)?.is_none() {
             return Ok(false);
         }
-        let complete = capture.length == capture.archive.len();
+        let complete = capture.length == capture.archive().len();
         if session.incognito {
             let key = (session.id.clone(), phase.into());
             if let Some(old) = self.volatile_bodies.remove(&key) {
@@ -848,14 +848,14 @@ impl History {
             }
             if self.desktop_updates.is_some()
                 && (!complete
-                    || capture.archive.len()
+                    || capture.archive().len()
                         > (64usize * 1024 * 1024).saturating_sub(self.volatile_body_bytes))
             {
                 return Ok(false);
             }
             self.volatile_bodies
-                .insert(key, Arc::from(capture.archive.as_slice()));
-            self.volatile_body_bytes += capture.archive.len();
+                .insert(key, Arc::from(capture.archive()));
+            self.volatile_body_bytes += capture.archive().len();
             if self.desktop_updates.is_none() {
                 Self::retain_volatile_bodies(
                     &mut self.volatile_bodies,
@@ -864,7 +864,7 @@ impl History {
                 );
             }
         } else {
-            atomic_write(&self.body_path(&session.id, phase), &capture.archive)?;
+            atomic_write(&self.body_path(&session.id, phase), capture.archive())?;
         }
         Ok(complete)
     }
@@ -1114,9 +1114,9 @@ impl Recording {
         }
         // Match complete archived bytes, never a possibly valid but truncated preview.
         let body = if filters.iter().any(|f| f.url == self.session.url) {
-            let decoded = if self.request.length == self.request.archive.len() {
+            let decoded = if self.request.length == self.request.archive().len() {
                 crate::wire::decoded(
-                    &self.request.archive,
+                    self.request.archive(),
                     &self.request_headers,
                     self.filter_body_limit,
                 )
@@ -1228,16 +1228,16 @@ impl Recording {
                 self.session.response_body = self.response.preview(&self.response_headers);
             }
             self.session.grpc_messages = crate::grpc::messages(
-                &self.request.archive,
+                self.request.archive(),
                 &self.request_headers,
                 "request",
-                self.request.archive.len().max(1024),
+                self.request.archive().len().max(1024),
             );
             self.session.grpc_messages.extend(crate::grpc::messages(
-                &self.response.archive,
+                self.response.archive(),
                 &self.response_headers,
                 "response",
-                self.response.archive.len().max(1024),
+                self.response.archive().len().max(1024),
             ));
             self.session.error = error;
             let mut history = self.history.lock().unwrap();
