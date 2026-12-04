@@ -2572,8 +2572,8 @@ impl Engine {
                     {
                         let messages = (|| -> Result<(RequestData, ResponseData)> {
                             let recording = record.lock().unwrap();
-                            if recording.response.archive.len() != recording.response.length
-                                || recording.request.archive.len() != recording.request.length
+                            if recording.response.archive().len() != recording.response.length
+                                || recording.request.archive().len() != recording.request.length
                             {
                                 return Err(Error::new(
                                     413,
@@ -2581,7 +2581,7 @@ impl Engine {
                                 ));
                             }
                             let (body, binary_body) = wire::script_body(
-                                &recording.request.archive,
+                                recording.request.archive(),
                                 &recording.request_headers,
                                 self.config.request,
                             )?;
@@ -2593,7 +2593,7 @@ impl Engine {
                                 binary_body,
                             };
                             let (body, binary_body) = wire::script_body(
-                                &recording.response.archive,
+                                recording.response.archive(),
                                 &recording.response_headers,
                                 self.config.request,
                             )?;
@@ -2659,7 +2659,7 @@ impl Engine {
                     if !options.after_script.trim().is_empty() && recording.session.error.is_none()
                     {
                         let result = (|| {
-                            if recording.response.archive.len() != recording.response.length {
+                            if recording.response.archive().len() != recording.response.length {
                                 return Err(Error::new(
                                     413,
                                     "Response is too large for API scripts",
@@ -2670,7 +2670,7 @@ impl Engine {
                                 url: recording.session.url.clone(),
                                 headers: recording.request_headers.clone(),
                                 body: Some(wire::rules_text(
-                                    &recording.request.archive,
+                                    recording.request.archive(),
                                     &recording.request_headers,
                                     self.config.request,
                                 )?),
@@ -2680,7 +2680,7 @@ impl Engine {
                                 status: recording.session.status,
                                 headers: recording.response_headers.clone(),
                                 body: Some(wire::rules_text(
-                                    &recording.response.archive,
+                                    recording.response.archive(),
                                     &recording.response_headers,
                                     self.config.request,
                                 )?),
