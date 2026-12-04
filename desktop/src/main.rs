@@ -95,11 +95,16 @@ fn desktop_fonts() -> egui::FontDefinitions {
 
     let mut fonts = egui::FontDefinitions::default();
     #[cfg(windows)]
-    let windows_fonts =
-        std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("Fonts"));
-    #[cfg(windows)]
-    if let Some(directory) = &windows_fonts {
-        prefer_windows_fonts(&mut fonts, directory);
+    {
+        // epaint clones owned font bytes when it creates a font face.
+        static WINDOWS_FONTS: std::sync::LazyLock<[Option<Vec<u8>>; 3]> =
+            std::sync::LazyLock::new(|| {
+                let directory =
+                    std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("Fonts"));
+                ["msyh.ttc", "segoeui.ttf", "msyhbd.ttc"]
+                    .map(|name| std::fs::read(directory.as_ref()?.join(name)).ok())
+            });
+        prefer_windows_fonts(&mut fonts, WINDOWS_FONTS.each_ref().map(Option::as_deref));
     }
     for (name, bytes) in [
         (
@@ -138,11 +143,7 @@ fn desktop_fonts() -> egui::FontDefinitions {
     let mut tabular = proportional.clone();
     tabular.insert(0, "geist-tabular-digits".into());
     #[cfg(windows)]
-    if let Some(bytes) = windows_fonts.and_then(|dir| std::fs::read(dir.join("msyhbd.ttc")).ok()) {
-        fonts.font_data.insert(
-            "msyh-bold".into(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-        );
+    if fonts.font_data.contains_key("msyh-bold") {
         semibold.insert(1, "msyh-bold".into());
     }
     fonts
@@ -185,15 +186,19 @@ fn capture_table_font_uses_tabular_digits_with_text_fallback() {
 }
 
 #[cfg(windows)]
-fn prefer_windows_fonts(fonts: &mut egui::FontDefinitions, directory: &std::path::Path) {
+fn prefer_windows_fonts(fonts: &mut egui::FontDefinitions, bytes: [Option<&'static [u8]>; 3]) {
     use egui::FontFamily::{Monospace, Proportional};
 
-    if let Ok(bytes) = std::fs::read(directory.join("msyh.ttc")) {
+    for (name, bytes) in ["msyh", "segoe-ui", "msyh-bold"].into_iter().zip(bytes) {
+        if let Some(bytes) = bytes {
+            fonts.font_data.insert(
+                name.into(),
+                std::sync::Arc::new(egui::FontData::from_static(bytes)),
+            );
+        }
+    }
+    if fonts.font_data.contains_key("msyh") {
         // Face 0 of the collection is Microsoft YaHei Regular.
-        fonts.font_data.insert(
-            "msyh".into(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-        );
         fonts
             .families
             .entry(Proportional)
@@ -205,11 +210,7 @@ fn prefer_windows_fonts(fonts: &mut egui::FontDefinitions, directory: &std::path
             .or_default()
             .push("msyh".into());
     }
-    if let Ok(bytes) = std::fs::read(directory.join("segoeui.ttf")) {
-        fonts.font_data.insert(
-            "segoe-ui".into(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-        );
+    if fonts.font_data.contains_key("segoe-ui") {
         fonts
             .families
             .entry(Proportional)
@@ -221,17 +222,18 @@ fn prefer_windows_fonts(fonts: &mut egui::FontDefinitions, directory: &std::path
 #[cfg(all(test, windows))]
 #[test]
 fn windows_fonts_preserve_builtin_fallbacks() {
-    let directory = tempfile::tempdir().unwrap();
     let defaults = egui::FontDefinitions::default();
     let mut fonts = defaults.clone();
-    prefer_windows_fonts(&mut fonts, directory.path());
+    prefer_windows_fonts(&mut fonts, [None; 3]);
     assert_eq!(fonts.families, defaults.families);
 
-    let fixture = include_bytes!("../assets/fonts/DroidSansFallback.ttf");
-    for name in ["segoeui.ttf", "msyh.ttc"] {
-        std::fs::write(directory.path().join(name), fixture).unwrap();
+    let fixture = include_bytes!("../assets/fonts/DroidSansFallback.ttf").as_slice();
+    prefer_windows_fonts(&mut fonts, [Some(fixture); 3]);
+    for name in ["msyh", "segoe-ui", "msyh-bold"] {
+        let data = &fonts.font_data[name].font;
+        assert!(matches!(data, std::borrow::Cow::Borrowed(_)));
+        assert!(std::ptr::eq(data.as_ref(), fixture));
     }
-    prefer_windows_fonts(&mut fonts, directory.path());
     let proportional = &fonts.families[&egui::FontFamily::Proportional];
     assert_eq!(&proportional[..2], ["segoe-ui", "msyh"]);
     assert_eq!(
@@ -1396,7 +1398,7 @@ fn windows_wgpu_options() -> eframe::WgpuConfiguration {
         // Prefer the latest frame when the window size changes faster than the display refreshes.
         surface: eframe::egui_wgpu::SurfaceConfig {
             present_mode: wgpu::PresentMode::Mailbox,
-            ..eframe::egui_wgpu::SurfaceConfig::HIGH_THROUGHPUT
+            ..eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY
         },
         wgpu_setup: setup.into(),
         ..Default::default()
