@@ -294,6 +294,7 @@ pub struct History {
     pub(crate) history_expiration_revision: u64,
     session_revisions: BTreeMap<String, u64>,
     live_ids: BTreeMap<String, (String, u64)>,
+    pub(crate) capture_evictions: BTreeMap<String, usize>,
     next_live_ids: BTreeMap<String, u64>,
     inflight_captures: BTreeSet<String>,
     pub capture_list_filters: crate::capture_filters::Filters,
@@ -365,6 +366,7 @@ impl History {
             history_expiration_revision: 0,
             session_revisions: BTreeMap::new(),
             live_ids: BTreeMap::new(),
+            capture_evictions: BTreeMap::new(),
             next_live_ids: BTreeMap::new(),
             inflight_captures: BTreeSet::new(),
             capture_list_filters: crate::capture_filters::Filters::load(directory)?,
@@ -424,9 +426,10 @@ impl History {
         Ok(result)
     }
     pub fn insert(&mut self, session: &Session) {
-        if !session.incognito
-            && let Some(pending) = &mut self.pending_captures
-            && pending.stage(&mut session.clone(), [None; 4], false).is_err()
+        if let Some(pending) = &mut self.pending_captures
+            && pending
+                .stage(&mut session.clone(), [None; 4], false)
+                .is_err()
         {
             self.error = Some("抓包缓存已满，部分新记录未进入实时列表".into());
             return;
@@ -442,17 +445,9 @@ impl History {
         self.assign_live_id(&session.id, &session.capture_group);
         self.sessions.insert(0, session.clone());
         if self.desktop_updates.is_some() {
-            if !session.incognito {
-                let overflow = self
-                    .sessions
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| !row.incognito)
-                    .nth(self.limit);
-                if let Some((index, _)) = overflow {
-                    let removed = self.sessions.remove(index);
-                    self.session_revisions.remove(&removed.id);
-                }
+            if self.sessions.len() > self.limit {
+                let removed = self.sessions.pop().unwrap();
+                self.session_revisions.remove(&removed.id);
             }
         } else {
             for removed in self.sessions.drain(self.limit.min(self.sessions.len())..) {
@@ -485,7 +480,7 @@ impl History {
         self.save_update(session, false);
     }
     fn save_update(&mut self, session: &Session, preview_only: bool) {
-        if self.pending_captures.is_some() && !session.incognito {
+        if self.pending_captures.is_some() {
             self.save_desktop(&mut session.clone(), [None; 4], preview_only);
             return;
         }
@@ -571,8 +566,10 @@ impl History {
         }
         if ids.is_none() {
             if let Some(group) = group {
+                self.capture_evictions.remove(group);
                 self.restart_live_ids(group);
             } else {
+                self.capture_evictions.clear();
                 self.next_live_ids.clear();
             }
         }
@@ -629,6 +626,7 @@ impl History {
         self.session_revisions.clear();
         self.live_ids.clear();
         self.next_live_ids.clear();
+        self.capture_evictions.clear();
         self.inflight_captures.clear();
         self.volatile_bodies.clear();
         self.volatile_body_bytes = 0;
@@ -716,13 +714,22 @@ impl History {
         Ok(())
     }
     fn forget_captures(&mut self, ids: Vec<String>) {
+        if let Some(pending) = &mut self.pending_captures {
+            for id in &ids {
+                pending.remove(id);
+            }
+        }
+        self.remove_live_rows(ids);
+    }
+
+    fn remove_live_rows(&mut self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
         let removed: std::collections::BTreeSet<_> = ids.into_iter().collect();
         self.sessions.retain(|s| !removed.contains(&s.id));
         self.drop_volatile_bodies(&removed);
         for id in &removed {
-            if let Some(pending) = &mut self.pending_captures {
-                pending.remove(id);
-            }
             self.live_details.remove(id);
             self.live_ids.remove(id);
             self.inflight_captures.remove(id);
@@ -802,13 +809,6 @@ impl History {
 
     fn body_bytes(&self, id: &str, index: usize, incognito: bool) -> Result<Vec<u8>> {
         let phase = CAPTURE_BODY_PHASES[index];
-        if incognito {
-            return self
-                .volatile_bodies
-                .get(&(id.into(), phase.into()))
-                .map(|body| body.to_vec())
-                .ok_or_else(|| crate::wire::Error::new(404, "Incognito body has expired"));
-        }
         if let Some(body) = self
             .pending_captures
             .as_ref()
@@ -816,6 +816,13 @@ impl History {
             .and_then(|entry| entry.bodies[index].as_ref())
         {
             return Ok(body.to_vec());
+        }
+        if incognito {
+            return self
+                .volatile_bodies
+                .get(&(id.into(), phase.into()))
+                .map(|body| body.to_vec())
+                .ok_or_else(|| crate::wire::Error::new(404, "Incognito body has expired"));
         }
         if let Some((body, codec, original_len)) = self
             .db
@@ -846,23 +853,14 @@ impl History {
             if let Some(old) = self.volatile_bodies.remove(&key) {
                 self.volatile_body_bytes -= old.len();
             }
-            if self.desktop_updates.is_some()
-                && (!complete
-                    || capture.archive().len()
-                        > (64usize * 1024 * 1024).saturating_sub(self.volatile_body_bytes))
-            {
-                return Ok(false);
-            }
             self.volatile_bodies
                 .insert(key, Arc::from(capture.archive()));
             self.volatile_body_bytes += capture.archive().len();
-            if self.desktop_updates.is_none() {
-                Self::retain_volatile_bodies(
-                    &mut self.volatile_bodies,
-                    &mut self.volatile_body_bytes,
-                    |id| self.session_revisions.contains_key(id),
-                );
-            }
+            Self::retain_volatile_bodies(
+                &mut self.volatile_bodies,
+                &mut self.volatile_body_bytes,
+                |id| self.session_revisions.contains_key(id),
+            );
         } else {
             atomic_write(&self.body_path(&session.id, phase), capture.archive())?;
         }
@@ -1161,7 +1159,7 @@ impl Recording {
             let mut history = self.history.lock().unwrap();
             let [original_request, original_response] =
                 self.original_bodies.each_ref().map(Option::as_ref);
-            if self.desktop && !self.session.incognito {
+            if self.desktop {
                 history.save_desktop(
                     &mut self.session,
                     [
@@ -1253,7 +1251,7 @@ impl Recording {
                     self.session.response_body_complete = Some(false);
                 }
             }
-            if self.desktop && !self.session.incognito && self.session.method != "CONNECT" {
+            if self.desktop && self.session.method != "CONNECT" {
                 let request = (!self.receiving_request).then_some(&self.request);
                 let response = self.session.error.is_none().then_some(&self.response);
                 let [original_request, original_response] = &self.original_bodies;

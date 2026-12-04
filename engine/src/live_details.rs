@@ -151,10 +151,7 @@ impl LiveDetails {
                     }
                     (body, None)
                 }
-                Some(false) => (
-                    Arc::from(preview.as_bytes()),
-                    Some("仅显示预览：完整正文未保留。"),
-                ),
+                Some(false) => return None,
                 None if session.error.is_some() || session.method == "CONNECT" => (
                     Arc::from(preview.as_bytes()),
                     Some("仅显示预览：完整正文不可用。"),

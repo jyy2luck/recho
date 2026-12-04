@@ -109,17 +109,7 @@ impl History {
     }
 
     pub(super) fn publish_capture(&mut self, session: &Session) {
-        let bodies = if session.incognito {
-            CAPTURE_BODY_PHASES.map(|phase| {
-                self.volatile_bodies
-                    .get(&(session.id.clone(), phase.to_owned()))
-                    .filter(|body| body.len() <= 64 * 1024)
-                    .cloned()
-            })
-        } else {
-            [None, None, None, None]
-        };
-        self.publish_capture_with_bodies(session, bodies);
+        self.publish_capture_with_bodies(session, [None, None, None, None]);
     }
 
     pub(super) fn publish_capture_with_bodies(

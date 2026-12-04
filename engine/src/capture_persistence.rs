@@ -3,12 +3,12 @@ use std::{borrow::Cow, collections::BTreeSet, sync::OnceLock, time::Duration};
 
 const BATCH_BYTES: usize = 1024 * 1024;
 const BATCH_RECORDS: usize = 128;
-const BATCH_AGE: Duration = Duration::from_secs(5);
+const MAX_AUTOMATIC_QUEUE_BYTES: usize = 128 * 1024 * 1024;
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_LIVE_BODY_BYTES: usize = 256 * 1024 * 1024;
 pub(super) const MAX_SUMMARY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RECORDS: usize = 4096;
 const PREVIEW_BYTES: usize = 512;
-const LIVE_BODY_BYTES: usize = 64 * 1024;
 const LIVE_CLEANUP_INTERVAL: Duration = Duration::from_secs(10);
 const STORAGE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const RECLAIM_PAGES: u32 = 256;
@@ -24,12 +24,7 @@ struct Maintenance {
     last_prune: Option<(u32, Instant)>,
     last_storage_check: Option<Instant>,
     reclaim_to: Option<u64>,
-    overflow_since: BTreeMap<String, OverflowSince>,
-}
-
-struct OverflowSince {
-    cleanup: Instant,
-    archive: Instant,
+    overflow_since: BTreeMap<String, Instant>,
 }
 
 impl CaptureWriter {
@@ -45,18 +40,16 @@ impl CaptureWriter {
                 self.prune(history, retention)?;
                 maintenance.last_prune = Some((retention, Instant::now()));
             }
-            if self.spill_overflow(history, &mut maintenance)? {
-                self.maintain_storage(history, &mut maintenance, false)?;
-                return Ok(true);
-            }
+            Self::trim_live_overflow(&mut history.lock().unwrap(), &mut maintenance);
         }
         loop {
-            let (generation, candidates) = {
+            let (generation, candidates, age) = {
                 let history = history.lock().unwrap();
                 let pending = history.pending_captures.as_ref().unwrap();
-                (pending.generation, pending.candidates(force))
+                let age = Duration::from_secs(history.capture_archive_interval_secs);
+                (pending.generation, pending.candidates(force, age), age)
             };
-            let batch = Self::prepare_batch(candidates, force)?;
+            let batch = Self::prepare_batch(candidates, force, age)?;
             if batch.is_empty() {
                 if !force {
                     self.maintain_storage(history, &mut maintenance, true)?;
@@ -197,12 +190,13 @@ impl CaptureWriter {
     fn prepare_batch(
         mut candidates: Vec<Arc<PendingCapture>>,
         force: bool,
+        age: Duration,
     ) -> Result<Vec<Arc<PendingCapture>>> {
         let ready = force
             || candidates.len() == BATCH_RECORDS
             || candidates
                 .first()
-                .is_some_and(|item| item.queued_at.elapsed() >= BATCH_AGE);
+                .is_some_and(|item| item.queued_at.elapsed() >= age);
         let mut bytes = 0;
         let mut count = 0;
         for item in &candidates {
@@ -242,15 +236,14 @@ impl CaptureWriter {
         if !ids.is_empty() {
             history.history_expiration_revision += 1;
         }
+        let pending = history.pending_captures.as_ref().unwrap();
         ids.extend(
-            history
-                .pending_captures
-                .as_ref()
-                .unwrap()
+            pending
                 .entries
                 .values()
+                .chain(pending.retired.values())
                 .map(|entry| &entry.session)
-                .chain(history.sessions.iter().filter(|session| !session.incognito))
+                .chain(history.sessions.iter())
                 .filter(|session| session.started_at < before)
                 .map(|session| session.id.clone()),
         );
@@ -260,154 +253,43 @@ impl CaptureWriter {
         Ok(())
     }
 
-    fn spill_overflow(
-        &self,
-        history: &Arc<Mutex<History>>,
-        maintenance: &mut Maintenance,
-    ) -> Result<bool> {
-        let mut trimmed = false;
-        loop {
-            let (generation, automatic, batch, archive_groups) = {
-                let mut history = history.lock().unwrap();
-                let limit = history.live_capture_limit;
-                let archive_interval = Duration::from_secs(history.capture_archive_interval_secs);
-                let now = Instant::now();
-                let mut groups = BTreeMap::new();
-                for (group, _) in history.live_ids.values() {
-                    *groups.entry(group.as_str()).or_insert(0usize) += 1;
-                }
-                maintenance.overflow_since.retain(|group, _| {
-                    groups
-                        .get(group.as_str())
-                        .is_some_and(|&count| count > limit)
-                });
-                let mut due = BTreeMap::new();
-                for (group, count) in groups {
-                    if count > limit {
-                        let since = maintenance.overflow_since.entry(group.into()).or_insert(
-                            OverflowSince {
-                                cleanup: now,
-                                archive: now,
-                            },
-                        );
-                        let cleanup_due =
-                            now.duration_since(since.cleanup) >= LIVE_CLEANUP_INTERVAL;
-                        let archive_due = now.duration_since(since.archive) >= archive_interval;
-                        if cleanup_due || archive_due {
-                            due.insert(
-                                group,
-                                (count - limit, cleanup_due, archive_due, Vec::new()),
-                            );
-                        }
-                    }
-                }
-                if due.is_empty() {
-                    return Ok(trimmed);
-                }
-                for (id, (group, number)) in &history.live_ids {
-                    if let Some((_, _, _, rows)) = due.get_mut(group.as_str())
-                        && !history.inflight_captures.contains(id)
-                    {
-                        rows.push((id, number));
-                    }
-                }
-                let private_ids: BTreeSet<_> = history
-                    .sessions
-                    .iter()
-                    .filter(|session| session.incognito)
-                    .map(|session| &session.id)
-                    .collect();
-                let pending = history.pending_captures.as_ref().unwrap();
-                let mut automatic = Vec::new();
-                let mut discard = Vec::new();
-                let mut archive_groups = Vec::new();
-                for (group, (excess, cleanup_due, archive_due, mut rows)) in due {
-                    rows.sort_unstable_by_key(|(_, number)| **number);
-                    let discard_count = discard.len();
-                    let archive_count = automatic.len();
-                    for (id, _) in rows.into_iter().take(excess) {
-                        // Auto-saved captures can already have left the pending queue.
-                        if private_ids.contains(id)
-                            || pending
-                                .entries
-                                .get(id)
-                                .is_some_and(|entry| !entry.session.auto_save)
-                        {
-                            if cleanup_due {
-                                discard.push(id.clone());
-                            }
-                        } else if archive_due {
-                            automatic.push(id.clone());
-                        }
-                    }
-                    if discard.len() > discard_count {
-                        maintenance.overflow_since.get_mut(group).unwrap().cleanup = now;
-                    }
-                    if automatic.len() > archive_count {
-                        archive_groups.push(group.to_owned());
-                    }
-                }
-                if !discard.is_empty() {
-                    trimmed = true;
-                    history.forget_captures(discard);
-                }
-                let pending = history.pending_captures.as_ref().unwrap();
-                let batch: Vec<_> = automatic
-                    .iter()
-                    .filter(|id| !pending.archived.contains(*id))
-                    .filter_map(|id| pending.entries.get(id))
-                    .cloned()
-                    .collect();
-                (pending.generation, automatic, batch, archive_groups)
-            };
-            if automatic.is_empty() {
-                return Ok(trimmed);
-            }
-            for item in &batch {
-                item.prepare()?;
-            }
-            let saved = {
-                let mut db = self.db.lock().unwrap();
-                if db.1 != generation {
-                    continue;
-                }
-                for group in archive_groups {
-                    maintenance.overflow_since.get_mut(&group).unwrap().archive = Instant::now();
-                }
-                let txn = db.0.transaction()?;
-                PendingCaptures::write(&txn, &batch, false)?;
-                let mut saved = Vec::new();
-                {
-                    let mut status = txn.prepare("SELECT archived FROM sessions WHERE id = ?")?;
-                    let mut archive =
-                        txn.prepare("UPDATE sessions SET archived = 1 WHERE id = ?")?;
-                    for id in &automatic {
-                        if let Some(archived) = status
-                            .query_row([id], |row| row.get::<_, bool>(0))
-                            .optional()?
-                        {
-                            if !archived {
-                                archive.execute([id])?;
-                            }
-                            saved.push(id.clone());
-                        }
-                    }
-                }
-                txn.commit()?;
-                saved
-            };
-            let mut history = history.lock().unwrap();
-            if saved.len() < automatic.len() {
-                history.error =
-                    Some("部分超出上限的抓包记录没有可归档的内容，已保留在实时列表".into());
-            }
-            if !saved.is_empty() {
-                history.history_expiration_revision += 1;
-                history.forget_captures(saved);
-                return Ok(true);
-            }
-            return Ok(trimmed);
+    fn trim_live_overflow(history: &mut History, maintenance: &mut Maintenance) {
+        let mut groups = BTreeMap::new();
+        for (group, _) in history.live_ids.values() {
+            *groups.entry(group.as_str()).or_insert(0usize) += 1;
         }
+        let limit = history.live_capture_limit;
+        maintenance.overflow_since.retain(|group, _| {
+            groups
+                .get(group.as_str())
+                .is_some_and(|&count| count > limit)
+        });
+
+        let mut due = BTreeMap::new();
+        for (group, count) in groups {
+            if count > limit {
+                let since = maintenance
+                    .overflow_since
+                    .entry(group.into())
+                    .or_insert_with(Instant::now);
+                if since.elapsed() >= LIVE_CLEANUP_INTERVAL {
+                    due.insert(group, (count - limit, Vec::new()));
+                }
+            }
+        }
+        for (id, (group, number)) in &history.live_ids {
+            if let Some((_, rows)) = due.get_mut(group.as_str())
+                && !history.inflight_captures.contains(id)
+            {
+                rows.push((*number, id.clone()));
+            }
+        }
+        let mut evicted = Vec::new();
+        for (_, (excess, mut rows)) in due {
+            rows.sort_unstable();
+            evicted.extend(rows.into_iter().take(excess).map(|(_, id)| id));
+        }
+        history.evict_live_captures(evicted, false);
     }
 
     pub(crate) fn archive(
@@ -425,19 +307,16 @@ impl CaptureWriter {
                     return Err(crate::wire::Error::bad("无痕抓包时无法归档"));
                 }
                 let pending = history.pending_captures.as_ref().unwrap();
-                let private: BTreeSet<_> = history
-                    .sessions
-                    .iter()
-                    .filter(|row| row.incognito)
-                    .map(|row| &row.id)
-                    .collect();
                 let selected: Vec<_> = history
                     .live_ids
                     .iter()
                     .filter(|(id, (live_group, _))| {
                         live_group == group
                             && ids.as_ref().is_none_or(|ids| ids.contains(id))
-                            && !private.contains(id)
+                            && !pending
+                                .entries
+                                .get(*id)
+                                .is_some_and(|entry| entry.session.incognito)
                     })
                     .map(|(id, _)| id.clone())
                     .collect();
@@ -564,6 +443,9 @@ pub(super) struct PendingCaptures {
     generation: u64,
     pub(super) entries: BTreeMap<String, Arc<PendingCapture>>,
     archived: BTreeSet<String>,
+    saved: BTreeSet<String>,
+    retired: BTreeMap<String, Arc<PendingCapture>>,
+    retired_bytes: usize,
     body_bytes: usize,
     summary_bytes: usize,
 }
@@ -584,6 +466,9 @@ impl PendingCaptures {
             generation: 0,
             entries: BTreeMap::new(),
             archived: BTreeSet::new(),
+            saved: BTreeSet::new(),
+            retired: BTreeMap::new(),
+            retired_bytes: 0,
             body_bytes: 0,
             summary_bytes: 0,
         })
@@ -595,17 +480,50 @@ impl PendingCaptures {
         self.writer.db.lock().unwrap().1 = self.generation;
     }
 
-    pub(super) fn remove(&mut self, id: &str) {
+    fn remove_live(&mut self, id: &str) -> Option<Arc<PendingCapture>> {
         self.archived.remove(id);
-        if let Some(previous) = self.entries.remove(id) {
-            self.summary_bytes -= previous.summary_bytes;
-            self.body_bytes -= previous.body_bytes();
+        self.saved.remove(id);
+        let previous = self.entries.remove(id)?;
+        self.summary_bytes -= previous.summary_bytes;
+        self.body_bytes -= previous.body_bytes();
+        Some(previous)
+    }
+
+    pub(super) fn remove(&mut self, id: &str) {
+        self.remove_live(id);
+        if let Some(entry) = self.retired.remove(id) {
+            self.retired_bytes -= entry.body_bytes();
         }
+    }
+
+    fn retire(&mut self, id: &str) -> bool {
+        if let Some(entry) = self.entries.get(id)
+            && entry.session.auto_save
+            && !entry.session.incognito
+            && !self.saved.contains(id)
+            && !self.archived.contains(id)
+        {
+            let bytes = entry.body_bytes();
+            if self.retired.len() >= MAX_RECORDS
+                || self.retired_bytes + bytes > MAX_AUTOMATIC_QUEUE_BYTES
+            {
+                return false;
+            }
+            let entry = self.remove_live(id).unwrap();
+            self.retired.insert(id.to_owned(), entry);
+            self.retired_bytes += bytes;
+        } else {
+            self.remove_live(id);
+        }
+        true
     }
 
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.archived.clear();
+        self.saved.clear();
+        self.retired.clear();
+        self.retired_bytes = 0;
         self.body_bytes = 0;
         self.summary_bytes = 0;
     }
@@ -619,18 +537,20 @@ impl PendingCaptures {
         let previous = self.entries.get(&session.id);
         let mut retained = previous.map_or([None, None, None, None], |entry| entry.bodies.clone());
         let mut used = self.body_bytes;
-        let mut cached = retained.clone();
+        for (capture, body) in captures.iter().zip(&retained) {
+            if capture.is_some() {
+                used -= body.as_ref().map_or(0, |body| body.len());
+            }
+        }
         for (index, capture) in captures.into_iter().enumerate() {
             let Some(capture) = capture else { continue };
-            used -= retained[index].as_ref().map_or(0, |body| body.len());
             let full = capture.length == capture.archive().len();
-            let fits = capture.length <= MAX_BODY_BYTES.saturating_sub(used);
-            let body = (full && (fits || capture.length <= LIVE_BODY_BYTES))
-                .then(|| Arc::<[u8]>::from(capture.archive()));
-            cached[index] = body.clone();
-            retained[index] = body.filter(|_| fits);
+            if full && capture.length > MAX_LIVE_BODY_BYTES.saturating_sub(used) {
+                return Err(crate::wire::Error::new(507, "实时正文缓冲区已满"));
+            }
+            retained[index] = full.then(|| Arc::<[u8]>::from(capture.archive()));
             used += retained[index].as_ref().map_or(0, |body| body.len());
-            *session.body_complete_mut(index) = Some(retained[index].is_some());
+            *session.body_complete_mut(index) = Some(full);
         }
         let mut saved = session.clone();
         let mut document = serde_json::to_string(&saved)?;
@@ -646,7 +566,10 @@ impl PendingCaptures {
             saved.variables = None;
         }
         if previews_over_budget
-            || (!session.auto_save && document.len() > MAX_SUMMARY_BYTES / MAX_RECORDS)
+            || (document.len() > MAX_SUMMARY_BYTES / MAX_RECORDS
+                && (preview_only
+                    || session.request_body_complete.is_some()
+                    || session.response_body_complete.is_some()))
         {
             for preview in [&mut saved.request_body, &mut saved.response_body] {
                 preview.truncate(preview.floor_char_boundary(PREVIEW_BYTES));
@@ -658,14 +581,6 @@ impl PendingCaptures {
             }
             document = serde_json::to_string(&saved)?;
         }
-        if self.summary_bytes - prior + document.len() > MAX_SUMMARY_BYTES {
-            saved.original_request = OriginalMessage::default();
-            saved.original_response = OriginalMessage::default();
-            for original in &mut retained[2..] {
-                used -= original.take().map_or(0, |body| body.len());
-            }
-            document = serde_json::to_string(&saved)?;
-        }
         if (previous.is_none() && self.entries.len() >= MAX_RECORDS)
             || self.summary_bytes - prior + document.len() > MAX_SUMMARY_BYTES
         {
@@ -674,11 +589,15 @@ impl PendingCaptures {
                 "抓包保存队列已满，部分记录仅在本次会话可用",
             ));
         }
+        let was_saved = self.saved.remove(&session.id);
+        let cached = retained.clone();
         let next = Arc::new(PendingCapture {
             session: saved,
             bodies: retained,
             summary_bytes: document.len(),
-            queued_at: previous.map_or_else(Instant::now, |value| value.queued_at),
+            queued_at: previous
+                .filter(|_| !was_saved)
+                .map_or_else(Instant::now, |value| value.queued_at),
             preview_only,
             prepared: OnceLock::new(),
         });
@@ -688,19 +607,69 @@ impl PendingCaptures {
         Ok(cached)
     }
 
-    fn candidates(&self, force: bool) -> Vec<Arc<PendingCapture>> {
-        let eligible = self.entries.values().filter(|entry| {
-            entry.session.auto_save
-                && !self.archived.contains(&entry.session.id)
-                && (force || !entry.preview_only || entry.queued_at.elapsed() >= BATCH_AGE)
+    fn live_body_evictions(
+        &self,
+        id: &str,
+        captures: [Option<&Capture>; 4],
+        inflight: &BTreeSet<String>,
+        live_ids: &BTreeMap<String, (String, u64)>,
+    ) -> Vec<String> {
+        let previous = self.entries.get(id);
+        let mut used = self.body_bytes;
+        for (index, capture) in captures.into_iter().enumerate() {
+            if let Some(capture) = capture {
+                used -= previous
+                    .and_then(|entry| entry.bodies[index].as_ref())
+                    .map_or(0, |body| body.len());
+                if capture.length == capture.archive().len() {
+                    used += capture.length;
+                }
+            }
+        }
+        if used <= MAX_LIVE_BODY_BYTES {
+            return Vec::new();
+        }
+        let mut candidates: Vec<_> = self
+            .entries
+            .values()
+            .filter(|entry| entry.session.id != id && !inflight.contains(&entry.session.id))
+            .collect();
+        candidates.sort_unstable_by_key(|entry| {
+            (
+                entry.session.started_at.as_str(),
+                live_ids[&entry.session.id].1,
+            )
         });
+        let mut removed = Vec::new();
+        for entry in candidates {
+            used -= entry.body_bytes();
+            removed.push(entry.session.id.clone());
+            if used <= MAX_LIVE_BODY_BYTES {
+                break;
+            }
+        }
+        removed
+    }
+
+    fn candidates(&self, force: bool, age: Duration) -> Vec<Arc<PendingCapture>> {
+        let eligible = self
+            .retired
+            .values()
+            .chain(self.entries.values())
+            .filter(|entry| {
+                entry.session.auto_save
+                    && !entry.session.incognito
+                    && !self.archived.contains(&entry.session.id)
+                    && !self.saved.contains(&entry.session.id)
+                    && (force || !entry.preview_only || entry.queued_at.elapsed() >= age)
+            });
         if !force {
             let mut bytes = 0;
             let ready = eligible.clone().enumerate().any(|(index, entry)| {
                 bytes += entry.summary_bytes + entry.body_bytes();
                 index + 1 >= BATCH_RECORDS
                     || bytes >= BATCH_BYTES
-                    || entry.queued_at.elapsed() >= BATCH_AGE
+                    || entry.queued_at.elapsed() >= age
             });
             if !ready {
                 return Vec::new();
@@ -742,6 +711,9 @@ impl PendingCaptures {
         )?;
         let mut saved = 0;
         for item in batch {
+            if item.session.incognito {
+                continue;
+            }
             let prepared = item.prepare()?;
             let Some(evicted) = summary
                 .query_row(
@@ -780,11 +752,19 @@ impl PendingCaptures {
     pub(super) fn committed(&mut self, batch: &[Arc<PendingCapture>]) {
         for entry in batch {
             let id = &entry.session.id;
+            if self
+                .retired
+                .get(id)
+                .is_some_and(|latest| Arc::ptr_eq(latest, entry))
+            {
+                self.remove(id);
+                continue;
+            }
             let Some(latest) = self.entries.get_mut(id) else {
                 continue;
             };
             if Arc::ptr_eq(latest, entry) {
-                self.remove(id);
+                self.saved.insert(id.clone());
             } else if let Some(latest) = Arc::get_mut(latest).filter(|latest| latest.preview_only) {
                 // A preview staged during the transaction starts a new batch window.
                 latest.queued_at = Instant::now();
@@ -796,6 +776,8 @@ impl PendingCaptures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEST_ARCHIVE_AGE: Duration = Duration::from_secs(10);
 
     #[test]
     fn capture_batches_retry_without_losing_live_data_or_reviving_deleted_records() {
@@ -904,7 +886,7 @@ mod tests {
             let mut history = history.lock().unwrap();
             let pending = history.pending_captures.as_mut().unwrap();
             let record = Arc::get_mut(pending.entries.get_mut(&session.id).unwrap()).unwrap();
-            record.queued_at = Instant::now() - BATCH_AGE;
+            record.queued_at = Instant::now() - TEST_ARCHIVE_AGE;
         }
         assert!(writer.flush(&history, false).unwrap());
         let reopened = History::open(directory.path(), 200).unwrap();
@@ -951,13 +933,13 @@ mod tests {
                 store.insert(&session);
             }
             let pending = store.pending_captures.as_mut().unwrap();
-            let candidates = pending.candidates(false);
+            let candidates = pending.candidates(false, TEST_ARCHIVE_AGE);
             assert_eq!(candidates.len(), BATCH_RECORDS);
             assert!(candidates.iter().all(|entry| entry.session.id != id));
             Arc::get_mut(pending.entries.get_mut(&id).unwrap())
                 .unwrap()
-                .queued_at = Instant::now() - BATCH_AGE;
-            vec![pending.candidates(false)[0].clone()]
+                .queued_at = Instant::now() - TEST_ARCHIVE_AGE;
+            vec![pending.candidates(false, TEST_ARCHIVE_AGE)[0].clone()]
         };
         assert_eq!(batch[0].session.id, id);
 
@@ -978,7 +960,7 @@ mod tests {
             pending.committed(&batch);
             assert!(
                 pending
-                    .candidates(false)
+                    .candidates(false, TEST_ARCHIVE_AGE)
                     .iter()
                     .all(|entry| entry.session.id != id)
             );
@@ -999,7 +981,77 @@ mod tests {
     }
 
     #[test]
-    fn live_overflow_uses_each_mode_interval_and_keeps_inflight_rows() {
+    fn all_modes_keep_complete_bodies_under_memory_pressure() {
+        let body = vec![b'x'; 150 * 1024];
+        let fit = MAX_LIVE_BODY_BYTES / body.len();
+        assert!(fit >= 1_500);
+        for (incognito, auto_save) in [(false, false), (false, true), (true, false)] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut store = History::open(directory.path(), 200).unwrap();
+            store.enable_desktop_captures().unwrap();
+            store.incognito = incognito;
+            store.auto_save_captures = auto_save;
+            let writer = store.capture_writer().unwrap();
+            let history = Arc::new(Mutex::new(store));
+            let capture = || {
+                Recording::new_hidden(
+                    history.clone(),
+                    "proxy",
+                    "GET",
+                    "http://localhost/body-budget",
+                    Headers::new(),
+                    64 * 1024,
+                    false,
+                )
+            };
+            let mut inflight = capture();
+            let ids: Vec<_> = (0..=fit)
+                .map(|_| {
+                    let mut record = capture();
+                    record.response.add(&body);
+                    let session = record.finish(None);
+                    assert_eq!(session.response_body_complete, Some(true));
+                    session.id
+                })
+                .collect();
+
+            let store = history.lock().unwrap();
+            assert_eq!(store.capture_evictions["default"], 1);
+            assert!(store.live_ids.contains_key(&inflight.session.id));
+            assert!(!store.live_ids.contains_key(&ids[0]));
+            for id in &ids[1..] {
+                assert!(store.live_ids.contains_key(id));
+                assert_eq!(store.body(id, "response").unwrap().0, body);
+            }
+            drop(store);
+
+            if auto_save {
+                assert!(writer.flush(&history, true).unwrap());
+                while writer.flush(&history, true).unwrap() {}
+            } else {
+                assert!(!writer.flush(&history, true).unwrap());
+                history.lock().unwrap().incognito = false;
+                assert_eq!(
+                    writer.archive(&history, "default", Some(&ids)).unwrap().0,
+                    if incognito { 0 } else { fit }
+                );
+            }
+            let reopened = History::open(directory.path(), 200).unwrap();
+            assert_eq!(reopened.get(&ids[0]).unwrap().is_some(), auto_save);
+            if incognito {
+                assert!(reopened.get(ids.last().unwrap()).unwrap().is_none());
+            } else {
+                assert_eq!(
+                    reopened.body(ids.last().unwrap(), "response").unwrap().0,
+                    body
+                );
+            }
+            inflight.finish(None);
+        }
+    }
+
+    #[test]
+    fn live_overflow_uses_one_interval_and_keeps_inflight_rows() {
         let directory = tempfile::tempdir().unwrap();
         let mut store = History::open(directory.path(), 200).unwrap();
         store.enable_desktop_captures().unwrap();
@@ -1036,33 +1088,27 @@ mod tests {
         automatic.response.add(b"body to archive");
         let automatic = automatic.finish(None);
         history.lock().unwrap().auto_save_captures = false;
-        let since = Instant::now() - Duration::from_secs(5);
-        writer.serial.lock().unwrap().overflow_since.insert(
-            "default".into(),
-            OverflowSince {
-                cleanup: since,
-                archive: since,
-            },
-        );
-        assert!(writer.flush(&history, false).unwrap());
+        writer
+            .serial
+            .lock()
+            .unwrap()
+            .overflow_since
+            .insert("default".into(), Instant::now() - Duration::from_secs(5));
+        assert!(!writer.flush(&history, false).unwrap());
         {
             let store = history.lock().unwrap();
-            assert!(!store.live_ids.contains_key(&committed.id));
-            assert!(!store.live_ids.contains_key(&automatic.id));
-            assert!(store.live_ids.contains_key(&manual.id));
-            assert!(store.live_ids.contains_key(&private.id));
+            for id in [&committed.id, &automatic.id, &manual.id, &private.id] {
+                assert!(store.live_ids.contains_key(id));
+            }
         }
-        {
-            let mut maintenance = writer.serial.lock().unwrap();
-            let cleanup = &mut maintenance
-                .overflow_since
-                .get_mut("default")
-                .unwrap()
-                .cleanup;
-            assert_eq!(*cleanup, since);
-            *cleanup -= Duration::from_secs(5);
-        }
-        assert!(writer.flush(&history, false).unwrap());
+        writer
+            .serial
+            .lock()
+            .unwrap()
+            .overflow_since
+            .insert("default".into(), Instant::now() - LIVE_CLEANUP_INTERVAL);
+        while writer.flush(&history, true).unwrap() {}
+        writer.flush(&history, false).unwrap();
         let reopened = History::open(directory.path(), 200).unwrap();
         assert_eq!(
             reopened.body(&automatic.id, "response").unwrap().0,
@@ -1075,6 +1121,8 @@ mod tests {
         let store = history.lock().unwrap();
         assert!(store.live_ids.contains_key(&active.session.id));
         assert!(store.live_ids.contains_key(&other.id));
+        assert!(!store.live_ids.contains_key(&committed.id));
+        assert!(!store.live_ids.contains_key(&automatic.id));
         assert!(!store.live_ids.contains_key(&manual.id));
         assert!(!store.live_ids.contains_key(&private.id));
         drop(store);
@@ -1298,6 +1346,22 @@ impl History {
         self.pending_captures.as_ref().map(|p| p.writer.clone())
     }
 
+    fn evict_live_captures(&mut self, ids: Vec<String>, body_pressure: bool) {
+        let pending = self.pending_captures.as_mut().unwrap();
+        let mut removed = Vec::new();
+        for id in ids {
+            if !pending.retire(&id) {
+                self.error = Some("自动归档队列已满，等待写入历史后再清理实时记录".into());
+                break;
+            }
+            if body_pressure && let Some((group, _)) = self.live_ids.get(&id) {
+                *self.capture_evictions.entry(group.clone()).or_default() += 1;
+            }
+            removed.push(id);
+        }
+        self.remove_live_rows(removed);
+    }
+
     pub(super) fn save_desktop(
         &mut self,
         session: &mut Session,
@@ -1307,33 +1371,43 @@ impl History {
         if !self.live_ids.contains_key(&session.id) {
             return;
         }
-        let pending = self.pending_captures.as_mut().unwrap();
-        let bodies = match pending.stage(session, captures, preview_only) {
-            Ok(bodies) => bodies,
-            Err(error) => {
-                self.error = Some(error.to_string());
-                for (index, capture) in captures.into_iter().enumerate() {
-                    if capture.is_some() {
-                        *session.body_complete_mut(index) = Some(false);
+        if captures.iter().any(Option::is_some) {
+            let evicted = self.pending_captures.as_ref().unwrap().live_body_evictions(
+                &session.id,
+                captures,
+                &self.inflight_captures,
+                &self.live_ids,
+            );
+            self.evict_live_captures(evicted, true);
+        }
+        let bodies =
+            match self
+                .pending_captures
+                .as_mut()
+                .unwrap()
+                .stage(session, captures, preview_only)
+            {
+                Ok(bodies) => bodies,
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    for (index, capture) in captures.into_iter().enumerate() {
+                        if capture.is_some() {
+                            *session.body_complete_mut(index) = Some(false);
+                        }
                     }
+                    if let Some((group, _)) = self.live_ids.get(&session.id) {
+                        *self.capture_evictions.entry(group.clone()).or_default() += 1;
+                    }
+                    self.forget_captures(vec![session.id.clone()]);
+                    return;
                 }
-                [None, None, None, None]
-            }
-        };
+            };
         if let Some(item) = self.sessions.iter_mut().find(|s| s.id == session.id) {
             *item = session.clone();
             self.revision += 1;
             self.session_revisions
                 .insert(session.id.clone(), self.revision);
         }
-        if self.live_ids.contains_key(&session.id) {
-            let mut live = session.clone();
-            for (index, body) in bodies.iter().enumerate() {
-                if body.is_some() {
-                    *live.body_complete_mut(index) = Some(true);
-                }
-            }
-            self.publish_capture_with_bodies(&live, bodies);
-        }
+        self.publish_capture_with_bodies(session, bodies);
     }
 }

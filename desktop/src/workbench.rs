@@ -689,6 +689,12 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
             {
                 ui.colored_label(colors.red, error);
             }
+            if app.navigation == Navigation::Capture && app.capture_evictions > 0 {
+                ui.label(format!(
+                    "实时缓冲区已满，已移出 {} 条记录",
+                    app.capture_evictions
+                ));
+            }
             if app.error.is_some() && ui.small_button("关闭提示").clicked() {
                 app.error = None;
             }
@@ -1249,7 +1255,7 @@ fn capture_save_menu(app: &mut Recho, ui: &mut egui::Ui) {
         .response
     })
     .inner
-    .on_hover_text("超出上限的自动归档记录按此间隔处理。")
+    .on_hover_text("自动归档等待成批保存的最长时间，达到批量上限时提前保存。")
     .on_disabled_hover_text("切换到自动归档模式即可调整。");
 }
 

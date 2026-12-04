@@ -435,7 +435,7 @@ impl Worker {
                         snapshot.running,
                         snapshot.port,
                         snapshot.intercept_tls_configured,
-                        snapshot.history_error.clone(),
+                        (snapshot.history_error.clone(), snapshot.capture_evictions),
                         snapshot.group.clone(),
                         snapshot.incognito,
                         snapshot.auto_save_captures,

@@ -499,6 +499,7 @@ struct Recho {
     about_open: bool,
     error: Option<String>,
     history_error: Option<String>,
+    capture_evictions: usize,
 }
 impl Recho {
     fn new(
@@ -586,6 +587,7 @@ impl Recho {
             about_open: false,
             error: theme_error,
             history_error: None,
+            capture_evictions: 0,
         }
     }
 
@@ -1086,6 +1088,7 @@ impl Recho {
             self.running = snapshot.running;
             self.port = snapshot.port;
             self.history_error = snapshot.history_error;
+            self.capture_evictions = snapshot.capture_evictions;
             self.history_retention_days = Some(snapshot.retention_days);
             history_changed |=
                 self.history_expiration_revision != snapshot.history_expiration_revision;

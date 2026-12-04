@@ -217,6 +217,7 @@ pub struct Snapshot {
     pub intercept_tls: bool,
     pub intercept_tls_configured: bool,
     pub history_error: Option<String>,
+    pub capture_evictions: usize,
     pub history_expiration_revision: u64,
     pub retention_days: u32,
     pub group: String,
@@ -319,6 +320,7 @@ impl DesktopEngine {
         )
         .map_err(|error| error.to_string())?;
         config.desktop_captures = true;
+        config.request = 32 * 1024 * 1024;
         start(config)
             .await
             .map(|running| Self { running })
@@ -401,6 +403,11 @@ impl DesktopEngine {
             intercept_tls: proxy.intercept,
             intercept_tls_configured: settings.intercept_tls_configured || proxy.intercept,
             history_error: history.error.clone(),
+            capture_evictions: history
+                .capture_evictions
+                .get(&settings.capture_group)
+                .copied()
+                .unwrap_or_default(),
             history_expiration_revision: history.history_expiration_revision,
             retention_days: settings.retention_days,
             group: settings.capture_group,
@@ -605,18 +612,20 @@ impl DesktopEngine {
                 .original_body(&session, phase == Phase::Response)
                 .ok()
                 .flatten();
-            let (headers, trailers, preview, complete) = match phase {
+            let (headers, trailers, preview, complete, transferred) = match phase {
                 Phase::Request => (
                     session.request_headers,
                     session.request_trailers,
                     session.request_body,
                     session.request_body_complete,
+                    session.request_bytes,
                 ),
                 Phase::Response => (
                     session.response_headers,
                     session.response_trailers,
                     session.response_body,
                     session.response_body_complete,
+                    session.response_bytes,
                 ),
             };
             let decode_limit = self.running.engine.config.request;
@@ -625,10 +634,19 @@ impl DesktopEngine {
                 drop(history);
                 (wire::decoded(&bytes, &parsed_headers, decode_limit)?, None)
             } else {
-                (
-                    preview.into_bytes(),
-                    Some("仅显示预览：完整正文仍在接收、未归档或超过抓包上限。".into()),
-                )
+                let notice = if transferred > decode_limit {
+                    format!(
+                        "正文超过单条抓取上限（{} 字节），已传输 {transferred} 字节。",
+                        decode_limit
+                    )
+                } else if let Some(error) = &session.error {
+                    format!("正文未完整接收，已传输 {transferred} 字节。{error}")
+                } else if complete.is_none() && session.method != "CONNECT" {
+                    format!("正在接收，已传输 {transferred} 字节。")
+                } else {
+                    "仅显示预览，完整正文不可用。".into()
+                };
+                (preview.into_bytes(), Some(notice))
             };
             Ok(Detail {
                 id: id.into(),
@@ -781,7 +799,8 @@ mod tests {
         assert!(engine.snapshot(Some(initial.revision)).await.rows.is_none());
         let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let origin_port = origin.local_addr().unwrap().port();
-        let body = "archive tail: 你好\n".repeat(6000);
+        let body = "archive tail: 你好\n".repeat(850_000);
+        assert!(body.len() > 16 * 1024 * 1024);
         let expected = body.clone();
         let serving = tokio::spawn(async move {
             let (mut socket, _) = origin.accept().await.unwrap();
