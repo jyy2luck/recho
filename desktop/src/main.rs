@@ -766,7 +766,9 @@ impl Recho {
         }
     }
     fn set_capture_archive_interval(&mut self, seconds: u64) {
-        if seconds != self.spaces.capture_archive_interval_secs {
+        if self.spaces.save_mode() == capture_spaces::CaptureSaveMode::Automatic
+            && seconds != self.spaces.capture_archive_interval_secs
+        {
             self.set_capture_settings(serde_json::json!({
                 "captureArchiveIntervalSecs": seconds,
                 "_expected": {

@@ -2,15 +2,15 @@
 
 ## 实时列表及超限
 
-**Decision** 每个标签独立计数和计时，默认 1,500 条和 10 秒，从已完成记录中按捕获顺序处理最早的超额记录。普通记录保存到历史，无痕记录只释放内存。
+**Decision** 每个标签独立计数和计时，默认 1,500 条和 10 秒，从已完成记录中按捕获顺序处理最早的超额记录。自动捕获保存到历史后移出，手动和无痕捕获只释放内存。
 
-**Rationale** Whistle 的浏览器列表默认 1,500 行，支持 500 至 3,000 行的选择。其默认淘汰直接删除缓存。Recho 使用相同的档位，并通过归档保留超出的普通调试数据。 [Whistle 列表设置](https://github.com/avwo/whistle/blob/96b0f1f21780538d56608c44c5d8ef4bd0f4015e/biz/webui/htdocs/src/js/network-modal.js#L1-L38) · [Whistle 缓存淘汰](https://github.com/avwo/whistle/blob/96b0f1f21780538d56608c44c5d8ef4bd0f4015e/lib/util/data-server.js#L147-L203)
+**Rationale** Whistle 的浏览器列表默认 1,500 行，支持 500 至 3,000 行的选择。其默认淘汰直接删除缓存。Recho 使用相同的档位，按捕获开始时的保存模式处理超额记录。 [Whistle 列表设置](https://github.com/avwo/whistle/blob/96b0f1f21780538d56608c44c5d8ef4bd0f4015e/biz/webui/htdocs/src/js/network-modal.js#L1-L38) · [Whistle 缓存淘汰](https://github.com/avwo/whistle/blob/96b0f1f21780538d56608c44c5d8ef4bd0f4015e/lib/util/data-server.js#L147-L203)
 
 **Alternatives considered** 纯内存淘汰让超出的普通数据无法复查。即时逐条移出会在突发流量期间产生更多写入。
 
 ## 保存模式和原子性
 
-**Decision** 默认在内存中发布普通捕获。显式归档一次保存快照并保留实时记录。自动模式按现有批次窗口与数据水位分批提交符合资格的记录。超限使用单独的可配置延迟，并共用写入器。
+**Decision** 默认在内存中发布普通捕获。显式归档一次保存快照并保留实时记录。自动模式按现有批次窗口与数据水位分批提交符合资格的记录。超限时，自动记录使用可配置的间隔并共用写入器，手动和无痕记录使用固定的 10 秒。
 
 **Rationale** 按捕获 ID 去重支持安全重试。模式创建时确定后，在途请求的保存资格由它开始时的用户选择决定。
 

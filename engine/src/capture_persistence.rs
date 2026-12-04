@@ -9,6 +9,7 @@ pub(super) const MAX_SUMMARY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RECORDS: usize = 4096;
 const PREVIEW_BYTES: usize = 512;
 const LIVE_BODY_BYTES: usize = 64 * 1024;
+const LIVE_CLEANUP_INTERVAL: Duration = Duration::from_secs(10);
 const STORAGE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const RECLAIM_PAGES: u32 = 256;
 
@@ -23,7 +24,12 @@ struct Maintenance {
     last_prune: Option<(u32, Instant)>,
     last_storage_check: Option<Instant>,
     reclaim_to: Option<u64>,
-    overflow_since: BTreeMap<String, Instant>,
+    overflow_since: BTreeMap<String, OverflowSince>,
+}
+
+struct OverflowSince {
+    cleanup: Instant,
+    archive: Instant,
 }
 
 impl CaptureWriter {
@@ -259,12 +265,13 @@ impl CaptureWriter {
         history: &Arc<Mutex<History>>,
         maintenance: &mut Maintenance,
     ) -> Result<bool> {
-        let mut trimmed_private = false;
+        let mut trimmed = false;
         loop {
-            let (generation, normal, batch, processed_groups) = {
+            let (generation, automatic, batch, archive_groups) = {
                 let mut history = history.lock().unwrap();
                 let limit = history.live_capture_limit;
-                let interval = Duration::from_secs(history.capture_archive_interval_secs);
+                let archive_interval = Duration::from_secs(history.capture_archive_interval_secs);
+                let now = Instant::now();
                 let mut groups = BTreeMap::new();
                 for (group, _) in history.live_ids.values() {
                     *groups.entry(group.as_str()).or_insert(0usize) += 1;
@@ -277,20 +284,28 @@ impl CaptureWriter {
                 let mut due = BTreeMap::new();
                 for (group, count) in groups {
                     if count > limit {
-                        let since = maintenance
-                            .overflow_since
-                            .entry(group.into())
-                            .or_insert_with(Instant::now);
-                        if since.elapsed() >= interval {
-                            due.insert(group, (count - limit, Vec::new()));
+                        let since = maintenance.overflow_since.entry(group.into()).or_insert(
+                            OverflowSince {
+                                cleanup: now,
+                                archive: now,
+                            },
+                        );
+                        let cleanup_due =
+                            now.duration_since(since.cleanup) >= LIVE_CLEANUP_INTERVAL;
+                        let archive_due = now.duration_since(since.archive) >= archive_interval;
+                        if cleanup_due || archive_due {
+                            due.insert(
+                                group,
+                                (count - limit, cleanup_due, archive_due, Vec::new()),
+                            );
                         }
                     }
                 }
                 if due.is_empty() {
-                    return Ok(trimmed_private);
+                    return Ok(trimmed);
                 }
                 for (id, (group, number)) in &history.live_ids {
-                    if let Some((_, rows)) = due.get_mut(group.as_str())
+                    if let Some((_, _, _, rows)) = due.get_mut(group.as_str())
                         && !history.inflight_captures.contains(id)
                     {
                         rows.push((id, number));
@@ -302,40 +317,51 @@ impl CaptureWriter {
                     .filter(|session| session.incognito)
                     .map(|session| &session.id)
                     .collect();
-                let mut normal = Vec::new();
-                let mut private = Vec::new();
-                let mut processed_groups = Vec::new();
-                for (group, (excess, mut rows)) in due {
+                let pending = history.pending_captures.as_ref().unwrap();
+                let mut automatic = Vec::new();
+                let mut discard = Vec::new();
+                let mut archive_groups = Vec::new();
+                for (group, (excess, cleanup_due, archive_due, mut rows)) in due {
                     rows.sort_unstable_by_key(|(_, number)| **number);
-                    if !rows.is_empty() {
-                        processed_groups.push(group.to_owned());
-                    }
+                    let discard_count = discard.len();
+                    let archive_count = automatic.len();
                     for (id, _) in rows.into_iter().take(excess) {
-                        if private_ids.contains(id) {
-                            private.push(id.clone());
-                        } else {
-                            normal.push(id.clone());
+                        // Auto-saved captures can already have left the pending queue.
+                        if private_ids.contains(id)
+                            || pending
+                                .entries
+                                .get(id)
+                                .is_some_and(|entry| !entry.session.auto_save)
+                        {
+                            if cleanup_due {
+                                discard.push(id.clone());
+                            }
+                        } else if archive_due {
+                            automatic.push(id.clone());
                         }
                     }
+                    if discard.len() > discard_count {
+                        maintenance.overflow_since.get_mut(group).unwrap().cleanup = now;
+                    }
+                    if automatic.len() > archive_count {
+                        archive_groups.push(group.to_owned());
+                    }
                 }
-                if !private.is_empty() {
-                    trimmed_private = true;
-                    history.forget_captures(private);
+                if !discard.is_empty() {
+                    trimmed = true;
+                    history.forget_captures(discard);
                 }
                 let pending = history.pending_captures.as_ref().unwrap();
-                let batch: Vec<_> = normal
+                let batch: Vec<_> = automatic
                     .iter()
                     .filter(|id| !pending.archived.contains(*id))
                     .filter_map(|id| pending.entries.get(id))
                     .cloned()
                     .collect();
-                (pending.generation, normal, batch, processed_groups)
+                (pending.generation, automatic, batch, archive_groups)
             };
-            if normal.is_empty() {
-                for group in processed_groups {
-                    maintenance.overflow_since.insert(group, Instant::now());
-                }
-                return Ok(trimmed_private);
+            if automatic.is_empty() {
+                return Ok(trimmed);
             }
             for item in &batch {
                 item.prepare()?;
@@ -345,8 +371,8 @@ impl CaptureWriter {
                 if db.1 != generation {
                     continue;
                 }
-                for group in processed_groups {
-                    maintenance.overflow_since.insert(group, Instant::now());
+                for group in archive_groups {
+                    maintenance.overflow_since.get_mut(&group).unwrap().archive = Instant::now();
                 }
                 let txn = db.0.transaction()?;
                 PendingCaptures::write(&txn, &batch, false)?;
@@ -355,7 +381,7 @@ impl CaptureWriter {
                     let mut status = txn.prepare("SELECT archived FROM sessions WHERE id = ?")?;
                     let mut archive =
                         txn.prepare("UPDATE sessions SET archived = 1 WHERE id = ?")?;
-                    for id in &normal {
+                    for id in &automatic {
                         if let Some(archived) = status
                             .query_row([id], |row| row.get::<_, bool>(0))
                             .optional()?
@@ -371,7 +397,7 @@ impl CaptureWriter {
                 saved
             };
             let mut history = history.lock().unwrap();
-            if saved.len() < normal.len() {
+            if saved.len() < automatic.len() {
                 history.error =
                     Some("部分超出上限的抓包记录没有可归档的内容，已保留在实时列表".into());
             }
@@ -380,7 +406,7 @@ impl CaptureWriter {
                 history.forget_captures(saved);
                 return Ok(true);
             }
-            return Ok(trimmed_private);
+            return Ok(trimmed);
         }
     }
 
@@ -973,18 +999,19 @@ mod tests {
     }
 
     #[test]
-    fn live_overflow_waits_per_group_and_keeps_inflight_and_private_data_off_disk() {
+    fn live_overflow_uses_each_mode_interval_and_keeps_inflight_rows() {
         let directory = tempfile::tempdir().unwrap();
         let mut store = History::open(directory.path(), 200).unwrap();
         store.enable_desktop_captures().unwrap();
         store.live_capture_limit = 1;
-        store.capture_archive_interval_secs = 10;
+        store.capture_archive_interval_secs = 5;
         let writer = store.capture_writer().unwrap();
         let history = Arc::new(Mutex::new(store));
-        let capture = |group: &str, incognito: bool| {
+        let capture = |group: &str, incognito: bool, auto_save: bool| {
             {
                 let mut store = history.lock().unwrap();
                 store.incognito = incognito;
+                store.auto_save_captures = auto_save;
                 store.capture_group = group.into();
             }
             Recording::new_hidden(
@@ -997,39 +1024,58 @@ mod tests {
                 false,
             )
         };
-        let mut active = capture("default", false);
-        let mut older = capture("default", false);
-        older.response.add(b"body to archive");
-        let older = older.finish(None);
-        let private = capture("default", true).finish(None);
-        let other = capture("other", false).finish(None);
+        let mut active = capture("default", false, false);
+        let committed = capture("default", false, true).finish(None);
+        assert!(writer.flush(&history, true).unwrap());
+        let manual = capture("default", false, false).finish(None);
+        let private = capture("default", true, false).finish(None);
+        let other = capture("other", false, false).finish(None);
         assert!(!writer.flush(&history, false).unwrap());
         assert!(!writer.flush(&history, true).unwrap());
-        assert!(
-            History::open(directory.path(), 200)
-                .unwrap()
-                .get(&older.id)
-                .unwrap()
-                .is_none()
+        let mut automatic = capture("default", false, true);
+        automatic.response.add(b"body to archive");
+        let automatic = automatic.finish(None);
+        history.lock().unwrap().auto_save_captures = false;
+        let since = Instant::now() - Duration::from_secs(5);
+        writer.serial.lock().unwrap().overflow_since.insert(
+            "default".into(),
+            OverflowSince {
+                cleanup: since,
+                archive: since,
+            },
         );
-        writer
-            .serial
-            .lock()
-            .unwrap()
-            .overflow_since
-            .insert("default".into(), Instant::now() - Duration::from_secs(10));
+        assert!(writer.flush(&history, false).unwrap());
+        {
+            let store = history.lock().unwrap();
+            assert!(!store.live_ids.contains_key(&committed.id));
+            assert!(!store.live_ids.contains_key(&automatic.id));
+            assert!(store.live_ids.contains_key(&manual.id));
+            assert!(store.live_ids.contains_key(&private.id));
+        }
+        {
+            let mut maintenance = writer.serial.lock().unwrap();
+            let cleanup = &mut maintenance
+                .overflow_since
+                .get_mut("default")
+                .unwrap()
+                .cleanup;
+            assert_eq!(*cleanup, since);
+            *cleanup -= Duration::from_secs(5);
+        }
         assert!(writer.flush(&history, false).unwrap());
         let reopened = History::open(directory.path(), 200).unwrap();
         assert_eq!(
-            reopened.body(&older.id, "response").unwrap().0,
+            reopened.body(&automatic.id, "response").unwrap().0,
             b"body to archive"
         );
+        assert!(reopened.get(&committed.id).unwrap().is_some());
+        assert!(reopened.get(&manual.id).unwrap().is_none());
         assert!(reopened.get(&private.id).unwrap().is_none());
         assert!(reopened.get(&other.id).unwrap().is_none());
         let store = history.lock().unwrap();
         assert!(store.live_ids.contains_key(&active.session.id));
         assert!(store.live_ids.contains_key(&other.id));
-        assert!(!store.live_ids.contains_key(&older.id));
+        assert!(!store.live_ids.contains_key(&manual.id));
         assert!(!store.live_ids.contains_key(&private.id));
         drop(store);
         active.finish(None);

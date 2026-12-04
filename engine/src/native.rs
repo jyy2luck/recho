@@ -664,7 +664,6 @@ impl DesktopEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
@@ -713,7 +712,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_limit_retires_ordinary_and_private_rows_on_the_configured_delay() {
+    async fn live_limit_discards_manual_and_private_rows_independently_of_archive_delay() {
         let directory = tempfile::tempdir().unwrap();
         let engine = DesktopEngine::start(directory.path().into(), 0)
             .await
@@ -722,7 +721,7 @@ mod tests {
             .request(
                 "PATCH",
                 "/settings",
-                json!({"liveCaptureLimit": 500, "captureArchiveIntervalSecs": 5}),
+                json!({"liveCaptureLimit": 500, "captureArchiveIntervalSecs": 60}),
             )
             .await
             .unwrap();
@@ -754,22 +753,20 @@ mod tests {
         assert_eq!(count("manual"), 505);
         assert_eq!(count("private"), 505);
         assert!(engine.history_rows(0, 200, "", None).unwrap().is_empty());
-        tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             while count("manual") != 500 || count("private") != 500 {
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
         })
         .await
         .unwrap();
-        let persisted = engine.history_rows(0, 200, "", None).unwrap();
-        let ids = persisted
-            .iter()
-            .map(|row| row.id.as_str())
-            .collect::<BTreeSet<_>>();
+        assert!(engine.history_rows(0, 200, "", None).unwrap().is_empty());
         assert_eq!(
-            ids,
-            BTreeSet::from(["manual-0", "manual-1", "manual-2", "manual-3", "manual-4"])
+            engine.archive_captures("manual", None).await.unwrap(),
+            (500, 0)
         );
+        assert_eq!(count("manual"), 500);
+        assert_eq!(engine.history_rows(499, 2, "", None).unwrap().len(), 1);
         engine.stop().await;
     }
 

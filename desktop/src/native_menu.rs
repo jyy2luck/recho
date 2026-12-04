@@ -293,10 +293,12 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
         run(app, ui.ctx(), mtm, action);
     }
     let capture_mode = app.spaces.save_mode();
+    let can_set_archive_interval =
+        capture_mode == CaptureSaveMode::Automatic && app.ready && app.spaces.settings.is_none();
     if let Some(item) = target.ivars().capture_interval_item.borrow().as_ref()
-        && item.title().to_string() != capture_mode.interval_label()
+        && item.isEnabled() != can_set_archive_interval
     {
-        item.setTitle(&NSString::from_str(capture_mode.interval_label()));
+        item.setEnabled(can_set_archive_interval);
     }
     for (action, item) in target.ivars().items.borrow().iter() {
         let enabled = match action {
@@ -329,9 +331,10 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                 protocol.supported() && app.ready && !app.proxy_preferences_saving
             }
             Action::ProxyAuto => app.ready && !app.proxy_preferences_saving,
-            Action::CaptureSaveMode(_)
-            | Action::LiveCaptureLimit(_)
-            | Action::CaptureArchiveInterval(_) => app.ready && app.spaces.settings.is_none(),
+            Action::CaptureSaveMode(_) | Action::LiveCaptureLimit(_) => {
+                app.ready && app.spaces.settings.is_none()
+            }
+            Action::CaptureArchiveInterval(_) => can_set_archive_interval,
             Action::Highlights => app.spaces.current().is_some(),
             _ => true,
         };

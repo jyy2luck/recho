@@ -740,7 +740,13 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
                     .fill(colors.side)
                     .inner_margin(egui::Margin::symmetric(10, 7)),
             )
-            .show(ui, |ui| sidebar(app, ui));
+            .show(ui, |ui| {
+                if app.navigation == Navigation::Capture {
+                    with_faster_vertical_scroll(ui, |ui| sidebar(app, ui));
+                } else {
+                    sidebar(app, ui);
+                }
+            });
     }
     egui::CentralPanel::default()
         .frame(
@@ -1190,12 +1196,24 @@ fn capture_save_mode(app: &mut Recho, ui: &mut egui::Ui, width: f32, height: f32
 }
 
 fn capture_save_menu(app: &mut Recho, ui: &mut egui::Ui) {
+    let current = app.spaces.save_mode();
+    let check_id = egui::Id::new("capture_save_mode_check");
     for mode in CaptureSaveMode::ALL {
-        if ui
-            .selectable_label(app.spaces.save_mode() == mode, mode.label())
-            .on_hover_text(mode.description())
-            .clicked()
-        {
+        let selected = current == mode;
+        let check_space = egui::Atom::custom(check_id, egui::vec2(14.0, 14.0));
+        let row = egui::Button::selectable(selected, (check_space, mode.label())).atom_ui(ui);
+        if selected && let Some(rect) = row.rect(check_id) {
+            let center = rect.center();
+            ui.painter().line(
+                vec![
+                    center + egui::vec2(-4.0, 0.0),
+                    center + egui::vec2(-1.0, 3.0),
+                    center + egui::vec2(4.0, -3.0),
+                ],
+                ui.style().interact(&row.response).fg_stroke,
+            );
+        }
+        if row.response.on_hover_text(mode.description()).clicked() {
             app.set_capture_save_mode(mode);
             ui.close_kind(egui::UiKind::Menu);
         }
@@ -1214,12 +1232,10 @@ fn capture_save_menu(app: &mut Recho, ui: &mut egui::Ui) {
         }
     })
     .response
-    .on_hover_text("超过上限时按设定间隔处理最早的实时记录。");
+    .on_hover_text("超过上限后批量处理最早的已完成记录。");
     let interval = app.spaces.capture_archive_interval_secs;
-    let mode = app.spaces.save_mode();
-    ui.menu_button(
-        format!("{} · {interval} 秒", mode.interval_label()),
-        |ui| {
+    ui.add_enabled_ui(current == CaptureSaveMode::Automatic, |ui| {
+        ui.menu_button(format!("自动归档间隔 · {interval} 秒"), |ui| {
             for seconds in CAPTURE_ARCHIVE_INTERVALS {
                 if ui
                     .selectable_label(interval == seconds, format!("{seconds} 秒"))
@@ -1229,14 +1245,12 @@ fn capture_save_menu(app: &mut Recho, ui: &mut egui::Ui) {
                     ui.close_kind(egui::UiKind::Menu);
                 }
             }
-        },
-    )
-    .response
-    .on_hover_text(match mode {
-        CaptureSaveMode::Incognito => "超出上限的无痕记录按此间隔清理。",
-        CaptureSaveMode::Manual => "超出上限的普通记录按此间隔归档。",
-        CaptureSaveMode::Automatic => "超出上限的普通记录按此间隔移入历史。",
-    });
+        })
+        .response
+    })
+    .inner
+    .on_hover_text("超出上限的自动归档记录按此间隔处理。")
+    .on_disabled_hover_text("切换到自动归档模式即可调整。");
 }
 
 fn filters(app: &mut Recho, ui: &mut egui::Ui) {

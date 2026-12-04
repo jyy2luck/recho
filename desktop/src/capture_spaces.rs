@@ -59,16 +59,9 @@ impl CaptureSaveMode {
 
     pub(super) fn description(self) -> &'static str {
         match self {
-            Self::Manual => "点击归档可保存当前捕获。超出上限的记录会自动归档。",
+            Self::Manual => "点击归档按钮才会保存当前捕获。超限时清理最旧的已完成记录。",
             Self::Automatic => "抓包期间分批保存到历史。",
-            Self::Incognito => "新记录仅在本次会话可用，清空后无法找回。",
-        }
-    }
-
-    pub(super) fn interval_label(self) -> &'static str {
-        match self {
-            Self::Incognito => "自动清理间隔",
-            _ => "自动归档间隔",
+            Self::Incognito => "实时抓包记录仅保存在内存中，不归档到磁盘。",
         }
     }
 }
