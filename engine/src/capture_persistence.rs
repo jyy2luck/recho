@@ -571,12 +571,18 @@ impl PendingCaptures {
                     || session.request_body_complete.is_some()
                     || session.response_body_complete.is_some()))
         {
-            for preview in [&mut saved.request_body, &mut saved.response_body] {
-                preview.truncate(preview.floor_char_boundary(PREVIEW_BYTES));
-            }
-            for original in [&mut saved.original_request, &mut saved.original_response] {
-                if let Some(preview) = &mut original.body_preview {
-                    preview.truncate(preview.floor_char_boundary(PREVIEW_BYTES));
+            for preview in [
+                Some(&mut saved.request_body),
+                Some(&mut saved.response_body),
+                saved.original_request.body_preview.as_mut(),
+                saved.original_response.body_preview.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if preview.len() > PREVIEW_BYTES {
+                    let end = preview.floor_char_boundary(PREVIEW_BYTES);
+                    *preview = preview[..end].to_owned();
                 }
             }
             document = serde_json::to_string(&saved)?;
@@ -629,17 +635,24 @@ impl PendingCaptures {
         if used <= MAX_LIVE_BODY_BYTES {
             return Vec::new();
         }
-        let mut candidates: Vec<_> = self
+        let candidates = self
             .entries
             .values()
-            .filter(|entry| entry.session.id != id && !inflight.contains(&entry.session.id))
-            .collect();
-        candidates.sort_unstable_by_key(|entry| {
-            (
-                entry.session.started_at.as_str(),
-                live_ids[&entry.session.id].1,
-            )
-        });
+            .map(Arc::as_ref)
+            .filter(|entry| entry.session.id != id && !inflight.contains(&entry.session.id));
+        let compare_age = |a: &&PendingCapture, b: &&PendingCapture| {
+            a.session
+                .started_at
+                .cmp(&b.session.started_at)
+                .then_with(|| live_ids[&a.session.id].1.cmp(&live_ids[&b.session.id].1))
+        };
+        if let Some(oldest) = candidates.clone().min_by(compare_age)
+            && oldest.body_bytes() >= used - MAX_LIVE_BODY_BYTES
+        {
+            return vec![oldest.session.id.clone()];
+        }
+        let mut candidates: Vec<_> = candidates.collect();
+        candidates.sort_unstable_by(compare_age);
         let mut removed = Vec::new();
         for entry in candidates {
             used -= entry.body_bytes();
@@ -978,6 +991,85 @@ mod tests {
         }
         assert!(writer.flush(&history, true).unwrap());
         assert!(saved_preview().contains("final"));
+    }
+
+    #[test]
+    fn staged_previews_release_capacity_after_utf8_truncation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut pending = PendingCaptures::open(&directory.path().join(HISTORY_DATABASE)).unwrap();
+        let prefix = "a".repeat(PREVIEW_BYTES - 1);
+        let text = format!("{prefix}中文{}", "z".repeat(64 * 1024));
+        let mut session = Session {
+            id: "preview".into(),
+            request_body: text.clone(),
+            response_body: text.clone(),
+            ..Default::default()
+        };
+        session.original_request.body_preview = Some(text.clone());
+        session.original_response.body_preview = Some(text.clone());
+        let mut body = Capture::with_archive(text.len(), text.len());
+        body.add(text.as_bytes());
+        pending
+            .stage(&mut session, [None, Some(&body), None, None], false)
+            .unwrap();
+        let entry = &pending.entries[&session.id];
+        for preview in [
+            &entry.session.request_body,
+            &entry.session.response_body,
+            entry
+                .session
+                .original_request
+                .body_preview
+                .as_ref()
+                .unwrap(),
+            entry
+                .session
+                .original_response
+                .body_preview
+                .as_ref()
+                .unwrap(),
+        ] {
+            assert_eq!(preview, &prefix);
+            assert!(preview.capacity() <= PREVIEW_BYTES);
+        }
+        assert_eq!(entry.bodies[1].as_deref(), Some(text.as_bytes()));
+    }
+
+    #[test]
+    fn body_pressure_evicts_multiple_entries_in_age_order_when_needed() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut pending = PendingCaptures::open(&directory.path().join(HISTORY_DATABASE)).unwrap();
+        let mut live_ids = BTreeMap::new();
+        let mut body = Capture::with_archive(4, 4);
+        body.add(b"test");
+        for (id, number, size) in [
+            ("target", 1, None),
+            ("inflight", 2, Some(&body)),
+            ("oldest", 3, None),
+            ("next", 4, Some(&body)),
+            ("newest", 5, Some(&body)),
+        ] {
+            let mut session = Session {
+                id: id.into(),
+                started_at: "2020-01-01T12:00:00.000Z".into(),
+                ..Default::default()
+            };
+            pending
+                .stage(&mut session, [None, size, None, None], false)
+                .unwrap();
+            live_ids.insert(id.into(), ("default".into(), number));
+        }
+        pending.body_bytes = MAX_LIVE_BODY_BYTES;
+        let inflight = BTreeSet::from(["inflight".into()]);
+        assert_eq!(
+            pending.live_body_evictions(
+                "target",
+                [None, Some(&body), None, None],
+                &inflight,
+                &live_ids,
+            ),
+            ["oldest", "next"]
+        );
     }
 
     #[test]
