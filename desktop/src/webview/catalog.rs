@@ -7,6 +7,92 @@ use sha2::{Digest, Sha256};
 const WORKSPACE: &str = "/workspace/archive";
 const RULES: &str = "/rules";
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum CollectionAction {
+    List,
+    Open { id: String },
+    Rename { id: String, name: String },
+    RemoveRequest { id: String },
+    RemoveFolder { id: String },
+    SelectEnvironment { id: Option<String> },
+    RemoveEnvironment { id: String },
+}
+
+pub(super) async fn collection_action(
+    engine: &DesktopEngine,
+    action: CollectionAction,
+) -> Result<Value, String> {
+    let response = engine.request("GET", WORKSPACE, Value::Null).await?;
+    let previous = &response["document"];
+    let mut document = previous.clone();
+    let (operation, arguments) = match action {
+        CollectionAction::List => {
+            let (folders, _) = mutate(&mut document, "collection_list", &Value::Null)?;
+            let environments = document["environments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| json!({"id":item["id"],"name":item["name"]}))
+                .collect::<Vec<_>>();
+            return Ok(
+                json!({"folders":folders,"environments":environments,"active":document["activeEnvironmentID"]}),
+            );
+        }
+        CollectionAction::Open { id } => ("collection_api_get", json!({"id":id})),
+        CollectionAction::Rename { id, name } => (
+            "collection_api_update",
+            json!({"id":id,"request":{"name":name.trim()}}),
+        ),
+        CollectionAction::RemoveRequest { id } => ("collection_api_delete", json!({"id":id})),
+        CollectionAction::RemoveFolder { id } => {
+            let (folder, _) = mutate(&mut document, "collection_get", &json!({"id":id}))?;
+            if folder["requests"]
+                .as_array()
+                .is_none_or(|requests| !requests.is_empty())
+                || crate::composer::folders(&document).iter().any(|folder| {
+                    folder
+                        .strip_prefix(&id)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+                })
+                || id == crate::composer::DEFAULT_FOLDER
+            {
+                return Err("只能删除空集合".into());
+            }
+            ("collection_delete", json!({"id":id}))
+        }
+        CollectionAction::SelectEnvironment { id } => ("environment_select", json!({"id":id})),
+        CollectionAction::RemoveEnvironment { id } => ("environment_delete", json!({"id":id})),
+    };
+    let (result, changed) = mutate(&mut document, operation, &arguments)?;
+    if operation == "collection_api_update" {
+        let id = &arguments["id"];
+        let old_name = previous["collections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["id"] == *id)
+            .map(|entry| &entry["request"]["name"]);
+        if let Some(requests) = document["requests"].as_array_mut() {
+            for request in requests.iter_mut().filter(|request| {
+                request["collectionEntryID"] == *id && Some(&request["name"]) == old_name
+            }) {
+                request["name"] = result["request"]["name"].clone();
+            }
+        }
+    }
+    if changed && document != *previous {
+        engine
+            .request(
+                "PUT",
+                WORKSPACE,
+                json!({"document":document,"expected":previous}),
+            )
+            .await?;
+    }
+    Ok(result)
+}
+
 pub(super) fn rule_categories(rule: &Value) -> Vec<&'static str> {
     [
         (RuleCategory::Rewrite, "rewrite"),

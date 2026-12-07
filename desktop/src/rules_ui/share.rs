@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 const KIND: &str = "recho.rule";
 
-pub(super) fn encode_rule(rule: &Value, values: &[Value]) -> Result<String, String> {
+pub(crate) fn encode_rule(rule: &Value, values: &[Value]) -> Result<String, String> {
     sharing::encode(KIND, &portable(inline_values(rule, values)?)?)
 }
 
@@ -32,7 +32,7 @@ pub(super) fn inline_values(rule: &Value, values: &[Value]) -> Result<Value, Str
     Ok(rule)
 }
 
-pub(super) fn preview_rule(text: &str) -> Result<(Value, String), String> {
+pub(crate) fn preview_rule(text: &str) -> Result<(Value, String), String> {
     let mut rule = portable(sharing::decode(KIND, text)?)?;
     let mut summary = format!(
         "{}\n{} {}\n导入后默认停用。",

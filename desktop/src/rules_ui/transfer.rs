@@ -28,9 +28,9 @@ enum Source {
     Values,
 }
 
-struct ImportFile {
-    name: String,
-    text: String,
+pub(crate) struct ImportFile {
+    pub(crate) name: String,
+    pub(crate) text: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -211,7 +211,7 @@ impl Transfer {
 }
 
 impl ImportFile {
-    fn read(path: PathBuf) -> Result<Self, String> {
+    pub(crate) fn read(path: PathBuf) -> Result<Self, String> {
         let name = path
             .file_name()
             .unwrap_or(path.as_os_str())

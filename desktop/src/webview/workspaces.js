@@ -167,6 +167,14 @@ function renderWorkspaceCatalog(kind, target, title = workspaceCatalogNames[kind
   loadWorkspaceCatalog(view, 0);
 }
 
+function inspectWorkspaceCatalog(view, id) {
+  if (view.saving) return;
+  view.editId = id;
+  view.form = null;
+  view.editor.replaceChildren(make('p', '正在读取…', 'muted'));
+  send({type: 'catalog_detail', kind: view.kind, id});
+}
+
 function drawWorkspaceCatalog(view) {
   view.body.replaceChildren();
   for (const item of view.items ?? []) {
@@ -174,13 +182,7 @@ function drawWorkspaceCatalog(view) {
     const row = view.body.insertRow();
     if (view.kind === 'library') row.insertCell().textContent = item.name || item.id;
     else {
-      const name = workspaceButton(item.name || item.id, () => {
-        if (view.saving) return;
-        view.editId = item.id;
-        view.form = null;
-        view.editor.replaceChildren(make('p', '正在读取…', 'muted'));
-        send({type: 'catalog_detail', kind: view.kind, id: item.id});
-      });
+      const name = workspaceButton(item.name || item.id, () => inspectWorkspaceCatalog(view, item.id));
       name.className = 'workspace-row-name';
       row.insertCell().append(name);
     }
@@ -201,7 +203,7 @@ function editWorkspaceCatalog(view, original) {
   const parent = view.kind === 'collections' && !original ? networkInput(form, '父集合（可选）', '') : null;
   const enabled = view.kind === 'rules' ? networkInput(form, '启用规则', original?.enabled, 'checkbox') : null;
   const readRuleDefinition = enabled ? ruleDefinitionFields(form, original) : null;
-  const active = view.kind === 'environments' ? networkInput(form, '设为当前环境', original?.active, 'checkbox') : null;
+  const active = view.kind === 'environments' ? networkInput(form, '设为当前环境', original?.active ?? true, 'checkbox') : null;
   const variables = new Map();
   if (view.kind === 'environments') {
     const list = make('div', '', 'workspace-environment-variables');
@@ -223,7 +225,8 @@ function editWorkspaceCatalog(view, original) {
     const [table, body] = workspaceTable(['已保存请求', '方法', 'URL']);
     for (const request of original.requests) {
       const row = body.insertRow();
-      for (const value of [request.name, request.method, request.url]) row.insertCell().textContent = value ?? '';
+      row.insertCell().append(collections.requestItem(request, false));
+      for (const value of [request.method, request.url]) row.insertCell().textContent = value ?? '';
     }
     form.append(table);
   }
@@ -247,6 +250,8 @@ function editWorkspaceCatalog(view, original) {
     if (expected && !enabled) delete expected.requests;
     send({type: 'save_catalog_item', kind: view.kind, id: original?.id, entry, expected});
   }), workspaceButton('取消', () => { view.editId = null; view.form = null; view.editor.replaceChildren(); }));
+  if (original && view.kind === 'environments') actions.append(workspaceButton('删除环境', () =>
+    collections.remove(original.name, 'remove_environment', original.id)));
   form.append(error, actions);
   view.editor.replaceChildren(make('h3', original ? '编辑' : '新建'), form);
   name.focus();
@@ -290,6 +295,7 @@ function ruleDefinitionFields(form, rule) {
 
 function renderWorkspace(name) {
   const target = byId('workspace-page');
+  if (name === 'rules') return renderRules(target);
   if (name !== 'tools') {
     renderWorkspaceCatalog(name, target);
     return;
@@ -334,7 +340,33 @@ function networkInput(parent, label, value, kind = 'text') {
 }
 
 function networkId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+function cancelNetworkEditor(view) {
+  if (view.waiting) return;
+  if (view.editor.dirty && !view.editor.confirmDiscard) view.editor.confirmDiscard = true;
+  else if (!view.editor.confirmDiscard) view.editor = null;
+  renderNetworkTool(view);
+}
+
+function guardNetworkDialog(event) {
+  const view = activeNetworkTool;
+  if (!view?.root.isConnected || !view.editor) return;
+  if (event.type === 'submit' && event.submitter?.value !== 'cancel') return;
+  if (event.type === 'keydown') {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (!view.waiting && !view.editor.confirmDiscard) view.editor.save.click();
+    }
+    return;
+  }
+  event.preventDefault();
+  cancelNetworkEditor(view);
 }
 
 function editNetworkProfile(view, entry) {
@@ -356,6 +388,7 @@ function editNetworkProfile(view, entry) {
       for (const {values} of matchers) {
         for (const option of values.type.options) option.disabled = l4 && !l4Types.includes(option.value);
         if (values.type.selectedOptions[0]?.disabled) values.type.value = 'domain';
+        values.method.parentElement.hidden = values.type.value !== 'http';
       }
     }
     const list = make('div', '', 'workspace-matchers');
@@ -366,20 +399,27 @@ function editNetworkProfile(view, entry) {
         ['type', '类型', {domain: '域名', ip: 'IP / CIDR', http: 'HTTP', websocket: 'WebSocket'}],
         ['pattern', '匹配内容'], ['ports', '端口范围（可选）'], ['method', '方法 / *'],
       ].map(([key, label, kind]) => [key, networkInput(element, label, matcher[key], kind)]));
-      element.append(workspaceButton('移除条件', () => element.remove()));
+      values.type.addEventListener('change', updateLayer);
+      element.append(workspaceButton('移除条件', () => {
+        view.editor.dirty = true;
+        element.remove();
+      }));
       list.append(element);
       matchers.push({element, values});
       updateLayer();
     }
     for (const matcher of draft.matchers ?? []) addMatcher(matcher);
-    form.append(list, workspaceButton('添加匹配条件', () => addMatcher()));
+    form.append(list, workspaceButton('添加匹配条件', () => {
+      view.editor.dirty = true;
+      addMatcher();
+    }), make('p', '域名和 URL 可使用 * 和 ?。端口可填写 80,8080,9090-9999，留空时匹配所有端口。', 'muted'));
     layer.addEventListener('change', updateLayer);
     updateLayer();
   }
   const error = make('p', '', 'workspace-error');
   error.setAttribute('role', 'alert');
   const actions = make('footer', '', 'workspace-toolbar');
-  actions.append(workspaceButton('保存配置', () => {
+  const save = workspaceButton('保存配置', () => {
     const value = {...draft};
     for (const [key, kind, field] of fields) {
       if (!field.reportValidity()) return;
@@ -400,9 +440,12 @@ function editNetworkProfile(view, entry) {
     if (index < 0) entries.push(value);
     else entries[index] = value;
     patchNetworkTool(view, {[schema.list]: entries});
-  }), workspaceButton('取消', () => { view.editor = null; renderNetworkTool(view); }));
+  });
+  actions.append(save, workspaceButton('取消', () => cancelNetworkEditor(view)),
+    workspaceButton('刷新配置列表', () => loadNetworkTool(view)));
   form.append(error, actions);
-  view.editor = {form, error};
+  view.editor = {form, error, save};
+  form.addEventListener('input', () => { view.editor.dirty = true; });
   renderNetworkTool(view);
 }
 
@@ -434,33 +477,58 @@ function renderNetworkProfiles(view, target) {
   search.value = view.search ?? '';
   const [table, body] = workspaceTable([schema.active ? '当前' : '启用', '名称', '地址或匹配条件', '模式']);
   const actions = make('footer', '', 'workspace-toolbar');
-  const selected = entries.findIndex(entry => entry.id === view.selected);
-  const entry = entries[selected];
   const replace = (list, extra = {}) => patchNetworkTool(view, {[schema.list]: list, ...extra});
-  const shift = (distance) => {
-    const list = [...entries];
-    [list[selected], list[selected + distance]] = [list[selected + distance], list[selected]];
-    replace(list);
-  };
-  const remove = () => {
-    view.deleting = entry;
-    renderNetworkTool(view);
-  };
-  const copy = () => {
-    const duplicate = {...entry, id: networkId(), name: `${entry.name} 副本`};
-    if (!schema.active) duplicate.enabled = false;
-    const list = [...entries];
-    list.splice(selected + 1, 0, duplicate);
-    replace(list);
-  };
-  for (const [label, run, disabled] of [
-    ['新建配置', () => editNetworkProfile(view), false], ['编辑', () => editNetworkProfile(view, entry), !entry],
-    ['复制', copy, !entry], ['上移', () => shift(-1), selected <= 0],
-    ['下移', () => shift(1), !entry || selected === entries.length - 1], ['删除', remove, !entry],
-  ]) {
-    const control = workspaceButton(label, run);
-    control.disabled = view.waiting || disabled;
-    actions.append(control);
+  const menu = make('div', '', 'network-row-menu');
+  menu.hidden = true;
+  function commands() {
+    const selected = entries.findIndex(entry => entry.id === view.selected);
+    const entry = entries[selected];
+    const shift = (distance) => {
+      const list = [...entries];
+      [list[selected], list[selected + distance]] = [list[selected + distance], list[selected]];
+      replace(list);
+    };
+    const copy = () => {
+      const duplicate = {...entry, id: networkId(), name: `${entry.name} 副本`};
+      if (!schema.active) duplicate.enabled = false;
+      const list = [...entries];
+      list.splice(selected + 1, 0, duplicate);
+      replace(list);
+    };
+    const remove = () => {
+      view.deleting = entry;
+      renderNetworkTool(view);
+    };
+    return [
+      ['新建配置', () => editNetworkProfile(view), false], ['编辑', () => editNetworkProfile(view, entry), !entry],
+      ['复制', copy, !entry], ['上移', () => shift(-1), selected <= 0],
+      ['下移', () => shift(1), !entry || selected === entries.length - 1], ['删除', remove, !entry],
+    ];
+  }
+  function renderActions() {
+    actions.replaceChildren(...commands().map(([label, run, disabled]) => {
+      const control = workspaceButton(label, run);
+      control.disabled = view.waiting || disabled;
+      return control;
+    }));
+  }
+  function select(row, profile) {
+    body.querySelector('.workspace-row-selected')?.classList.remove('workspace-row-selected');
+    view.selected = profile.id;
+    row.classList.add('workspace-row-selected');
+    renderActions();
+  }
+  function openMenu(x, y) {
+    menu.replaceChildren();
+    for (const [label, run, disabled] of commands().slice(1)) {
+      const button = workspaceButton(label, () => { menu.hidden = true; run(); });
+      button.disabled = disabled;
+      menu.append(button);
+    }
+    menu.hidden = false;
+    menu.style.left = Math.max(4, Math.min(x, window.innerWidth - menu.offsetWidth - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, window.innerHeight - menu.offsetHeight - 4)) + 'px';
+    menu.firstElementChild.focus();
   }
   function renderRows() {
     const query = search.value.toLowerCase();
@@ -470,6 +538,10 @@ function renderNetworkProfiles(view, target) {
       if (!`${profile.name} ${summary}`.toLowerCase().includes(query)) continue;
       const row = body.insertRow();
       row.classList.toggle('workspace-row-selected', profile.id === view.selected);
+      row.addEventListener('click', event => {
+        if (view.waiting || event.target === control || profile.id === view.selected) return;
+        select(row, profile);
+      });
       const control = make('input');
       control.setAttribute('aria-label', profile.name);
       control.type = schema.active ? 'radio' : 'checkbox';
@@ -481,21 +553,40 @@ function renderNetworkProfiles(view, target) {
         else replace(entries.map(item => item.id === profile.id ? {...item, enabled: control.checked} : item));
       });
       row.insertCell().append(control);
-      const title = workspaceButton(profile.name, () => { view.selected = profile.id; renderNetworkTool(view); });
+      const title = workspaceButton(profile.name, () => select(row, profile));
       title.className = 'workspace-row-name';
       title.disabled = view.waiting;
       row.insertCell().append(title);
       row.insertCell().textContent = summary;
       row.insertCell().textContent = networkModes[profile.mode] ?? '';
       row.addEventListener('dblclick', () => { if (!view.waiting) editNetworkProfile(view, profile); });
+      row.addEventListener('contextmenu', event => {
+        if (view.waiting) return;
+        event.preventDefault();
+        select(row, profile);
+        const rect = title.getBoundingClientRect();
+        openMenu(event.clientX || rect.left, event.clientY || rect.bottom);
+      });
     }
   }
   search.addEventListener('input', () => { view.search = search.value; renderRows(); });
   renderRows();
+  renderActions();
   const controls = make('fieldset', '', 'workspace-network-fields');
   controls.disabled = view.waiting;
-  controls.append(options, search, table, actions);
+  controls.append(options, search, table, actions, menu);
   target.append(controls);
+  menu.addEventListener('focusout', event => {
+    if (!menu.contains(event.relatedTarget)) menu.hidden = true;
+  });
+  menu.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      event.preventDefault();
+      menu.hidden = true;
+      search.focus();
+    }
+  });
   if (view.deleting) {
     const pending = view.deleting;
     const confirmation = make('div', '', 'workspace-toolbar');
@@ -520,37 +611,18 @@ function renderNetworkTool(view) {
   section.append(toolbar);
   if (view.error && !view.editor) section.append(make('p', view.error, 'workspace-error'));
   if (view.editor) {
-    view.editor.form.disabled = view.waiting;
+    view.editor.form.disabled = view.waiting || view.editor.confirmDiscard;
     view.editor.error.textContent = view.error ?? '';
     section.append(view.editor.form);
-  } else if (view.settings && view.kind === 'mcp') {
-    const input = networkInput(section, '允许远程客户端访问 MCP', view.settings.mcpRemoteEnabled, 'checkbox');
-    input.disabled = view.waiting;
-    input.addEventListener('change', () => {
-      if (!input.checked) patchNetworkTool(view, {mcpRemoteEnabled: false});
-      else {
-        view.confirmRemote = true;
-        renderNetworkTool(view);
-      }
-    });
-    if (view.confirmRemote) {
-      const confirmation = make('div', '', 'workspace-toolbar');
-      confirmation.append(make('p', 'Recho 将在独立端口监听。只有持有访问令牌的客户端可以连接。'), workspaceButton('取消', () => {
-        view.confirmRemote = false;
-        renderNetworkTool(view);
-      }), workspaceButton('启用', () => {
-        view.confirmRemote = false;
-        patchNetworkTool(view, {mcpRemoteEnabled: true});
-      }));
-      section.append(confirmation);
+    if (view.editor.confirmDiscard) {
+      const confirm = make('div', '', 'workspace-toolbar');
+      confirm.append(make('p', '放弃未保存的修改？'),
+        workspaceButton('继续编辑', () => { view.editor.confirmDiscard = false; renderNetworkTool(view); }),
+        workspaceButton('放弃修改', () => { view.editor = null; renderNetworkTool(view); }));
+      section.append(confirm);
     }
-    section.append(workspaceButton('管理访问令牌', openAccessTokens));
   } else if (view.settings) {
     renderNetworkProfiles(view, section);
-  }
-  if (view.kind === 'mcp') {
-    root.append(section);
-    return;
   }
   const nav = make('nav', '', 'workspace-network-nav');
   nav.setAttribute('aria-label', '网络配置');
@@ -563,9 +635,9 @@ function renderNetworkTool(view) {
   root.append(nav, section);
 }
 
-function openAccessTokens() {
+function openAccessTokens(back) {
   const root = make('div', '', 'workspace-token-list');
-  const view = {root, waiting: true, tokens: []};
+  const view = {root, waiting: true, tokens: [], back};
   activeAccessTokens = view;
   dialog('管理访问令牌', root);
   root.append(make('p', '正在读取…', 'muted'));
@@ -606,7 +678,10 @@ function renderAccessTokens(view) {
   }
   const create = workspaceButton('新建令牌', () => editAccessToken(view, null, false));
   create.disabled = view.waiting;
-  root.append(entries, create);
+  const actions = make('footer', '', 'workspace-toolbar');
+  actions.append(create);
+  if (view.back) actions.append(workspaceButton('返回', () => view.back(view.created)));
+  root.append(entries, actions);
 }
 
 function editAccessToken(view, token, revoke) {
@@ -633,7 +708,7 @@ function editAccessToken(view, token, revoke) {
   const actions = make('footer', '', 'workspace-toolbar');
   actions.append(workspaceButton('取消', () => { view.editor = null; view.error = ''; renderAccessTokens(view); }), submit);
   control.append(actions);
-  view.editor = {control};
+  view.editor = {control, creating: !token};
   view.error = '';
   renderAccessTokens(view);
   input?.focus();
@@ -642,20 +717,26 @@ function editAccessToken(view, token, revoke) {
 function openTool(kind, title) {
   title ||= workspaceToolNames[kind] ?? workspaceCatalogNames[kind] ?? '调试工具';
   if (kind === 'tokens') return openAccessTokens();
-  if (networkSections[kind] || kind === 'mcp') {
-    const root = make('div', '', kind === 'mcp' ? '' : 'workspace-network');
+  if (kind === 'mcp') return mcp.open();
+  if (networkSections[kind]) {
+    const root = make('div', '', 'workspace-network');
     const view = {kind, root};
     activeNetworkTool = view;
-    dialog(kind === 'mcp' ? title : '网络配置', root);
+    dialog('网络配置', root);
+    for (const event of ['submit', 'cancel', 'keydown']) byId('shell-dialog').addEventListener(event, guardNetworkDialog);
     loadNetworkTool(view);
     return;
   }
-  if (kind === 'certificate') return openCertificates();
-  if (kind === 'export-ca') return certificateExports();
+  if (kind === 'certificate') return certificates.open();
+  if (kind === 'export-ca') return certificates.open('exports');
   if (kind === 'new-request') return records.open();
   if (kind === 'new-raw') return records.open({raw: true});
   if (kind === 'import-har') return send({type: 'import_har'});
-  if (kind === 'bookmarks' || kind === 'library' || ['rewrite', 'breakpoint', 'script', 'rules'].includes(kind)) {
+  if (kind === 'import-rules') return openRuleTransfer();
+  if (kind === 'export-rules' || kind === 'export-values') return exportRules(kind === 'export-values');
+  if (kind === 'breakpoint-queue') return openBreakpointQueue();
+  if (kind === 'rules' || kind in ruleFeatures) return openRulesDialog({category: kind === 'rules' ? '' : kind});
+  if (kind === 'bookmarks' || kind === 'library') {
     const root = make('div', '', 'workspace-dialog-list');
     dialog(title, root);
     renderWorkspaceCatalog(kind === 'bookmarks' || kind === 'library' ? 'library' : 'rules', root, title, ['rewrite', 'breakpoint', 'script'].includes(kind) ? kind : '');
@@ -665,6 +746,7 @@ function openTool(kind, title) {
 }
 
 function receiveWorkspace(message) {
+  if (receiveRules(message)) return;
   if (message.type === 'catalog') {
     const view = activeCatalog;
     if (!view || view.kind !== message.kind || !view.target.isConnected) return;
@@ -688,6 +770,7 @@ function receiveWorkspace(message) {
         view.editId = null;
         view.editor.replaceChildren();
         loadWorkspaceCatalog(view, view.offset);
+        if (['collections', 'environments'].includes(view.kind)) collections.refresh();
       }
     } else if (!message.saved && view.editId === message.id) {
       if (message.error) view.editor.replaceChildren(make('p', message.error, 'workspace-error'));
@@ -711,6 +794,9 @@ function receiveWorkspace(message) {
     view.waiting = false;
     view.error = message.error;
     if (message.type === 'access_tokens' && !message.error) {
+      if (view.editor?.creating) {
+        view.created = message.tokens.find(token => !view.tokens.some(previous => previous.id === token.id))?.id;
+      }
       view.editor = null;
       view.tokens = message.tokens;
     }

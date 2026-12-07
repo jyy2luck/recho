@@ -8,7 +8,7 @@ const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ScriptShare {
+pub(crate) struct ScriptShare {
     name: String,
     code: Code,
 }
@@ -20,7 +20,7 @@ enum Code {
     JavaScript { before: String, after: String },
 }
 
-pub(super) fn encode(request: &Value) -> Result<String, String> {
+pub(crate) fn encode(request: &Value) -> Result<String, String> {
     let code = if text(request, "scriptLanguage") == "javascript" {
         Code::JavaScript {
             before: text(request, "beforeScript").into(),
@@ -39,7 +39,7 @@ pub(super) fn encode(request: &Value) -> Result<String, String> {
     sharing::encode(KIND, &script)
 }
 
-pub(super) fn preview(text: &str, target: &str) -> Result<(ScriptShare, String), String> {
+pub(crate) fn preview(text: &str, target: &str) -> Result<(ScriptShare, String), String> {
     let script: ScriptShare = sharing::decode(KIND, text)?;
     script.validate()?;
     let mut summary = format!(
@@ -86,7 +86,7 @@ impl ScriptShare {
         Ok(())
     }
 
-    pub(super) fn apply(self, request: &mut Value) {
+    pub(crate) fn apply(self, request: &mut Value) {
         request["scriptEnabled"] = json!(false);
         match self.code {
             Code::Python { source } => {

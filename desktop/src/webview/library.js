@@ -1,0 +1,167 @@
+function initializeLibrary() {
+  let request = 0;
+  const pending = new Map();
+  let model;
+  let view;
+
+  function sendAction(action, callback, file = false) {
+    const id = ++request;
+    pending.set(id, callback);
+    send(file
+      ? { type: 'library_file', request: id, export: action.export }
+      : { type: 'library', request: id, action });
+  }
+
+  function current() {
+    return view?.root.isConnected && !view.root.closest('[hidden]') ? view : null;
+  }
+
+  function setModel(data) {
+    model = data;
+    renderLibrarySidebar();
+    if (current()) render();
+  }
+
+  function refresh() {
+    sendAction({ type: 'list' }, setModel);
+  }
+
+  function open(compare = false, id = '') {
+    navigate('capture');
+    const root = make('section', '', 'library-workspace');
+    view = { root, compare, id, folder: '', preview: null };
+    showWorkbenchPanel(root);
+    render();
+    refresh();
+    if (id && !compare) openPreview(id);
+  }
+
+  function openPreview(id) {
+    const active = view;
+    active.id = id;
+    active.preview = null;
+    render();
+    sendAction({ type: 'preview', id }, data => {
+      if (current() !== active || active.id !== id) return;
+      active.preview = data;
+      render();
+    });
+  }
+
+  function edit(title, submit, item) {
+    const panel = make('div', '', 'workspace-editor');
+    const name = make('input');
+    name.value = item?.name ?? '';
+    name.required = true;
+    const titleLabel = make('label', '名称');
+    titleLabel.append(name);
+    panel.append(titleLabel);
+    const folder = make('input');
+    if (item) {
+      folder.value = item.folder ?? '';
+      const folderLabel = make('label', '文件夹');
+      folderLabel.append(folder);
+      panel.append(folderLabel);
+    } else name.placeholder = '使用 / 建立层级';
+    dialog(title, panel, () => {
+      if (!name.value.trim()) return false;
+      submit(name.value, folder.value);
+    }, '保存');
+  }
+
+  function confirm(title, description, action) {
+    dialog(title, make('p', description), () => sendAction(action, setModel));
+  }
+
+  function render() {
+    const { root, compare, folder, id, preview } = view;
+    const controls = make('div', '', 'library-toolbar');
+    const returnButton = workspaceButton('返回抓包', () => navigate('capture', true));
+    const bookmarks = workspaceButton('书签', () => { view.compare = false; render(); });
+    const pool = workspaceButton('对比池', () => { view.compare = true; render(); });
+    bookmarks.setAttribute('aria-pressed', !compare);
+    pool.setAttribute('aria-pressed', compare);
+    controls.append(returnButton, make('h2', '书签与对比池'), bookmarks, pool, workspaceButton('刷新书签库', refresh));
+    root.replaceChildren(controls);
+    if (!model) return root.append(make('p', '正在读取书签库…', 'muted'));
+    for (const [label, save] of [['导入书签库', false], ['导出书签库', true]]) {
+      controls.append(workspaceButton(label, () => sendAction({ export: save }, data => {
+        if (!data?.written) return;
+        report(save ? '已导出书签库' : '已导入书签库');
+        if (!save) refresh();
+      }, true)));
+    }
+    if (!compare) {
+      const folders = selectOptions([['', '全部文件夹'], ...model.folders.map(name => [name, name])], folder);
+      folders.setAttribute('aria-label', '文件夹');
+      folders.addEventListener('change', () => { view.folder = folders.value; render(); });
+      const remove = workspaceButton('删除文件夹', () => confirm('删除文件夹', `删除「${folder}」和其中的书签？`, { type: 'remove_folder', name: folder }));
+      remove.disabled = !folder;
+      controls.append(folders, workspaceButton('新建文件夹', () => edit('新建文件夹', name => sendAction({ type: 'add_folder', name }, setModel))), remove);
+    }
+    const content = make('div', '', 'library-content');
+    const list = make('aside', '', 'library-entries');
+    const detail = make('div', '', 'library-preview');
+    content.append(list, detail);
+    root.append(content);
+    for (const item of compare ? model.pool : model.bookmarks) {
+      if (!compare && folder && item.folder !== folder && !item.folder?.startsWith(folder + '/')) continue;
+      const row = make('div', '', 'library-item');
+      if (compare) {
+        const toggle = make('input');
+        toggle.type = 'checkbox';
+        toggle.setAttribute('aria-label', `对比 ${item.name}`);
+        toggle.checked = model.pair?.includes(item.id) ?? false;
+        toggle.addEventListener('change', () => sendAction({ type: 'toggle_pair', id: item.id }, setModel));
+        row.append(toggle);
+      }
+      const name = workspaceButton(item.name || item.id, () => {
+        if (compare) { view.id = item.id; render(); }
+        else openPreview(item.id);
+      });
+      name.title = item.name;
+      name.setAttribute('aria-pressed', item.id === id);
+      const menu = make('details', '', 'library-item-menu');
+      const summary = make('summary', '⋯');
+      summary.setAttribute('aria-label', `${item.name} 的操作`);
+      const choices = make('div', '', 'library-item-actions');
+      const replay = () => sendAction({ type: 'replay', id: item.id, compare }, saved => records.open({ saved }));
+      choices.append(workspaceButton('编辑请求', replay));
+      if (!compare) {
+        choices.append(workspaceButton('重命名或移动', () => edit('编辑书签', (name, folder) =>
+          sendAction({ type: 'edit', id: item.id, name, folder }, setModel), item)));
+        choices.append(workspaceButton('加入对比池', () => sendAction({ type: 'add_to_pool', id: item.id }, setModel)));
+        if (id === item.id) detail.append(make('h3', item.name), workspaceButton('编辑请求', replay));
+      }
+      choices.append(workspaceButton(compare ? '移出对比池' : '删除书签', () => confirm(
+        compare ? '移出对比池' : '删除书签', item.name, { type: 'remove', id: item.id, compare })));
+      menu.append(summary, choices);
+      menu.addEventListener('click', event => { if (event.target.closest('button')) menu.open = false; });
+      row.append(name, menu);
+      if (!compare && item.folder) row.append(make('small', item.folder, 'muted'));
+      list.append(row);
+    }
+    const output = compare ? model.diff : preview;
+    if (output) {
+      if (output.partial) detail.append(make('p', '包含不完整正文，仅显示已保存内容。', 'library-partial'));
+      const text = make('pre');
+      if (compare) {
+        const lines = document.createDocumentFragment();
+        for (const line of output.text.split('\n')) lines.append(make('span', line + '\n', line[0] === '+' ? 'diff-added' : line[0] === '-' ? 'diff-removed' : ''));
+        text.append(lines);
+      } else text.textContent = output.text;
+      detail.append(text);
+    } else detail.append(make('p', compare ? '选择两条记录逐行对比。' : '选择书签查看已保存的请求和响应。', 'muted'));
+  }
+
+  function receive(message) {
+    if (message.type === 'library_changed') return refresh();
+    const callback = pending.get(message.request);
+    pending.delete(message.request);
+    if (!callback) return;
+    if (message.error) return report(message.error, true);
+    callback(message.data);
+  }
+
+  return { open, refresh, receive, model: () => model };
+}

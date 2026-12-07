@@ -1,11 +1,13 @@
 use super::{
-    catalog,
+    catalog, library,
     records::{self, LibrarySave},
+    rule_workspace,
 };
+use crate::body::{Content, response};
 use crate::platform::{ProxyOwner, ProxyPreferences};
 use recho_core::native::{
     ConditionSet, DesktopEngine, Detail, HistoryDeletePlan, HistoryDeletion, Phase, QuickFilters,
-    Row,
+    Row, RuleChange, RuleSource,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
@@ -60,6 +62,10 @@ pub(super) enum Command {
         #[serde(default)]
         quick: WireQuick,
     },
+    HistoryRetention {
+        previous: u32,
+        days: u32,
+    },
     PrepareHistoryDelete {
         ids: Option<Vec<String>>,
         dates: Option<Vec<String>>,
@@ -85,6 +91,10 @@ pub(super) enum Command {
     CatalogDetail {
         kind: CatalogKind,
         id: String,
+    },
+    Collection {
+        request: u64,
+        action: catalog::CollectionAction,
     },
     SaveCatalogItem {
         kind: CatalogKind,
@@ -114,6 +124,11 @@ pub(super) enum Command {
     CopyAccessToken {
         id: String,
     },
+    McpConfig {
+        request: u64,
+        #[serde(flatten)]
+        config: crate::mcp_ui::WebConfig,
+    },
     Tls {
         enabled: bool,
     },
@@ -125,9 +140,21 @@ pub(super) enum Command {
         ids: Vec<String>,
         kind: LibrarySave,
     },
+    Library {
+        request: u64,
+        action: library::Action,
+    },
+    LibraryFile {
+        request: u64,
+        export: bool,
+    },
     RecordWorkspace {
         request: u64,
         action: records::WorkspaceAction,
+    },
+    RuleWorkspace {
+        request: u64,
+        action: rule_workspace::Action,
     },
     LoadRequest {
         request: u64,
@@ -135,13 +162,40 @@ pub(super) enum Command {
     },
     SendRequest {
         request: u64,
-        draft: records::RequestDraft,
+        draft: Value,
+    },
+    CancelRequest {
+        request: u64,
+        raw_id: Option<String>,
+    },
+    ComposerSocket {
+        id: String,
+        action: records::SocketAction,
     },
     Detail {
-        id: String,
+        row: Row,
         #[serde(deserialize_with = "deserialize_phase")]
         phase: Phase,
         request: u64,
+        #[serde(default)]
+        expanded: bool,
+        #[serde(default)]
+        offset: usize,
+    },
+    CopyCurl {
+        row: Row,
+    },
+    HideCaptures {
+        group: String,
+        ids: Vec<String>,
+    },
+    CaptureBody {
+        row: Row,
+        #[serde(deserialize_with = "deserialize_phase")]
+        phase: Phase,
+        original: bool,
+        raw: bool,
+        action: BodyAction,
     },
     #[serde(skip)]
     Close,
@@ -170,6 +224,35 @@ impl From<WireQuick> for QuickFilters {
 enum HarAction {
     Import,
     Export(Vec<String>),
+    Library { request: u64, export: bool },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum BodyAction {
+    Copy,
+    CopyJson,
+    Save,
+    CopyResponse,
+}
+
+#[derive(Serialize)]
+pub(super) struct BodyPreview {
+    body: String,
+    body_kind: &'static str,
+    byte_count: usize,
+    byte_offset: usize,
+    byte_end: usize,
+    notice: Option<String>,
+    limited: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct OriginalMessage {
+    start_line: Option<String>,
+    headers: Option<String>,
+    preview: Option<BodyPreview>,
+    raw_head: String,
 }
 
 #[derive(Deserialize)]
@@ -246,9 +329,13 @@ pub(super) struct Status {
     incognito: bool,
     auto_save_captures: bool,
     capture_evictions: usize,
+    retention_days: u32,
+    history_expiration_revision: u64,
+    enabled_list_filters: Vec<String>,
     live_capture_limit: usize,
     archive_interval: u64,
     intercept_tls: bool,
+    intercept_tls_configured: bool,
 }
 
 #[derive(Serialize)]
@@ -311,10 +398,29 @@ pub(super) enum Message {
         group: String,
         count: usize,
     },
+    Library {
+        request: u64,
+        data: Option<Value>,
+        error: Option<String>,
+    },
+    LibraryChanged,
+    Collection {
+        request: u64,
+        data: Option<Value>,
+        error: Option<String>,
+    },
     RecordWorkspace {
         request: u64,
         data: Option<Value>,
         error: Option<String>,
+    },
+    RuleWorkspace {
+        request: u64,
+        data: Option<Value>,
+        error: Option<String>,
+    },
+    PendingBreakpoints {
+        entries: Value,
     },
     RequestDraft {
         request: u64,
@@ -325,6 +431,11 @@ pub(super) enum Message {
         request: u64,
         response: Option<records::RequestResponse>,
         error: Option<String>,
+    },
+    ComposerSocket {
+        id: String,
+        event: &'static str,
+        text: String,
     },
     Catalog {
         kind: CatalogKind,
@@ -355,6 +466,11 @@ pub(super) enum Message {
         token: Option<String>,
         error: Option<String>,
     },
+    McpConfig {
+        request: u64,
+        data: Value,
+        error: Option<String>,
+    },
     PortChanged {
         port: u16,
     },
@@ -365,11 +481,15 @@ pub(super) enum Message {
         request: u64,
         headers: String,
         trailers: String,
-        body: String,
-        body_kind: &'static str,
-        content_type: String,
-        byte_count: usize,
-        notice: Option<String>,
+        raw_head: String,
+        #[serde(flatten)]
+        preview: BodyPreview,
+        original: OriginalMessage,
+        rule_changes: Vec<RuleChange>,
+        rule_sources: Vec<RuleSource>,
+    },
+    Clipboard {
+        text: String,
     },
     Notice {
         message: String,
@@ -462,15 +582,40 @@ async fn run(
     let mut group = None;
     let mut previous_error = None;
     let mut file_picker = JoinSet::<(HarAction, Result<Option<PathBuf>, String>)>::new();
+    let mut body_save: Option<response::SaveHandle> = None;
     let mut history_delete: Option<(String, HistoryDeletePlan)> = None;
     type PendingRequest<'a> =
         Pin<Box<dyn Future<Output = Result<records::RequestResponse, String>> + 'a>>;
     let mut request_id = 0;
     let mut pending_request: Option<PendingRequest<'_>> = None;
+    let mut composer_sockets = records::Sockets::default();
+    let mut previous_breakpoints = Value::Null;
+    let mut transfer = Some(rule_workspace::Transfer::default());
+    type PendingRule<'a> =
+        Pin<Box<dyn Future<Output = (u64, rule_workspace::Transfer, Result<Value, String>)> + 'a>>;
+    let mut pending_rule: Option<PendingRule<'_>> = None;
 
     loop {
         let result = tokio::select! {
             _ = tick.tick() => Ok(()),
+            (request, saved_transfer, result) = async {
+                pending_rule.as_mut().expect("pending rule action").await
+            }, if pending_rule.is_some() => {
+                pending_rule = None;
+                transfer = Some(saved_transfer);
+                let (data, error) = match result {
+                    Ok(data) => (Some(data), None),
+                    Err(error) => (None, Some(error)),
+                };
+                publish(Message::RuleWorkspace { request, data, error });
+                Ok(())
+            }
+            saved = async { body_save.as_mut().unwrap().await }, if body_save.is_some() => {
+                body_save = None;
+                saved.map_err(|error| error.to_string()).and_then(|result| result).map(|saved| {
+                    if saved { publish(Message::Notice { message: "已保存正文".into() }); }
+                })
+            }
             result = async {
                 match pending_request.as_mut() {
                     Some(request) => request.await,
@@ -487,6 +632,19 @@ async fn run(
             }
             selected = file_picker.join_next(), if !file_picker.is_empty() => {
                 match selected {
+                    Some(Ok((HarAction::Library { request, export }, selected))) => {
+                        let result = match selected {
+                            Ok(Some(path)) => library::file(&engine, &path, export).await.map(|()| Some(json!({"written": true}))),
+                            Ok(None) => Ok(None),
+                            Err(error) => Err(error),
+                        };
+                        let (data, error) = match result {
+                            Ok(data) => (data, None),
+                            Err(error) => (None, Some(error)),
+                        };
+                        publish(Message::Library { request, data, error });
+                        Ok(())
+                    }
                     Some(Ok((action, Ok(Some(path))))) => match action {
                         HarAction::Import => records::import_har(&engine, &path).map(|(name, group, count)| {
                             publish(Message::HarImported { name, group, count });
@@ -494,6 +652,7 @@ async fn run(
                         HarAction::Export(ids) => records::export_har(&engine, &path, &ids).map(|count| {
                             publish(Message::Notice { message: format!("已导出 {count} 条 HAR 记录") });
                         }),
+                        HarAction::Library { .. } => unreachable!(),
                     },
                     Some(Ok((_, Ok(None)))) | None => Ok(()),
                     Some(Ok((_, Err(error)))) => Err(error),
@@ -503,6 +662,7 @@ async fn run(
             command = commands.recv() => match command {
                 Some(Command::Ready) => {
                     previous_status = None;
+                    previous_breakpoints = Value::Null;
                     group = None;
                     previous_error = None;
                     Ok(())
@@ -587,6 +747,13 @@ async fn run(
                         publish(Message::Notice { message: "当前捕获已清空".into() });
                     })
                 }
+                Some(Command::HideCaptures { group, ids }) => {
+                    if !valid_group(&group) || ids.is_empty() {
+                        Err("请选择要移除的抓包".into())
+                    } else {
+                        engine.discard_captures(&group, Some(&ids)).map(|_| ())
+                    }
+                }
                 Some(Command::Archive) => {
                     let status = engine.status().await;
                     if status.incognito {
@@ -609,6 +776,13 @@ async fn run(
                     );
                     publish(history_page(request, page));
                     continue;
+                }
+                Some(Command::HistoryRetention { previous, days }) => {
+                    previous_status = None;
+                    engine.request("PATCH", "/settings", json!({
+                        "retentionDays": days,
+                        "_expected": { "retentionDays": previous },
+                    })).await.map(|_| ())
                 }
                 Some(Command::PrepareHistoryDelete { ids, dates }) => {
                     history_delete = None;
@@ -668,6 +842,14 @@ async fn run(
                     publish(catalog_detail_message(kind, Some(id), false, result));
                     continue;
                 }
+                Some(Command::Collection { request, action }) => {
+                    let (data, error) = match catalog::collection_action(&engine, action).await {
+                        Ok(data) => (Some(data), None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    publish(Message::Collection { request, data, error });
+                    Ok(())
+                }
                 Some(Command::SaveCatalogItem { kind, id, entry, expected }) => {
                     let result = catalog::save_catalog_item(&engine, kind, id.as_deref(), entry, expected).await;
                     publish(catalog_detail_message(kind, id, true, result));
@@ -718,6 +900,17 @@ async fn run(
                     publish(Message::AccessTokenCopy { token, error });
                     continue;
                 }
+                Some(Command::McpConfig { request, config }) => {
+                    let port = engine.status().await.port;
+                    let result = engine.request("GET", MCP_ACCESS, Value::Null).await
+                        .and_then(|access| config.perform(&access, port));
+                    let (data, error) = match result {
+                        Ok(data) => (data, None),
+                        Err(error) => (Value::Null, Some(error)),
+                    };
+                    publish(Message::McpConfig { request, data, error });
+                    continue;
+                }
                 Some(Command::Tls { enabled }) => {
                     previous_status = None;
                     engine.configure(None, enabled).await
@@ -738,14 +931,47 @@ async fn run(
                 Some(Command::SaveRecords { ids, kind }) => {
                     records::save(&engine, ids, kind).await.map(|count| {
                         publish(Message::Notice { message: format!("已保存 {count} 条记录") });
+                        publish(Message::LibraryChanged);
                     })
                 }
+                Some(Command::Library { request, action }) => {
+                    let (data, error) = match library::action(&engine, action).await {
+                        Ok(data) => (Some(data), None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    publish(Message::Library { request, data, error });
+                    Ok(())
+                }
+                Some(Command::LibraryFile { request, export }) => {
+                    if file_picker.is_empty() {
+                        let picker = crate::files::pick("json", export, &eframe::egui::Context::default());
+                        file_picker.spawn(async move {
+                            let selected = picker.await.map_err(|error| error.to_string()).and_then(|result| result);
+                            (HarAction::Library { request, export }, selected)
+                        });
+                    } else {
+                        publish(Message::Library { request, data: None, error: Some("请先关闭文件选择窗口".into()) });
+                    }
+                    Ok(())
+                }
                 Some(Command::RecordWorkspace { request, action }) => {
-                    let (data, error) = match records::workspace(&engine, action).await {
+                    let (data, error) = match Box::pin(records::workspace(&engine, action)).await {
                         Ok(data) => (Some(data), None),
                         Err(error) => (None, Some(error)),
                     };
                     publish(Message::RecordWorkspace { request, data, error });
+                    Ok(())
+                }
+                Some(Command::RuleWorkspace { request, action }) => {
+                    if let Some(mut transfer) = transfer.take() {
+                        let engine = &engine;
+                        pending_rule = Some(Box::pin(async move {
+                            let result = rule_workspace::run(engine, &mut transfer, action).await;
+                            (request, transfer, result)
+                        }));
+                    } else {
+                        publish(Message::RuleWorkspace { request, data: None, error: Some("规则工作区正在处理操作，请重试".into()) });
+                    }
                     Ok(())
                 }
                 Some(Command::LoadRequest { request, id }) => {
@@ -765,17 +991,82 @@ async fn run(
                     }
                     Ok(())
                 }
-                Some(Command::Detail { id, phase, request }) => {
-                    let result = live_details.get(&id, phase).map_or_else(
-                        || engine.detail(&id, phase),
+                Some(Command::CancelRequest { request, raw_id }) => {
+                    if request == request_id && pending_request.take().is_some() {
+                        if let Some(id) = raw_id {
+                            let _ = engine.request("POST", "/request/raw/cancel", json!({"requestID":id})).await;
+                        }
+                        publish(Message::RequestResult { request, response: None, error: Some("已取消请求".into()) });
+                    }
+                    Ok(())
+                }
+                Some(Command::ComposerSocket { id, action }) => {
+                    let disconnect = matches!(action, records::SocketAction::Disconnect);
+                    match composer_sockets.command(&engine, id.clone(), action).await {
+                        Ok(()) if disconnect => publish(Message::ComposerSocket { id, event: "closed", text: "连接已关闭".into() }),
+                        Ok(()) => {},
+                        Err(text) => publish(Message::ComposerSocket { id, event: "error", text }),
+                    }
+                    Ok(())
+                }
+                Some(Command::Detail { row, phase, request, expanded, offset }) => {
+                    let result = live_details.get(&row.id, phase).map_or_else(
+                        || engine.detail(&row.id, phase),
                         Ok,
                     );
                     publish(match result {
-                        Ok(detail) => detail_message(request, detail),
+                        Ok(detail) => detail_message(request, &row, detail, expanded, offset),
                         Err(message) => Message::Error { message, request: Some(request) },
                     });
                     continue;
                 }
+                Some(Command::CopyCurl { row }) => {
+                    engine.detail(&row.id, Phase::Request).and_then(|detail| {
+                        crate::composer::capture_curl(&row, &detail, &detail.bytes)
+                    }).map(|text| publish(Message::Clipboard { text }))
+                }
+                Some(Command::CaptureBody { row, phase, original, raw, action }) => (|| {
+                    let detail = live_details.get(&row.id, phase).map_or_else(
+                        || engine.detail(&row.id, phase), Ok,
+                    )?;
+                    let actual = detail.headers.as_str();
+                    let original_line = if original { detail.original.start_line.as_deref() } else { None };
+                    let headers = if original { detail.original.headers.as_deref().unwrap_or(actual) } else { actual };
+                    let (bytes, notice) = if original && (detail.original.bytes.is_some() || detail.original.body_notice.is_some()) {
+                        (detail.original.bytes.unwrap_or_default(), detail.original.body_notice)
+                    } else {
+                        (detail.bytes, detail.notice)
+                    };
+                    let content = Content::new(bytes);
+                    let raw_request = raw && phase == Phase::Request;
+                    let request_text = || response::request_text(&crate::workbench::raw_head(&row, true, original_line, headers), &content);
+                    match action {
+                        BodyAction::Save if body_save.is_none() && file_picker.is_empty() => {
+                            let context = eframe::egui::Context::default();
+                            body_save = Some(if raw_request {
+                                let name = if notice.is_some() { "request-preview" } else { "request" };
+                                response::save(&context, request_text().into_bytes(), "txt", name)
+                            } else {
+                                response::save_response(&context, &content, content_type(headers), notice.is_some())
+                            });
+                        }
+                        BodyAction::Save => return Err("已有文件对话框打开".into()),
+                        action => {
+                            let text = match action {
+                                BodyAction::Copy if raw_request => request_text(),
+                                BodyAction::Copy => response::clipboard_text(&content, None),
+                                BodyAction::CopyJson => response::clipboard_text(&content, Some(&response::prepare_json(content.bytes())?)),
+                                BodyAction::CopyResponse => match content {
+                                    Content::Text { text, .. } if notice.is_none() => format!("{}\r\n\r\n{text}", headers.trim_end_matches(['\r', '\n'])),
+                                    _ => return Err("完整文本响应不可用".into()),
+                                },
+                                BodyAction::Save => unreachable!(),
+                            };
+                            publish(Message::Clipboard { text });
+                        }
+                    }
+                    Ok(())
+                })(),
                 Some(Command::Close) => {
                     let message = match system_proxy.restore(&engine).await {
                         Ok(()) => match engine.prepare_close().await {
@@ -798,6 +1089,20 @@ async fn run(
             });
         }
 
+        composer_sockets.poll(|id, event, text| {
+            publish(Message::ComposerSocket {
+                id: id.into(),
+                event,
+                text,
+            });
+        });
+        let breakpoints = engine.pending_breakpoints()["pending"].take();
+        if breakpoints != previous_breakpoints {
+            publish(Message::PendingBreakpoints {
+                entries: breakpoints.clone(),
+            });
+            previous_breakpoints = breakpoints;
+        }
         let status = engine.status().await;
         let current_status = Status {
             running: status.running,
@@ -811,9 +1116,13 @@ async fn run(
             incognito: status.incognito,
             auto_save_captures: status.auto_save_captures,
             capture_evictions: status.capture_evictions,
+            retention_days: status.retention_days,
+            history_expiration_revision: status.history_expiration_revision,
+            enabled_list_filters: status.enabled_list_filters,
             live_capture_limit: status.live_capture_limit,
             archive_interval: status.capture_archive_interval_secs,
             intercept_tls: status.intercept_tls,
+            intercept_tls_configured: status.intercept_tls_configured,
         };
         if previous_status.as_ref() != Some(&current_status) {
             publish(Message::Status(current_status.clone()));
@@ -853,6 +1162,7 @@ async fn run(
         eprintln!("Could not restore the system proxy before exit: {error}");
     }
     drop(pending_request);
+    drop(pending_rule);
     engine.stop().await;
     publish(Message::Closed);
 }
@@ -1114,50 +1424,121 @@ fn access_token_message(result: Result<Value, String>) -> Message {
     }
 }
 
-fn detail_message(request: u64, detail: Detail) -> Message {
-    let Detail {
-        headers,
-        trailers,
-        bytes,
-        mut notice,
-        ..
-    } = detail;
-    let content_type = headers
+fn content_type(headers: &str) -> &str {
+    headers
         .lines()
         .filter_map(|line| line.split_once(':'))
         .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        .map_or_else(String::new, |(_, value)| value.trim().to_owned());
-    let byte_count = bytes.len();
-    // shortcut: display a bounded preview until on-demand body ranges are supported.
-    let (body, body_kind, shown) = match std::str::from_utf8(&bytes) {
-        Ok(text) if !text.contains('\0') => {
-            let shown = text.floor_char_boundary(MAX_TEXT_BYTES.min(text.len()));
-            (text[..shown].to_owned(), "text", shown)
-        }
-        _ => {
-            let shown = MAX_HEX_BYTES.min(bytes.len());
-            let prefix = &bytes[..shown];
-            let dump = (0..shown.div_ceil(16))
-                .map(|index| crate::body::hex_row(prefix, index))
-                .collect::<Vec<_>>()
-                .join("\n");
-            (dump, "hex", shown)
-        }
+        .map_or("", |(_, value)| {
+            value.trim().split(';').next().unwrap_or_default()
+        })
+}
+
+fn detail_message(
+    request: u64,
+    row: &Row,
+    detail: Detail,
+    expanded: bool,
+    offset: usize,
+) -> Message {
+    let Detail {
+        phase,
+        headers,
+        trailers,
+        bytes,
+        notice,
+        rule_changes,
+        rule_sources,
+        original,
+        ..
+    } = detail;
+    let is_request = phase == Phase::Request;
+    let raw_head = crate::workbench::raw_head(row, is_request, None, &headers);
+    let original_head = crate::workbench::raw_head(
+        row,
+        is_request,
+        original.start_line.as_deref(),
+        original.headers.as_deref().unwrap_or(&headers),
+    );
+    let original = OriginalMessage {
+        start_line: original.start_line,
+        headers: original.headers,
+        preview: (original.bytes.is_some() || original.body_notice.is_some()).then(|| {
+            body_preview(
+                original.bytes.as_deref().unwrap_or_default(),
+                original.body_notice,
+                expanded,
+                offset,
+            )
+        }),
+        raw_head: original_head,
     };
-    if shown < bytes.len() {
-        let mut message = notice.take().unwrap_or_default();
-        message.push_str(&format!("仅显示前 {shown} / {} 字节。", bytes.len()));
-        notice = Some(message);
-    }
     Message::Detail {
         request,
         headers,
         trailers,
+        raw_head,
+        preview: body_preview(&bytes, notice, expanded, offset),
+        original,
+        rule_changes,
+        rule_sources,
+    }
+}
+
+fn body_preview(
+    bytes: &[u8],
+    mut notice: Option<String>,
+    expanded: bool,
+    offset: usize,
+) -> BodyPreview {
+    // Keep large bodies out of a single WebView IPC message.
+    let max_text = if expanded {
+        8 * 1024 * 1024
+    } else {
+        MAX_TEXT_BYTES
+    };
+    let max_hex = if expanded { 512 * 1024 } else { MAX_HEX_BYTES };
+    let (body, body_kind, start, end) = match std::str::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => {
+            let start = text.floor_char_boundary(offset.min(text.len()));
+            let end = text.floor_char_boundary((start + max_text).min(text.len()));
+            (text[start..end].to_owned(), "text", start, end)
+        }
+        _ => {
+            let start = (offset.min(bytes.len()) / 16) * 16;
+            let end = (start + max_hex).min(bytes.len());
+            let dump = (start / 16..end.div_ceil(16))
+                .map(|index| crate::body::hex_row(bytes, index))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (dump, "hex", start, end)
+        }
+    };
+    let limited = start > 0 || end < bytes.len();
+    if limited {
+        let mut message = notice.take().unwrap_or_default();
+        if !message.is_empty() {
+            message.push(' ');
+        }
+        if start == 0 {
+            message.push_str(&format!("仅显示前 {end} / {} 字节。", bytes.len()));
+        } else {
+            message.push_str(&format!(
+                "显示第 {}–{end} 字节，共 {} 字节。",
+                start + 1,
+                bytes.len()
+            ));
+        }
+        notice = Some(message);
+    }
+    BodyPreview {
         body,
         body_kind,
-        content_type,
-        byte_count,
+        byte_count: bytes.len(),
+        byte_offset: start,
+        byte_end: end,
         notice,
+        limited,
     }
 }
 
@@ -1169,7 +1550,7 @@ mod tests {
     fn ipc_accepts_detail_phase_and_rejects_native_close() {
         assert!(matches!(
             serde_json::from_str::<Command>(
-                r#"{"type":"detail","id":"abc","phase":"request","request":7}"#,
+                r#"{"type":"detail","row":{"id":"abc"},"phase":"request","request":7}"#,
             ),
             Ok(Command::Detail {
                 phase: Phase::Request,
@@ -1246,24 +1627,27 @@ mod tests {
                 rule_changes: Vec::new(),
                 original: Default::default(),
             };
-            let Message::Detail {
-                body,
-                body_kind,
-                byte_count,
-                content_type,
-                notice,
-                ..
-            } = detail_message(7, detail)
+            let Message::Detail { preview, .. } =
+                detail_message(7, &Row::default(), detail, false, 0)
             else {
                 panic!("expected detail message");
             };
-            assert_eq!(body_kind, expected_kind);
-            assert_eq!(byte_count, expected_bytes);
-            assert_eq!(content_type, "application/json; charset=utf-8");
-            assert!(body.contains(expected_body));
-            assert!(body.len() <= MAX_TEXT_BYTES);
-            assert!(!body.contains("00001000"));
-            assert!(notice.unwrap().contains("仅显示前"));
+            assert_eq!(preview.body_kind, expected_kind);
+            assert_eq!(preview.byte_count, expected_bytes);
+            assert!(preview.body.contains(expected_body));
+            assert!(preview.body.len() <= MAX_TEXT_BYTES);
+            assert!(!preview.body.contains("00001000"));
+            assert!(preview.limited);
+            assert!(preview.notice.unwrap().contains("仅显示前"));
         }
+        let text = "你".repeat(5);
+        let second = body_preview(text.as_bytes(), None, false, 4);
+        assert_eq!(
+            (second.byte_offset, second.byte_end, second.body.as_str()),
+            (3, 15, "你你你你")
+        );
+        let binary = body_preview(&[0; 60], None, false, 32);
+        assert_eq!((binary.byte_offset, binary.byte_end), (32, 60));
+        assert!(binary.body.starts_with("00000020"));
     }
 }

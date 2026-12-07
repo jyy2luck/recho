@@ -46,11 +46,33 @@
 }
 
 #settings-port-presets button { font-family: ui-monospace, monospace; }
+#settings-port-presets button[aria-pressed="true"] { background: var(--selected); }
 
-.settings-clipboard {
-  position: fixed;
-  inset-inline-start: -9999px;
-}
+#certificate-dialog { width: min(600px, calc(100vw - 32px)); }
+#certificate-content { display: grid; gap: 10px; }
+#certificate-content [aria-pressed="true"] { background: var(--selected); color: var(--text); opacity: 1; }
+.certificate-step { padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; }
+.certificate-step p { margin: 5px 0; }
+.certificate-step .settings-row + .settings-row { margin-top: 4px; }
+.certificate-step .certificate-step { margin-top: 8px; }
+.certificate-step code { overflow-wrap: anywhere; }
+.certificate-step canvas { display: block; margin-top: 8px; }
+.certificate-metadata { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 12px; }
+.certificate-metadata dt { font-weight: 650; }
+.certificate-metadata dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+
+.mcp-settings { display: grid; gap: 10px; }
+.mcp-settings p { margin: 0; }
+.mcp-settings label { display: inline-flex; align-items: center; gap: 5px; }
+.mcp-settings [aria-pressed="true"] { background: var(--selected); }
+.mcp-client-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.mcp-client-grid button { min-height: 38px; }
+.mcp-code { padding: 8px 10px; border: 1px solid var(--line); border-radius: 5px; }
+.mcp-code .workspace-toolbar { justify-content: space-between; }
+.mcp-code pre { max-height: 170px; overflow: auto; user-select: text; }
+.network-row-menu { position: fixed; display: grid; min-width: 92px; padding: 4px; z-index: 5; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
+.network-row-menu[hidden], .workspace-matcher label[hidden] { display: none; }
+.network-row-menu button { text-align: start; border: 0; }
 
 :root[data-theme="purple"][data-mode="dark"] {
   --surface: #191620;

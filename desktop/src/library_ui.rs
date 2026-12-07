@@ -682,42 +682,7 @@ impl LibraryUi {
                 let bytes = serde_json::to_vec_pretty(&next).map_err(|err| err.to_string())?;
                 return recho_core::native::write_local_file(&path, &bytes);
             }
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .map_err(|err| err.to_string())?
-                .take(EXPORT_LIMIT + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|err| err.to_string())?;
-            if bytes.len() as u64 > EXPORT_LIMIT {
-                return Err("书签库文件超过 64 MiB。".into());
-            }
-            let imported: Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
-            for (key, valid) in [
-                ("bookmarks", valid_bookmark as fn(&Value) -> bool),
-                ("comparisonPool", valid_snapshot),
-            ] {
-                let entries = imported[key].as_array().ok_or("书签库配置缺少列表。")?;
-                let dest = next[key].as_array_mut().ok_or("本地书签库配置不完整。")?;
-                for item in entries {
-                    if !valid(item) {
-                        return Err("导入的书签或报文快照格式无效。".into());
-                    }
-                    let mut item = item.clone();
-                    if key == "bookmarks" {
-                        item["id"] = json!(uuid::Uuid::new_v4().to_string());
-                    } else if dest.iter().any(|old| old["id"] == item["id"]) {
-                        continue;
-                    }
-                    dest.push(item);
-                }
-            }
-            let folders = list(&imported, "folders").iter().filter_map(Value::as_str);
-            let mut merged: BTreeSet<_> = list(&next, "folders")
-                .iter()
-                .filter_map(Value::as_str)
-                .collect();
-            merged.extend(folders);
-            next["folders"] = json!(merged);
+            import_archive(&path, &mut next)?;
             self.save(worker, next);
             Ok(())
         })();
@@ -727,11 +692,51 @@ impl LibraryUi {
     }
 }
 
+pub(super) fn import_archive(path: &std::path::Path, next: &mut Value) -> Result<(), String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|err| err.to_string())?
+        .take(EXPORT_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| err.to_string())?;
+    if bytes.len() as u64 > EXPORT_LIMIT {
+        return Err("书签库文件超过 64 MiB。".into());
+    }
+    let imported: Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    for (key, valid) in [
+        ("bookmarks", valid_bookmark as fn(&Value) -> bool),
+        ("comparisonPool", valid_snapshot),
+    ] {
+        let entries = imported[key].as_array().ok_or("书签库配置缺少列表。")?;
+        let dest = next[key].as_array_mut().ok_or("本地书签库配置不完整。")?;
+        for item in entries {
+            if !valid(item) {
+                return Err("导入的书签或报文快照格式无效。".into());
+            }
+            let mut item = item.clone();
+            if key == "bookmarks" {
+                item["id"] = json!(uuid::Uuid::new_v4().to_string());
+            } else if dest.iter().any(|old| old["id"] == item["id"]) {
+                continue;
+            }
+            dest.push(item);
+        }
+    }
+    let folders = list(&imported, "folders").iter().filter_map(Value::as_str);
+    let mut merged: BTreeSet<_> = list(next, "folders")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    merged.extend(folders);
+    next["folders"] = json!(merged);
+    Ok(())
+}
+
 fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value[key].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn within(name: &str, parent: &str) -> bool {
+pub(super) fn within(name: &str, parent: &str) -> bool {
     name == parent
         || name
             .strip_prefix(parent)
@@ -750,15 +755,15 @@ fn valid_bookmark(value: &Value) -> bool {
     value["name"].is_string() && value["folder"].is_string() && valid_snapshot(&value["session"])
 }
 
-fn title(value: &Value) -> String {
+pub(super) fn title(value: &Value) -> String {
     format!("{} {}", label(&value["method"]), label(&value["url"]))
 }
 
-fn incomplete(value: &Value) -> bool {
+pub(super) fn incomplete(value: &Value) -> bool {
     value["requestBodyComplete"] != true || value["responseBodyComplete"] != true
 }
 
-fn message(value: &Value) -> String {
+pub(super) fn message(value: &Value) -> String {
     let body = |stage: &str| {
         let preview = label(&value[format!("{stage}Body")]);
         if let Some(encoded) = value[format!("{stage}BodyBase64")].as_str() {
@@ -788,7 +793,7 @@ fn message(value: &Value) -> String {
     )
 }
 
-fn line_diff(before: &str, after: &str) -> String {
+pub(super) fn line_diff(before: &str, after: &str) -> String {
     let left: Vec<_> = before.split('\n').collect();
     let right: Vec<_> = after.split('\n').collect();
     let width = right.len() + 1;

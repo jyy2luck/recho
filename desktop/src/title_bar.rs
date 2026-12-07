@@ -28,24 +28,7 @@ impl TitleBar {
         cc: &eframe::CreationContext<'_>,
         icon: &egui::IconData,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let RawWindowHandle::Win32(handle) = cc.window_handle()?.as_raw() else {
-            return Err(io::Error::other("expected a Win32 window handle").into());
-        };
-        let drag_area = Rc::new(Cell::new(Rect::NOTHING));
-        let reference = Rc::into_raw(drag_area.clone());
-        // The window owns this reference until WM_NCDESTROY.
-        if unsafe {
-            SetWindowSubclass(
-                handle.hwnd.get() as HWND,
-                Some(window_proc),
-                0,
-                reference as usize,
-            )
-        } == 0
-        {
-            unsafe { drop(Rc::from_raw(reference)) };
-            return Err(io::Error::other("could not attach the Windows title bar").into());
-        }
+        let drag_area = attach_hit_test(cc.window_handle()?.as_raw())?;
         let icon = cc.egui_ctx.load_texture(
             "window-icon",
             egui::ColorImage::from_rgba_unmultiplied(
@@ -149,6 +132,28 @@ impl TitleBar {
             }
         }
     }
+}
+
+pub(super) fn attach_hit_test(handle: RawWindowHandle) -> io::Result<Rc<Cell<Rect>>> {
+    let RawWindowHandle::Win32(handle) = handle else {
+        return Err(io::Error::other("expected a Win32 window handle"));
+    };
+    let drag_area = Rc::new(Cell::new(Rect::NOTHING));
+    let reference = Rc::into_raw(drag_area.clone());
+    // The window owns this reference until WM_NCDESTROY.
+    if unsafe {
+        SetWindowSubclass(
+            handle.hwnd.get() as HWND,
+            Some(window_proc),
+            0,
+            reference as usize,
+        )
+    } == 0
+    {
+        unsafe { drop(Rc::from_raw(reference)) };
+        return Err(io::Error::other("could not attach the Windows title bar"));
+    }
+    Ok(drag_area)
 }
 
 unsafe extern "system" fn window_proc(

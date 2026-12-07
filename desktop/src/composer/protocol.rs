@@ -15,7 +15,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio_tungstenite::tungstenite::Message;
 
 #[path = "socket.rs"]
-mod socket;
+pub(crate) mod socket;
 use socket::{Event, Socket};
 
 pub(super) enum Update {
@@ -693,7 +693,7 @@ fn seconds(
     }
     changed
 }
-fn grpc_options(draft: &Value, variables: &Map<String, Value>) -> Result<Value, String> {
+pub(crate) fn grpc_options(draft: &Value, variables: &Map<String, Value>) -> Result<Value, String> {
     Ok(json!({
         "url": render(text(draft,"url"),variables)?,
         "metadata": render(text(draft,"headers"),variables)?,
@@ -701,7 +701,7 @@ fn grpc_options(draft: &Value, variables: &Map<String, Value>) -> Result<Value, 
         "timeout": draft["timeout"].as_f64().unwrap_or(30.0)
     }))
 }
-fn schema_input(
+pub(crate) fn schema_input(
     draft: &Value,
     specs: &[Value],
     variables: &Map<String, Value>,
@@ -721,7 +721,7 @@ fn signature(value: &Value) -> u64 {
     value.hash(&mut hasher);
     hasher.finish()
 }
-fn websocket_options(
+pub(crate) fn websocket_options(
     draft: &Value,
     variables: &Map<String, Value>,
     port: u16,
@@ -750,7 +750,7 @@ fn websocket_options(
         ping: (ping != 0.0).then(|| Duration::from_secs_f64(ping)),
     })
 }
-fn websocket_message(
+pub(crate) fn websocket_message(
     draft: &Value,
     variables: &Map<String, Value>,
 ) -> Result<(Message, &'static str, String), String> {

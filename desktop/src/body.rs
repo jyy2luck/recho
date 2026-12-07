@@ -512,7 +512,7 @@ pub fn show_structured(ui: &mut egui::Ui, value: &serde_json::Value, tree: bool)
     content.show(ui, scroll, None);
 }
 
-struct FormattedJson {
+pub(crate) struct FormattedJson {
     text: String,
     index: TextRows,
     tokens: Vec<(Range<usize>, JsonToken)>,

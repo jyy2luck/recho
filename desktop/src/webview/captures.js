@@ -1,10 +1,11 @@
-function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}, onAction}) {
+function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}, onAction, copyText}) {
   const grid = document.getElementById("capture-grid");
   const table = grid.parentElement;
   const header = document.getElementById("capture-columns");
   const rowWindow = document.getElementById("capture-row-window");
   const rowGroup = document.getElementById("capture-rows");
   const empty = document.getElementById("capture-empty");
+  const emptyMessage = document.getElementById("capture-empty-message");
   const menu = document.getElementById("capture-context-menu");
   const rowHeight = Number.parseFloat(getComputedStyle(table).getPropertyValue("--capture-row-height"));
   const columns = [
@@ -20,7 +21,6 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   ];
   const rows = new Map();
   const selection = new Set();
-  const hidden = new Set();
   const headings = [];
   let ids = [];
   let filter = [];
@@ -34,6 +34,9 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   let paintPending = false;
   let marked = new Set();
   let highlight = '';
+  let history = false;
+  let allDates = false;
+  let running = false;
 
   function layoutColumns() {
     const tracks = columns.map(({field, width}) => flexibleUrl && field === "url" ? `minmax(${width}px, 1fr)` : `${width}px`);
@@ -46,7 +49,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       current = id;
       onSelect(id, true);
     }
-    onCount(ids.length, rows.size - hidden.size, selection.size);
+    onCount(ids.length, rows.size, selection.size);
     grid.removeAttribute("aria-activedescendant");
     for (const row of rowGroup.children) {
       const active = row.dataset.id === current;
@@ -77,7 +80,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   }
 
   function getRows() {
-    return Array.from(rows.values()).filter(record => !hidden.has(record.id));
+    return Array.from(rows.values());
   }
 
   function getSelected() {
@@ -93,7 +96,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       return filter.every(term => text.includes(term));
     });
     const field = columns[sortColumn].field;
-    records.sort((first, second) => {
+    if (!history) records.sort((first, second) => {
       const a = first[field];
       const b = second[field];
       const order = a < b ? -1 : a > b ? 1 : (first.live_id ?? 0) - (second.live_id ?? 0);
@@ -103,17 +106,24 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     rowWindow.style.height = `${ids.length * rowHeight}px`;
     grid.setAttribute("aria-rowcount", ids.length + 1);
     empty.hidden = ids.length > 0;
-    empty.textContent = rows.size === hidden.size ? "暂无抓包记录" : "无匹配记录";
+    renderEmpty();
     for (const id of selection) {
-      if (!rows.has(id) || hidden.has(id)) selection.delete(id);
+      if (!rows.has(id)) selection.delete(id);
     }
-    if (!rows.has(anchor) || hidden.has(anchor)) anchor = null;
+    if (!rows.has(anchor)) anchor = null;
     selectionChanged(selection.has(current) ? current : selection.values().next().value ?? null);
     if (contextId !== null && !ids.includes(contextId)) closeMenu();
     schedulePaint();
   }
 
+  function renderEmpty() {
+    const noCaptures = !rows.size && !history;
+    emptyMessage.textContent = history ? '没有匹配的历史记录' : noCaptures ? `${running ? '停止' : '开始'}调试　⌘ / Ctrl + G` : '没有符合当前筛选条件的请求';
+    empty.querySelector('button').hidden = !noCaptures;
+  }
+
   function setSort(index) {
+    if (history) return;
     headings[sortColumn].removeAttribute("aria-sort");
     ascending = sortColumn === index ? !ascending : true;
     sortColumn = index;
@@ -157,6 +167,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     resize.addEventListener("pointermove", event => {
       if (resize.hasPointerCapture(event.pointerId)) resizeTo(originWidth + event.clientX - originX);
     });
+    resize.addEventListener('dblclick', () => fitColumn(index));
     resize.addEventListener("keydown", event => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();
@@ -165,6 +176,26 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     heading.append(button, resize);
     header.append(heading);
     headings.push(heading);
+  }
+
+  function cellValues(record) {
+    const id = history ? (allDates && record.history_date && record.history_id != null
+      ? `${record.history_date} / ${record.history_id}` : record.history_id) : record.live_id;
+    return [id ?? '—', record.url.startsWith('https:') ? '♢' : '↔', record.method, record.url, record.application,
+      record.status || '…', record.server_ip, `${record.duration_ms} ms`, `${record.response_bytes} B`];
+  }
+
+  function fitColumn(index) {
+    const column = columns[index];
+    const heading = headings[index];
+    const context = document.createElement('canvas').getContext('2d');
+    context.font = getComputedStyle(grid).font;
+    let width = context.measureText(heading.firstElementChild.textContent).width + 28;
+    for (const id of ids) width = Math.max(width, context.measureText(String(cellValues(rows.get(id))[index])).width + 18);
+    column.width = Math.ceil(Math.min(1600, Math.max(column.min, width)));
+    heading.lastElementChild.setAttribute('aria-valuenow', column.width);
+    if (column.field === 'url') flexibleUrl = false;
+    layoutColumns();
   }
 
   function renderRow(record, index) {
@@ -177,9 +208,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     row.setAttribute("role", "row");
     row.setAttribute("aria-rowindex", index + 2);
     row.setAttribute("aria-selected", selection.has(record.id));
-    const icon = record.url.startsWith("https:") ? "♢" : "↔";
-    const values = [record.live_id ?? "—", icon, record.method, record.url, record.application,
-      record.status || "…", record.server_ip, `${record.duration_ms} ms`, `${record.response_bytes} B`];
+    const values = cellValues(record);
     for (const [column, value] of values.entries()) {
       const cell = document.createElement("div");
       cell.setAttribute("role", "gridcell");
@@ -239,36 +268,16 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
         case "export_har": button.disabled = !onAction; break;
         case "bookmark":
         case "add_compare": button.disabled = !onAction || record.incognito; break;
-        case "compare": button.disabled = !onAction || comparable < 2; break;
+        case "compare": button.disabled = !onAction || record.incognito || comparable < 2; break;
+        case "create-file-rule": button.disabled = !onAction || !/^https?:\/\//.test(record.url); break;
+        case "hide": button.hidden = history; break;
       }
     }
+    menu.querySelector('[data-live-only]').hidden = history;
     menu.hidden = false;
     menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - menu.offsetWidth - 4))}px`;
     menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - menu.offsetHeight - 4))}px`;
     menu.querySelector("button:not(:disabled)").focus({preventScroll: true});
-  }
-
-  function copyText(text) {
-    const field = document.createElement("textarea");
-    field.value = text;
-    field.readOnly = true;
-    field.style.position = "fixed";
-    field.style.opacity = "0";
-    document.body.append(field);
-    field.select();
-    try {
-      if (document.execCommand?.("copy")) return;
-    } finally {
-      field.remove();
-      grid.focus({preventScroll: true});
-    }
-    if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => onAction?.("clipboard_error", []));
-    else onAction?.("clipboard_error", []);
-  }
-
-  function copyCurl(record) {
-    const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
-    copyText(`curl --request ${quote(record.method)} -- ${quote(record.url)}`);
   }
 
   menu.addEventListener("click", event => {
@@ -279,20 +288,19 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     const selected = getSelected();
     switch (button.dataset.captureAction) {
       case "copy_url": copyText(record.url); break;
-      case "copy_curl": copyCurl(record); break;
-      case "hide":
-        for (const item of selected) hidden.add(item.id);
-        updateResults();
-        break;
+      case "copy_curl":
+      case "create-file-rule":
+      case "add-rewrite":
+      case "add-breakpoint":
+      case "add-script":
       case "edit_resend":
-      case "bookmark":
-      case "add_compare": onAction?.(button.dataset.captureAction, [record]); break;
+        onAction?.(button.dataset.captureAction, [record]); break;
       case "compare": onAction?.("compare", selected.filter(item => !item.incognito)); break;
       default: onAction?.(button.dataset.captureAction, selected); break;
     }
   });
   menu.addEventListener("keydown", event => {
-    const buttons = Array.from(menu.querySelectorAll("button:not(:disabled)"));
+    const buttons = Array.from(menu.querySelectorAll("button:not(:disabled):not([hidden])"));
     const index = buttons.indexOf(document.activeElement);
     switch (event.key) {
       case "ArrowDown": buttons[(index + 1) % buttons.length].focus(); break;
@@ -317,7 +325,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   new ResizeObserver(schedulePaint).observe(grid);
   rowGroup.addEventListener("click", event => {
     const row = event.target.closest("[data-id]");
-    if (!row || !rows.has(row.dataset.id) || hidden.has(row.dataset.id)) return;
+    if (!row || !rows.has(row.dataset.id)) return;
     grid.focus({preventScroll: true});
     choose(row.dataset.id, event);
   });
@@ -327,14 +335,14 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   });
   rowGroup.addEventListener("contextmenu", event => {
     const row = event.target.closest("[data-id]");
-    if (!row || !rows.has(row.dataset.id) || hidden.has(row.dataset.id)) return;
+    if (!row || !rows.has(row.dataset.id)) return;
     event.preventDefault();
     openMenu(row.dataset.id, event.clientX, event.clientY);
   });
   grid.addEventListener("keydown", event => {
     if (event.target !== grid || event.altKey) return;
     const command = event.ctrlKey || event.metaKey;
-    if (command && event.key.toLowerCase() === "a" && ids.length > 0) {
+    if (history && command && event.key.toLowerCase() === "a" && ids.length > 0) {
       event.preventDefault();
       selection.clear();
       for (const id of ids) selection.add(id);
@@ -344,7 +352,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     }
     if (command && event.shiftKey && event.key.toLowerCase() === "c" && current !== null) {
       event.preventDefault();
-      copyCurl(rows.get(current));
+      onAction?.('copy_curl', [rows.get(current)]);
       return;
     }
     if (command) return;
@@ -409,11 +417,6 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
         orderChanged = rows.delete(id) || orderChanged;
         hidden.delete(id);
       }
-      if (message.replace) {
-        for (const id of hidden) {
-          if (!rows.has(id)) hidden.delete(id);
-        }
-      }
       if (orderChanged) updateResults();
       if (selectedChanged && current === previousCurrent) onSelect(current, false);
       schedulePaint();
@@ -421,6 +424,24 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     getRow: id => rows.get(id),
     getRows,
     getSelected,
+    selectionState: () => ({ids: [...selection], current, anchor}),
+    restoreSelection(state) {
+      selection.clear();
+      for (const id of state?.ids ?? []) if (rows.has(id)) selection.add(id);
+      anchor = rows.has(state?.anchor) ? state.anchor : null;
+      selectionChanged(selection.has(state?.current) ? state.current : selection.values().next().value ?? null);
+    },
+    setMode(archived, showDates = false) {
+      history = archived;
+      allDates = showDates;
+      headings[0].firstElementChild.textContent = allDates ? '日期 / ID' : 'ID';
+      headings[sortColumn].toggleAttribute('aria-sort', !history);
+      if (!history) headings[sortColumn].setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+      for (const heading of headings) heading.firstElementChild.disabled = history;
+      updateResults();
+    },
+    setRunning(next) { running = next; renderEmpty(); },
+    fitColumns() { columns.forEach((_, index) => fitColumn(index)); },
     setHighlights(ids, color = '') {
       marked = new Set(ids);
       highlight = color;

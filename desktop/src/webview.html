@@ -8,7 +8,15 @@
   <style>{fonts}{shell_css}{captures_css}{detail_css}{settings_css}{workspaces_css}</style>
 </head>
 <body>
-  <nav id="menus" aria-label="菜单"></nav>
+  <header id="window-bar" {native_menu}>
+    <nav id="menus" aria-label="菜单" {native_menu}></nav>
+    <div id="window-drag" {windows_titlebar}>recho</div>
+    <div id="window-controls" {windows_titlebar}>
+      <button data-action="window-minimize" title="最小化" aria-label="最小化"><i>&#xe15b;</i></button>
+      <button data-action="window-maximize" title="最大化" aria-label="最大化"><i>&#xe3c6;</i></button>
+      <button data-action="exit" title="关闭窗口" aria-label="关闭窗口"><i>&#xe5cd;</i></button>
+    </div>
+  </header>
   <main id="workbench">
     <nav id="rail" aria-label="工作区">
       <button data-page="capture" aria-pressed="true" title="工作台 (F1)"><i>&#xe871;</i></button>
@@ -41,8 +49,15 @@
         <button data-action="archive" title="归档捕获" disabled><i>&#xe149;</i></button>
         <button data-action="clear" title="清空捕获 (Ctrl+X)" disabled><i>&#xe92e;</i></button>
       </div>
-      <section id="traffic" aria-label="捕获记录">
+      <div id="workbench-tab-row">
         <div id="capture-tabs" class="capture-tabs" role="tablist" aria-label="调试会话"></div>
+        <div id="composer-tabs" class="capture-tabs" role="tablist" aria-label="请求"></div>
+        <details id="workbench-new">
+          <summary title="新建标签" aria-label="新建标签">＋</summary>
+          <div class="menu-items"></div>
+        </details>
+      </div>
+      <section id="traffic" aria-label="捕获记录">
         <div id="quick-filters" aria-label="快捷筛选"></div>
         <div class="search-row">
           <button data-action="conditions" aria-pressed="false">条件筛选</button>
@@ -56,13 +71,15 @@
           <select id="condition-mode" aria-label="条件组合"><option value="all">全部满足</option><option value="any">任一满足</option></select>
           <button data-action="clear-conditions">清除条件</button>
         </div>
+        <div id="history-pagination" hidden>
+          <button data-action="history-delete" disabled>删除所选</button><button data-action="history-refresh">刷新</button>
+          <button data-action="history-prev" disabled>上一页</button><button data-action="history-next" disabled>下一页</button><span id="history-page" role="status"></span>
+          <select id="history-retention" aria-label="设置历史记录的保留时间" disabled><option value="3">保留 3 天</option><option value="7">保留 7 天</option><option value="30">保留 30 天</option><option value="0">永久保留</option></select>
+        </div>
         <div id="capture-split">
           {captures_html}
           <div id="detail-divider" role="separator" aria-label="调整详情面板宽度" aria-orientation="vertical" tabindex="0" hidden></div>
           {detail_html}
-        </div>
-        <div id="history-pagination" hidden>
-          <button data-action="history-prev">上一页</button><span id="history-page"></span><button data-action="history-next">下一页</button><button data-action="history-delete" disabled>删除所选</button>
         </div>
       </section>
       <section id="workspace-page" hidden></section>
@@ -72,8 +89,10 @@
     <button data-action="sidebar" aria-pressed="true" title="展开或收起侧边栏"><i>&#xe8f4;</i></button>
     <button data-page="tools" title="调试工具"><i>&#xe869;</i></button>
     <span id="status-count" role="status">共 0 项 · 已选择 0</span>
-    <span id="notice" role="status"></span>
-    <span id="error" role="alert"></span>
+    <span id="pending-breakpoints" class="breakpoint-status" hidden></span>
+    <span id="capture-evictions" class="muted" hidden></span>
+    <span id="notice" role="status"></span><button data-action="dismiss-notice" aria-label="关闭通知" hidden>×</button>
+    <span id="error" role="alert"></span><button data-action="dismiss-error" hidden>关闭提示</button>
     <span class="spacer"></span><span class="muted">0.1.0 · 本地</span>
   </footer>
   {settings_html}
@@ -88,8 +107,11 @@
 const savedTheme = {theme};
 {captures_js}
 {detail_js}
+{library_js}
+{collections_js}
 {settings_js}
 {workspaces_js}
+{rules_js}
 {records_js}
 {presets_js}
 {shell_js}

@@ -11,6 +11,8 @@ use std::{
 use toml_edit::{DocumentMut, Item, Table};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(any(windows, target_os = "macos"), derive(serde::Deserialize))]
+#[cfg_attr(any(windows, target_os = "macos"), serde(rename_all = "snake_case"))]
 enum Client {
     Claude,
     Cursor,
@@ -24,6 +26,115 @@ enum Client {
     Qoder,
     CodeBuddy,
     Other,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(serde::Deserialize)]
+pub(crate) struct WebConfig {
+    client: Client,
+    http: bool,
+    host: Option<String>,
+    token: Option<String>,
+    all_tools: bool,
+    action: WebConfigAction,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WebConfigAction {
+    Preview,
+    CopyCommand,
+    CopyConfig,
+    Install,
+    OpenFolder,
+    WriteCodex,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl WebConfig {
+    pub(crate) fn perform(self, access: &Value, local_port: u16) -> Result<Value, String> {
+        use WebConfigAction::*;
+        let codex_path = (self.client == Client::Codex && self.http)
+            .then(codex_config_path)
+            .flatten();
+        if self.action == OpenFolder {
+            let directory = codex_path
+                .as_deref()
+                .and_then(Path::parent)
+                .ok_or("无法定位 Codex 配置文件夹")?;
+            open_config_folder(directory)?;
+            return Ok(Value::Null);
+        }
+        let (host, port) = match self.host.as_deref() {
+            None | Some("127.0.0.1") => ("127.0.0.1", local_port),
+            Some(host)
+                if access["remoteEnabled"] == true
+                    && access["addresses"].as_array().is_some_and(|items| {
+                        items.iter().any(|address| address.as_str() == Some(host))
+                    }) =>
+            {
+                let port = access["remotePort"]
+                    .as_u64()
+                    .and_then(|port| u16::try_from(port).ok());
+                (host, port.ok_or("远程 MCP 端口尚未就绪")?)
+            }
+            Some(_) => return Err("连接地址不可用".into()),
+        };
+        let token = if self.action == Preview {
+            "<ACCESS_TOKEN>"
+        } else {
+            let id = self.token.as_deref().ok_or("请选择访问令牌")?;
+            access["tokens"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|item| item["id"].as_str() == Some(id))
+                .and_then(|item| item["token"].as_str())
+                .filter(|token| !token.is_empty())
+                .ok_or("访问令牌不存在")?
+        };
+        let executable = std::env::current_exe().ok();
+        let path = executable.as_deref().and_then(Path::to_str);
+        let config = Config::new(
+            self.client,
+            self.http,
+            host,
+            port,
+            scope(self.all_tools),
+            path,
+            token,
+        )
+        .ok_or("等待代理端口或 Stdio 辅助程序可用")?;
+        match self.action {
+            Preview => Ok(json!({
+                "instructions": self.client.instructions(),
+                "command": config.command(),
+                "config": config.text(),
+                "address": if self.http { config.endpoint() } else { path.unwrap_or_default() },
+                "codex_path": codex_path.as_ref().map(|path| path.to_string_lossy()),
+                "installable": matches!(self.client, Client::Cursor | Client::VsCode),
+            })),
+            CopyCommand => Ok(json!({"copy": config.command().ok_or("此客户端没有终端命令")?})),
+            CopyConfig => Ok(json!({"copy": config.text()})),
+            Install => {
+                let link = config.install_link().ok_or("请复制配置后手动安装")?;
+                if !open_install_link(&link) {
+                    return Err(format!(
+                        "无法打开 {}。可复制配置后手动安装。",
+                        self.client.name()
+                    ));
+                }
+                Ok(Value::Null)
+            }
+            WriteCodex => {
+                let path = codex_path.ok_or("无法定位 Codex 配置文件")?;
+                write_codex_config(&path, &config.text())?;
+                Ok(json!({"notice": "已写入 Codex 配置。"}))
+            }
+            OpenFolder => unreachable!(),
+        }
+    }
 }
 
 impl Client {
@@ -1234,6 +1345,56 @@ fn open_install_link(url: &url::Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn web_client_config_masks_preview_and_validates_remote_addresses() {
+        let access = json!({
+            "remoteEnabled": true,
+            "remotePort": 8081,
+            "addresses": ["192.0.2.1"],
+            "tokens": [{"id": "fixture-id", "token": "fixture-secret"}],
+        });
+        let config = |action: &str, host: &str| -> WebConfig {
+            serde_json::from_value(json!({
+                "client": "vs_code",
+                "http": true,
+                "host": host,
+                "token": "fixture-id",
+                "all_tools": false,
+                "action": action,
+            }))
+            .unwrap()
+        };
+        let preview = config("preview", "192.0.2.1")
+            .perform(&access, 8080)
+            .unwrap();
+        assert_eq!(
+            preview["address"],
+            "http://192.0.2.1:8081/mcp?scope=minimal"
+        );
+        assert!(!preview.to_string().contains("fixture-secret"));
+        assert!(
+            preview["config"]
+                .as_str()
+                .unwrap()
+                .contains("<ACCESS_TOKEN>")
+        );
+        let copied = config("copy_config", "127.0.0.1")
+            .perform(&access, 8080)
+            .unwrap();
+        assert!(
+            copied["copy"]
+                .as_str()
+                .unwrap()
+                .contains("Bearer fixture-secret")
+        );
+        assert!(
+            config("preview", "192.0.2.2")
+                .perform(&access, 8080)
+                .is_err()
+        );
+    }
 
     #[test]
     fn clients_share_the_authenticated_endpoint_and_use_their_config_keys() {

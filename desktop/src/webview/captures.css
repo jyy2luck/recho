@@ -120,12 +120,15 @@
   position: absolute;
   inset: var(--capture-header-height) 0 0;
   display: grid;
-  place-items: center;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
   color: var(--muted);
   pointer-events: none;
 }
 
 #capture-empty[hidden] { display: none; }
+#capture-empty button { pointer-events: auto; }
 
 #capture-context-menu {
   position: fixed;

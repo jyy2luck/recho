@@ -5,17 +5,22 @@
       <div id="capture-rows" role="rowgroup"></div>
     </div>
   </div>
-  <div id="capture-empty" role="status">暂无抓包记录</div>
+  <div id="capture-empty"><strong id="capture-empty-message" role="status">暂无抓包记录</strong><button type="button" data-action="connection">连接设置</button></div>
   <div id="capture-context-menu" role="menu" aria-label="抓包操作" hidden>
     <button type="button" role="menuitem" tabindex="-1" data-capture-action="edit_resend">编辑并重发</button>
     <button type="button" role="menuitem" tabindex="-1" data-capture-action="copy_url">复制 URL</button>
     <button type="button" role="menuitem" tabindex="-1" data-capture-action="copy_curl">复制 cURL</button>
     <button type="button" role="menuitem" tabindex="-1" data-capture-action="export_har">导出所选 HAR</button>
     <hr role="separator">
+    <button type="button" role="menuitem" tabindex="-1" data-capture-action="create-file-rule">创建规则文件草稿</button>
+    <button type="button" role="menuitem" tabindex="-1" data-capture-action="add-rewrite">添加重写规则</button>
+    <button type="button" role="menuitem" tabindex="-1" data-capture-action="add-breakpoint">添加断点</button>
+    <button type="button" role="menuitem" tabindex="-1" data-capture-action="add-script">添加脚本</button>
+    <hr role="separator">
     <button type="button" role="menuitem" tabindex="-1" data-capture-action="bookmark">添加书签</button>
     <button type="button" role="menuitem" tabindex="-1" data-capture-action="add_compare">添加到对比池</button>
     <button type="button" role="menuitem" tabindex="-1" data-capture-action="compare">对比所选</button>
-    <hr role="separator">
+    <hr role="separator" data-live-only>
     <button type="button" role="menuitem" tabindex="-1" data-capture-action="hide">从此会话移除所选</button>
   </div>
 </section>

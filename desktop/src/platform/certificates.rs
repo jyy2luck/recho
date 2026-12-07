@@ -37,8 +37,9 @@ pub(crate) enum CertificateAction {
 
 #[cfg(any(windows, target_os = "macos"))]
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "action", rename_all = "snake_case")]
 pub(crate) enum WebAction {
+    Network,
     Check,
     Trust,
     Untrust,
@@ -49,88 +50,131 @@ pub(crate) enum WebAction {
     ExportPem,
     ExportAndroid,
     ExportMagisk,
-    AndroidSend,
+    AndroidDevices,
+    AndroidPick,
+    AndroidSend { serial: String },
+    AndroidSettings { serial: String },
+    JavaPick,
+    JavaCheck,
     JavaTrust,
+    JavaManual,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub(crate) fn for_webview(path: &Path, action: WebAction) -> serde_json::Value {
-    use serde_json::json;
-    let result = (|| {
-        let action = match action {
-            WebAction::Check => CertificateAction::Check,
-            WebAction::Trust => CertificateAction::Trust,
-            WebAction::Untrust => CertificateAction::Untrust,
-            WebAction::Copy => CertificateAction::Copy,
-            WebAction::Reveal => CertificateAction::Reveal,
-            WebAction::OpenKeychain => CertificateAction::OpenKeychain,
-            WebAction::AndroidSend => {
-                let adb = PathBuf::new();
-                let connected = devices::android_devices(&adb)?;
-                let mut ready = connected
-                    .into_iter()
-                    .filter(|device| device.state == "device");
-                let device = ready.next().ok_or("请连接并授权一台 Android 设备")?;
-                if ready.next().is_some() {
-                    return Err("请只连接一台目标 Android 设备，或导出证书后手动安装。".into());
+#[derive(Default)]
+pub(crate) struct WebState {
+    adb: PathBuf,
+    jdk: Option<PathBuf>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl WebState {
+    pub(crate) fn perform(&mut self, path: &Path, action: WebAction) -> serde_json::Value {
+        use serde_json::json;
+        let result = (|| {
+            let ctx = egui::Context::default();
+            let jdk = || {
+                self.jdk
+                    .clone()
+                    .ok_or_else(|| "请先选择 JDK 目录".to_owned())
+            };
+            let action = match action {
+                WebAction::Network => {
+                    let lan = recho_core::native::proxy_addresses().0;
+                    let qr = qrcode::QrCode::new(CERTIFICATE_DOWNLOAD_URL)
+                        .map_err(|error| error.to_string())?;
+                    let modules: Vec<bool> = qr
+                        .to_colors()
+                        .into_iter()
+                        .map(|color| color == qrcode::Color::Dark)
+                        .collect();
+                    return Ok(
+                        json!({"lan": (!lan.is_loopback()).then(|| lan.to_string()), "url": CERTIFICATE_DOWNLOAD_URL, "qr_size": qr.width(), "qr": modules}),
+                    );
                 }
-                CertificateAction::AndroidSend(adb, device.serial)
-            }
-            WebAction::JavaTrust => {
-                let folder = crate::files::pick_directory(&egui::Context::default());
-                let Some(jdk) = folder
-                    .blocking_recv()
-                    .map_err(|error| error.to_string())??
-                else {
-                    return Ok(json!({"type": "certificate"}));
-                };
-                CertificateAction::JavaTrust(jdk)
-            }
-            export => {
-                let format = match export {
-                    WebAction::ExportDer => CertificateFormat::Der,
-                    WebAction::ExportPem => CertificateFormat::Pem,
-                    WebAction::ExportAndroid => CertificateFormat::Android,
-                    WebAction::ExportMagisk => CertificateFormat::Magisk,
-                    _ => unreachable!(),
-                };
-                let certificate =
-                    PublicCertificate::read(path).map_err(|error| error.to_string())?;
-                let name = format.filename(Some(&exports::android_name(&certificate)));
-                let file =
-                    crate::files::pick_named(format.extension(), name, &egui::Context::default());
-                let Some(destination) =
-                    file.blocking_recv().map_err(|error| error.to_string())??
-                else {
-                    return Ok(json!({"type": "certificate"}));
-                };
-                CertificateAction::Export(destination, format)
-            }
-        };
-        Ok(match perform(path, action)? {
-            Outcome::Status {
-                detail,
-                status,
-                error,
-            } => json!({
-                "type": "certificate", "installed": status.map(|(installed, _)| installed),
-                "trusted": status.map(|(_, trusted)| trusted), "error": error,
-                "subject": detail.subject, "issuer": detail.issuer, "serial": detail.serial,
-                "not_before": detail.not_before, "not_after": detail.not_after,
-                "sha1": detail.sha1, "sha256": detail.sha256,
-            }),
-            Outcome::Copied(text) => json!({"type": "certificate", "copy": text}),
-            Outcome::Notice(text) => json!({"type": "certificate", "notice": text}),
-            Outcome::Java(true) => {
-                json!({"type": "certificate", "notice": "目标 Java 信任库已信任 recho CA"})
-            }
-            Outcome::Java(false) => {
-                json!({"type": "certificate", "error": "目标 Java 信任库未确认信任"})
-            }
-            _ => json!({"type": "certificate"}),
-        })
-    })();
-    result.unwrap_or_else(|error: String| json!({"type": "certificate", "error": error}))
+                WebAction::Check => CertificateAction::Check,
+                WebAction::Trust => CertificateAction::Trust,
+                WebAction::Untrust => CertificateAction::Untrust,
+                WebAction::Copy => CertificateAction::Copy,
+                WebAction::Reveal => CertificateAction::Reveal,
+                WebAction::OpenKeychain => CertificateAction::OpenKeychain,
+                WebAction::AndroidDevices => CertificateAction::AndroidDevices(self.adb.clone()),
+                WebAction::AndroidPick => {
+                    let Some(adb) = crate::files::pick("", false, &ctx)
+                        .blocking_recv()
+                        .map_err(|error| error.to_string())??
+                    else {
+                        return Ok(json!({}));
+                    };
+                    self.adb = adb.clone();
+                    CertificateAction::AndroidDevices(adb)
+                }
+                WebAction::AndroidSend { serial } => {
+                    CertificateAction::AndroidSend(self.adb.clone(), serial)
+                }
+                WebAction::AndroidSettings { serial } => {
+                    CertificateAction::AndroidSettings(self.adb.clone(), serial)
+                }
+                WebAction::JavaPick => {
+                    let Some(jdk) = crate::files::pick_directory(&ctx)
+                        .blocking_recv()
+                        .map_err(|error| error.to_string())??
+                    else {
+                        return Ok(json!({}));
+                    };
+                    self.jdk = Some(jdk.clone());
+                    CertificateAction::JavaCheck(jdk)
+                }
+                WebAction::JavaCheck => CertificateAction::JavaCheck(jdk()?),
+                WebAction::JavaTrust => CertificateAction::JavaTrust(jdk()?),
+                WebAction::JavaManual => CertificateAction::JavaManual(jdk()?),
+                export => {
+                    let format = match export {
+                        WebAction::ExportDer => CertificateFormat::Der,
+                        WebAction::ExportPem => CertificateFormat::Pem,
+                        WebAction::ExportAndroid => CertificateFormat::Android,
+                        WebAction::ExportMagisk => CertificateFormat::Magisk,
+                        _ => unreachable!(),
+                    };
+                    let certificate =
+                        PublicCertificate::read(path).map_err(|error| error.to_string())?;
+                    let name = format.filename(Some(&exports::android_name(&certificate)));
+                    let file = crate::files::pick_named(format.extension(), name, &ctx);
+                    let Some(destination) =
+                        file.blocking_recv().map_err(|error| error.to_string())??
+                    else {
+                        return Ok(json!({}));
+                    };
+                    CertificateAction::Export(destination, format)
+                }
+            };
+            Ok(match perform(path, action)? {
+                Outcome::Status {
+                    detail,
+                    status,
+                    error,
+                } => json!({
+                    "installed": status.map(|(installed, _)| installed),
+                    "trusted": status.map(|(_, trusted)| trusted), "error": error,
+                    "subject": detail.subject, "issuer": detail.issuer, "serial": detail.serial,
+                    "not_before": detail.not_before, "not_after": detail.not_after,
+                    "sha1": detail.sha1, "sha256": detail.sha256, "android_name": detail.android_name,
+                }),
+                Outcome::Copied(text) => json!({"copy": text}),
+                Outcome::Notice(text) => json!({"notice": text}),
+                Outcome::Devices(devices) => json!({"devices": devices.iter().map(|device| json!({
+                "model": device.model, "serial": device.serial, "state": device.state,
+            })).collect::<Vec<_>>()}),
+                Outcome::Java(trusted) => json!({"java_trusted": trusted}),
+                _ => json!({}),
+            })
+        })();
+        let mut message = result.unwrap_or_else(|error: String| json!({"error": error}));
+        message["type"] = json!("certificate");
+        message["adb"] = json!(self.adb.to_string_lossy());
+        message["jdk"] = json!(self.jdk.as_ref().map(|jdk| jdk.to_string_lossy()));
+        message
+    }
 }
 
 pub(crate) struct CertificateDetail {

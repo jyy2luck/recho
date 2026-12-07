@@ -1,6 +1,8 @@
 mod catalog;
 mod engine;
+mod library;
 mod records;
+mod rule_workspace;
 
 use crate::{
     capture_spaces::{Space, Spaces},
@@ -25,6 +27,20 @@ use wry::{NewWindowResponse, WebView, WebViewBuilder};
 #[serde(tag = "type", rename_all = "snake_case")]
 enum HostCommand {
     WindowClose,
+    #[cfg(windows)]
+    WindowMinimize,
+    #[cfg(windows)]
+    WindowMaximize,
+    #[cfg(windows)]
+    WindowDrag,
+    #[cfg(target_os = "macos")]
+    MenuState {
+        state: crate::native_menu::WebState,
+    },
+    ClipboardRead,
+    ClipboardWrite {
+        text: String,
+    },
     Theme {
         theme: Theme,
     },
@@ -43,11 +59,15 @@ enum HostCommand {
         text: String,
     },
     Certificate {
+        #[serde(flatten)]
         action: crate::platform::CertificateWebAction,
     },
 }
 
 enum UiEvent {
+    PageReady,
+    #[cfg(target_os = "macos")]
+    Menu(crate::native_menu::Action),
     Host(HostCommand),
     Engine(Message),
     Certificate(serde_json::Value),
@@ -64,6 +84,12 @@ fn page(theme: Theme) -> String {
         include_str!("webview.html"),
         fonts = fonts,
         theme = serde_json::to_string(&theme).expect("theme contains only enum values"),
+        native_menu = if cfg!(target_os = "macos") {
+            "hidden"
+        } else {
+            ""
+        },
+        windows_titlebar = if cfg!(windows) { "" } else { "hidden" },
         shell_css = include_str!("webview/shell.css"),
         captures_css = include_str!("webview/captures.css"),
         detail_css = include_str!("webview/detail.css"),
@@ -74,8 +100,11 @@ fn page(theme: Theme) -> String {
         settings_html = include_str!("webview/settings.html"),
         captures_js = include_str!("webview/captures.js"),
         detail_js = include_str!("webview/detail.js"),
+        library_js = include_str!("webview/library.js"),
+        collections_js = include_str!("webview/collections.js"),
         settings_js = include_str!("webview/settings.js"),
         workspaces_js = include_str!("webview/workspaces.js"),
+        rules_js = include_str!("webview/rules.js"),
         records_js = include_str!("webview/records.js"),
         presets_js = include_str!("webview/presets.js"),
         shell_js = include_str!("webview/shell.js"),
@@ -100,9 +129,14 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     let window = {
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/recho.png"))?;
         let icon = tao::window::Icon::from_rgba(icon.rgba, icon.width, icon.height)?;
-        window.with_window_icon(Some(icon))
+        window.with_decorations(false).with_window_icon(Some(icon))
     };
     let window = window.build(&event_loop)?;
+    #[cfg(windows)]
+    {
+        use raw_window_handle::HasWindowHandle as _;
+        crate::title_bar::attach_hit_test(window.window_handle()?.as_raw())?;
+    }
     let (commands, inbox) = mpsc::channel(32);
     let ipc_commands = commands.clone();
     let replies = event_loop.create_proxy();
@@ -143,30 +177,140 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
             let Ok(command) = serde_json::from_str::<Command>(request.body()) else {
                 return;
             };
-            let request = match &command {
-                Command::Detail { request, .. } => Some(*request),
-                _ => None,
+            if matches!(command, Command::Ready) {
+                let _ = ipc_replies.send_event(UiEvent::PageReady);
+            }
+            let message = "抓包引擎暂时无法接收请求，请重试。".to_owned();
+            let failed = match &command {
+                Command::RuleWorkspace { request, .. } => Message::RuleWorkspace {
+                    request: *request,
+                    data: None,
+                    error: Some(message),
+                },
+                Command::RecordWorkspace { request, .. } => Message::RecordWorkspace {
+                    request: *request,
+                    data: None,
+                    error: Some(message),
+                },
+                Command::SendRequest { request, .. } => Message::RequestResult {
+                    request: *request,
+                    response: None,
+                    error: Some(message),
+                },
+                Command::LoadRequest { request, .. } => Message::RequestDraft {
+                    request: *request,
+                    draft: None,
+                    error: Some(message),
+                },
+                Command::McpConfig { request, .. } => Message::McpConfig {
+                    request: *request,
+                    data: serde_json::Value::Null,
+                    error: Some(message),
+                },
+                Command::ToolSettings { kind } | Command::SaveToolSettings { kind, .. } => {
+                    Message::ToolSettings {
+                        kind: *kind,
+                        settings: serde_json::Value::Null,
+                        error: Some(message),
+                    }
+                }
+                Command::AccessTokens
+                | Command::CreateAccessToken { .. }
+                | Command::RenameAccessToken { .. }
+                | Command::RevokeAccessToken { .. } => Message::AccessTokens {
+                    tokens: Vec::new(),
+                    remote_enabled: false,
+                    remote_port: None,
+                    addresses: Vec::new(),
+                    error: Some(message),
+                },
+                Command::CopyAccessToken { .. } => Message::AccessTokenCopy {
+                    token: None,
+                    error: Some(message),
+                },
+                Command::Detail { request, .. } => Message::Error {
+                    message,
+                    request: Some(*request),
+                },
+                _ => Message::Error {
+                    message,
+                    request: None,
+                },
             };
             // Leave one slot for closing the window even if detail requests pile up.
             if ipc_commands.capacity() <= 1 || ipc_commands.try_send(command).is_err() {
-                let _ = ipc_replies.send_event(UiEvent::Engine(Message::Error {
-                    message: "抓包引擎暂时无法接收请求，请重试。".into(),
-                    request,
-                }));
+                let _ = ipc_replies.send_event(UiEvent::Engine(failed));
             }
         })
         .build(&window)?;
     let certificate_replies = replies.clone();
+    #[cfg(target_os = "macos")]
+    {
+        let menu_replies = replies.clone();
+        crate::native_menu::install_webview(move |action| {
+            let _ = menu_replies.send_event(UiEvent::Menu(action));
+        });
+    }
     let worker = engine::start(directory, port, inbox, move |message| {
         let _ = replies.send_event(UiEvent::Engine(message));
     })?;
     let mut closing = false;
+    let mut page_ready = false;
+    let certificates = std::sync::Arc::new(std::sync::Mutex::new(
+        crate::platform::CertificateWebState::default(),
+    ));
     let mut certificate_pending = false;
     let mut theme_error = theme_error;
     let mut spaces_pending = true;
     event_loop.run_return(|event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            Event::UserEvent(UiEvent::PageReady) => page_ready = true,
+            #[cfg(windows)]
+            Event::UserEvent(UiEvent::Host(HostCommand::WindowMinimize)) => {
+                window.set_minimized(true)
+            }
+            #[cfg(windows)]
+            Event::UserEvent(UiEvent::Host(HostCommand::WindowMaximize)) => {
+                window.set_maximized(!window.is_maximized());
+            }
+            #[cfg(windows)]
+            Event::UserEvent(UiEvent::Host(HostCommand::WindowDrag)) => {
+                let _ = window.drag_window();
+            }
+            #[cfg(windows)]
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_),
+                ..
+            } => {
+                deliver(
+                    &webview,
+                    &serde_json::json!({
+                        "type": "window_maximized", "maximized": window.is_maximized()
+                    }),
+                );
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(UiEvent::Menu(action)) => {
+                let (name, value) = action.webview();
+                deliver(
+                    &webview,
+                    &serde_json::json!({
+                        "type": "menu_action", "name": name, "value": value,
+                    }),
+                );
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(UiEvent::Host(HostCommand::MenuState { state })) => {
+                crate::native_menu::update_webview(state);
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } if page_ready && !closing => deliver(
+                &webview,
+                &serde_json::json!({"type": "window_close_requested"}),
+            ),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -180,15 +324,33 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                 }
             }
             Event::UserEvent(UiEvent::Engine(Message::Closed)) => *control_flow = ControlFlow::Exit,
-            Event::UserEvent(UiEvent::Engine(Message::CloseFailed { message })) => {
-                closing = false;
+            Event::UserEvent(UiEvent::Host(HostCommand::ClipboardRead)) => {
+                let (text, error) = match arboard::Clipboard::new()
+                    .and_then(|mut clipboard| clipboard.get_text())
+                {
+                    Ok(text) => (Some(text), None),
+                    Err(arboard::Error::ContentNotAvailable) => (None, None),
+                    Err(error) => (None, Some(error.to_string())),
+                };
                 deliver(
                     &webview,
-                    &Message::Error {
-                        message,
-                        request: None,
-                    },
+                    &serde_json::json!({"type": "clipboard_read", "text": text, "error": error}),
                 );
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::ClipboardWrite { text }))
+            | Event::UserEvent(UiEvent::Engine(Message::Clipboard { text })) => {
+                let error = arboard::Clipboard::new()
+                    .and_then(|mut clipboard| clipboard.set_text(text))
+                    .err()
+                    .map(|error| error.to_string());
+                deliver(
+                    &webview,
+                    &serde_json::json!({"type": "clipboard_written", "error": error}),
+                );
+            }
+            Event::UserEvent(UiEvent::Engine(Message::CloseFailed { message })) => {
+                closing = false;
+                deliver(&webview, &Message::CloseFailed { message });
             }
             Event::UserEvent(UiEvent::Host(HostCommand::Theme { theme })) => {
                 if let Err(message) = theme.save(&theme_path) {
@@ -240,19 +402,17 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
             {
                 let ca_path = certificate_path.clone();
                 let replies = certificate_replies.clone();
+                let certificates = certificates.clone();
                 match std::thread::Builder::new()
                     .name("recho-webview-certificate".into())
                     .spawn(move || {
-                        let result = crate::platform::certificate_for_webview(&ca_path, action);
+                        let result = certificates.lock().unwrap().perform(&ca_path, action);
                         let _ = replies.send_event(UiEvent::Certificate(result));
                     }) {
                     Ok(_) => certificate_pending = true,
                     Err(error) => deliver(
                         &webview,
-                        &Message::Error {
-                            message: error.to_string(),
-                            request: None,
-                        },
+                        &serde_json::json!({"type":"certificate", "error": error.to_string()}),
                     ),
                 }
             }
@@ -302,5 +462,35 @@ fn deliver(webview: &WebView, message: &impl serde::Serialize) {
         });
     if let Err(error) = result {
         eprintln!("WebView: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn certificate_ipc_accepts_actions_with_and_without_device_serial() {
+        use crate::platform::CertificateWebAction;
+
+        assert!(matches!(
+            serde_json::from_str::<HostCommand>(r#"{"type":"certificate","action":"check"}"#),
+            Ok(HostCommand::Certificate {
+                action: CertificateWebAction::Check
+            })
+        ));
+        assert!(matches!(
+            serde_json::from_str::<HostCommand>(
+                r#"{"type":"certificate","action":"android_send","serial":"fixture"}"#
+            ),
+            Ok(HostCommand::Certificate { action: CertificateWebAction::AndroidSend { serial } })
+                if serial == "fixture"
+        ));
+        assert!(
+            serde_json::from_str::<HostCommand>(
+                r#"{"type":"certificate","action":"android_send"}"#
+            )
+            .is_err()
+        );
     }
 }

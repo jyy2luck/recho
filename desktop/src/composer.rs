@@ -18,14 +18,14 @@ use tokio::sync::oneshot::{Receiver, error::TryRecvError};
 use uuid::Uuid;
 
 pub(crate) mod operations;
-mod payload;
-mod protocol;
-mod script_share;
+pub(crate) mod payload;
+pub(crate) mod protocol;
+pub(crate) mod script_share;
 use payload::{curl, payload, query_rows, query_url, request_from_curl};
 use protocol::{Protocol, Update};
 
 const ARCHIVE: &str = "/workspace/archive";
-const DEFAULT_FOLDER: &str = "我的集合";
+pub(super) const DEFAULT_FOLDER: &str = "我的集合";
 const EDITOR_TABS: [&str; 6] = ["参数", "请求体", "请求头", "授权", "脚本", "设置"];
 const RESPONSE_TABS: [&str; 4] = ["响应体", "响应头", "测试", "控制台"];
 const METHODS: [&str; 9] = [
@@ -77,7 +77,7 @@ fn initial_fields(kind: &str) -> (&'static str, &'static str) {
         _ => ("未命名", ""),
     }
 }
-fn draft(kind: &str) -> Value {
+pub(crate) fn draft(kind: &str) -> Value {
     let (name, body) = initial_fields(kind);
     json!({
         "id": id(), "kind": kind, "name": name, "method": "GET", "url": "",
@@ -110,7 +110,7 @@ fn content_fields(mut value: Value) -> Value {
     }
     value
 }
-fn normalized(source: &Value) -> Result<Value, String> {
+pub(crate) fn normalized(source: &Value) -> Result<Value, String> {
     let kind = source.get("kind").and_then(Value::as_str).unwrap_or("http");
     if !["http", "rawHTTP", "grpc", "protobuf", "websocket"].contains(&kind) {
         return Err(format!("当前编辑器不支持请求类型 {kind}"));
@@ -975,7 +975,7 @@ impl Composer {
         }
         self.mark_dirty();
     }
-    fn environments(doc: &Value) -> Map<String, Value> {
+    pub(crate) fn environments(doc: &Value) -> Map<String, Value> {
         let env_id = text(doc, "activeEnvironmentID");
         rows(doc, "environments")
             .iter()

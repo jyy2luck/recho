@@ -19,19 +19,19 @@ use url::{Position, Url};
 
 pub(super) const LIMIT: usize = 1024 * 1024;
 
-pub(super) enum Event {
+pub(crate) enum Event {
     Connected(String),
     Text(String),
     Binary(Vec<u8>),
     Error(String),
     Closed,
 }
-pub(super) struct Socket {
+pub(crate) struct Socket {
     outgoing: mpsc::Sender<Message>,
-    pub(super) events: mpsc::Receiver<Event>,
+    pub(crate) events: mpsc::Receiver<Event>,
     cancel: Option<oneshot::Sender<()>>,
 }
-pub(super) struct Options {
+pub(crate) struct Options {
     pub(super) url: String,
     pub(super) headers: String,
     pub(super) protocols: String,
@@ -40,7 +40,7 @@ pub(super) struct Options {
     pub(super) ping: Option<Duration>,
 }
 impl Socket {
-    pub(super) fn start(options: Options, ctx: egui::Context) -> Result<Self, String> {
+    pub(crate) fn start(options: Options, ctx: egui::Context) -> Result<Self, String> {
         let (outgoing, mut commands) = mpsc::channel(4);
         let (events, incoming) = mpsc::channel(8);
         let (cancel, mut close) = oneshot::channel();
@@ -118,12 +118,12 @@ impl Socket {
             cancel: Some(cancel),
         })
     }
-    pub(super) fn send(&self, message: Message) -> Result<(), String> {
+    pub(crate) fn send(&self, message: Message) -> Result<(), String> {
         self.outgoing
             .try_send(message)
             .map_err(|_| "连接已关闭或发送队列已满".into())
     }
-    pub(super) fn disconnect(&mut self) {
+    pub(crate) fn disconnect(&mut self) {
         if let Some(cancel) = self.cancel.take() {
             let _ = cancel.send(());
         }

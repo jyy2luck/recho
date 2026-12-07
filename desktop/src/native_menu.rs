@@ -14,7 +14,7 @@ use objc2_foundation::{MainThreadMarker, NSObject, NSString};
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Action {
+pub(super) enum Action {
     Http,
     Raw,
     WebSocket,
@@ -61,7 +61,7 @@ struct MenuTargetState {
     pending: RefCell<Vec<Action>>,
     items: RefCell<Vec<(Action, Retained<NSMenuItem>)>>,
     capture_interval_item: RefCell<Option<Retained<NSMenuItem>>>,
-    ctx: egui::Context,
+    dispatch: Box<dyn Fn(Action)>,
 }
 
 // AppKit calls this target only on the main thread. Menu actions enter the same workbench state as clicks.
@@ -75,11 +75,7 @@ define_class!(
         #[unsafe(method(rechoSelect:))]
         fn select(&self, item: &NSMenuItem) {
             if let Some((action, _)) = self.ivars().items.borrow().get(item.tag() as usize) {
-                let mut pending = self.ivars().pending.borrow_mut();
-                if pending.len() < 32 {
-                    pending.push(*action);
-                }
-                self.ivars().ctx.request_repaint();
+                (self.ivars().dispatch)(*action);
             }
         }
     }
@@ -102,7 +98,7 @@ fn top(mtm: MainThreadMarker, menu: &NSMenu, title: &str) -> Retained<NSMenu> {
     submenu
 }
 
-fn install(mtm: MainThreadMarker, ctx: &egui::Context) -> Retained<RechoMenuTarget> {
+fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<RechoMenuTarget> {
     let native = NSApplication::sharedApplication(mtm);
     let menu = native.mainMenu().unwrap_or_else(|| {
         let menu = NSMenu::new(mtm);
@@ -114,7 +110,7 @@ fn install(mtm: MainThreadMarker, ctx: &egui::Context) -> Retained<RechoMenuTarg
         pending: RefCell::new(Vec::new()),
         items: RefCell::new(Vec::new()),
         capture_interval_item: RefCell::new(None),
-        ctx: ctx.clone(),
+        dispatch,
     });
     // NSObject's init takes no parameters and initializes the allocated subclass.
     let target: Retained<RechoMenuTarget> = unsafe { msg_send![super(target), init] };
@@ -286,8 +282,27 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let target = TARGET
-        .with_borrow_mut(|target| target.get_or_insert_with(|| install(mtm, ui.ctx())).clone());
+    let target = TARGET.with_borrow_mut(|target| {
+        target
+            .get_or_insert_with(|| {
+                let ctx = ui.ctx().clone();
+                install(
+                    mtm,
+                    Box::new(move |action| {
+                        TARGET.with_borrow(|target| {
+                            if let Some(target) = target.as_ref() {
+                                let mut pending = target.ivars().pending.borrow_mut();
+                                if pending.len() < 32 {
+                                    pending.push(action);
+                                }
+                            }
+                        });
+                        ctx.request_repaint();
+                    }),
+                )
+            })
+            .clone()
+    });
     let actions = std::mem::take(&mut *target.ivars().pending.borrow_mut());
     for action in actions {
         run(app, ui.ctx(), mtm, action);
@@ -368,6 +383,205 @@ pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
         if item.title().to_string() != title {
             item.setTitle(&NSString::from_str(title));
         }
+    }
+}
+
+pub(super) fn install_webview(dispatch: impl Fn(Action) + 'static) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        TARGET.with_borrow_mut(|target| {
+            target.get_or_insert_with(|| install(mtm, Box::new(dispatch)));
+        });
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct WebState {
+    ready: bool,
+    running: bool,
+    proxy: bool,
+    proxy_pending: bool,
+    preferences: Option<crate::platform::ProxyPreferences>,
+    archive: bool,
+    selected: bool,
+    save: bool,
+    close: bool,
+    sidebar: bool,
+    mode: String,
+    limit: usize,
+    interval: u64,
+    theme: Theme,
+}
+
+pub(super) fn update_webview(state: WebState) {
+    TARGET.with_borrow(|target| {
+        let Some(target) = target.as_ref() else {
+            return;
+        };
+        if let Some(item) = target.ivars().capture_interval_item.borrow().as_ref() {
+            item.setEnabled(state.ready && state.mode == "automatic");
+        }
+        for &(action, ref item) in target.ivars().items.borrow().iter() {
+            let enabled = match action {
+                Action::ArchiveCaptures => state.archive,
+                Action::CopyUrl | Action::ExportHar => state.selected,
+                Action::Save => state.save,
+                Action::CloseTab => state.close,
+                Action::SystemProxy => state.ready && (state.running || state.proxy_pending),
+                Action::ProxyProtocol(protocol) => {
+                    state.preferences.is_some() && protocol.supported()
+                }
+                Action::ProxyAuto => state.preferences.is_some(),
+                Action::CaptureArchiveInterval(_) => state.ready && state.mode == "automatic",
+                Action::Http
+                | Action::Raw
+                | Action::WebSocket
+                | Action::Grpc
+                | Action::Protobuf
+                | Action::CaptureSpace
+                | Action::ImportHar
+                | Action::ToggleCapture
+                | Action::Clear
+                | Action::Certificates(_)
+                | Action::ExportCertificate(_)
+                | Action::Highlights
+                | Action::CaptureSaveMode(_)
+                | Action::LiveCaptureLimit(_) => state.ready,
+                _ => true,
+            };
+            item.setEnabled(enabled);
+            let checked = match action {
+                Action::SystemProxy => state.proxy,
+                Action::ProxyProtocol(protocol) => state
+                    .preferences
+                    .is_some_and(|preferences| protocol.enabled(preferences)),
+                Action::ProxyAuto => state
+                    .preferences
+                    .is_some_and(|preferences| preferences.auto),
+                Action::Sidebar => state.sidebar,
+                Action::ThemeColor(color) => state.theme.color == color,
+                Action::Appearance(appearance) => state.theme.appearance == appearance,
+                Action::CaptureSaveMode(_) => action.webview().1 == state.mode,
+                Action::LiveCaptureLimit(value) => value == state.limit,
+                Action::CaptureArchiveInterval(value) => value == state.interval,
+                _ => false,
+            };
+            item.setState(isize::from(checked));
+            let title = match action {
+                Action::SystemProxy if state.proxy_pending && !state.proxy => "恢复系统代理",
+                Action::SystemProxy => "系统代理",
+                Action::ToggleCapture if state.running => "停止调试",
+                Action::ToggleCapture => "启动调试",
+                _ => continue,
+            };
+            if item.title().to_string() != title {
+                item.setTitle(&NSString::from_str(title));
+            }
+        }
+    });
+}
+
+impl Action {
+    pub(super) fn webview(self) -> (&'static str, serde_json::Value) {
+        use serde_json::{Value, json};
+        let item = match self {
+            Self::Http => "new-request",
+            Self::Raw => "new-raw",
+            Self::WebSocket => "new-websocket",
+            Self::Grpc => "new-grpc",
+            Self::Protobuf => "protobuf",
+            Self::CaptureSpace => "new-group",
+            Self::ImportHar => "import-har",
+            Self::ExportHar => "export-har",
+            Self::Save => "save-tab",
+            Self::CloseTab => "close-tab",
+            Self::CopyUrl => "copy-url",
+            Self::Tools => "tools",
+            Self::Library => "library",
+            Self::Mcp => "mcp",
+            Self::McpTokens => "tokens",
+            Self::Sidebar => "sidebar",
+            Self::ToggleCapture => "capture",
+            Self::ArchiveCaptures => "archive",
+            Self::Clear => "clear",
+            Self::Highlights => "highlights",
+            Self::SystemProxy => "system-proxy",
+            Self::Connection => "connection",
+            Self::About => "about",
+            Self::Quit => "exit",
+            Self::Capture => return ("page", json!("capture")),
+            Self::Collections => return ("page", json!("collections")),
+            Self::Environments => return ("page", json!("environments")),
+            Self::History => return ("page", json!("history")),
+            Self::RulesWorkspace => return ("page", json!("rules")),
+            Self::ThemeColor(color) => return ("theme-color", json!(color)),
+            Self::Appearance(appearance) => return ("theme-appearance", json!(appearance)),
+            Self::CaptureSaveMode(mode) => {
+                return (
+                    "capture-mode",
+                    json!(match mode {
+                        CaptureSaveMode::Manual => "manual",
+                        CaptureSaveMode::Automatic => "automatic",
+                        CaptureSaveMode::Incognito => "incognito",
+                    }),
+                );
+            }
+            Self::LiveCaptureLimit(value) => return ("capture-limit", json!(value)),
+            Self::CaptureArchiveInterval(value) => return ("capture-interval", json!(value)),
+            Self::Rules(category) => match category {
+                RuleCategory::All => "rules",
+                RuleCategory::Rewrite => "rewrite",
+                RuleCategory::Script => "script",
+                RuleCategory::Breakpoint => "breakpoint",
+            },
+            Self::Network(section) => match section {
+                NetworkSection::Ssl => "ssl",
+                NetworkSection::Access => "access",
+                NetworkSection::Upstream => "upstream",
+                NetworkSection::Gateway => "gateway",
+                NetworkSection::Mirror => "mirror",
+                NetworkSection::Reverse => "reverse",
+            },
+            Self::ProxyProtocol(protocol) => {
+                return (
+                    "proxy-preference",
+                    json!(match protocol {
+                        ProxyProtocol::Http => "http",
+                        ProxyProtocol::Https => "https",
+                        ProxyProtocol::Socks => "socks",
+                    }),
+                );
+            }
+            Self::ProxyAuto => return ("proxy-preference", json!("auto")),
+            Self::Certificates(CertificatePage::Local) => "certificate",
+            Self::Certificates(CertificatePage::Detail) => {
+                return ("certificate", json!("details"));
+            }
+            Self::Certificates(device) => {
+                return (
+                    "certificate-device",
+                    json!(match device {
+                        CertificatePage::Android => "android",
+                        CertificatePage::Ios => "ios",
+                        CertificatePage::Firefox => "firefox",
+                        CertificatePage::Java => "java",
+                        CertificatePage::Magisk => "magisk",
+                        _ => unreachable!(),
+                    }),
+                );
+            }
+            Self::ExportCertificate(format) => {
+                return (
+                    "certificate-action",
+                    json!(match format {
+                        CertificateFormat::Der => "export_der",
+                        CertificateFormat::Pem => "export_pem",
+                        CertificateFormat::Android => "export_android",
+                        CertificateFormat::Magisk => "export_magisk",
+                    }),
+                );
+            }
+        };
+        (item, Value::Null)
     }
 }
 

@@ -1,7 +1,18 @@
+use crate::composer::{
+    self, Composer,
+    payload::{curl, payload, render, request_from_curl},
+    protocol::{
+        self,
+        socket::{Event as SocketEvent, Socket},
+    },
+};
 use recho_core::native::{DesktopEngine, Phase};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 const LIBRARY: &str = "/library/archive";
 const WORKSPACE: &str = "/workspace/archive";
@@ -19,6 +30,51 @@ pub(super) enum LibrarySave {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum WorkspaceAction {
+    ComposerState,
+    PutDraft {
+        draft: Value,
+    },
+    CloseDraft {
+        id: String,
+    },
+    SaveApi {
+        draft: Value,
+        folder: String,
+        name: String,
+        new_copy: bool,
+    },
+    SelectEnvironment {
+        id: String,
+    },
+    ParseRequest {
+        text: String,
+    },
+    CopyCurl {
+        draft: Value,
+    },
+    CopyScript {
+        draft: Value,
+    },
+    PreviewScript {
+        text: String,
+        target: String,
+    },
+    GrpcSchema {
+        draft: Value,
+    },
+    GrpcStart {
+        draft: Value,
+        descriptor: Value,
+    },
+    GrpcCall {
+        id: String,
+        action: GrpcAction,
+        after: Option<u64>,
+        draft: Option<Value>,
+    },
+    DeleteSpec {
+        id: String,
+    },
     ListSpecs,
     ReadSpec {
         id: String,
@@ -35,11 +91,245 @@ pub(super) enum WorkspaceAction {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum GrpcAction {
+    Send,
+    Finish,
+    Cancel,
+    Events,
+}
+
+async fn composer_archive(engine: &DesktopEngine) -> Result<Value, String> {
+    let archive = engine.request("GET", WORKSPACE, Value::Null).await?;
+    Ok(archive["document"].clone())
+}
+
+fn composer_state(document: &Value) -> Value {
+    let collection_folders = document["collections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((entry["id"].as_str()?, entry["folder"].as_str()?)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    json!({"requests":document["requests"], "active":document["activeRequestID"],
+        "folders":composer::folders(document), "specs":spec_names(document).unwrap_or_default(),
+        "collection_folders":collection_folders,
+        "environments":document["environments"].as_array().into_iter().flatten()
+            .map(|env| json!({"id":env["id"],"name":env["name"]})).collect::<Vec<_>>(),
+        "environment":document["activeEnvironmentID"]})
+}
+
+async fn update_archive<T>(
+    engine: &DesktopEngine,
+    edit: impl FnOnce(&mut Value) -> Result<T, String>,
+) -> Result<T, String> {
+    let expected = composer_archive(engine).await?;
+    let mut document = expected.clone();
+    let result = edit(&mut document)?;
+    if document != expected {
+        engine
+            .request(
+                "PUT",
+                WORKSPACE,
+                json!({"document":document,"expected":expected}),
+            )
+            .await?;
+    }
+    Ok(result)
+}
+
+fn upsert(document: &mut Value, key: &str, entry: Value) -> Result<(), String> {
+    let entries = document[key].as_array_mut().ok_or("工作区数据无效")?;
+    if let Some(previous) = entries
+        .iter_mut()
+        .find(|previous| previous["id"] == entry["id"])
+    {
+        *previous = entry;
+    } else {
+        entries.push(entry);
+    }
+    Ok(())
+}
+
+fn validated_draft(draft: &Value) -> Result<Value, String> {
+    let mut value = composer::normalized(draft)?;
+    value["id"] = json!(document_id(&draft["id"])?);
+    if let Some(entry) = draft
+        .get("collectionEntryID")
+        .filter(|entry| !entry.is_null())
+    {
+        value["collectionEntryID"] = json!(document_id(entry)?);
+    }
+    Ok(value)
+}
+
+fn document_id(value: &Value) -> Result<&str, String> {
+    value
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "工作区 ID 无效".to_owned())
+}
+
+fn checked_id(value: &Value) -> Result<&str, String> {
+    value
+        .as_str()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        .ok_or_else(|| "工作区 ID 无效".to_owned())
+}
+
+fn remove_entry(document: &mut Value, list: &str, id: &str) -> Result<(), String> {
+    let entries = document[list].as_array_mut().ok_or("工作区数据无效")?;
+    entries.retain(|entry| entry["id"] != id);
+    Ok(())
+}
+
 pub(super) async fn workspace(
     engine: &DesktopEngine,
     action: WorkspaceAction,
 ) -> Result<Value, String> {
     match action {
+        WorkspaceAction::ComposerState => Ok(composer_state(&composer_archive(engine).await?)),
+        WorkspaceAction::PutDraft { draft } => {
+            update_archive(engine, |document| {
+                let draft = validated_draft(&draft)?;
+                document["activeRequestID"] = draft["id"].clone();
+                upsert(document, "requests", draft)?;
+                Ok(json!({}))
+            })
+            .await
+        }
+        WorkspaceAction::CloseDraft { id } => {
+            update_archive(engine, |document| {
+                remove_entry(document, "requests", &id)?;
+                if document["activeRequestID"] == id {
+                    document["activeRequestID"] = document["requests"]
+                        .as_array()
+                        .and_then(|entries| entries.last())
+                        .map(|entry| entry["id"].clone())
+                        .unwrap_or_default();
+                }
+                Ok(json!({}))
+            })
+            .await
+        }
+        WorkspaceAction::SaveApi {
+            draft,
+            folder,
+            name,
+            new_copy,
+        } => {
+            update_archive(engine, |document| {
+                if !composer::folders(document).contains(&folder) {
+                    return Err("集合不存在".into());
+                }
+                let name = name.trim();
+                if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
+                    return Err("名称必须为 1 到 512 字节的文本".into());
+                }
+                let mut draft = validated_draft(&draft)?;
+                let entry = (!new_copy)
+                    .then(|| draft["collectionEntryID"].as_str())
+                    .flatten()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                draft["name"] = json!(name);
+                let saved = json!({"id":entry,"folder":folder,"request":draft});
+                upsert(document, "collections", saved)?;
+                draft["collectionEntryID"] = json!(entry);
+                document["activeRequestID"] = draft["id"].clone();
+                upsert(document, "requests", draft.clone())?;
+                Ok(json!({"draft":draft,"folder":folder}))
+            })
+            .await
+        }
+        WorkspaceAction::SelectEnvironment { id } => {
+            update_archive(engine, |document| {
+                composer::operations::mutate(document, "environment_select", &json!({"id":id}))?;
+                Ok(json!({"environment":document["activeEnvironmentID"]}))
+            })
+            .await
+        }
+        WorkspaceAction::ParseRequest { text } => {
+            let source = text.trim();
+            let draft = if source.starts_with("curl ") || source.starts_with("curl.exe ") {
+                request_from_curl(source)?
+            } else {
+                let raw = serde_json::from_str(source)
+                    .map_err(|error| format!("请求 JSON 无效：{error}"))?;
+                composer::normalized(&raw)?
+            };
+            Ok(json!({"draft":draft}))
+        }
+        WorkspaceAction::CopyCurl { draft } => {
+            let variables = Composer::environments(&composer_archive(engine).await?);
+            Ok(json!({"text": curl(&draft, &variables)?}))
+        }
+        WorkspaceAction::CopyScript { draft } => {
+            Ok(json!({"text":composer::script_share::encode(&draft)?}))
+        }
+        WorkspaceAction::PreviewScript { text, target } => {
+            let (script, summary) = composer::script_share::preview(&text, &target)?;
+            let mut fields = json!({});
+            script.apply(&mut fields);
+            Ok(json!({"fields":fields,"summary":summary}))
+        }
+        WorkspaceAction::GrpcSchema { draft } => {
+            let document = composer_archive(engine).await?;
+            let specs = document["specifications"]
+                .as_array()
+                .ok_or("规范列表格式无效")?;
+            let body = protocol::schema_input(&draft, specs, &Composer::environments(&document))?;
+            engine.request("POST", "/grpc-client/schema", body).await
+        }
+        WorkspaceAction::GrpcStart { draft, descriptor } => {
+            let variables = Composer::environments(&composer_archive(engine).await?);
+            let mut body = protocol::grpc_options(&draft, &variables)?;
+            body["method"] = draft["grpcMethod"].clone();
+            body["descriptorSet"] = descriptor;
+            body["messages"] = json!([grpc_message(&draft, &variables)?]);
+            engine.request("POST", "/grpc-client/start", body).await
+        }
+        WorkspaceAction::GrpcCall {
+            id,
+            action,
+            after,
+            draft,
+        } => {
+            checked_id(&json!(id))?;
+            let base = format!("/grpc-client/{id}");
+            if matches!(action, GrpcAction::Events) {
+                return engine
+                    .request(
+                        "GET",
+                        &format!("{base}/events?after={}", after.unwrap_or(0)),
+                        Value::Null,
+                    )
+                    .await;
+            }
+            let (operation, body) = match action {
+                GrpcAction::Send => {
+                    let variables = Composer::environments(&composer_archive(engine).await?);
+                    (
+                        "send",
+                        json!({"message":grpc_message(&draft.ok_or("请求消息无效")?, &variables)?}),
+                    )
+                }
+                GrpcAction::Finish => ("finish", json!({})),
+                GrpcAction::Cancel => ("cancel", json!({})),
+                GrpcAction::Events => unreachable!(),
+            };
+            engine
+                .request("POST", &format!("{base}/{operation}"), body)
+                .await
+        }
+        WorkspaceAction::DeleteSpec { id } => {
+            update_archive(engine, |document| {
+                remove_entry(document, "specifications", &id)?;
+                Ok(json!({"specs":spec_names(document)?}))
+            })
+            .await
+        }
         WorkspaceAction::ListSpecs => {
             let document = engine.request("GET", WORKSPACE, Value::Null).await?;
             Ok(json!({"specs": spec_names(&document["document"])?}))
@@ -52,6 +342,90 @@ pub(super) async fn workspace(
         }
         WorkspaceAction::SaveSpec { id, name, source } => save_spec(engine, id, name, source).await,
         WorkspaceAction::Comparison { ids, add } => compare(engine, ids, add).await,
+    }
+}
+
+fn grpc_message(
+    draft: &Value,
+    variables: &serde_json::Map<String, Value>,
+) -> Result<Value, String> {
+    let body = render(draft["body"].as_str().unwrap_or_default(), variables)?;
+    serde_json::from_str(&body).map_err(|error| format!("请求消息 JSON 无效：{error}"))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum SocketAction {
+    Connect { draft: Value },
+    Send { draft: Value },
+    Disconnect,
+}
+
+#[derive(Default)]
+pub(super) struct Sockets(HashMap<String, Socket>);
+
+impl Sockets {
+    pub(super) async fn command(
+        &mut self,
+        engine: &DesktopEngine,
+        id: String,
+        action: SocketAction,
+    ) -> Result<(), String> {
+        match action {
+            SocketAction::Connect { draft } => {
+                if self.0.contains_key(&id) {
+                    return Err("WebSocket 已连接".into());
+                }
+                let variables = Composer::environments(&composer_archive(engine).await?);
+                let options =
+                    protocol::websocket_options(&draft, &variables, engine.status().await.port)?;
+                self.0.insert(
+                    id,
+                    Socket::start(options, eframe::egui::Context::default())?,
+                );
+            }
+            SocketAction::Send { draft } => {
+                let socket = self.0.get(&id).ok_or("WebSocket 连接已关闭")?;
+                let variables = Composer::environments(&composer_archive(engine).await?);
+                socket.send(protocol::websocket_message(&draft, &variables)?.0)?;
+            }
+            SocketAction::Disconnect => {
+                if let Some(mut socket) = self.0.remove(&id) {
+                    socket.disconnect();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn poll(&mut self, mut publish: impl FnMut(&str, &'static str, String)) {
+        self.0.retain(|id, socket| {
+            for _ in 0..8 {
+                let (kind, text) = match socket.events.try_recv() {
+                    Ok(SocketEvent::Connected(text)) => ("connected", text),
+                    Ok(SocketEvent::Text(text)) => ("text", truncate(&text).to_owned()),
+                    Ok(SocketEvent::Binary(bytes)) => {
+                        use base64::Engine as _;
+                        (
+                            "base64",
+                            base64::engine::general_purpose::STANDARD
+                                .encode(&bytes[..bytes.len().min(MAX_RESPONSE_BYTES)]),
+                        )
+                    }
+                    Ok(SocketEvent::Error(error)) => ("closed", error),
+                    Ok(SocketEvent::Closed)
+                    | Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                        ("closed", "连接已关闭".into())
+                    }
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return true,
+                };
+                publish(id, kind, text);
+                if kind == "closed" {
+                    return false;
+                }
+            }
+            true
+        });
     }
 }
 
@@ -286,6 +660,21 @@ fn add_sessions(
 mod tests {
     use super::*;
 
+    #[test]
+    fn drafts_preserve_existing_collection_ids_and_accept_detached_entries() {
+        let mut draft = composer::draft("http");
+        draft["id"] = json!("existing-draft");
+        draft["collectionEntryID"] = json!("existing-collection");
+        assert_eq!(
+            validated_draft(&draft).unwrap()["collectionEntryID"],
+            "existing-collection"
+        );
+        draft["collectionEntryID"] = Value::Null;
+        let draft = validated_draft(&draft).unwrap();
+        assert_eq!(draft["id"], "existing-draft");
+        assert!(draft["collectionEntryID"].is_null());
+    }
+
     #[tokio::test]
     async fn imported_har_can_be_exported_and_saved_as_a_bookmark() {
         let data = tempfile::tempdir().unwrap();
@@ -321,47 +710,36 @@ mod tests {
             "GET http://localhost/example"
         );
         assert_eq!(library["document"]["comparisonPool"][0]["status"], 200);
-        let comparison = workspace(
+        let comparison = Box::pin(workspace(
             &engine,
             WorkspaceAction::Comparison {
                 ids: vec![],
                 add: false,
             },
-        )
+        ))
         .await
         .unwrap();
         assert_eq!(comparison["pair"][0]["response"]["body"], "hello");
         assert_eq!(comparison["entries"][0]["method"], "GET");
         let source = r#"syntax = "proto3"; package local; message Echo { string text = 1; }"#;
-        let saved = workspace(
+        let saved = Box::pin(workspace(
             &engine,
             WorkspaceAction::SaveSpec {
                 id: None,
                 name: "echo".into(),
                 source: source.into(),
             },
-        )
+        ))
         .await
         .unwrap();
         assert_eq!(saved["specs"][0]["name"], "echo.proto");
         let id = saved["spec"]["id"].as_str().unwrap().to_owned();
-        let loaded = workspace(&engine, WorkspaceAction::ReadSpec { id })
+        let loaded = Box::pin(workspace(&engine, WorkspaceAction::ReadSpec { id }))
             .await
             .unwrap();
         assert_eq!(loaded["spec"]["source"], source);
         engine.stop().await;
     }
-}
-
-#[derive(Deserialize)]
-pub(super) struct RequestDraft {
-    url: String,
-    method: String,
-    protocol: String,
-    headers: String,
-    body: String,
-    base64: bool,
-    raw: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -425,41 +803,78 @@ pub(super) struct RequestResponse {
     headers: String,
     body: String,
     truncated: bool,
+    tests: Value,
+    logs: Value,
 }
 
-pub(super) async fn send(
-    engine: &DesktopEngine,
-    draft: RequestDraft,
-) -> Result<RequestResponse, String> {
-    let response = if let Some(raw) = draft.raw {
-        if raw.len() > MAX_EDITOR_BYTES {
-            return Err("原始报文超过编辑上限".into());
+fn truncate(value: &str) -> &str {
+    &value[..value.floor_char_boundary(MAX_RESPONSE_BYTES.min(value.len()))]
+}
+
+pub(super) async fn send(engine: &DesktopEngine, draft: Value) -> Result<RequestResponse, String> {
+    let archive = composer_archive(engine).await?;
+    let variables = Composer::environments(&archive);
+    let mut body = payload(&draft, &variables)?;
+    let raw = draft["kind"] == "rawHTTP";
+    if raw {
+        body["requestID"] = json!(document_id(&draft["id"])?);
+    }
+    let mut response = engine
+        .request("POST", if raw { "/request/raw" } else { "/request" }, body)
+        .await?;
+    if let Some(next) = response["variables"]
+        .as_object()
+        .filter(|next| *next != &variables)
+        && let Some(env_id) = archive["activeEnvironmentID"].as_str()
+        && let Err(error) = save_script_variables(engine, env_id, &variables, next).await
+    {
+        if let Some(logs) = response["scriptLogs"].as_array_mut() {
+            logs.push(json!(error));
         }
-        engine
-            .request(
-                "POST",
-                "/request/raw",
-                json!({"url": draft.url, "raw": raw, "timeout": 10}),
-            )
-            .await?
-    } else {
-        if draft.body.len() + draft.headers.len() > MAX_EDITOR_BYTES {
-            return Err("请求正文和请求头超过编辑上限".into());
-        }
-        let mut payload = json!({"url": draft.url, "method": draft.method, "protocol": draft.protocol, "headers": draft.headers});
-        payload[if draft.base64 { "bodyBase64" } else { "body" }] = json!(draft.body);
-        engine.request("POST", "/request", payload).await?
-    };
+    }
     let text = |key| response[key].as_str().unwrap_or_default();
-    let truncate = |value: &str| value.floor_char_boundary(MAX_RESPONSE_BYTES.min(value.len()));
     let headers = text("responseHeaders");
-    let body = text("responseBody");
+    let binary = response["responseBodyEncoding"] == "base64";
+    let body = text(if binary {
+        "responseBodyBase64"
+    } else {
+        "responseBody"
+    });
     Ok(RequestResponse {
         status: response["status"].as_u64().unwrap_or_default(),
         duration: response["duration"].as_u64().unwrap_or_default(),
         protocol: text("protocol").into(),
-        headers: headers[..truncate(headers)].into(),
-        body: body[..truncate(body)].into(),
-        truncated: headers.len() > MAX_RESPONSE_BYTES || body.len() > MAX_RESPONSE_BYTES,
+        headers: truncate(headers).into(),
+        body: if binary {
+            format!("[Base64]\n{}", truncate(body))
+        } else {
+            truncate(body).into()
+        },
+        truncated: headers.len() > MAX_RESPONSE_BYTES
+            || body.len() > MAX_RESPONSE_BYTES
+            || response["responseBodyComplete"] == false,
+        tests: response["tests"].clone(),
+        logs: response["scriptLogs"].clone(),
     })
+}
+
+async fn save_script_variables(
+    engine: &DesktopEngine,
+    id: &str,
+    previous: &serde_json::Map<String, Value>,
+    next: &serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    update_archive(engine, |document| {
+        let variables = document["environments"].as_array_mut()
+            .and_then(|items| items.iter_mut().find(|item| item["id"] == id))
+            .and_then(|env| env["variables"].as_array_mut()).ok_or("环境已移除")?;
+        for (name, value) in next.iter().filter(|(name, value)| previous.get(*name) != Some(*value) && value.is_string()) {
+            if let Some(item) = variables.iter_mut().rev().find(|item| item["name"] == name.as_str() && item["enabled"] != false) {
+                if previous.get(name) == item.get("value") { item["value"] = value.clone(); }
+            } else if !previous.contains_key(name) {
+                variables.push(json!({"id":uuid::Uuid::new_v4().to_string(),"name":name,"value":value,"enabled":true}));
+            }
+        }
+        Ok(())
+    }).await
 }

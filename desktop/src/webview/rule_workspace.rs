@@ -1,0 +1,492 @@
+use recho_core::native::{DesktopEngine, MAX_RULE_TRANSFER_BYTES, parse_header_lines};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+const RULES: &str = "/rules";
+const FILES: &str = "/rule-files";
+const VALUES: &str = "/rules/values";
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Part {
+    Rules,
+    Files,
+    Values,
+}
+
+impl Part {
+    fn endpoint(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Rules => (RULES, "rules", "id"),
+            Self::Files => (FILES, "files", "name"),
+            Self::Values => (VALUES, "values", "id"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Feature {
+    Rewrite,
+    Breakpoint,
+    Script,
+}
+
+impl Feature {
+    fn setting(self) -> &'static str {
+        match self {
+            Self::Rewrite => "rewriteEnabled",
+            Self::Breakpoint => "breakpointEnabled",
+            Self::Script => "scriptEnabled",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum Action {
+    Load {
+        part: Part,
+    },
+    Save {
+        part: Part,
+        previous: Option<Value>,
+        entry: Option<Value>,
+    },
+    Move {
+        part: Part,
+        key: String,
+        down: bool,
+    },
+    FilesEnabled {
+        enabled: bool,
+        expected: bool,
+    },
+    Feature {
+        feature: Feature,
+        enabled: bool,
+        expected: bool,
+    },
+    Breakpoint {
+        id: String,
+    },
+    Resolve {
+        id: String,
+        message: Option<BreakpointEdit>,
+        drop: bool,
+    },
+    ScriptLogs,
+    CopyRule {
+        rule: Value,
+    },
+    PreviewSharedRule {
+        text: String,
+    },
+    RewritePreview {
+        edit: Value,
+        sample: String,
+    },
+    ClearImport,
+    PickImport {
+        values: bool,
+    },
+    RemoveImport {
+        values: bool,
+    },
+    Import {
+        #[serde(default)]
+        choices: BTreeMap<String, String>,
+        expected: Option<String>,
+    },
+    Export {
+        values: bool,
+    },
+}
+
+#[derive(Deserialize)]
+pub(super) struct BreakpointEdit {
+    method: Option<String>,
+    url: Option<String>,
+    status: Option<u16>,
+    headers: Option<String>,
+    body: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Transfer {
+    rules: Option<crate::rules_ui::transfer::ImportFile>,
+    values: Option<crate::rules_ui::transfer::ImportFile>,
+}
+
+pub(super) async fn run(
+    engine: &DesktopEngine,
+    transfer: &mut Transfer,
+    action: Action,
+) -> Result<Value, String> {
+    match action {
+        Action::Load { part } => load(engine, part).await,
+        Action::Save {
+            part,
+            previous,
+            entry,
+        } => {
+            let current = load(engine, part).await?;
+            let (_, list, identity) = part.endpoint();
+            let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
+            let selected = replace_entry(&mut entries, identity, previous.as_ref(), entry)?;
+            let mut saved = write(engine, part, current, entries, None).await?;
+            saved["selected"] = selected;
+            Ok(saved)
+        }
+        Action::Move { part, key, down } => {
+            let current = load(engine, part).await?;
+            let (_, list, identity) = part.endpoint();
+            let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
+            let index = entries
+                .iter()
+                .position(|entry| entry[identity] == key)
+                .ok_or("条目不存在")?;
+            let destination = if down {
+                index.checked_add(1)
+            } else {
+                index.checked_sub(1)
+            };
+            if let Some(destination) = destination.filter(|index| *index < entries.len()) {
+                entries.swap(index, destination);
+            }
+            write(engine, part, current, entries, None).await
+        }
+        Action::FilesEnabled { enabled, expected } => {
+            let current = load(engine, Part::Files).await?;
+            if current["enabled"] != expected {
+                return Err("启用状态已变更，请刷新后重试".into());
+            }
+            let files = current["files"].as_array().ok_or("工作区数据无效")?.clone();
+            write(engine, Part::Files, current, files, Some(enabled)).await
+        }
+        Action::Feature {
+            feature,
+            enabled,
+            expected,
+        } => {
+            let key = feature.setting();
+            engine
+                .request(
+                    "PATCH",
+                    "/settings",
+                    json!({
+                        "_expected": {key: expected}, key: enabled,
+                    }),
+                )
+                .await
+        }
+        Action::Breakpoint { id } => {
+            engine
+                .request("GET", &breakpoint_path(&id)?, Value::Null)
+                .await
+        }
+        Action::Resolve { id, message, drop } => {
+            let path = breakpoint_path(&id)?;
+            let mut body = json!({"action": if drop { "drop" } else { "continue" }});
+            if !drop && let Some(message) = message {
+                let current = engine.request("GET", &path, Value::Null).await?;
+                let phase = current["phase"]
+                    .as_str()
+                    .filter(|phase| matches!(*phase, "request" | "response"))
+                    .ok_or("断点报文不可用")?;
+                let name = if current[phase].get("bodyBase64").is_some() {
+                    "bodyBase64"
+                } else {
+                    "body"
+                };
+                let mut edit = if phase == "request" {
+                    json!({"method": message.method.ok_or("缺少请求方法")?, "url": message.url.ok_or("缺少请求 URL")?})
+                } else {
+                    json!({"status": message.status.ok_or("缺少状态码")?})
+                };
+                edit["headers"] = message
+                    .headers
+                    .as_deref()
+                    .map(parse_header_lines)
+                    .transpose()?
+                    .unwrap_or_else(|| current[phase]["headers"].clone());
+                if let Some(text) = message.body {
+                    edit[name] = json!(text);
+                } else if let Some(original) = current[phase].get(name) {
+                    edit[name] = original.clone();
+                }
+                body[phase] = edit;
+            }
+            engine.request("POST", &path, body).await
+        }
+        Action::ScriptLogs => engine.request("GET", "/script-logs", Value::Null).await,
+        Action::CopyRule { rule } => {
+            let values = engine.request("GET", VALUES, Value::Null).await?;
+            let values = values["values"].as_array().ok_or("Values 数据无效")?;
+            Ok(json!({"text":crate::rules_ui::share::encode_rule(&rule, values)?}))
+        }
+        Action::PreviewSharedRule { text } => {
+            let (rule, summary) = crate::rules_ui::share::preview_rule(&text)?;
+            Ok(json!({"rule":rule,"summary":summary}))
+        }
+        Action::RewritePreview { edit, sample } => {
+            engine
+                .request(
+                    "POST",
+                    "/rewrite/preview",
+                    json!({"edit":edit,"data":sample}),
+                )
+                .await
+        }
+        Action::ClearImport => {
+            *transfer = Transfer::default();
+            Ok(json!({}))
+        }
+        Action::PickImport { values } => {
+            let path = crate::files::pick("", false, &eframe::egui::Context::default())
+                .await
+                .map_err(|error| error.to_string())??;
+            if let Some(path) = path {
+                let file = tokio::task::spawn_blocking(move || {
+                    crate::rules_ui::transfer::ImportFile::read(path)
+                })
+                .await
+                .map_err(|error| error.to_string())??;
+                if values {
+                    transfer.values = Some(file);
+                } else {
+                    transfer.rules = Some(file);
+                }
+            }
+            Ok(transfer.names())
+        }
+        Action::RemoveImport { values } => {
+            if values {
+                transfer.values = None;
+            } else {
+                transfer.rules = None;
+            }
+            Ok(transfer.names())
+        }
+        Action::Import { choices, expected } => {
+            let mut payload = json!({"choices": choices});
+            if let Some(file) = &transfer.rules {
+                payload["rulesText"] = json!(file.text);
+            }
+            if let Some(file) = &transfer.values {
+                payload["valuesText"] = json!(file.text);
+            }
+            let endpoint = if let Some(expected) = expected {
+                payload["expected"] = json!(expected);
+                "/rules/import"
+            } else {
+                "/rules/import/preview"
+            };
+            let result = engine.request("POST", endpoint, payload).await?;
+            if endpoint == "/rules/import" {
+                *transfer = Transfer::default();
+            }
+            Ok(result)
+        }
+        Action::Export { values } => {
+            let name = if values {
+                "recho-values.json"
+            } else {
+                "recho-rules.json"
+            };
+            let path =
+                crate::files::pick_named("json", name.into(), &eframe::egui::Context::default())
+                    .await
+                    .map_err(|error| error.to_string())??;
+            let Some(path) = path else {
+                return Ok(json!({}));
+            };
+            let endpoint = if values {
+                "/rules/export/values"
+            } else {
+                "/rules/export"
+            };
+            let bundle = engine.request("GET", endpoint, Value::Null).await?;
+            let bytes = serde_json::to_vec_pretty(&bundle).map_err(|error| error.to_string())?;
+            if bytes.len() > MAX_RULE_TRANSFER_BYTES {
+                return Err("导出文件超过可重新导入的 64 MiB 上限".into());
+            }
+            recho_core::native::write_local_file(&path, &bytes)?;
+            Ok(json!({"name":path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()}))
+        }
+    }
+}
+
+impl Transfer {
+    fn names(&self) -> Value {
+        json!({
+            "rules": self.rules.as_ref().map(|file| &file.name),
+            "values": self.values.as_ref().map(|file| &file.name),
+        })
+    }
+}
+
+async fn load(engine: &DesktopEngine, part: Part) -> Result<Value, String> {
+    let mut data = engine
+        .request("GET", part.endpoint().0, Value::Null)
+        .await?;
+    if matches!(part, Part::Rules) {
+        let settings = engine.request("GET", "/settings", Value::Null).await?;
+        data["features"] = json!({
+            "rewrite":settings["rewriteEnabled"], "breakpoint":settings["breakpointEnabled"], "script":settings["scriptEnabled"],
+        });
+    }
+    Ok(data)
+}
+
+fn replace_entry(
+    entries: &mut Vec<Value>,
+    identity: &str,
+    previous: Option<&Value>,
+    entry: Option<Value>,
+) -> Result<Value, String> {
+    let position = previous
+        .map(|previous| {
+            entries
+                .iter()
+                .position(|entry| entry == previous)
+                .ok_or("条目已变更，请刷新后保存")
+        })
+        .transpose()?;
+    let Some(entry) = entry else {
+        entries.remove(position.ok_or("请选择要删除的条目")?);
+        return Ok(Value::Null);
+    };
+    let key = entry[identity]
+        .as_str()
+        .filter(|key| !key.trim().is_empty())
+        .ok_or("条目标识不能为空")?;
+    if entries
+        .iter()
+        .enumerate()
+        .any(|(index, current)| Some(index) != position && current[identity] == key)
+    {
+        return Err("同名条目已存在".into());
+    }
+    let selected = json!(key);
+    if let Some(position) = position {
+        entries[position] = entry;
+    } else {
+        entries.push(entry);
+    }
+    Ok(selected)
+}
+
+async fn write(
+    engine: &DesktopEngine,
+    part: Part,
+    current: Value,
+    entries: Vec<Value>,
+    enabled: Option<bool>,
+) -> Result<Value, String> {
+    if let Some(error) = current["error"].as_str() {
+        return Err(error.to_owned());
+    }
+    let (endpoint, list, _) = part.endpoint();
+    let mut payload = Map::from_iter([(list.into(), json!(entries))]);
+    let expected = if matches!(part, Part::Files) {
+        payload.insert(
+            "enabled".into(),
+            enabled
+                .map(Value::Bool)
+                .unwrap_or_else(|| current["enabled"].clone()),
+        );
+        json!({"files":current["files"],"enabled":current["enabled"]})
+    } else {
+        current[list].clone()
+    };
+    payload.insert("expected".into(), expected);
+    let mut saved = engine
+        .request("PUT", endpoint, Value::Object(payload))
+        .await?;
+    if let Some(features) = current.get("features") {
+        saved["features"] = features.clone();
+    }
+    Ok(saved)
+}
+
+fn breakpoint_path(id: &str) -> Result<String, String> {
+    uuid::Uuid::parse_str(id).map_err(|_| "断点 ID 无效")?;
+    Ok(format!("/breakpoints/{id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_entries_do_not_overwrite_rules() {
+        let mut entries = vec![json!({"name":"现有","text":"new"})];
+        let previous = json!({"name":"现有","text":"old"});
+        assert!(replace_entry(&mut entries, "name", Some(&previous), None).is_err());
+        let previous = entries[0].clone();
+        assert_eq!(
+            replace_entry(
+                &mut entries,
+                "name",
+                Some(&previous),
+                Some(json!({"name":"改名","text":"new"}))
+            )
+            .unwrap(),
+            "改名"
+        );
+    }
+
+    #[tokio::test]
+    async fn rule_and_file_actions_use_engine_validation() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(directory.path().into(), Some(0))
+            .await
+            .unwrap();
+        let mut transfer = Transfer::default();
+        let settings = Box::pin(engine.request("GET", "/settings", Value::Null))
+            .await
+            .unwrap();
+        let enabled = settings["breakpointEnabled"].as_bool().unwrap();
+        Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::Feature {
+                feature: Feature::Breakpoint,
+                enabled: !enabled,
+                expected: enabled,
+            },
+        ))
+        .await
+        .unwrap();
+        let entry = json!({"name":"Test","group":"Local","enabled":true,
+            "text":"* replaceStatus://202\n"});
+        let saved = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::Save {
+                part: Part::Files,
+                previous: None,
+                entry: Some(entry.clone()),
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(saved["selected"], "Test");
+        assert_eq!(saved["lines"][0]["editableStatus"]["code"], 202);
+        let deleted = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::Save {
+                part: Part::Files,
+                previous: Some(entry),
+                entry: None,
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(deleted["files"], json!([]));
+        engine.stop().await;
+    }
+}

@@ -349,7 +349,7 @@ fn message_separator(head: &str, content: &Content) -> &'static str {
     }
 }
 
-fn request_text(head: &str, content: &Content) -> String {
+pub(crate) fn request_text(head: &str, content: &Content) -> String {
     use std::fmt::Write;
 
     let mut text = format!("{head}{}", message_separator(head, content));
@@ -367,7 +367,7 @@ fn request_text(head: &str, content: &Content) -> String {
     text
 }
 
-fn clipboard_text(content: &Content, json: Option<&FormattedJson>) -> String {
+pub(crate) fn clipboard_text(content: &Content, json: Option<&FormattedJson>) -> String {
     if let Some(json) = json {
         return json.text.clone();
     }
@@ -384,7 +384,7 @@ fn clipboard_text(content: &Content, json: Option<&FormattedJson>) -> String {
     }
 }
 
-fn prepare_json(bytes: &[u8]) -> Result<FormattedJson, String> {
+pub(crate) fn prepare_json(bytes: &[u8]) -> Result<FormattedJson, String> {
     parse_json(bytes).and_then(|value| formatted_json(&value))
 }
 
@@ -428,7 +428,12 @@ fn action_button(ui: &mut egui::Ui, glyph: &str, title: &str, enabled: bool) -> 
     response
 }
 
-fn save_response(ctx: &egui::Context, content: &Content, mime: &str, preview: bool) -> SaveHandle {
+pub(crate) fn save_response(
+    ctx: &egui::Context,
+    content: &Content,
+    mime: &str,
+    preview: bool,
+) -> SaveHandle {
     let extension = match mime {
         "application/json" => "json",
         "text/html" => "html",
@@ -447,7 +452,12 @@ fn save_response(ctx: &egui::Context, content: &Content, mime: &str, preview: bo
     save(ctx, content.bytes().to_vec(), extension, name)
 }
 
-fn save(ctx: &egui::Context, bytes: Vec<u8>, extension: &'static str, name: &str) -> SaveHandle {
+pub(crate) fn save(
+    ctx: &egui::Context,
+    bytes: Vec<u8>,
+    extension: &'static str,
+    name: &str,
+) -> SaveHandle {
     let pick = files::pick_named(extension, name.into(), ctx);
     let ctx = ctx.clone();
     let (send, result) = oneshot::channel();

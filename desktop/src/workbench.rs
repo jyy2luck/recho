@@ -3071,7 +3071,7 @@ fn request_target<'a>(row: &'a Row, original: Option<&'a str>) -> (&'a str, &'a 
         .unwrap_or((&row.method, &row.url))
 }
 
-fn raw_head(row: &Row, request: bool, original: Option<&str>, headers: &str) -> String {
+pub(crate) fn raw_head(row: &Row, request: bool, original: Option<&str>, headers: &str) -> String {
     fn version(protocol: &str) -> &str {
         match protocol {
             "HTTP/2" => "HTTP/2.0",

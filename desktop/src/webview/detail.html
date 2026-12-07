@@ -2,7 +2,7 @@
     <p id="detail-placeholder" class="detail-placeholder">选择一条抓包查看详情</p>
     <div id="detail-selection" class="detail-selection" hidden>
       <header class="detail-toolbar"><strong>详情</strong><button id="detail-reload" type="button">重新读取</button><button data-action="inspector" type="button" aria-label="关闭详情">×</button></header>
-      <div id="detail-url" class="detail-url" aria-label="请求 URL"></div>
+      <div class="detail-url-bar"><div id="detail-url" class="detail-url" aria-label="请求 URL"></div><button id="detail-copy-url" type="button">复制 URL</button></div>
       <section class="detail-phase" data-phase="request" aria-labelledby="detail-request-title">
         <h2 id="detail-request-title" class="detail-heading">请求</h2>
         <div class="detail-tabs" role="tablist" aria-label="请求详情">
@@ -13,11 +13,13 @@
         </div>
         <div id="detail-request-content" class="detail-content" role="tabpanel" aria-labelledby="detail-request-overview" tabindex="0"></div>
       </section>
+      <div id="message-divider" role="separator" aria-label="调整请求和响应高度" aria-orientation="horizontal" tabindex="0"></div>
       <section class="detail-phase" data-phase="response" aria-labelledby="detail-response-title">
         <header class="detail-response-heading">
           <h2 id="detail-response-title" class="detail-heading">响应</h2>
           <span id="detail-protocol" class="detail-badge" hidden></span>
           <span id="detail-status" class="detail-badge" hidden></span>
+          <details id="detail-response-actions"><summary aria-label="更多响应操作">⋯</summary><div><button id="detail-copy-headers" type="button">复制响应头</button><button id="detail-copy-response" type="button">复制响应头和正文</button></div></details>
         </header>
         <div class="detail-tabs" role="tablist" aria-label="响应详情">
           <button id="detail-response-raw" type="button" role="tab" aria-controls="detail-response-content" aria-selected="false" tabindex="-1" data-tab="raw">原始</button>

@@ -1,4 +1,4 @@
-function initializeDetail({send, getRow}) {
+function initializeDetail({send, getRow, copyText, onRuleSource}) {
   const detail = document.getElementById("detail");
   const placeholder = detail.querySelector("#detail-placeholder");
   const selection = detail.querySelector("#detail-selection");
@@ -15,7 +15,11 @@ function initializeDetail({send, getRow}) {
     tabs: Array.from(section.querySelectorAll('[role="tab"]')),
     active: section.querySelector('[aria-selected="true"]'),
     content: section.querySelector('[role="tabpanel"]'),
-    bodyFormat: 'Raw',
+    bodyFormat: null,
+    expanded: false,
+    offsets: [0],
+    query: '',
+    searchOpen: false,
     pending: null,
     result: null,
   }));
@@ -39,25 +43,45 @@ function initializeDetail({send, getRow}) {
     return element;
   }
 
-  function overview(row, target) {
+  function overview(row, target, result, original) {
     if (row.error) {
       const error = text("p", row.error);
       error.setAttribute("role", "alert");
       target.append(error);
     }
     target.append(table([
-      ["方法", row.method],
+      ["方法", original?.start_line?.split(' ', 1)[0] || row.method],
       ["协议", row.protocol || "—"],
       ["应用程序", row.application || "—"],
       ["服务器 IP", row.server_ip || "—"],
       ["状态", row.status || "—"],
     ]));
-    const urlWithoutFragment = row.url.split("#", 1)[0];
+    const urlWithoutFragment = requestUrl(row, original).split("#", 1)[0];
     const queryStart = urlWithoutFragment.indexOf("?");
     if (queryStart !== -1) {
       const params = new URLSearchParams(urlWithoutFragment.slice(queryStart + 1));
       if (params.size) target.append(table(params, "查询参数"));
     }
+    if (result?.rule_sources?.length) {
+      target.append(text('strong', '命中的规则'));
+      for (const source of result.rule_sources) {
+        const entry = text('div', '');
+        entry.className = 'detail-rule-source';
+        entry.append(action(`${source.file} · 第 ${source.line} 行`, () => onRuleSource(source)), text('pre', source.text));
+        target.append(entry);
+      }
+    }
+  }
+
+  function requestUrl(row, original) {
+    return original?.start_line?.slice(original.start_line.indexOf(' ') + 1) || row.url;
+  }
+
+  function action(label, callback) {
+    const element = text('button', label);
+    element.type = 'button';
+    element.addEventListener('click', callback);
+    return element;
   }
 
   function lines(headers) {
@@ -86,50 +110,159 @@ function initializeDetail({send, getRow}) {
 
   function tree(value, label = '', depth = 0) {
     if (value === null || typeof value !== 'object' || depth === 24) {
-      return text('div', `${label}${JSON.stringify(value)}`);
+      const node = text('div', `${label}${JSON.stringify(value)}`);
+      node.dataset.matchSource = '';
+      node.matchSource = node.textContent;
+      return node;
     }
     const branch = text('details', '');
     const entries = Object.entries(value);
     branch.open = depth < 1;
-    branch.append(text('summary', `${label}${Array.isArray(value) ? '[' + entries.length + ']' : '{' + entries.length + '}'}`));
+    const summary = text('summary', `${label}${Array.isArray(value) ? '[' + entries.length + ']' : '{' + entries.length + '}'}`);
+    summary.dataset.matchSource = '';
+    summary.matchSource = summary.textContent;
+    branch.append(summary);
     for (const [key, item] of entries) branch.append(tree(item, `${key}: `, depth + 1));
     return branch;
   }
 
-  function renderBody(panel, target, result) {
-    const body = result.body;
+  function findInBody(panel, target) {
+    const search = text('div', '');
+    search.className = 'detail-search';
+    const input = text('input', '');
+    input.type = 'search';
+    input.placeholder = '搜索正文';
+    input.setAttribute('aria-label', '搜索正文');
+    input.value = panel.query;
+    const count = text('span', '');
+    count.setAttribute('aria-live', 'polite');
+    let matches = [];
+    let current = 0;
+    function select(step, reveal = true) {
+      matches[current]?.classList.remove('active');
+      current = matches.length ? (current + step + matches.length) % matches.length : 0;
+      count.textContent = matches.length ? `${current + 1} / ${matches.length}` : panel.query ? '无匹配' : '';
+      const match = matches[current];
+      if (!match || !reveal) return;
+      for (let parent = match.parentElement; parent && parent !== target; parent = parent.parentElement) {
+        if (parent.tagName === 'DETAILS') parent.open = true;
+      }
+      match.classList.add('active');
+      match.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    }
+    function update(reveal) {
+      panel.query = input.value;
+      const pattern = panel.query && new RegExp(panel.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+      matches = [];
+      current = 0;
+      for (const node of target.querySelectorAll('[data-match-source]')) {
+        const value = node.matchSource;
+        let start = 0;
+        const fragment = document.createDocumentFragment();
+        if (pattern) for (const match of value.matchAll(pattern)) {
+          if (matches.length >= 10000) break;
+          fragment.append(value.slice(start, match.index));
+          const mark = text('mark', match[0]);
+          fragment.append(mark);
+          matches.push(mark);
+          start = match.index + match[0].length;
+        }
+        fragment.append(value.slice(start));
+        node.replaceChildren(fragment);
+      }
+      select(0, reveal);
+    }
+    input.addEventListener('input', () => update(true));
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        select(event.shiftKey ? -1 : 1);
+      }
+    });
+    search.append(input, count, action('上一处', () => select(-1)), action('下一处', () => select(1)));
+    search.hidden = !panel.searchOpen;
+    if (input.value) update(false);
+    return {search, input};
+  }
+
+  function transact(panel, name, raw = false, original = false) {
+    const row = getRow(selected);
+    if (row) send({type: 'capture_body', row, phase: panel.phase, action: name, raw, original});
+  }
+
+  function renderBody(panel, target, result, rawHead = null) {
+    const body = result.body || '';
+    const raw = rawHead !== null;
     const binary = result.body_kind === 'hex';
     let json;
-    if (!binary) try { json = JSON.parse(body); } catch { /* Plain text and truncated previews are common. */ }
-    const format = binary ? 'Hex' : panel.bodyFormat;
+    if (!binary && !raw && !result.limited) try { json = JSON.parse(body); } catch { /* Plain text and incomplete bodies are common. */ }
+    const format = raw ? 'Raw' : binary ? 'Hex' : panel.bodyFormat ?? (panel.phase === 'response' && json !== undefined ? 'JSON' : 'Raw');
     const toolbar = text('div', '');
     toolbar.className = 'detail-formats';
-    for (const name of ['Raw', 'JSON', 'Tree', 'Hex']) {
-      const button = text('button', name);
-      button.type = 'button';
-      button.disabled = binary ? name !== 'Hex' : ['JSON', 'Tree'].includes(name) && json === undefined;
-      button.setAttribute('aria-pressed', name === format);
-      button.addEventListener('click', () => {
+    const availableFormats = panel.phase === 'response' ? ['JSON', 'Tree', 'Raw', 'Hex'] : ['Raw', 'JSON', 'Tree', 'Hex'];
+    for (const name of raw ? [] : availableFormats) {
+      const button = action(name, () => {
         panel.bodyFormat = name;
         render(panel);
         panel.content.querySelector(`.detail-formats [aria-pressed="true"]`)?.focus();
       });
+      button.disabled = binary && name !== 'Hex';
+      button.setAttribute('aria-pressed', name === format);
       toolbar.append(button);
     }
-    const copy = text('button', result.notice ? '复制预览' : '复制正文');
-    copy.type = 'button';
-    copy.addEventListener('click', () => copyText(body));
-    toolbar.append(copy);
-    target.append(toolbar);
+    const content = text('div', '');
+    let output;
     if (format === 'Tree' && json !== undefined) {
-      const content = tree(json);
-      content.classList.add('detail-tree');
-      target.append(content);
-      return;
+      content.className = 'detail-tree';
+      content.append(tree(json));
+      for (const [label, open] of [['展开全部节点', true], ['收起全部节点', false]]) {
+        toolbar.append(action(label, () => {
+          for (const branch of content.querySelectorAll('details')) branch.open = open;
+        }));
+      }
+    } else {
+      output = raw ? [rawHead, body].filter(Boolean).join('\r\n\r\n')
+        : format === 'JSON' && json !== undefined ? JSON.stringify(json, null, 2)
+        : format === 'Hex' && !binary ? hexDump(body) : body;
+      const pre = text('pre', output);
+      if (binary || format === 'Hex') pre.className = 'detail-hex';
+      pre.dataset.matchSource = '';
+      pre.matchSource = output;
+      content.append(pre);
     }
-    const output = format === 'JSON' && json !== undefined ? JSON.stringify(json, null, 2)
-      : format === 'Hex' && !binary ? hexDump(body) : body;
-    target.append(text('pre', output));
+    const {search, input} = findInBody(panel, content);
+    toolbar.append(action('搜索', () => {
+      panel.searchOpen = !panel.searchOpen;
+      search.hidden = !panel.searchOpen;
+      if (panel.searchOpen) input.focus();
+      else if (input.value) { input.value = ''; input.dispatchEvent(new Event('input')); }
+    }));
+    const original = panel.active.dataset.original === 'true';
+    const jsonFormat = format === 'JSON' && json !== undefined;
+    const copy = action(jsonFormat ? '复制格式化 JSON' : '复制', () => transact(panel, jsonFormat ? 'copy_json' : 'copy', raw, original));
+    copy.disabled = !body && !rawHead || format === 'JSON' && !jsonFormat;
+    if (panel.phase === 'response' || raw) {
+      const save = action('保存', () => transact(panel, 'save', raw, original));
+      save.disabled = !body && !rawHead;
+      toolbar.append(save);
+    }
+    toolbar.append(copy);
+    if (result.limited && !panel.expanded) toolbar.append(action('加载更多正文', () => {
+      panel.expanded = true;
+      load(panel);
+    }));
+    if (panel.offsets.length > 1) toolbar.append(action('上一段正文', () => {
+      panel.offsets.pop();
+      load(panel);
+    }));
+    if (panel.expanded && result.byte_end < result.byte_count) toolbar.append(action('下一段正文', () => {
+      panel.offsets.push(result.byte_end);
+      load(panel);
+    }));
+    target.append(toolbar, search);
+    if (result.notice) target.append(text('p', result.notice));
+    if (['JSON', 'Tree'].includes(format) && json === undefined) target.append(text('p', '正文不是有效 JSON 或预览不完整'));
+    else target.append(content);
   }
 
   function render(panel) {
@@ -140,8 +273,10 @@ function initializeDetail({send, getRow}) {
     if (!row) return;
 
     const tab = panel.active.dataset.tab;
+    const original = panel.active.dataset.original === 'true' ? result?.original : null;
     if (tab === "overview") {
-      overview(row, target);
+      overview(row, target, result, original);
+      if (result?.type === 'error') target.append(text('p', result.message));
       return;
     }
     if (!result) {
@@ -154,49 +289,93 @@ function initializeDetail({send, getRow}) {
       target.append(error);
       return;
     }
+    if (row.error) {
+      const error = text('p', row.error);
+      error.setAttribute('role', 'alert');
+      target.append(error);
+    }
     if (tab === "headers") {
-      if (result.headers) target.append(table(fields(result.headers)));
+      const headers = original?.headers ?? result.headers;
+      if (headers) target.append(table(fields(headers)));
       if (result.trailers) target.append(table(fields(result.trailers), "尾部"));
-      if (!result.headers && !result.trailers) target.append(text("p", "无头部"));
+      if (!headers && !result.trailers) target.append(text("p", "无头部"));
       return;
     }
-    if (result.notice) target.append(text("p", result.notice));
+    const body = original?.preview ?? result;
     if (tab === "raw") {
-      const version = row.protocol === "HTTP/2" || row.protocol === "HTTP/3" ? `${row.protocol}.0` : row.protocol;
-      const start = panel.phase === "request"
-        ? [row.method, row.url, version].filter(Boolean).join(" ")
-        : [version, row.status].filter(Boolean).join(" ");
-      const head = [start, ...lines(result.headers)].filter(Boolean).join("\r\n");
-      target.append(text("pre", [head, result.body].filter(Boolean).join("\r\n\r\n")));
-      if (result.trailers) target.append(table(fields(result.trailers), "尾部"));
-      return;
+      renderBody(panel, target, body, original?.raw_head ?? result.raw_head);
+    } else if (body.body || panel.offsets.length > 1) renderBody(panel, target, body);
+    else target.append(text("p", body.notice || (panel.phase === "request" ? "无请求体" : "无响应体")));
+  }
+
+  const tabParts = {overview: ['startLine'], raw: ['startLine', 'headers', 'body'], headers: ['headers'], body: ['body']};
+  const responseBox = detail.querySelector('#detail-response-actions');
+  const copyHeaders = detail.querySelector('#detail-copy-headers');
+  const copyResponse = detail.querySelector('#detail-copy-response');
+  function updateTabs(panel) {
+    const original = panel.result?.original;
+    const available = {overview: original?.start_line != null, headers: original?.headers != null, body: original?.preview != null};
+    available.raw = available.overview || available.headers || available.body;
+    const changes = panel.result?.rule_changes ?? [];
+    for (const tab of panel.tabs) {
+      const kind = tab.dataset.tab;
+      if (tab.dataset.original === 'true') {
+        tab.hidden = !available[kind];
+        if (tab.hidden && panel.active === tab) panel.active = panel.tabs.find(candidate => candidate.dataset.tab === kind && !candidate.dataset.original);
+      } else {
+        const names = [...new Set(changes.filter(change => change.parts.some(part => tabParts[kind].includes(part))).map(change => change.name))];
+        tab.title = names.join('\n') || (available[kind] ? '规则处理后的报文' : '');
+        tab.textContent = tab.dataset.label + (tab.title ? '*' : '');
+      }
     }
-    if (result.body) {
-      renderBody(panel, target, result);
-    } else if (!result.notice) {
-      target.append(text("p", panel.phase === "request" ? "无请求体" : "无响应体"));
+    for (const tab of panel.tabs) {
+      tab.setAttribute("aria-selected", tab === panel.active);
+      tab.tabIndex = tab === panel.active ? 0 : -1;
+    }
+    panel.content.setAttribute("aria-labelledby", panel.active.id);
+    if (panel.phase === 'response') {
+      status.title = [...new Set(changes.filter(change => change.parts.includes('startLine')).map(change => change.name))].join('\n') || 'HTTP 状态码';
+      copyHeaders.disabled = !panel.result?.headers;
+      copyResponse.disabled = panel.result?.body_kind !== 'text' || Boolean(panel.result?.notice && !panel.result?.limited);
+    } else {
+      const row = getRow(selected);
+      const originalUrl = panel.active.dataset.original && ['overview', 'raw'].includes(panel.active.dataset.tab) ? original : null;
+      if (row) url.textContent = url.title = requestUrl(row, originalUrl);
     }
   }
 
   function activate(panel, active) {
     panel.active = active;
-    for (const tab of panel.tabs) {
-      tab.setAttribute("aria-selected", tab === active);
-      tab.tabIndex = tab === active ? 0 : -1;
+    panel.searchOpen = false;
+    panel.query = '';
+    if (panel.offsets.length > 1) {
+      panel.offsets = [0];
+      load(panel);
     }
-    panel.content.setAttribute("aria-labelledby", active.id);
+    updateTabs(panel);
     render(panel);
     panel.content.scrollTop = panel.content.scrollLeft = 0;
   }
 
   for (const panel of panels) {
+    for (const tab of panel.tabs.slice()) {
+      tab.dataset.label = tab.textContent;
+      const original = tab.cloneNode(true);
+      original.id += '-original';
+      original.dataset.original = 'true';
+      original.title = '规则处理前的原始报文';
+      original.hidden = true;
+      tab.before(original);
+      panel.tabs.splice(panel.tabs.indexOf(tab), 0, original);
+    }
     panel.tablist.addEventListener("click", (event) => {
       const tab = event.target.closest('[role="tab"]');
       if (tab) activate(panel, tab);
     });
     panel.tablist.addEventListener("keydown", (event) => {
-      const index = panel.tabs.indexOf(panel.active);
-      const count = panel.tabs.length;
+      const visible = panel.tabs.filter(tab => !tab.hidden);
+      const index = visible.indexOf(panel.active);
+      const count = visible.length;
       let next;
       switch (event.key) {
         case "ArrowLeft": next = (index + count - 1) % count; break;
@@ -206,9 +385,16 @@ function initializeDetail({send, getRow}) {
         default: return;
       }
       event.preventDefault();
-      activate(panel, panel.tabs[next]);
+      activate(panel, visible[next]);
       panel.active.focus();
     });
+  }
+
+  function load(panel) {
+    const row = getRow(selected);
+    if (!row) return;
+    panel.pending = ++requestNumber;
+    send({type: 'detail', row, phase: panel.phase, request: panel.pending, expanded: panel.expanded, offset: panel.offsets.at(-1)});
   }
 
   function refresh() {
@@ -217,7 +403,6 @@ function initializeDetail({send, getRow}) {
     placeholder.hidden = Boolean(row);
     if (!row) return;
 
-    url.textContent = url.title = row.url;
     protocol.textContent = /^HTTP\/[23](\.0)?$/.test(row.protocol) ? `h${row.protocol[5]}` : row.protocol;
     protocol.title = row.protocol;
     protocol.hidden = !row.protocol;
@@ -226,13 +411,50 @@ function initializeDetail({send, getRow}) {
     status.dataset.error = Boolean(row.error) || row.status >= 400;
     metrics.textContent = `${row.duration_ms} ms · ${row.response_bytes} bytes`;
     for (const panel of panels) {
-      panel.pending = ++requestNumber;
-      send({type: "detail", id: selected, phase: panel.phase, request: panel.pending});
-      render(panel);
+      if (panel.pending === null) load(panel);
+      if (!panel.result) {
+        updateTabs(panel);
+        render(panel);
+      }
     }
   }
 
   detail.querySelector('#detail-reload').addEventListener('click', refresh);
+  detail.querySelector('#detail-copy-url').addEventListener('click', () => copyText(url.textContent));
+  copyHeaders.addEventListener('click', () => {
+    copyText(panels[1].result?.headers);
+    responseBox.open = false;
+  });
+  copyResponse.addEventListener('click', () => {
+    transact(panels[1], 'copy_response');
+    responseBox.open = false;
+  });
+  document.addEventListener('pointerdown', event => { if (!responseBox.contains(event.target)) responseBox.open = false; });
+
+  const divider = detail.querySelector('#message-divider');
+  let drag;
+  const resize = height => {
+    const available = selection.querySelector('[data-phase=request]').offsetHeight + selection.querySelector('[data-phase=response]').offsetHeight;
+    if (!available) return;
+    const minimum = Math.min(120, available / 2);
+    const percent = 100 * Math.min(available - minimum, Math.max(minimum, height)) / available;
+    selection.style.setProperty('--request-height', `${percent}fr`);
+    selection.style.setProperty('--response-height', `${100 - percent}fr`);
+    divider.setAttribute('aria-valuenow', Math.round(percent));
+  };
+  divider.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    drag = {start: event.clientY, height: divider.previousElementSibling.offsetHeight};
+    divider.setPointerCapture(event.pointerId);
+  });
+  divider.addEventListener('pointermove', event => {
+    if (divider.hasPointerCapture(event.pointerId)) resize(drag.height + event.clientY - drag.start);
+  });
+  divider.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    resize(divider.previousElementSibling.offsetHeight + (event.key === 'ArrowUp' ? -12 : 12));
+  });
 
   return {
     select(id) {
@@ -241,6 +463,10 @@ function initializeDetail({send, getRow}) {
       for (const panel of panels) {
         panel.pending = null;
         panel.result = null;
+        panel.expanded = false;
+        panel.offsets = [0];
+        panel.searchOpen = false;
+        panel.query = '';
         panel.content.scrollTop = panel.content.scrollLeft = 0;
       }
       refresh();
@@ -252,6 +478,7 @@ function initializeDetail({send, getRow}) {
       if (!panel) return;
       panel.pending = null;
       panel.result = message;
+      updateTabs(panel);
       render(panel);
     },
   };

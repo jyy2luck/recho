@@ -1,0 +1,758 @@
+const ruleParts = {rules: '本地规则', files: '手写规则', values: 'Values'};
+const ruleFeatures = {rewrite: '重写', breakpoint: '断点', script: '脚本'};
+const ruleOperations = ['reqHeaders', 'resHeaders', 'resBody', 'file', 'host', 'statusCode', 'replaceStatus', 'includeFilter', 'excludeFilter', 'lineProps'];
+let ruleSequence = 0;
+const ruleCallbacks = new Map();
+let pendingBreakpoints = [];
+let breakpointView;
+const deferredBreakpoints = new Set();
+const ruleViews = new Set();
+
+function ruleRequest(action, callback) {
+  const request = ++ruleSequence;
+  ruleCallbacks.set(request, callback);
+  send({type: 'rule_workspace', request, action});
+}
+
+function ruleData(view, action, callback = () => {}) {
+  view.error.textContent = '';
+  view.busy = true;
+  view.target.setAttribute('aria-busy', 'true');
+  ruleRequest(action, (data, error) => {
+    view.busy = false;
+    view.target.removeAttribute('aria-busy');
+    if (!view.target.isConnected) return;
+    view.error.textContent = error || data?.error || '';
+    if (!error) callback(data);
+  });
+}
+
+function renderRules(target, {part = 'rules', category = '', capture, source} = {}) {
+  const toolbar = make('header', '', 'workspace-toolbar');
+  const error = make('p', '', 'workspace-error');
+  error.setAttribute('role', 'alert');
+  const area = make('div', '', 'rule-workspace-split');
+  const sidebar = make('aside', '', 'rule-workspace-sidebar');
+  const actions = make('div', '', 'workspace-toolbar rule-item-actions');
+  const items = make('div', '', 'rule-workspace-items');
+  const editor = make('section', '', 'rule-workspace-editor');
+  const search = make('input');
+  search.placeholder = '搜索名称、分组或 URL';
+  search.setAttribute('aria-label', search.placeholder);
+  sidebar.append(search, actions, items);
+  area.append(sidebar, editor);
+  target.replaceChildren(toolbar, error, area);
+  const view = {target, toolbar, error, actions, items, editor, search, part, category};
+  for (const other of ruleViews) if (!other.target.isConnected || other.target === target) ruleViews.delete(other);
+  ruleViews.add(view);
+  search.addEventListener('input', () => drawRules(view));
+  loadRules(view, () => {
+    if (source) showRuleSource(view, source);
+    else if (capture) editRule(view, null, capture);
+  });
+}
+
+function loadRules(view, after) {
+  ruleData(view, {type: 'load', part: view.part}, data => {
+    view.data = data;
+    drawRules(view);
+    after?.();
+  });
+}
+
+function ruleCategory(entry, category) {
+  const phases = [entry.request ?? {}, entry.response ?? {}];
+  if (category === 'breakpoint') return phases.some(phase => phase.breakpoint);
+  const scriptKeys = ['python', 'script', 'pythonValue', 'scriptValue'];
+  if (category === 'script') return phases.some(phase => scriptKeys.some(key => key in phase));
+  return !category || entry.mock || phases.some(phase => Object.keys(phase).some(key => key !== 'breakpoint' && !scriptKeys.includes(key)));
+}
+
+function withRuleConfirmation(view, callback, message = '放弃未保存的修改？') {
+  if (view.busy) return;
+  if (view.dirty || message !== '放弃未保存的修改？') {
+    const confirmation = make('div', '', 'workspace-toolbar rule-confirm');
+    confirmation.append(make('p', message), workspaceButton('确定', () => {
+      confirmation.remove();
+      callback();
+    }), workspaceButton('取消', () => confirmation.remove()));
+    view.target.querySelector('.rule-confirm')?.remove();
+    view.error.after(confirmation);
+    confirmation.querySelector('button:last-child').focus();
+  } else callback();
+}
+
+function guardRuleDialog(event) {
+  if (event.type === 'submit' && event.submitter?.value !== 'cancel') return;
+  const modal = event.currentTarget;
+  const view = [...ruleViews].find(view => modal.contains(view.target));
+  if (!view || (!view.busy && !view.dirty)) return;
+  event.preventDefault();
+  withRuleConfirmation(view, () => {
+    view.dirty = false;
+    modal.close();
+  });
+}
+
+const ruleModal = document.getElementById('shell-dialog');
+ruleModal.addEventListener('submit', guardRuleDialog);
+ruleModal.addEventListener('cancel', guardRuleDialog);
+ruleModal.addEventListener('close', () => {
+  if (!ruleModal.open || !breakpointView?.root.isConnected) breakpointView = null;
+  showNextBreakpoint();
+});
+
+function drawRules(view) {
+  const {part, category, toolbar, actions, items, search} = view;
+  toolbar.replaceChildren();
+  const switchPart = next => {
+    if (part !== next) withRuleConfirmation(view, () => renderRules(view.target, {part: next}));
+  };
+  for (const [key, label] of Object.entries(ruleParts)) {
+    if (category && key !== 'rules' && !(category === 'rewrite' && key === 'files')) continue;
+    const tab = workspaceButton(label, () => switchPart(key));
+    tab.setAttribute('aria-pressed', String(part === key));
+    toolbar.append(tab);
+  }
+  if (part === 'rules' && category) {
+    const current = view.data?.features?.[category] !== false;
+    const toggle = networkInput(toolbar, '启用' + ruleFeatures[category], current, 'checkbox');
+    toggle.addEventListener('change', () => {
+      const enabled = toggle.checked;
+      if (view.busy) { toggle.checked = current; return; }
+      ruleData(view, {type: 'feature', feature: category, enabled, expected: current}, () => loadRules(view));
+    });
+    if (category === 'script') toolbar.append(workspaceButton('脚本日志', openRuleLogs));
+    if (category === 'breakpoint') toolbar.append(workspaceButton('待处理断点 (' + pendingBreakpoints.length + ')', openBreakpointQueue));
+  }
+  if (part === 'files') {
+    const current = view.data?.enabled !== false;
+    const toggle = networkInput(toolbar, '启用手写规则', current, 'checkbox');
+    toggle.addEventListener('change', () => {
+      if (view.busy) { toggle.checked = current; return; }
+      ruleData(view, {type: 'files_enabled', enabled: toggle.checked, expected: current}, data => {
+        view.data = data;
+        drawRules(view);
+      });
+    });
+  }
+  toolbar.append(workspaceButton('导入', () => withRuleConfirmation(view, openRuleTransfer)),
+    workspaceButton(part === 'values' ? '导出 Values' : '导出规则', () => exportRules(part === 'values')),
+    workspaceButton('刷新', () => {
+      withRuleConfirmation(view, () => {
+        view.editor.replaceChildren();
+        view.selected = null;
+        view.dirty = false;
+        loadRules(view);
+      });
+    }));
+  if (part === 'rules') toolbar.append(workspaceButton('导入分享规则', () => withRuleConfirmation(view, () => importSharedRule(view))));
+
+  const list = view.data?.[part] ?? [];
+  const key = part === 'files' ? 'name' : 'id';
+  const selected = list.find(entry => entry[key] === view.selected);
+  const selectedIndex = list.indexOf(selected);
+  const query = search.value.trim().toLowerCase();
+  actions.replaceChildren(workspaceButton(part === 'values' ? '新建 Value' : part === 'files' ? '新建手写文件' : '新建规则', () => {
+    withRuleConfirmation(view, () => editRule(view));
+  }));
+  if (selected) {
+    actions.append(workspaceButton('复制', () => {
+      withRuleConfirmation(view, () => editRule(view, null, {copy: selected}));
+    }));
+    if (part !== 'values') {
+      for (const [label, down] of [['上移', false], ['下移', true]]) {
+        const move = workspaceButton(label, () => {
+          if (view.busy) return;
+          ruleData(view, {type: 'move', part, key: selected[key], down}, data => {
+            view.data = data;
+            drawRules(view);
+          });
+        });
+        move.disabled = down ? selectedIndex === list.length - 1 : selectedIndex === 0;
+        actions.append(move);
+      }
+    }
+    actions.append(workspaceButton('删除', () => withRuleConfirmation(view, () =>
+      saveRule(view, selected, null), '删除「' + selected.name + '」？')));
+  }
+  items.replaceChildren();
+  const groups = new Map();
+  for (const entry of list) {
+    if (part === 'rules' && !ruleCategory(entry, category)) continue;
+    const folder = entry.group || entry.folder || '';
+    if (![entry.name, folder, entry.match?.url].some(value => value?.toLowerCase().includes(query))) continue;
+    if (!groups.has(folder)) groups.set(folder, []);
+    groups.get(folder).push(entry);
+  }
+  for (const [folder, entries] of groups) {
+    const group = make('details');
+    group.open = true;
+    group.append(make('summary', folder || (part === 'values' ? 'Values' : '未分组')));
+    for (const entry of entries) {
+      const row = make('div', '', 'rule-workspace-row');
+      if (part !== 'values') {
+        const enabled = make('input');
+        enabled.type = 'checkbox';
+        enabled.checked = entry.enabled !== false;
+        enabled.setAttribute('aria-label', '启用 ' + entry.name);
+        enabled.addEventListener('change', () => {
+          if (view.busy || (view.dirty && view.selected === entry[key])) {
+            enabled.checked = entry.enabled !== false;
+            return;
+          }
+          ruleData(view, {type: 'save', part, previous: entry, entry: {...entry, enabled: enabled.checked}}, data => {
+            view.data = data;
+            if (view.selected === entry[key]) editRule(view, data[part].find(item => item[key] === entry[key]));
+            else drawRules(view);
+          });
+        });
+        row.append(enabled);
+      }
+      const name = workspaceButton(entry.name, () => {
+        withRuleConfirmation(view, () => editRule(view, entry));
+      });
+      name.setAttribute('aria-pressed', String(view.selected === entry[key]));
+      name.title = entry.match?.url || entry.name;
+      row.append(name);
+      group.append(row);
+    }
+    items.append(group);
+  }
+  if (!groups.size) items.append(make('p', '暂无条目', 'muted'));
+}
+
+function ruleId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+}
+
+function ruleArea(parent, label, value, rows = 10) {
+  const control = networkInput(parent, label, value.split('\n'), 'lines');
+  control.rows = rows;
+  control.spellcheck = false;
+  return control;
+}
+
+function defaultLocalRule(category, capture) {
+  const entry = {
+    id: ruleId(), name: '新建规则', enabled: true,
+    match: {url: capture?.url ?? '', method: capture?.method ?? '*'},
+  };
+  if (capture?.url) {
+    let host = capture.url;
+    try { host = new URL(capture.url).host || capture.url; } catch {}
+    entry.name = (ruleFeatures[category] ?? '规则') + ' ' + host;
+  }
+  if (category === 'breakpoint') entry.request = {breakpoint: true};
+  else if (category === 'script') entry.request = {python: 'def onRequest(context, request):\n    return request\n'};
+  else entry.mock = {status: 200, headers: {'content-type': 'text/plain'}, body: ''};
+  return entry;
+}
+
+function editRule(view, previous = null, context = {}) {
+  const {part, editor: target, category} = view;
+  const form = make('fieldset', '', 'workspace-editor');
+  let entry = previous || context.imported || context.copy;
+  if (context.copy) entry = {...entry, id: part === 'files' ? undefined : ruleId(), name: entry.name + ' 副本'};
+  if (!entry) {
+    if (part === 'rules') entry = defaultLocalRule(category, context);
+    else if (part === 'values') entry = {id: ruleId(), name: '新建 Value', kind: 'text', text: ''};
+    else {
+      const url = context.url ? '$' + context.url.replace(/\s/g, encodeURIComponent) : '';
+      const method = /^[A-Z]+$/i.test(context.method ?? '') ? ' includeFilter://m:' + context.method : '';
+      entry = {
+        name: '新建规则文件', group: '', enabled: true,
+        text: url ? url + ' resHeaders://({"x-recho-rule":"matched"})' + method + '\n' : '',
+      };
+    }
+  }
+  view.selected = previous?.[part === 'files' ? 'name' : 'id'];
+  view.dirty = !previous && Boolean(context.url || context.copy || context.imported);
+  const footer = make('div', '', 'workspace-toolbar');
+  const save = workspaceButton('保存', () => {
+    if (view.busy || !name.reportValidity()) return;
+    try {
+      saveRule(view, previous, read());
+    } catch (error) {
+      view.error.textContent = error.message;
+    }
+  });
+  let name, read;
+  if (part === 'rules') {
+    const fields = localRuleFields(form, entry);
+    name = fields.name;
+    read = fields.read;
+    footer.append(workspaceButton('JSON 编辑', event => fields.toggle(event.currentTarget)));
+    footer.append(workspaceButton('复制分享规则', () => {
+      try {
+        ruleRequest({type: 'copy_rule', rule: read()}, (data, error) => {
+          if (error) report(error, true);
+          else copyText(data.text);
+        });
+      } catch (error) { view.error.textContent = error.message; }
+    }));
+  } else {
+    name = networkInput(form, '名称', entry.name);
+    const group = part === 'files' ? networkInput(form, '分组', entry.group) : null;
+    const enabled = part === 'files' ? networkInput(form, '启用文件', entry.enabled, 'checkbox') : null;
+    const kind = part === 'values' ? networkInput(form, '类型', entry.kind, {text: '文本', json: 'JSON', javascript: 'JavaScript', python: 'Python'}) : null;
+    const source = ruleArea(form, part === 'files' ? '手写规则内容' : 'Value 内容', entry.text, 16);
+    source.dataset.ruleSource = '';
+    if (part === 'files') {
+      source.addEventListener('keydown', event => {
+        if (event.key !== 'Tab' || event.shiftKey) return;
+        const prefix = source.value.slice(0, source.selectionStart).match(/(?:^|\s)([A-Za-z]+)$/)?.[1];
+        const operation = prefix && ruleOperations.find(operation => operation.toLowerCase().startsWith(prefix.toLowerCase()));
+        if (!operation) return;
+        event.preventDefault();
+        source.setRangeText(operation + '://', source.selectionStart - prefix.length, source.selectionEnd, 'end');
+        view.dirty = true;
+      });
+      form.append(make('small', ruleOperations.join(' · '), 'muted'));
+      for (const diagnostic of (view.data?.diagnostics ?? []).filter(item => item.file === previous?.name)) {
+        form.append(workspaceButton('第 ' + diagnostic.line + ' 行 · ' + diagnostic.message, () => focusRuleLine(source, diagnostic.line)));
+      }
+    }
+    if (part === 'values') {
+      for (const reference of view.data?.valueReferences?.[previous?.name] ?? []) {
+        form.append(workspaceButton(reference.file + ':' + reference.line, () => {
+          withRuleConfirmation(view, () => openRuleSource(reference));
+        }));
+      }
+    }
+    read = () => part === 'values'
+      ? {...entry, name: name.value.trim(), kind: kind.value, text: source.value}
+      : {name: name.value.trim(), group: group.value.trim(), enabled: enabled.checked, text: source.value};
+  }
+  name.required = true;
+  form.addEventListener('input', () => { view.dirty = true; });
+  footer.append(save, workspaceButton('取消', () => withRuleConfirmation(view, () => {
+    view.selected = null;
+    view.dirty = false;
+    target.replaceChildren();
+    drawRules(view);
+  })));
+  target.replaceChildren(form, footer);
+  target.ruleSave = save;
+  drawRules(view);
+}
+
+function localRuleFields(form, entry) {
+  const guided = make('div', '', 'rule-guided');
+  form.append(guided);
+  const name = networkInput(guided, '名称', entry.name);
+  const folder = networkInput(guided, '分组', entry.folder);
+  const enabled = networkInput(guided, '启用规则', entry.enabled !== false, 'checkbox');
+  const url = networkInput(guided, '匹配 URL', entry.match.url);
+  const method = networkInput(guided, '匹配方法', entry.match.method ?? '*');
+  const exclude = networkInput(guided, '排除 URL（每行一项）', entry.match.exclude, 'lines');
+  const phases = Object.fromEntries([['request', '请求操作'], ['response', '响应操作'], ['mock', '模拟响应']].map(([key, label]) => {
+    const fields = make('details');
+    fields.open = Boolean(entry[key]);
+    fields.append(make('summary', label));
+    const area = ruleArea(fields, label + ' JSON', entry[key] ? JSON.stringify(entry[key], null, 2) : '', 8);
+    const presets = {
+      ...(key === 'request' ? {redirect: '重定向 URL'} : {}),
+      ...(key === 'mock' ? {mock: '模拟响应'} : {replace: '替换正文', modify: '修改', breakpoint: '断点', python: 'Python', javascript: 'JavaScript'}),
+    };
+    const choice = networkInput(fields, '添加操作', '', {'': '选择操作', ...presets});
+    choice.addEventListener('change', () => {
+      try {
+        const selected = {
+          redirect: {redirect: ''}, replace: {mode: 'replace', body: ''},
+          modify: {mode: 'modify', edits: []}, breakpoint: {breakpoint: true},
+          python: {python: key === 'request' ? 'def onRequest(context, request):\n    return request\n' : 'def onResponse(context, response):\n    return response\n'},
+          javascript: {script: '// JavaScript'},
+          mock: {status: 200, headers: {'content-type': 'text/plain'}, body: ''},
+        }[choice.value];
+        if (selected) {
+          area.value = JSON.stringify({...selected, ...JSON.parse(area.value || '{}')}, null, 2);
+          area.dispatchEvent(new Event('input', {bubbles: true}));
+          area.focus();
+        }
+      } catch (error) { report(error.message, true); }
+      choice.value = '';
+    });
+    if (key !== 'mock') {
+      const sample = ruleArea(fields, '修改预览输入', '', 2);
+      const result = make('pre', '', 'rule-preview');
+      fields.append(workspaceButton('预览修改', () => {
+        try {
+          const edit = JSON.parse(area.value || '{}').edits?.[0];
+          if (!edit) throw new Error('请先添加一个修改操作');
+          ruleRequest({type: 'rewrite_preview', edit, sample: sample.value}, (data, error) => {
+            result.textContent = error || data.result;
+          });
+        } catch (error) { result.textContent = error.message; }
+      }), result);
+    }
+    guided.append(fields);
+    return [key, area];
+  }));
+  const json = ruleArea(form, '规则 JSON', '', 20);
+  json.parentElement.hidden = true;
+  const readGuided = () => {
+    const data = {...entry, name: name.value.trim(), enabled: enabled.checked, match: {
+      ...entry.match, url: url.value.trim(), method: method.value.trim() || '*',
+      exclude: exclude.value.split('\n').map(value => value.trim()).filter(Boolean),
+    }};
+    if (folder.value.trim()) data.folder = folder.value.trim();
+    else delete data.folder;
+    for (const [key, area] of Object.entries(phases)) {
+      if (area.value.trim()) data[key] = JSON.parse(area.value);
+      else delete data[key];
+    }
+    return data;
+  };
+  function readJson() {
+    const data = JSON.parse(json.value);
+    if (typeof data?.match?.url !== 'string' || typeof data?.name !== 'string') throw new Error('规则 JSON 缺少名称或匹配 URL');
+    return {...data, id: entry.id};
+  }
+  return {
+    name,
+    read: () => guided.hidden ? readJson() : readGuided(),
+    toggle(button) {
+      try {
+        if (!guided.hidden) {
+          json.value = JSON.stringify(readGuided(), null, 2);
+        } else {
+          const data = readJson();
+          name.value = data.name;
+          folder.value = data.folder ?? '';
+          enabled.checked = data.enabled !== false;
+          url.value = data.match.url;
+          method.value = data.match.method ?? '*';
+          exclude.value = (data.match.exclude ?? []).join('\n');
+          for (const [key, area] of Object.entries(phases)) area.value = data[key] ? JSON.stringify(data[key], null, 2) : '';
+        }
+        guided.hidden = !guided.hidden;
+        json.parentElement.hidden = !guided.hidden;
+        button.textContent = guided.hidden ? '表单编辑' : 'JSON 编辑';
+      } catch (error) { report(error.message, true); }
+    },
+  };
+}
+
+function saveRule(view, previous, entry) {
+  ruleData(view, {type: 'save', part: view.part, previous, entry}, data => {
+    view.data = data;
+    view.dirty = false;
+    const selected = data[view.part].find(item => item[view.part === 'files' ? 'name' : 'id'] === data.selected);
+    if (selected) editRule(view, selected);
+    else {
+      view.selected = null;
+      view.editor.replaceChildren();
+      drawRules(view);
+    }
+    report(entry ? '已保存' : '已删除');
+  });
+}
+
+function focusRuleLine(control, line, expected) {
+  const lines = control.value.split('\n');
+  let index = Math.max(0, Number(line) - 1);
+  if (expected && lines[index] !== expected) index = lines.indexOf(expected);
+  if (index < 0 || index >= lines.length) return;
+  const start = lines.slice(0, index).reduce((size, line) => size + line.length + 1, 0);
+  control.focus();
+  control.setSelectionRange(start, start + lines[index].length);
+  control.scrollTop = Math.max(0, index * (parseFloat(getComputedStyle(control).lineHeight) || 18) - control.clientHeight / 2);
+}
+
+function showRuleSource(view, source) {
+  const entry = view.data?.files?.find(item => item.name === source.file);
+  if (!entry) {
+    view.error.textContent = '手写规则文件已移除';
+    return;
+  }
+  editRule(view, entry);
+  const control = view.editor.querySelector('[data-rule-source]');
+  focusRuleLine(control, source.line, source.text);
+  const match = (view.data?.lines ?? []).find(item => item.file === source.file && item.line === source.line
+    && (!source.text || item.text === source.text));
+  const status = match?.editableStatus;
+  if (!status) return;
+  const row = make('div', '', 'workspace-toolbar');
+  const value = networkInput(row, '响应状态码', status.code, 'number');
+  value.min = 200;
+  value.max = 599;
+  row.append(workspaceButton('保存状态码', () => {
+    if (view.busy || view.dirty || !value.reportValidity()) return;
+    const lines = entry.text.split('\n');
+    const bytes = new TextEncoder().encode(lines[match.line - 1]);
+    const decode = bytes => new TextDecoder().decode(bytes);
+    if (decode(bytes.slice(status.start, status.end)) !== String(status.code)) {
+      view.error.textContent = '文件规则已变更，请刷新后重新选择。';
+      return;
+    }
+    lines[match.line - 1] = decode(bytes.slice(0, status.start)) + value.value + decode(bytes.slice(status.end));
+    saveRule(view, entry, {...entry, text: lines.join('\n')});
+  }));
+  view.editor.prepend(row);
+}
+
+function openRulesDialog(options = {}) {
+  const target = make('div', '', 'workspace-dialog-list rule-workspace-dialog');
+  dialog(ruleFeatures[options.category] || '规则与 Values', target);
+  renderRules(target, options);
+}
+
+function openCaptureRule(action, record) {
+  const category = {'add-rewrite': 'rewrite', 'add-breakpoint': 'breakpoint', 'add-script': 'script'}[action];
+  openRulesDialog({part: action === 'create-file-rule' ? 'files' : 'rules', category, capture: record});
+}
+
+function openRuleSource(source) {
+  if (source?.file) openRulesDialog({part: 'files', source});
+}
+
+function importSharedRule(view) {
+  const root = make('div', '', 'workspace-editor');
+  const text = ruleArea(root, '分享内容', '');
+  const state = make('p', '', 'workspace-error');
+  const summary = make('pre', '', 'rule-preview');
+  let data;
+  const inspect = workspaceButton('预览', () => ruleRequest({type: 'preview_shared_rule', text: text.value}, (result, error) => {
+    data = error ? null : result;
+    state.textContent = error ?? '';
+    summary.textContent = data?.summary ?? '';
+    apply.disabled = !data;
+  }));
+  const apply = workspaceButton('导入到编辑器', () => {
+    if (!data) return;
+    byId('shell-dialog').close();
+    if (view.target.isConnected) editRule(view, null, {imported: data.rule});
+    else {
+      const target = make('div', '', 'workspace-dialog-list rule-workspace-dialog');
+      dialog('导入分享规则', target);
+      renderRules(target, {capture: {imported: data.rule}});
+    }
+  });
+  apply.disabled = true;
+  text.addEventListener('input', () => {
+    data = null;
+    apply.disabled = true;
+    summary.textContent = '';
+  });
+  root.append(state, summary, inspect, apply);
+  dialog('导入分享规则', root);
+}
+
+function saveActiveRule() {
+  const dialogContent = byId('shell-dialog').open ? byId('shell-dialog-content') : null;
+  const target = dialogContent ?? (!byId('workspace-page').hidden ? byId('workspace-page') : null);
+  const editor = target?.querySelector('.rule-workspace-editor');
+  if (!editor?.ruleSave?.isConnected) return false;
+  editor.ruleSave.click();
+  return true;
+}
+
+function openRuleLogs() {
+  const root = make('div');
+  const status = make('p', '正在读取…', 'muted');
+  const logs = make('pre', '', 'rule-preview');
+  const refresh = () => ruleRequest({type: 'script_logs'}, (data, error) => {
+    status.textContent = error ?? (data.logs.length ? '' : '暂无脚本日志');
+    logs.textContent = (data?.logs ?? []).map(log => [log.timestamp, log.phase, log.url, log.text].join(' ')).join('\n');
+  });
+  root.append(workspaceButton('刷新', refresh), status, logs);
+  dialog('脚本日志', root);
+  refresh();
+}
+
+function exportRules(values) {
+  ruleRequest({type: 'export', values}, (data, error) => {
+    if (error) report(error, true);
+    else if (data.name) report('已导出 ' + data.name);
+  });
+}
+
+function openRuleTransfer() {
+  const root = make('fieldset', '', 'workspace-editor');
+  const sources = make('div', '', 'workspace-toolbar');
+  const state = make('p', '', 'workspace-error');
+  const results = make('div');
+  let files = {};
+  let preview;
+  let choices = {};
+  function request(action, callback) {
+    root.disabled = true;
+    state.textContent = '正在处理…';
+    ruleRequest(action, (data, error) => {
+      root.disabled = false;
+      state.textContent = error ?? '';
+      if (!error && root.isConnected) callback(data);
+    });
+  }
+  function draw() {
+    sources.replaceChildren();
+    for (const [part, label] of [['rules', '规则文件或 Recho 导出包'], ['values', 'Values 文件']]) {
+      sources.append(workspaceButton(files[part] || label + '…', () => request({type: 'pick_import', values: part === 'values'}, data => {
+        files = data;
+        preview = undefined;
+        choices = {};
+        draw();
+      })));
+      if (files[part]) sources.append(workspaceButton('移除', () => request({type: 'remove_import', values: part === 'values'}, data => {
+        files = data;
+        preview = undefined;
+        choices = {};
+        draw();
+      })));
+    }
+    inspect.disabled = !files.rules && !files.values;
+    results.replaceChildren();
+    commit.disabled = true;
+    if (!preview) return;
+    const {rules, files: count, values} = preview.counts;
+    results.append(make('p', rules + ' 条本地规则 · ' + count + ' 份手写文件 · ' + values + ' 个 Values'));
+    function updateCommit() {
+      commit.disabled = !preview.canImport || (preview.conflicts ?? []).some(item => !choices[item.key]);
+    }
+    for (const item of preview.conflicts ?? []) {
+      const control = networkInput(results, item.kind + ' · ' + item.name, choices[item.key] || '', {'': '请选择', keep: '保留现有', replace: '替换现有'});
+      control.addEventListener('change', () => {
+        if (control.value) choices[item.key] = control.value;
+        else delete choices[item.key];
+        commit.disabled = true;
+      });
+      if (item.affected?.length) results.append(make('p', '受影响 · ' + item.affected.join('、'), 'muted'));
+    }
+    for (const item of preview.diagnostics ?? []) results.append(make('p', item.file + ':' + item.line + ' ' + item.message, 'muted'));
+    updateCommit();
+  }
+  const inspect = workspaceButton('预览导入', () => request({type: 'import', choices}, data => { preview = data; draw(); }));
+  const commit = workspaceButton('导入', () => request({type: 'import', choices, expected: preview.expected}, data => {
+    byId('shell-dialog').close();
+    report('已导入规则与 Values');
+    const rulesPage = [...ruleViews].find(view => view.target === byId('workspace-page'));
+    if (rulesPage && !rulesPage.dirty) loadRules(rulesPage);
+    if (data.firstFile) openRuleSource({file: data.firstFile, line: 1});
+  }));
+  root.append(make('p', '支持 Recho (.json) 和 Whistle (.txt)，可同时导入规则与 Values。', 'muted'), sources, state, results, inspect, commit);
+  dialog('导入规则与 Values', root);
+  request({type: 'clear_import'}, draw);
+}
+
+function breakpointTitle(item) {
+  return (item.phase === 'request' ? '请求' : '响应') + '断点 · ' + item.ruleName;
+}
+
+function openBreakpointQueue() {
+  const root = make('div', '', 'workspace-editor');
+  for (const item of pendingBreakpoints) root.append(workspaceButton([breakpointTitle(item), item.request.method, item.request.url].join(' · '), () => openBreakpoint(item)));
+  if (!pendingBreakpoints.length) root.append(make('p', '暂无待处理断点', 'muted'));
+  dialog('待处理断点', root);
+}
+
+function openBreakpoint(item) {
+  const root = make('div', '', 'workspace-editor');
+  const fields = make('fieldset', '', 'workspace-editor');
+  const state = make('p', '', 'workspace-error');
+  const footer = make('div', '', 'workspace-toolbar');
+  const view = {item, root, state, waiting: false};
+  breakpointView = view;
+  let read;
+  function update() {
+    const live = pendingBreakpoints.some(entry => entry.id === item.id);
+    fields.disabled = view.waiting || !live;
+    drop.disabled = view.waiting || !live;
+    resume.disabled = view.waiting || !live || !read;
+    if (!live) state.textContent = '断点已失效，请求已结束、取消或超时。';
+  }
+  function load() {
+    view.waiting = true;
+    update();
+    fields.replaceChildren(make('p', '正在读取报文…', 'muted'));
+    ruleRequest({type: 'breakpoint', id: item.id}, (data, error) => {
+      view.waiting = false;
+      if (!root.isConnected) return;
+      fields.replaceChildren();
+      state.textContent = error ?? '';
+      if (error) fields.append(workspaceButton('重新读取报文', load));
+      else {
+        const request = item.phase === 'request';
+        const entry = data[item.phase];
+        const method = request && networkInput(fields, '方法', entry.method);
+        const url = request && networkInput(fields, 'URL', entry.url);
+        const status = !request && networkInput(fields, '状态码', entry.status ?? 200, 'number');
+        if (status) { status.min = 100; status.max = 599; }
+        const headerText = Object.entries(entry.headers ?? {}).flatMap(([name, value]) =>
+          (Array.isArray(value) ? value : [value]).map(value => name + ': ' + value)).join('\n');
+        const headers = ruleArea(fields, '消息头', headerText, 5);
+        const binary = 'bodyBase64' in entry;
+        const original = entry.bodyBase64 ?? entry.body;
+        let body;
+        const bodyTitle = binary ? 'Base64 正文' : '正文';
+        if (original?.length > 256 * 1024 || original == null) {
+          const replace = workspaceButton(original == null ? '添加正文' : '替换完整正文', () => {
+            body = ruleArea(fields, bodyTitle, '');
+            replace.remove();
+            body.focus();
+          });
+          if (original != null) fields.append(make('p', '正文长度 ' + original.length + '，直接继续会保留原正文。', 'muted'));
+          fields.append(replace);
+        } else {
+          body = ruleArea(fields, bodyTitle, original);
+        }
+        read = () => {
+          const bodyChanged = body && body.value !== original;
+          if (!bodyChanged && headers.value === headerText && (request ? method.value === entry.method && url.value === entry.url : status.valueAsNumber === entry.status)) return null;
+          if (status && !status.reportValidity()) throw new Error('状态码无效');
+          return {...(request ? {method: method.value, url: url.value} : {status: status.valueAsNumber}),
+            ...(headers.value !== headerText ? {headers: headers.value} : {}), ...(bodyChanged ? {body: body.value} : {})};
+        };
+      }
+      update();
+    });
+  }
+  function resolve(discard) {
+    let message;
+    try { message = discard ? null : read(); }
+    catch (error) { state.textContent = error.message; return; }
+    view.waiting = true;
+    update();
+    ruleRequest({type: 'resolve', id: item.id, drop: discard, message}, (_, error) => {
+      view.waiting = false;
+      if (!root.isConnected) return;
+      if (error) {
+        state.textContent = error;
+        update();
+      } else byId('shell-dialog').close();
+    });
+  }
+  const defer = workspaceButton('稍后处理', () => byId('shell-dialog').close());
+  const drop = workspaceButton('中止', () => resolve(true));
+  const resume = workspaceButton('继续', () => resolve(false));
+  footer.append(defer, drop, resume);
+  root.append(make('p', item.request.method + '  ' + item.request.url), make('small', '到期时间 ' + item.expiresAt, 'muted'), state, fields, footer);
+  dialog(breakpointTitle(item), root);
+  deferredBreakpoints.add(item.id);
+  view.update = update;
+  load();
+}
+
+function showNextBreakpoint() {
+  if (byId('shell-dialog').open) return;
+  const next = pendingBreakpoints.filter(item => !deferredBreakpoints.has(item.id)).sort((a, b) => a.expiresAt.localeCompare(b.expiresAt))[0];
+  if (next) openBreakpoint(next);
+}
+
+function receiveRules(message) {
+  if (message.type === 'rule_workspace') {
+    const callback = ruleCallbacks.get(message.request);
+    ruleCallbacks.delete(message.request);
+    callback?.(message.data, message.error);
+    return true;
+  }
+  if (message.type !== 'pending_breakpoints') return false;
+  pendingBreakpoints = message.entries ?? [];
+  for (const id of deferredBreakpoints) if (!pendingBreakpoints.some(item => item.id === id)) deferredBreakpoints.delete(id);
+  if (breakpointView?.root.isConnected) breakpointView.update();
+  for (const view of ruleViews) {
+    if (view.category === 'breakpoint' && view.target.isConnected) drawRules(view);
+  }
+  showNextBreakpoint();
+  return true;
+}

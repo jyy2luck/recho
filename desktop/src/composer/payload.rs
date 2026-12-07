@@ -6,7 +6,7 @@ use url::{Url, form_urlencoded};
 
 const LIMIT: usize = 16 * 1024 * 1024;
 
-pub(super) fn render(source: &str, variables: &Map<String, Value>) -> Result<String, String> {
+pub(crate) fn render(source: &str, variables: &Map<String, Value>) -> Result<String, String> {
     let mut remaining = source;
     let mut output = String::new();
     while let Some((literal, start)) = remaining.split_once("{{") {
@@ -81,7 +81,7 @@ pub(super) fn file_bytes(path: &str, remaining: usize) -> Result<Vec<u8>, String
     Ok(bytes)
 }
 
-pub(super) fn payload(request: &Value, variables: &Map<String, Value>) -> Result<Value, String> {
+pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result<Value, String> {
     if request["bodyIncomplete"] == true {
         return Err("请补全捕获的请求正文".into());
     }
@@ -331,7 +331,7 @@ fn words(command: &str) -> Result<Vec<String>, String> {
     }
     Ok(tokens)
 }
-pub(super) fn request_from_curl(command: &str) -> Result<Value, String> {
+pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
     let mut words = words(command)?.into_iter();
     if !matches!(words.next().as_deref(), Some("curl" | "curl.exe")) {
         return Err("请输入以 curl 开头的命令".into());
@@ -419,7 +419,7 @@ pub(super) fn request_from_curl(command: &str) -> Result<Value, String> {
     Ok(request)
 }
 
-pub(super) fn curl(request: &Value, variables: &Map<String, Value>) -> Result<String, String> {
+pub(crate) fn curl(request: &Value, variables: &Map<String, Value>) -> Result<String, String> {
     let request = payload(request, variables)?;
     if request.get("bodyBase64").is_some() {
         return Err("二进制正文请导出请求 JSON 后使用 API 编辑器发送".into());

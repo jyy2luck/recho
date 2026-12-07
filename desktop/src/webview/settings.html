@@ -50,7 +50,10 @@
           <button type="button" data-port="9999">9999</button>
         </div>
         <p id="settings-port-error" class="settings-error" role="alert" hidden></p>
-        <footer class="settings-actions"><button type="submit">完成</button></footer>
+        <footer class="settings-actions">
+          <button type="button" id="settings-cancel-port">取消</button>
+          <button type="submit">完成</button>
+        </footer>
       </fieldset>
     </form>
   </dialog>
@@ -64,4 +67,14 @@
       <button type="submit" value="cancel">取消</button>
       <button type="submit" value="enable">启用</button>
     </form>
+  </dialog>
+
+  <dialog id="certificate-dialog" class="settings-dialog" aria-labelledby="certificate-title">
+    <header class="settings-heading">
+      <h2 id="certificate-title"></h2>
+      <button type="button" id="certificate-close" aria-label="关闭">×</button>
+    </header>
+    <div id="certificate-content"></div>
+    <p id="certificate-feedback" class="settings-note" role="status" hidden></p>
+    <footer id="certificate-actions" class="settings-actions"></footer>
   </dialog>

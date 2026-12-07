@@ -2,9 +2,9 @@ mod breakpoint;
 mod editor;
 mod file_rule;
 mod rule_files;
-mod share;
+pub(crate) mod share;
 mod syntax;
-mod transfer;
+pub(crate) mod transfer;
 mod workspace;
 
 use crate::sharing::ShareUi;
