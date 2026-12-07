@@ -74,8 +74,11 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
   const responseTime = detail.querySelector('#detail-response-time');
   const responseSize = detail.querySelector('#detail-response-size');
   let selected = null;
+  let visible = false;
+  let reloadOnShow = false;
   let requestNumber = 0;
   let displayedUrl = '';
+  const treeStates = new WeakMap();
 
   const panels = Array.from(detail.querySelectorAll("[data-phase]"), (section) => ({
     phase: section.dataset.phase,
@@ -226,25 +229,284 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     return result.join('\n');
   }
 
-  function tree(value, label = '', depth = 0) {
-    if (value === null || typeof value !== 'object' || depth === 24) {
-      const node = text('div', `${label}${JSON.stringify(value)}`);
-      node.dataset.matchSource = '';
-      node.matchSource = node.textContent;
-      return node;
+  function createTree(panel, content, json, result) {
+    const scroller = panel.content;
+    const list = text('div', '');
+    const rowHeight = 20;
+    // Keep the physical scroll range below the browser's layout limit.
+    const maxListHeight = 16_000_000;
+    const source = {root: json};
+    const isBranch = value => value !== null && typeof value === 'object';
+    const state = treeStates.get(result);
+    const changed = new Map();
+    let defaultOpen = state?.defaultOpen ?? false;
+    for (const path of state?.paths ?? (isBranch(json) ? [[]] : [])) {
+      changed.set(path.reduce((value, key) => value[key], json), path);
     }
-    const branch = text('details', '');
-    const entries = Object.entries(value);
-    branch.open = depth < 1;
-    const summary = text('summary', `${label}${Array.isArray(value) ? '[' + entries.length + ']' : '{' + entries.length + '}'}`);
-    summary.dataset.matchSource = '';
-    summary.matchSource = summary.textContent;
-    branch.append(summary);
-    for (const [key, item] of entries) branch.append(tree(item, `${key}: `, depth + 1));
-    return branch;
+    const isOpen = row => defaultOpen !== changed.has(row.value);
+    let rows = [];
+    let rowCount = 0;
+    let activeIndex = state?.activeIndex ?? 0;
+    let first = -1;
+    let last = -1;
+    let hits = [];
+    let hitsByOwner = new Map();
+    let activeHit;
+
+    function walk(owner, key, parent, visit) {
+      const value = owner[key];
+      const depth = parent ? parent.depth + 1 : 0;
+      const branch = depth < 24 && isBranch(value);
+      const array = Array.isArray(value);
+      const keys = branch && !array ? Object.keys(value) : null;
+      const size = branch ? keys?.length ?? value.length : 0;
+      const row = {owner, key, parent, value, depth, branch, array, size};
+      if (!visit(row) || !branch) return;
+      for (let index = 0; index < size; index++) walk(value, keys?.[index] ?? index, row, visit);
+    }
+
+    function label(row) {
+      const prefix = row.parent ? `${row.key}: ` : '';
+      const value = !row.branch ? JSON.stringify(row.value) : row.array ? `[${row.size}]` : `{${row.size}}`;
+      return prefix + value;
+    }
+
+    const toggle = iconAction('', '', () => {
+      defaultOpen = canExpand();
+      changed.clear();
+      activeIndex = 0;
+      rebuild();
+    });
+    const canExpand = () => rows.some(row => row.branch && !isOpen(row));
+    toggle.classList.add('detail-tree-toggle');
+    toggle.hidden = !isBranch(json);
+    content.className = 'detail-tree';
+    list.className = 'detail-tree-rows';
+    list.tabIndex = 0;
+    list.setAttribute('role', 'tree');
+    list.setAttribute('aria-label', 'JSON 树');
+    list.style.setProperty('--tree-row-height', `${rowHeight}px`);
+    content.append(toggle, list);
+
+    function listTop() {
+      return list.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    }
+
+    function scrollMetrics() {
+      const logicalHeight = rowCount * rowHeight;
+      const height = Math.min(logicalHeight, maxListHeight);
+      const viewHeight = scroller.clientHeight;
+      const scale = logicalHeight === height ? 1 : (logicalHeight - viewHeight) / (height - viewHeight);
+      const offset = listTop();
+      const top = scroller.scrollTop - offset;
+      return {height, offset, top, logicalTop: top > 0 ? top * scale : top, viewHeight, scale};
+    }
+
+    function rowAt(index) {
+      let start = 0;
+      let end = rows.length;
+      while (end - start > 1) {
+        const middle = Math.floor((start + end) / 2);
+        if (rows[middle].index <= index) start = middle;
+        else end = middle;
+      }
+      const row = rows[start];
+      if (row.index === index) return row;
+      // A long scalar array stores its children as a single run after its branch row.
+      const key = index - row.index - 1;
+      return {owner: row.value, key, parent: row, value: row.value[key], depth: row.depth + 1};
+    }
+
+    function paint(force = false) {
+      const virtual = rowCount > 100;
+      let start = 0;
+      let end = rowCount;
+      let before = 0;
+      let after = 0;
+      if (virtual) {
+        const {height, top, logicalTop, viewHeight} = scrollMetrics();
+        start = Math.min(rowCount - 1, Math.max(0, Math.floor(logicalTop / rowHeight) - 6));
+        end = Math.min(rowCount, Math.max(start + 1, Math.ceil((logicalTop + viewHeight) / rowHeight) + 6));
+        const mountedHeight = (end - start) * rowHeight;
+        before = Math.max(0, Math.min(height - mountedHeight, start * rowHeight + top - logicalTop));
+        after = height - before - mountedHeight;
+      }
+      list.style.paddingBlock = before + 'px ' + after + 'px';
+      if (!force && start === first && end === last) return;
+      first = start;
+      last = end;
+      list.toggleAttribute('data-virtual', virtual);
+      const fragment = document.createDocumentFragment();
+      for (let index = start; index < end; index++) {
+        const row = rowAt(index);
+        const item = text('div', '');
+        item.id = `detail-${panel.phase}-tree-${index}`;
+        item.dataset.treeIndex = index;
+        item.setAttribute('role', 'treeitem');
+        item.setAttribute('aria-level', row.depth + 1);
+        if (row.branch) item.setAttribute('aria-expanded', isOpen(row));
+        item.style.paddingInlineStart = `${row.depth * 14 + 14}px`;
+        item.toggleAttribute('data-active', index === activeIndex);
+        const value = label(row);
+        let offset = 0;
+        for (const hit of hitsByOwner.get(row.owner)?.get(row.key) ?? []) {
+          item.append(value.slice(offset, hit.start));
+          const mark = text('mark', value.slice(hit.start, hit.end));
+          mark.classList.toggle('active', hit === activeHit);
+          item.append(mark);
+          offset = hit.end;
+        }
+        item.append(value.slice(offset));
+        fragment.append(item);
+      }
+      list.replaceChildren(fragment);
+      const active = list.querySelector('[data-active]');
+      if (active) list.setAttribute('aria-activedescendant', active.id);
+      else list.removeAttribute('aria-activedescendant');
+    }
+
+    function rebuild() {
+      rows = [];
+      rowCount = 0;
+      walk(source, 'root', null, row => {
+        row.index = rowCount++;
+        rows.push(row);
+        if (!isOpen(row)) return false;
+        if (row.array && row.size > 100 && row.value.every(value => !isBranch(value))) {
+          row.scalarChildren = true;
+          rowCount += row.size;
+          return false;
+        }
+        return true;
+      });
+      activeIndex = Math.min(activeIndex, rowCount - 1);
+      const expand = canExpand();
+      toggle.title = expand ? '展开全部节点' : '收起全部节点';
+      toggle.setAttribute('aria-label', toggle.title);
+      toggle.firstElementChild.textContent = expand ? '\ue5d7' : '\ue5d6';
+      paint(true);
+    }
+
+    function reveal(index, match = false) {
+      activeIndex = Math.max(0, Math.min(rowCount - 1, index));
+      if (rowCount > 100) {
+        const {offset, logicalTop, viewHeight, scale} = scrollMetrics();
+        const rowTop = activeIndex * rowHeight;
+        if (rowTop < logicalTop) scroller.scrollTop = offset + rowTop / scale;
+        else if (rowTop + rowHeight > logicalTop + viewHeight)
+          scroller.scrollTop = offset + Math.ceil((rowTop + rowHeight - viewHeight) / scale);
+      }
+      paint(true);
+      const active = list.querySelector(match ? 'mark.active' : '[data-active]');
+      active?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    }
+
+    function changeBranch(row) {
+      if (changed.delete(row.value)) return;
+      const path = [];
+      for (let step = row; step.parent; step = step.parent) path.push(step.key);
+      changed.set(row.value, path.reverse());
+    }
+
+    function toggleBranch(row) {
+      changeBranch(row);
+      rebuild();
+    }
+
+    list.addEventListener('click', event => {
+      const item = event.target.closest('[data-tree-index]');
+      if (!item) return;
+      activeIndex = Number(item.dataset.treeIndex);
+      list.focus({preventScroll: true});
+      const row = rowAt(activeIndex);
+      if (row.branch) toggleBranch(row);
+      else {
+        list.querySelector('[data-active]')?.removeAttribute('data-active');
+        item.setAttribute('data-active', '');
+        list.setAttribute('aria-activedescendant', item.id);
+      }
+    });
+    list.addEventListener('keydown', event => {
+      const row = rowAt(activeIndex);
+      let next = activeIndex;
+      switch (event.key) {
+        case 'ArrowUp': next--; break;
+        case 'ArrowDown': next++; break;
+        case 'Home': next = 0; break;
+        case 'End': next = rowCount - 1; break;
+        case 'ArrowLeft':
+          if (row.branch && isOpen(row)) toggleBranch(row);
+          else if (row.parent) next = row.parent.index;
+          break;
+        case 'ArrowRight':
+          if (row.branch && !isOpen(row)) toggleBranch(row);
+          else if (row.size) next++;
+          break;
+        case ' ':
+        case 'Enter': if (row.branch) toggleBranch(row); break;
+        default: return;
+      }
+      event.preventDefault();
+      reveal(next);
+    });
+
+    const onResizeOrScroll = () => paint();
+    const observer = new ResizeObserver(onResizeOrScroll);
+    return {
+      mount() {
+        rebuild();
+        observer.observe(scroller);
+        scroller.addEventListener('scroll', onResizeOrScroll, {passive: true});
+        panel.disposeTree = () => {
+          observer.disconnect();
+          scroller.removeEventListener('scroll', onResizeOrScroll);
+          treeStates.set(result, {defaultOpen, activeIndex, paths: [...changed.values()]});
+        };
+      },
+      paint: onResizeOrScroll,
+      find(pattern) {
+        hits = [];
+        hitsByOwner = new Map();
+        activeHit = null;
+        if (pattern) walk(source, 'root', null, row => {
+          if (hits.length >= 10000) return false;
+          const rowHits = [];
+          for (const match of label(row).matchAll(pattern)) {
+            if (hits.length >= 10000) break;
+            const hit = {row, start: match.index, end: match.index + match[0].length};
+            hits.push(hit);
+            rowHits.push(hit);
+          }
+          if (rowHits.length) {
+            if (!hitsByOwner.has(row.owner)) hitsByOwner.set(row.owner, new Map());
+            hitsByOwner.get(row.owner).set(row.key, rowHits);
+          }
+          return hits.length < 10000;
+        });
+        return hits.length;
+      },
+      select(index, show) {
+        activeHit = show ? hits[index] : null;
+        if (!activeHit) { paint(true); return; }
+        const row = activeHit.row;
+        let opened = false;
+        for (let parent = row.parent; parent; parent = parent.parent) {
+          if (isOpen(parent)) continue;
+          changeBranch(parent);
+          opened = true;
+        }
+        if (opened) rebuild();
+        const shown = rows.find(item => (item.owner === row.owner && item.key === row.key)
+          || (item.scalarChildren && item.value === row.owner));
+        if (shown) {
+          const index = shown.owner === row.owner ? shown.index : shown.index + row.key + 1;
+          reveal(index, true);
+        }
+      },
+    };
   }
 
-  function findInBody(panel, target) {
+  function findInBody(panel, target, tree) {
     const search = text('div', '');
     search.className = 'detail-search';
     const input = text('input', '');
@@ -255,16 +517,15 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     const count = text('span', '');
     count.setAttribute('aria-live', 'polite');
     let matches = [];
+    let total = 0;
     let current = 0;
     function select(step, reveal = true) {
       matches[current]?.classList.remove('active');
-      current = matches.length ? (current + step + matches.length) % matches.length : 0;
-      count.textContent = matches.length ? `${current + 1} / ${matches.length}` : panel.query ? '无匹配' : '';
+      current = total ? (current + step + total) % total : 0;
+      count.textContent = total ? `${current + 1} / ${total}` : panel.query ? '无匹配' : '';
+      if (tree) { tree.select(current, reveal); return; }
       const match = matches[current];
       if (!match || !reveal) return;
-      for (let parent = match.parentElement; parent && parent !== target; parent = parent.parentElement) {
-        if (parent.tagName === 'DETAILS') parent.open = true;
-      }
       match.classList.add('active');
       match.scrollIntoView({block: 'nearest', inline: 'nearest'});
     }
@@ -273,7 +534,11 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       const pattern = panel.query && new RegExp(panel.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
       matches = [];
       current = 0;
-      for (const node of target.querySelectorAll('[data-match-source]')) renderMatchSource(node, pattern, matches);
+      if (tree) total = tree.find(pattern);
+      else {
+        for (const node of target.querySelectorAll('[data-match-source]')) renderMatchSource(node, pattern, matches);
+        total = matches.length;
+      }
       select(0, reveal);
     }
     input.addEventListener('input', () => update(true));
@@ -316,32 +581,11 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       toolbar.append(button);
     }
     const content = text('div', '');
-    let output;
+    let tree;
     if (format === 'Tree' && json !== undefined) {
-      content.className = 'detail-tree';
-      const root = tree(json);
-      if (root.tagName === 'DETAILS') {
-        const branches = [root, ...root.querySelectorAll('details')];
-        const canExpand = () => branches.some(branch => !branch.open);
-        const toggle = iconAction('', '', () => {
-          const open = canExpand();
-          for (const branch of branches) branch.open = open;
-          updateToggle();
-        });
-        function updateToggle() {
-          const expand = canExpand();
-          toggle.title = expand ? '展开全部节点' : '收起全部节点';
-          toggle.setAttribute('aria-label', toggle.title);
-          toggle.firstElementChild.textContent = expand ? '\ue5d7' : '\ue5d6';
-        }
-        new MutationObserver(updateToggle).observe(root, {subtree: true, attributeFilter: ['open']});
-        updateToggle();
-        toggle.classList.add('detail-tree-toggle');
-        content.append(toggle);
-      }
-      content.append(root);
+      tree = createTree(panel, content, json, result);
     } else {
-      output = raw ? [rawHead, body].filter(Boolean).join('\r\n\r\n')
+      const output = raw ? [rawHead, body].filter(Boolean).join('\r\n\r\n')
         : jsonFormat ? JSON.stringify(json, null, 2)
         : format === 'Hex' && !binary ? hexDump(body) : body;
       const pre = text('pre', jsonFormat ? '' : output);
@@ -351,12 +595,13 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       else pre.matchSource = output;
       content.append(pre);
     }
-    const {search, input} = findInBody(panel, content);
+    const {search, input} = findInBody(panel, content, tree);
     toolbar.append(iconAction('搜索', '\ue8b6', () => {
       panel.searchOpen = !panel.searchOpen;
       search.hidden = !panel.searchOpen;
       if (panel.searchOpen) input.focus();
       else if (input.value) { input.value = ''; input.dispatchEvent(new Event('input')); }
+      tree?.paint();
     }));
     const original = panel.active.dataset.original === 'true';
     const copy = iconAction(jsonFormat ? '复制格式化 JSON' : '复制正文', '\ue14d', () => transact(panel, jsonFormat ? 'copy_json' : 'copy', raw, original));
@@ -382,14 +627,23 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     target.append(toolbar, search);
     if (result.notice) target.append(text('p', result.notice));
     if (['JSON', 'Tree'].includes(format) && json === undefined) target.append(text('p', '正文不是有效 JSON 或预览不完整'));
-    else target.append(content);
+    else {
+      target.append(content);
+      tree?.mount();
+    }
+  }
+
+  function clearContent(panel) {
+    panel.disposeTree?.();
+    panel.disposeTree = null;
+    panel.content.replaceChildren();
   }
 
   function render(panel) {
     const row = getRow(selected);
     const target = panel.content;
     const result = panel.result;
-    target.replaceChildren();
+    clearContent(panel);
     if (!row) return;
 
     const tab = panel.active.dataset.tab;
@@ -519,7 +773,11 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     send({type: 'detail', row, phase: panel.phase, request: panel.pending, expanded: panel.expanded, offset: panel.offsets.at(-1)});
   }
 
-  function refresh() {
+  function refresh(onlyMissing = false) {
+    if (!visible) {
+      reloadOnShow = true;
+      return;
+    }
     const row = getRow(selected);
     selection.hidden = !row;
     placeholder.hidden = Boolean(row);
@@ -534,7 +792,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     responseTime.textContent = `${row.duration_ms} ms`;
     responseSize.textContent = `${row.response_bytes} bytes`;
     for (const panel of panels) {
-      if (panel.pending === null) load(panel);
+      if (panel.pending === null && (!onlyMissing || !panel.result)) load(panel);
       if (!panel.result) {
         updateTabs(panel);
         render(panel);
@@ -542,7 +800,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     }
   }
 
-  detail.querySelector('#detail-reload').addEventListener('click', refresh);
+  detail.querySelector('#detail-reload').addEventListener('click', () => refresh());
   detail.querySelector('#detail-copy-url').addEventListener('click', () => copyText(displayedUrl));
   copyHeaders.addEventListener('click', () => {
     copyText(panels[1].result?.headers);
@@ -580,12 +838,38 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
   });
 
   return {
+    setVisible(next) {
+      if (visible === next) return;
+      visible = next;
+      if (visible) {
+        refresh(!reloadOnShow);
+        reloadOnShow = false;
+        for (const panel of panels) {
+          if (panel.result) {
+            updateTabs(panel);
+            render(panel);
+          }
+          if (panel.scroll) {
+            panel.content.scrollTo(...panel.scroll);
+            panel.scroll = null;
+          }
+        }
+      } else {
+        responseBox.open = false;
+        for (const panel of panels) {
+          panel.scroll = [panel.content.scrollLeft, panel.content.scrollTop];
+          clearContent(panel);
+        }
+      }
+    },
     select(id) {
       if (selected === id) return;
       selected = id;
       for (const panel of panels) {
+        clearContent(panel);
         panel.pending = null;
         panel.result = null;
+        panel.scroll = null;
         panel.expanded = false;
         panel.offsets = [0];
         panel.searchOpen = false;
@@ -601,6 +885,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       if (!panel) return;
       panel.pending = null;
       panel.result = message;
+      if (!visible) return;
       updateTabs(panel);
       render(panel);
     },

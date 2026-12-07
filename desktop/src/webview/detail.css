@@ -139,6 +139,11 @@
 .detail-content mark span { color: inherit; }
 .detail-content mark.active { outline: 2px solid var(--focus); }
 .detail-rule-source { margin: 5px 0; }
-.detail-tree details { padding-inline-start: 14px; }
 .detail-tree-toggle { float: inline-end; margin-inline-start: 4px; }
-.detail-tree > summary { font-weight: 600; }
+.detail-tree-rows { overflow-anchor: none; }
+.detail-tree-rows [role="treeitem"] { min-height: var(--tree-row-height); line-height: var(--tree-row-height); white-space: pre-wrap; overflow-wrap: anywhere; }
+.detail-tree-rows[data-virtual] [role="treeitem"] { white-space: pre; }
+.detail-tree-rows [aria-expanded] { cursor: pointer; }
+.detail-tree-rows [aria-expanded]::before { display: inline-block; width: 12px; margin-inline-start: -12px; content: '▸'; }
+.detail-tree-rows [aria-expanded="true"]::before { content: '▾'; }
+.detail-tree-rows:focus-visible [data-active] { background: var(--selected); }

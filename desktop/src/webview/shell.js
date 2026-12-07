@@ -200,6 +200,7 @@ function setThemePreference(key, value) {
 }
 
 function setInspector(visible) {
+  if (!visible) detail.setVisible(false);
   inspectorVisible = visible;
   byId('capture-split').classList.toggle('with-detail', visible);
   byId('detail-divider').hidden = !visible;
@@ -207,6 +208,7 @@ function setInspector(visible) {
   const toggle = document.querySelector('[data-action="inspector"]');
   toggle.setAttribute('aria-pressed', visible);
   toggle.title = visible ? '隐藏详情面板' : '显示详情面板';
+  if (visible) detail.setVisible(true);
 }
 function resizeWith(separator, current, apply, direction) {
   separator.addEventListener('pointerdown', event => {
@@ -905,6 +907,8 @@ function confirmHistoryDeletion(message) {
   }, { once: true });
 }
 function showWorkbenchPanel(root) {
+  records.unmount(root);
+  if (inspectorVisible) setInspector(false);
   byId('traffic').hidden = true;
   byId('workspace-page').replaceChildren(root);
   byId('workspace-page').hidden = false;
@@ -913,6 +917,7 @@ function showWorkbenchPanel(root) {
 function navigate(next, reset = false) {
   if (page === next && !reset) return;
   if (page === next && next === 'capture' && !byId('traffic').hidden) return;
+  records.unmount();
   rememberGroup();
   if (page === 'history' && history.tabs.has(history.date)) storeHistoryTab();
   page = next;

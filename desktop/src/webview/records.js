@@ -68,9 +68,9 @@ function initializeRecords({send, dialog}) {
 
   function activate(state) {
     if (editor !== state && editor) flush(editor);
-    editor = state;
     byId('shell-dialog').close();
     navigate('capture', true);
+    editor = state;
     drawComposer(state);
     renderWorkbenchTabs();
     requestWorkspace(null, {type: 'composer_state'}, (data, error) => {
@@ -78,6 +78,14 @@ function initializeRecords({send, dialog}) {
       Object.assign(preferences, {folders: data.folders, collection_folders: data.collection_folders, environments: data.environments, environment: data.environment});
       if (editor === state && state.controls?.environment?.isConnected) drawEnvironment(state.controls.environment, state);
     });
+  }
+
+  function unmount(nextPanel) {
+    if (!editor || editor.panel === nextPanel) return;
+    editor.panel.remove();
+    delete editor.panel;
+    delete editor.controls;
+    editor = null;
   }
 
   function renderTabs(root) {
@@ -156,9 +164,9 @@ function initializeRecords({send, dialog}) {
       if (error) report(error, true);
     });
     if (editor === state) {
-      editor = null;
+      unmount();
       const next = [...drafts.values()].at(-1);
-      if (next && state.panel?.isConnected) activate(next);
+      if (next) activate(next);
       else navigate('capture', true);
     }
     renderWorkbenchTabs();
@@ -278,6 +286,7 @@ function initializeRecords({send, dialog}) {
   }
 
   function drawComposer(state) {
+    if (editor !== state) return;
     const {draft} = state;
     const root = make('section', '', 'composer-workspace workspace-editor');
     const toolbar = make('header', '', 'workspace-toolbar');
@@ -289,7 +298,7 @@ function initializeRecords({send, dialog}) {
     environment.addEventListener('change', () => requestWorkspace(null, {type: 'select_environment', id: environment.value}, (data, error) => {
       if (error) report(error, true);
       else preferences.environment = data.environment;
-      drawEnvironment(environment, state);
+      if (editor === state) drawEnvironment(state.controls.environment, state);
     }));
     toolbar.append(workspaceButton('管理环境', () => navigate('environments')), workspaceButton('保存 API', () => saveApi(state)));
     const actions = make('details');
@@ -708,7 +717,8 @@ function initializeRecords({send, dialog}) {
   }
 
   function drawGrpcMethods(state) {
-    const select = state.controls.grpcMethod;
+    const select = state.controls?.grpcMethod;
+    if (!select) return;
     const services = state.schema?.services ?? [];
     const options = [['', '请选择'], ...services.flatMap(service => service.methods.map(method => [method.path, method.path]))];
     select.replaceChildren(...options.map(([value, label]) => {
@@ -987,5 +997,5 @@ function initializeRecords({send, dialog}) {
     refreshComposerStatus(state);
   }
 
-  return {open, openProto, openComparison, receive, prepare, renderTabs, saveActive, closeActive, importText, flushPending, collectionChanged};
+  return {open, openProto, openComparison, receive, prepare, renderTabs, saveActive, closeActive, importText, flushPending, collectionChanged, unmount};
 }
