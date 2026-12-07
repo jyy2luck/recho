@@ -9,15 +9,15 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   const menu = document.getElementById("capture-context-menu");
   const rowHeight = Number.parseFloat(getComputedStyle(table).getPropertyValue("--capture-row-height"));
   const columns = [
-    {title: "ID", field: "live_id", width: 58, min: 44},
-    {title: "图标", field: "protocol", width: 58, min: 48},
-    {title: "方法", field: "method", width: 74, min: 52},
-    {title: "URL", field: "url", width: 220, min: 76},
-    {title: "应用程序", field: "application", width: 114, min: 74},
-    {title: "状态码", field: "status", width: 74, min: 64},
-    {title: "服务器 IP", field: "server_ip", width: 115, min: 78},
-    {title: "时长", field: "duration_ms", width: 73, min: 54},
-    {title: "大小", field: "response_bytes", width: 80, min: 54},
+    {title: "ID", field: "live_id", width: 60, min: 44},
+    {title: "图标", field: "protocol", width: 60, min: 48},
+    {title: "方法", field: "method", width: 80, min: 52},
+    {title: "URL", field: "url", width: 64, min: 64},
+    {title: "应用程序", field: "application", width: 108, min: 74},
+    {title: "状态码", field: "status", width: 65, min: 64},
+    {title: "服务器 IP", field: "server_ip", width: 112, min: 78},
+    {title: "时长", field: "duration_ms", width: 75, min: 54},
+    {title: "大小", field: "response_bytes", width: 75, min: 54},
   ];
   const rows = new Map();
   const selection = new Set();
@@ -39,9 +39,10 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   let running = false;
 
   function layoutColumns() {
-    const tracks = columns.map(({field, width}) => flexibleUrl && field === "url" ? `minmax(${width}px, 1fr)` : `${width}px`);
+    const widths = columns.map(({width}, index) => index === 0 && allDates ? columns[0].dateWidth ?? 132 : width);
+    const tracks = widths.map((width, index) => flexibleUrl && columns[index].field === "url" ? `minmax(${width}px, 1fr)` : `${width}px`);
     table.style.setProperty("--capture-columns", tracks.join(" "));
-    table.style.setProperty("--capture-min-width", `${columns.reduce((sum, column) => sum + column.width, 0)}px`);
+    table.style.setProperty("--capture-min-width", `${widths.reduce((sum, width) => sum + width, 0)}px`);
   }
 
   function selectionChanged(id) {
@@ -152,8 +153,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     resize.setAttribute("aria-valuenow", column.width);
     const resizeTo = width => {
       if (column.field === "url") flexibleUrl = false;
-      column.width = Math.round(Math.min(1600, Math.max(column.min, width)));
-      resize.setAttribute("aria-valuenow", column.width);
+      setColumnWidth(index, Math.round(Math.min(1600, Math.max(column.min, width))));
       layoutColumns();
     };
     let originX;
@@ -178,6 +178,12 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     headings.push(heading);
   }
 
+  function setColumnWidth(index, width) {
+    if (index === 0 && allDates) columns[index].dateWidth = width;
+    else columns[index].width = width;
+    headings[index].lastElementChild.setAttribute('aria-valuenow', width);
+  }
+
   function cellValues(record) {
     const id = history ? (allDates && record.history_date && record.history_id != null
       ? `${record.history_date} / ${record.history_id}` : record.history_id) : record.live_id;
@@ -191,9 +197,8 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     const context = document.createElement('canvas').getContext('2d');
     context.font = getComputedStyle(grid).font;
     let width = context.measureText(heading.firstElementChild.textContent).width + 28;
-    for (const id of ids) width = Math.max(width, context.measureText(String(cellValues(rows.get(id))[index])).width + 18);
-    column.width = Math.ceil(Math.min(1600, Math.max(column.min, width)));
-    heading.lastElementChild.setAttribute('aria-valuenow', column.width);
+    for (const id of ids) width = Math.max(width, context.measureText(String(cellValues(rows.get(id))[index])).width + (index === 4 ? 37 : 18));
+    setColumnWidth(index, Math.ceil(Math.min(1600, Math.max(column.min, width))));
     if (column.field === 'url') flexibleUrl = false;
     layoutColumns();
   }
@@ -223,6 +228,13 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       if (column === 1 && record.protocol) {
         cell.title = record.protocol;
         cell.setAttribute("aria-label", record.protocol);
+      }
+      if (column === 4) {
+        const icon = document.createElement('i');
+        icon.className = 'capture-app-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.textContent = '\ue069';
+        cell.prepend(icon);
       }
       if (column === 3 || column === 4 || column === 6) cell.title = value;
       if (column === 5) cell.className = record.error || record.status >= 400 ? "capture-status-error" : "capture-status-ok";
@@ -435,9 +447,11 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       history = archived;
       allDates = showDates;
       headings[0].firstElementChild.textContent = allDates ? '日期 / ID' : 'ID';
+      headings[0].lastElementChild.setAttribute('aria-valuenow', allDates ? columns[0].dateWidth ?? 132 : columns[0].width);
       headings[sortColumn].toggleAttribute('aria-sort', !history);
       if (!history) headings[sortColumn].setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
       for (const heading of headings) heading.firstElementChild.disabled = history;
+      layoutColumns();
       updateResults();
     },
     setRunning(next) { running = next; renderEmpty(); },

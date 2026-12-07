@@ -5,7 +5,9 @@ mod records;
 mod rule_workspace;
 
 use crate::{
-    capture_spaces::{Space, Spaces},
+    capture_spaces::{
+        CAPTURE_ARCHIVE_INTERVALS, CaptureSaveMode, LIVE_CAPTURE_LIMITS, Space, Spaces,
+    },
     search_presets::{SearchPresets, WebPresetAction},
     theme::Theme,
 };
@@ -76,13 +78,27 @@ enum UiEvent {
 fn page(theme: Theme) -> String {
     let fonts = format!(
         "@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{})}}\
+         @font-face{{font-family:Geist;src:url(data:font/ttf;base64,{});font-weight:600}}\
+         @font-face{{font-family:Recho Tabular;src:url(data:font/ttf;base64,{})}}\
          @font-face{{font-family:Material Icons;src:url(data:font/ttf;base64,{})}}",
         STANDARD.encode(include_bytes!("../assets/fonts/Geist-Regular.ttf")),
+        STANDARD.encode(include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
+        STANDARD.encode(include_bytes!(
+            "../assets/fonts/RechoGeistTabular-Regular.ttf"
+        )),
         STANDARD.encode(include_bytes!("../assets/fonts/MaterialIcons-Regular.ttf")),
     );
     format!(
         include_str!("webview.html"),
         fonts = fonts,
+        capture_modes = serde_json::to_string(
+            &CaptureSaveMode::ALL.map(|mode| (mode.label(), mode.description()))
+        )
+        .expect("capture mode labels serialize"),
+        capture_limits =
+            serde_json::to_string(&LIVE_CAPTURE_LIMITS).expect("capture limits serialize"),
+        capture_intervals =
+            serde_json::to_string(&CAPTURE_ARCHIVE_INTERVALS).expect("capture intervals serialize"),
         theme = serde_json::to_string(&theme).expect("theme contains only enum values"),
         native_menu = if cfg!(target_os = "macos") {
             "hidden"

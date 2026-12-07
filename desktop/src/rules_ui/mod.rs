@@ -1171,7 +1171,7 @@ pub(super) fn finished<T>(
     }
 }
 
-fn behavior(rule: &Value) -> String {
+pub(super) fn behavior(rule: &Value) -> String {
     let mut actions = Vec::new();
     if rule["mock"].is_object() {
         actions.push("本地响应".to_owned());

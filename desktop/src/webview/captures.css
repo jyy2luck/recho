@@ -25,6 +25,11 @@
   min-width: var(--capture-min-width);
   font-variant-numeric: tabular-nums;
 }
+.capture-row { font-family: Recho Tabular, Geist, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+.capture-columns > :is(:nth-child(1), :nth-child(2), :nth-child(6)) button,
+.capture-row > :is(:nth-child(1), :nth-child(2), :nth-child(6)) { text-align: center; }
+.capture-columns > :nth-child(n+8) button,
+.capture-row > :nth-child(n+8) { text-align: right; }
 
 .capture-columns {
   position: sticky;
@@ -32,7 +37,7 @@
   z-index: 1;
   height: var(--capture-header-height);
   color: var(--text);
-  background: var(--chrome);
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
 
@@ -58,6 +63,7 @@
 }
 
 .capture-sort:focus-visible { outline-offset: -3px; }
+.capture-heading .capture-sort:hover { background: var(--chrome); }
 .capture-heading[aria-sort] .capture-sort::after { margin-left: 3px; color: var(--muted); }
 .capture-heading[aria-sort="ascending"] .capture-sort::after { content: "▴"; }
 .capture-heading[aria-sort="descending"] .capture-sort::after { content: "▾"; }
@@ -92,16 +98,18 @@
 }
 
 .capture-row.striped { background: var(--stripe, var(--chrome)); }
-.capture-row:hover { background: var(--hover, var(--chrome)); }
-.capture-row[data-highlight] { background: color-mix(in srgb, var(--highlight) 22%, var(--surface)); }
-.capture-row[data-highlight="红色"] { --highlight: #e05b60; }
-.capture-row[data-highlight="黄色"] { --highlight: #d99316; }
-.capture-row[data-highlight="绿色"] { --highlight: #2c9d5a; }
-.capture-row[data-highlight="蓝色"] { --highlight: #588ade; }
-.capture-row[data-highlight="青色"] { --highlight: #31a3a4; }
+.capture-row:hover { background: var(--chrome); }
+.capture-row[data-highlight] { color: var(--highlight, var(--text)); }
+.capture-row[data-highlight="红色"] { --highlight: var(--danger); }
+.capture-row[data-highlight="黄色"] { --highlight: var(--warning); }
+.capture-row[data-highlight="绿色"] { --highlight: var(--success); }
+.capture-row[data-highlight="蓝色"] { --highlight: var(--key); }
+.capture-row[data-highlight="青色"] { --highlight: #006875; }
+:root[data-mode="dark"] .capture-row[data-highlight="青色"] { --highlight: #6bd8e1; }
 .capture-row[data-highlight="划线"] { text-decoration: line-through; }
 .capture-row[aria-selected="true"] { background: var(--selected, var(--hover, var(--chrome))); }
-#capture-grid:focus-visible .capture-row.active { outline: 1px solid var(--focus); outline-offset: -1px; }
+.capture-row:hover, #capture-grid:focus-visible .capture-row.active { border-radius: 5px; box-shadow: inset 0 0 0 1px var(--focus); }
+#capture-grid:focus-visible .capture-row.active { box-shadow: inset 0 0 0 1.5px var(--focus); }
 
 .capture-row > div {
   min-width: 0;
@@ -112,7 +120,9 @@
   white-space: nowrap;
 }
 
-.capture-rule-hit { padding-right: 4px; color: var(--focus); }
+.capture-row > :first-child { position: relative; }
+.capture-rule-hit { position: absolute; inset: 0 auto 0 2px; width: 7px; color: var(--focus); }
+.capture-app-icon { margin-right: 5px; color: var(--muted); font-size: 14px; }
 .capture-status-ok { color: var(--success, #18783d); }
 .capture-status-error { color: var(--danger, #b42318); }
 
@@ -144,6 +154,6 @@
 }
 
 #capture-context-menu[hidden] { display: none; }
-#capture-context-menu > button { padding: 5px 8px; text-align: left; border: 0; }
+#capture-context-menu > button { padding: 5px 8px; text-align: left; border-color: transparent; background: transparent; }
 #capture-context-menu > button:focus-visible { background: var(--hover, var(--chrome)); }
 #capture-context-menu > hr { width: 100%; margin: 3px 0; border: 0; border-top: 1px solid var(--line); }

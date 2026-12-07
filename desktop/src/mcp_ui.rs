@@ -108,7 +108,7 @@ impl WebConfig {
         .ok_or("等待代理端口或 Stdio 辅助程序可用")?;
         match self.action {
             Preview => Ok(json!({
-                "instructions": self.client.instructions(),
+                "instructions": self.client.config_instructions(self.http),
                 "command": config.command(),
                 "config": config.text(),
                 "address": if self.http { config.endpoint() } else { path.unwrap_or_default() },
@@ -188,6 +188,14 @@ impl Client {
             Self::Qoder => "在 Qoder 设置中打开 MCP，选择手动添加。",
             Self::CodeBuddy => "在 CodeBuddy 侧栏打开设置 → MCP，选择添加 MCP。",
             Self::Other => "将配置合并到客户端的 MCP 设置。若客户端使用表单，可分别填写下方字段。",
+        }
+    }
+
+    fn config_instructions(self, http: bool) -> &'static str {
+        if self == Self::Codex && http {
+            "复制下方配置并保存到 Codex 配置文件。已有 [mcp_servers.recho] 时，请替换该段。"
+        } else {
+            self.instructions()
         }
     }
 }
@@ -588,10 +596,8 @@ impl McpUi {
         ui.separator();
         let codex_http = client == Client::Codex && self.http;
         let codex_path = codex_http.then(codex_config_path).flatten();
+        ui.weak(client.config_instructions(self.http));
         if codex_http {
-            ui.weak(
-                "复制下方配置并保存到 Codex 配置文件。已有 [mcp_servers.recho] 时，请替换该段。",
-            );
             let path = codex_path
                 .as_deref()
                 .unwrap_or(Path::new("~/.codex/config.toml"));
@@ -609,8 +615,6 @@ impl McpUi {
                     self.error = open_config_folder(directory).err();
                 }
             });
-        } else {
-            ui.weak(client.instructions());
         }
         self.availability(ui, worker, ready);
         let access = self.access.clone().unwrap_or(Value::Null);

@@ -336,8 +336,26 @@ async fn load(engine: &DesktopEngine, part: Part) -> Result<Value, String> {
         data["features"] = json!({
             "rewrite":settings["rewriteEnabled"], "breakpoint":settings["breakpointEnabled"], "script":settings["scriptEnabled"],
         });
+        add_rule_behaviors(&mut data);
     }
     Ok(data)
+}
+
+fn add_rule_behaviors(data: &mut Value) {
+    let Some(rules) = data["rules"].as_array() else {
+        return;
+    };
+    data["behaviors"] = Value::Object(
+        rules
+            .iter()
+            .filter_map(|rule| {
+                Some((
+                    rule["id"].as_str()?.to_owned(),
+                    Value::String(crate::rules_ui::behavior(rule)),
+                ))
+            })
+            .collect(),
+    );
 }
 
 fn replace_entry(
@@ -407,6 +425,7 @@ async fn write(
         .await?;
     if let Some(features) = current.get("features") {
         saved["features"] = features.clone();
+        add_rule_behaviors(&mut saved);
     }
     Ok(saved)
 }
@@ -460,6 +479,25 @@ mod tests {
         ))
         .await
         .unwrap();
+        let rule = json!({"id":"summary","name":"Summary","enabled":false,
+            "match":{"url":"https://example.test/path","method":"POST"},
+            "request":{"breakpoint":true}, "response":{"mode":"replace", "body":"ok"}});
+        let saved_rule = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::Save {
+                part: Part::Rules,
+                previous: None,
+                entry: Some(rule),
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            saved_rule["behaviors"]["summary"],
+            "请求 · 断点 / 响应 · 替换"
+        );
+        assert!(saved_rule["rules"][0].get("behaviors").is_none());
         let entry = json!({"name":"Test","group":"Local","enabled":true,
             "text":"* replaceStatus://202\n"});
         let saved = Box::pin(run(

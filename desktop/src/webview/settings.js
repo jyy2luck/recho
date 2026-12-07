@@ -566,44 +566,55 @@ function initializeMcp() {
     const access = view.access;
     const data = view.data;
     const blocked = !token || view.pending || view.loading || view.confirm;
-    const setTransport = (http) => { view.http = http; preview(); };
-    const stdio = action('Stdio', () => setTransport(false));
-    const http = action('HTTP', () => setTransport(true));
+    const setTransport = (http) => {
+      if (view.http !== http) { view.http = http; preview(); }
+    };
+    const stdio = action('Stdio', () => setTransport(false), view.confirm);
+    const http = action('HTTP', () => setTransport(true), view.confirm);
     stdio.setAttribute('aria-pressed', !view.http);
     http.setAttribute('aria-pressed', view.http);
-    root.append(toolbar(stdio, http));
+    const transport = toolbar(stdio, http);
+    transport.classList.add('mcp-transport');
+    transport.setAttribute('role', 'group');
+    transport.setAttribute('aria-label', '传输方式');
+    root.append(transport);
     if (data?.instructions) root.append(make('p', data.instructions, 'muted'));
+    const codexHttp = view.client === 'codex' && view.http;
+    if (codexHttp && data) root.append(toolbar(make('code', data.codex_path || '~/.codex/config.toml'),
+      action('打开配置文件夹', () => request('open_folder'), !data.codex_path || view.pending || view.confirm)));
     if (access) {
       const tokens = access.tokens.map(item => [item.id, item.name]);
       const addresses = [['', '本机 127.0.0.1']];
       if (access.remote_enabled) {
         for (const address of access.addresses) if (address !== '127.0.0.1') addresses.push([address, address]);
       }
-      root.append(toolbar(
-        choice('访问令牌', tokens.length ? tokens : [['', '未选择']], token, value => { token = value; render(); }),
-        action('管理访问令牌', manageTokens),
-        choice('工具范围', [['minimal', 'minimal · 常用工具'], ['all', 'all · 全部工具']], allTools ? 'all' : 'minimal',
-          value => { allTools = value === 'all'; preview(); }),
-        choice('连接地址', addresses, host, value => { host = value; preview(); }),
-      ));
+      const options = make('fieldset', '', 'mcp-options');
+      options.disabled = Boolean(view.confirm);
+      options.append(toolbar(
+        choice('访问令牌', tokens.length ? tokens : [['', '未选择']], token, value => { token = value; view.feedback = null; render(); }),
+        action('管理访问令牌', manageTokens)),
+        toolbar(choice('工具范围', [['minimal', 'minimal · 常用工具'], ['all', 'all · 全部工具']], allTools ? 'all' : 'minimal',
+          value => { allTools = value === 'all'; preview(); })),
+        toolbar(choice('连接地址', addresses, host, value => { host = value; preview(); })));
+      root.append(options);
     }
     if (data) {
-      if (data.command) root.append(code('终端命令', data.command, '复制命令', () => request('copy_command'), blocked));
-      root.append(code('手动配置', data.config, '复制配置', () => request('copy_config'), blocked),
+      const snippets = make('div', '', 'mcp-snippets');
+      if (data.command) snippets.append(code('终端命令', data.command, '复制命令', () => request('copy_command'), blocked));
+      snippets.append(code('手动配置', data.config, '复制配置', () => request('copy_config'), blocked),
         code(view.http ? '服务器 URL' : '辅助程序路径', data.address, '复制地址或路径', () => copyText(data.address)));
+      root.append(snippets);
     }
     if (access && !token) root.append(make('p', '新建访问令牌后即可复制命令或配置。', 'muted'));
     if (view.http && access && !access.remote_enabled) {
       root.append(make('p', '其他设备连接时，可在服务设置中启用远程访问并选择连接地址。', 'muted'));
     }
     const actions = toolbar(action('返回', () => go('clients')), action('服务设置', () => go('service')));
-    if (data?.codex_path) {
-      root.append(make('code', data.codex_path), toolbar(
-        action('打开配置文件夹', () => request('open_folder'), view.pending),
-        action('写入本机 Codex 配置…', () => { view.confirm = 'codex'; render(); }, blocked),
-      ));
+    if (codexHttp) {
+      root.append(make('p', '令牌会以明文保存在配置中。保存后请完全退出并重新打开 Codex，再用 /mcp 查看连接。', 'muted'));
+      actions.append(action('写入本机 Codex 配置…', () => { view.confirm = 'codex'; render(); }, blocked || !data?.codex_path));
       if (view.confirm === 'codex') {
-        root.append(make('p', '将添加或替换 [mcp_servers.recho] 段。访问令牌会以明文保存在此文件中。'),
+        root.append(make('p', data.codex_path + ' 将添加或替换 [mcp_servers.recho] 段。访问令牌会以明文保存在此文件中。'),
           toolbar(action('取消', () => { view.confirm = null; render(); }),
             action('同意并写入', () => request('write_codex'))));
       }

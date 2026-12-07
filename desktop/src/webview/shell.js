@@ -13,7 +13,10 @@ const quickGroups = [
   ['content', [['json', 'JSON'], ['xml', 'XML'], ['text/plain', '文本'], ['html', 'HTML'], ['javascript', 'JS'], ['image/', '图片'], ['video/', '媒体'], ['binary', '二进制']]],
   ['status', ['1xx', '2xx', '3xx', '4xx', '5xx']],
 ];
-const archiveModes = [['manual', '手动归档'], ['automatic', '自动归档'], ['incognito', '无痕抓包']];
+const archiveModes = ['manual', 'automatic', 'incognito'].map((mode, index) => [mode, ...captureModeLabels[index]]);
+const saveModeButton = byId('save-mode');
+const saveModeMenu = byId('capture-save-menu');
+const captureSave = saveModeButton.parentElement;
 const quick = {};
 const groups = new Map([['default', { name: '调试', rows: new Map() }]]);
 const history = { request: 0, date: null, offset: 0, days: [], hasMore: false, loading: false, deleting: false, tabs: new Map(), selected: new Set(), anchor: null };
@@ -129,7 +132,7 @@ function syncNativeMenu() {
     archive: !document.querySelector('[data-action="archive"]').disabled, selected: selectedCount > 0,
     save: Boolean(rules?.ruleSave || composer),
     close: Boolean(modal || composer || page === 'history' || page === 'capture' && activeGroup !== 'default'),
-    sidebar: sidebarVisible, mode: byId('save-mode').value, limit: status?.live_capture_limit ?? 1500,
+    sidebar: sidebarVisible, mode: captureMode(), limit: status?.live_capture_limit ?? 1500,
     interval: status?.archive_interval ?? 10, theme,
   };
   const signature = JSON.stringify(state);
@@ -241,6 +244,50 @@ function renderMenus() {
 function closeMenus() {
   for (const menu of byId('menus').children) menu.open = false;
   byId('workbench-new').open = false;
+}
+function captureMode() {
+  return status?.incognito ? 'incognito' : status?.auto_save_captures ? 'automatic' : 'manual';
+}
+function closeCaptureSaveMenu(restoreFocus = false) {
+  saveModeMenu.hidden = true;
+  saveModeButton.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) saveModeButton.focus();
+}
+function openCaptureSaveMenu() {
+  const mode = captureMode();
+  const setting = (control, selected, description) => {
+    control.setAttribute('aria-pressed', selected);
+    if (description) control.title = description;
+    return control;
+  };
+  const modes = archiveModes.map(([value, label, description]) =>
+    setting(button(label, 'capture-mode', value), value === mode, description));
+  saveModeMenu.replaceChildren(...modes, make('hr'));
+  for (const [action, label, values, current, unit, description, enabled] of [
+    ['capture-limit', '实时列表上限', captureLimits, status.live_capture_limit, '条', '超过上限后批量处理最早的已完成记录。', true],
+    ['capture-interval', '自动归档间隔', captureIntervals, status.archive_interval, '秒',
+      mode === 'automatic' ? '自动归档等待成批保存的最长时间，达到批量上限时提前保存。' : '切换到自动归档模式即可调整。', mode === 'automatic'],
+  ]) {
+    const caption = `${label} · ${current} ${unit}`;
+    if (enabled) {
+      const options = make('details');
+      const summary = make('summary', caption);
+      summary.title = description;
+      const choices = make('div', '', 'capture-save-choices');
+      for (const value of values) choices.append(setting(button(`${value} ${unit}`, action, value), value === current));
+      options.append(summary, choices);
+      saveModeMenu.append(options);
+    } else {
+      const disabled = make('button', caption);
+      disabled.type = 'button';
+      disabled.disabled = true;
+      disabled.title = description;
+      saveModeMenu.append(disabled);
+    }
+  }
+  saveModeMenu.hidden = false;
+  saveModeButton.setAttribute('aria-expanded', 'true');
+  modes.find(control => control.dataset.value === mode)?.focus();
 }
 function renderQuickFilters() {
   const root = byId('quick-filters');
@@ -704,7 +751,7 @@ function updateActions() {
   for (const [name, enabled] of Object.entries(checks)) {
     for (const action of document.querySelectorAll(`[data-action="${name}"]`)) action.disabled = !enabled;
   }
-  byId('save-mode').disabled = !status;
+  saveModeButton.disabled = !status?.port;
   byId('history-retention').disabled = !status || history.deleting;
   byId('status-count').hidden = page === 'rules';
   const evictions = byId('capture-evictions');
@@ -733,7 +780,9 @@ function renderProxy() {
   }
   const captureMenu = byId('menus').querySelector('[data-action="capture"]');
   captureMenu.textContent = status.running ? '停止调试   Ctrl+G' : '启动调试   Ctrl+G';
-  byId('save-mode').value = status.incognito ? 'incognito' : status.auto_save_captures ? 'automatic' : 'manual';
+  const [, label, description] = archiveModes.find(([mode]) => mode === captureMode());
+  saveModeButton.querySelector('span').textContent = label;
+  saveModeButton.title = description;
   byId('history-retention').value = String(status.retention_days);
   updateActions();
 }
@@ -821,12 +870,12 @@ function navigate(next, reset = false) {
   if (page === 'history') loadHistory(history.tabs.get(history.date)?.offset);
   updateActions();
 }
-function captureSettings(mode = byId('save-mode').value) {
+function captureSettings(mode = captureMode()) {
   const list = make('div', '', 'preference-list');
   const fields = [
     ['抓包保存', selectOptions(archiveModes, mode)],
-    ['实时记录上限', selectOptions([500, 1000, 1500, 2000, 2500, 3000].map(value => [value, `${value} 条`]), status?.live_capture_limit ?? 1500)],
-    ['自动归档间隔', selectOptions([5, 10, 20, 30, 60].map(value => [value, `${value} 秒`]), status?.archive_interval ?? 10)],
+    ['实时列表上限', selectOptions(captureLimits.map(value => [value, `${value} 条`]), status?.live_capture_limit ?? 1500)],
+    ['自动归档间隔', selectOptions(captureIntervals.map(value => [value, `${value} 秒`]), status?.archive_interval ?? 10)],
   ];
   for (const [name, control] of fields) {
     const label = make('label', name);
@@ -948,7 +997,7 @@ function action(name, value, target, event) {
     case 'theme-color': return setThemePreference('color', value);
     case 'theme-appearance': return setThemePreference('appearance', value);
     case 'capture-mode': if (status) return changeSave(value); return;
-    case 'capture-limit': if (status) return changeSave(byId('save-mode').value, Number(value)); return;
+    case 'capture-limit': if (status) return changeSave(captureMode(), Number(value)); return;
     case 'capture-interval':
       if (status?.auto_save_captures && !status.incognito) return changeSave('automatic', status.live_capture_limit, Number(value));
       return;
@@ -1018,13 +1067,20 @@ document.addEventListener('click', event => {
   if (control?.dataset.page) navigate(control.dataset.page, control.dataset.page === 'capture');
   else if (control?.dataset.action) action(control.dataset.action, control.dataset.value, control, event);
   if (!event.target.closest('#menus summary,#workbench-new summary')) closeMenus();
+  const choseCaptureSetting = saveModeMenu.contains(control);
+  if (!saveModeMenu.hidden && (choseCaptureSetting || !captureSave.contains(event.target))) {
+    closeCaptureSaveMenu(choseCaptureSetting);
+  }
 });
 byId('window-drag').addEventListener('mousedown', event => {
   if (event.button === 0 && event.detail === 1) send({ type: 'window_drag' });
 });
 byId('window-drag').addEventListener('dblclick', () => action('window-maximize'));
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') closeMenus();
+  if (event.key === 'Escape') {
+    closeMenus();
+    if (!saveModeMenu.hidden) closeCaptureSaveMenu(true);
+  }
   if (event.key === 'Delete' && page === 'history' && event.target.closest('#capture-grid') && selectedCount > 0) {
     event.preventDefault();
     prepareHistoryDeletion({ ids: captures.getSelected().map(row => row.id) });
@@ -1053,7 +1109,13 @@ byId('search').addEventListener('input', () => {
 });
 byId('conditions').addEventListener('input', () => applyFilters());
 byId('conditions').addEventListener('change', () => applyFilters());
-byId('save-mode').addEventListener('change', () => changeSave(byId('save-mode').value));
+saveModeButton.addEventListener('click', () => {
+  if (saveModeMenu.hidden) openCaptureSaveMenu();
+  else closeCaptureSaveMenu();
+});
+captureSave.addEventListener('focusout', event => {
+  if (event.relatedTarget && !captureSave.contains(event.relatedTarget)) closeCaptureSaveMenu();
+});
 byId('history-retention').addEventListener('change', event => {
   const previous = status.retention_days;
   const days = Number(event.target.value);

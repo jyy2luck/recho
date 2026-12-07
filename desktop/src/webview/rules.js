@@ -37,12 +37,13 @@ function renderRules(target, {part = 'rules', category = '', capture, source} = 
   const items = make('div', '', 'rule-workspace-items');
   const editor = make('section', '', 'rule-workspace-editor');
   const search = make('input');
-  search.placeholder = '搜索名称、分组或 URL';
+  search.type = 'search';
+  search.placeholder = part === 'rules' ? '搜索规则' : part === 'files' ? '搜索手写规则' : '搜索 Values';
   search.setAttribute('aria-label', search.placeholder);
   sidebar.append(search, actions, items);
   area.append(sidebar, editor);
   target.replaceChildren(toolbar, error, area);
-  const view = {target, toolbar, error, actions, items, editor, search, part, category};
+  const view = {target, toolbar, error, actions, items, editor, search, part, category, closedGroups: new Set()};
   for (const other of ruleViews) if (!other.target.isConnected || other.target === target) ruleViews.delete(other);
   ruleViews.add(view);
   search.addEventListener('input', () => drawRules(view));
@@ -176,18 +177,27 @@ function drawRules(view) {
     actions.append(workspaceButton('删除', () => withRuleConfirmation(view, () =>
       saveRule(view, selected, null), '删除「' + selected.name + '」？')));
   }
+  const scroll = items.scrollTop;
   items.replaceChildren();
   const groups = new Map();
   for (const entry of list) {
     if (part === 'rules' && !ruleCategory(entry, category)) continue;
     const folder = entry.group || entry.folder || '';
-    if (![entry.name, folder, entry.match?.url].some(value => value?.toLowerCase().includes(query))) continue;
+    const behavior = view.data?.behaviors?.[entry.id];
+    if (query && ![entry.name, folder, entry.match?.method, entry.match?.url, behavior]
+      .some(value => value?.toLowerCase().includes(query))) continue;
     if (!groups.has(folder)) groups.set(folder, []);
     groups.get(folder).push(entry);
   }
   for (const [folder, entries] of groups) {
     const group = make('details');
-    group.open = true;
+    const forceOpen = Boolean(query) || entries.some(entry => entry[key] === view.selected);
+    group.open = forceOpen || !view.closedGroups.has(folder);
+    group.addEventListener('toggle', () => {
+      if (forceOpen) return;
+      if (group.open) view.closedGroups.delete(folder);
+      else view.closedGroups.add(folder);
+    });
     group.append(make('summary', folder || (part === 'values' ? 'Values' : '未分组')));
     for (const entry of entries) {
       const row = make('div', '', 'rule-workspace-row');
@@ -201,7 +211,9 @@ function drawRules(view) {
             enabled.checked = entry.enabled !== false;
             return;
           }
-          ruleData(view, {type: 'save', part, previous: entry, entry: {...entry, enabled: enabled.checked}}, data => {
+          const next = enabled.checked;
+          enabled.checked = entry.enabled !== false;
+          ruleData(view, {type: 'save', part, previous: entry, entry: {...entry, enabled: next}}, data => {
             view.data = data;
             if (view.selected === entry[key]) editRule(view, data[part].find(item => item[key] === entry[key]));
             else drawRules(view);
@@ -209,17 +221,31 @@ function drawRules(view) {
         });
         row.append(enabled);
       }
-      const name = workspaceButton(entry.name, () => {
+      const name = workspaceButton('', () => {
         withRuleConfirmation(view, () => editRule(view, entry));
       });
-      name.setAttribute('aria-pressed', String(view.selected === entry[key]));
-      name.title = entry.match?.url || entry.name;
+      const current = view.selected === entry[key];
+      name.setAttribute('aria-pressed', String(current));
+      const title = make('span', entry.name + (current && view.dirty ? ' *' : ''), 'rule-row-title');
+      name.append(title);
+      if (part === 'rules') {
+        const method = entry.match?.method ?? '*';
+        const url = entry.match?.url ?? '';
+        const pattern = url.replace(/^.*?:\/\//, '');
+        const last = pattern.lastIndexOf('/');
+        const tail = pattern.slice(last + 1);
+        const short = last >= 0 && tail && tail !== '*' ? `…/${tail}` : pattern;
+        const behavior = view.data?.behaviors?.[entry.id];
+        name.append(make('small', `${method}  ${short}${behavior ? `  ·  ${behavior}` : ''}`));
+        name.title = [entry.name, `${method}  ${url}`, behavior].filter(Boolean).join('\n');
+      } else name.title = entry.name;
       row.append(name);
       group.append(row);
     }
     items.append(group);
   }
   if (!groups.size) items.append(make('p', '暂无条目', 'muted'));
+  items.scrollTop = scroll;
 }
 
 function ruleId() {
@@ -235,7 +261,7 @@ function ruleArea(parent, label, value, rows = 10) {
 
 function defaultLocalRule(category, capture) {
   const entry = {
-    id: ruleId(), name: '新建规则', enabled: true,
+    id: ruleId(), name: '新建规则', enabled: Boolean(category),
     match: {url: capture?.url ?? '', method: capture?.method ?? '*'},
   };
   if (capture?.url) {
@@ -245,7 +271,7 @@ function defaultLocalRule(category, capture) {
   }
   if (category === 'breakpoint') entry.request = {breakpoint: true};
   else if (category === 'script') entry.request = {python: 'def onRequest(context, request):\n    return request\n'};
-  else entry.mock = {status: 200, headers: {'content-type': 'text/plain'}, body: ''};
+  else if (category === 'rewrite') entry.mock = {status: 200, headers: {'content-type': 'text/plain'}, body: ''};
   return entry;
 }
 
@@ -255,7 +281,11 @@ function editRule(view, previous = null, context = {}) {
   let entry = previous || context.imported || context.copy;
   if (context.copy) entry = {...entry, id: part === 'files' ? undefined : ruleId(), name: entry.name + ' 副本'};
   if (!entry) {
-    if (part === 'rules') entry = defaultLocalRule(category, context);
+    if (part === 'rules') {
+      entry = defaultLocalRule(category, context);
+      const selected = view.data?.rules?.find(rule => rule.id === view.selected);
+      if (!category && selected?.folder) entry.folder = selected.folder;
+    }
     else if (part === 'values') entry = {id: ruleId(), name: '新建 Value', kind: 'text', text: ''};
     else {
       const url = context.url ? '$' + context.url.replace(/\s/g, encodeURIComponent) : '';
@@ -325,7 +355,11 @@ function editRule(view, previous = null, context = {}) {
       : {name: name.value.trim(), group: group.value.trim(), enabled: enabled.checked, text: source.value};
   }
   name.required = true;
-  form.addEventListener('input', () => { view.dirty = true; });
+  form.addEventListener('input', () => {
+    view.dirty = true;
+    const title = view.items.querySelector('[aria-pressed="true"] .rule-row-title');
+    if (title) title.textContent = `${name.value.trim() || entry.name} *`;
+  });
   footer.append(save, workspaceButton('取消', () => withRuleConfirmation(view, () => {
     view.selected = null;
     view.dirty = false;

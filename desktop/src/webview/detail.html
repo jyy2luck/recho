@@ -1,8 +1,12 @@
   <section id="detail" class="detail" aria-label="抓包详情">
     <p id="detail-placeholder" class="detail-placeholder">选择一条抓包查看详情</p>
     <div id="detail-selection" class="detail-selection" hidden>
-      <header class="detail-toolbar"><strong>详情</strong><button id="detail-reload" type="button">重新读取</button><button data-action="inspector" type="button" aria-label="关闭详情">×</button></header>
-      <div class="detail-url-bar"><div id="detail-url" class="detail-url" aria-label="请求 URL"></div><button id="detail-copy-url" type="button">复制 URL</button></div>
+      <header class="detail-url-bar">
+        <div id="detail-url" class="detail-url" aria-label="请求 URL"></div>
+        <button id="detail-copy-url" class="icon-button" type="button" title="复制 URL" aria-label="复制 URL"><i aria-hidden="true">&#xe14d;</i></button>
+        <button id="detail-reload" class="icon-button" type="button" title="重新读取" aria-label="重新读取"><i aria-hidden="true">&#xe5d5;</i></button>
+        <button class="icon-button" data-action="inspector" type="button" title="关闭详情" aria-label="关闭详情"><i aria-hidden="true">&#xe5cd;</i></button>
+      </header>
       <section class="detail-phase" data-phase="request" aria-labelledby="detail-request-title">
         <h2 id="detail-request-title" class="detail-heading">请求</h2>
         <div class="detail-tabs" role="tablist" aria-label="请求详情">
@@ -13,20 +17,21 @@
         </div>
         <div id="detail-request-content" class="detail-content" role="tabpanel" aria-labelledby="detail-request-overview" tabindex="0"></div>
       </section>
-      <div id="message-divider" role="separator" aria-label="调整请求和响应高度" aria-orientation="horizontal" tabindex="0"></div>
+      <div id="message-divider" role="separator" aria-label="调整请求和响应高度" aria-orientation="horizontal" aria-valuenow="48" tabindex="0"></div>
       <section class="detail-phase" data-phase="response" aria-labelledby="detail-response-title">
         <header class="detail-response-heading">
           <h2 id="detail-response-title" class="detail-heading">响应</h2>
           <span id="detail-protocol" class="detail-badge" hidden></span>
           <span id="detail-status" class="detail-badge" hidden></span>
-          <details id="detail-response-actions"><summary aria-label="更多响应操作">⋯</summary><div><button id="detail-copy-headers" type="button">复制响应头</button><button id="detail-copy-response" type="button">复制响应头和正文</button></div></details>
+          <span id="detail-status-rule" hidden>*</span>
+          <details id="detail-response-actions"><summary class="icon-button" title="更多响应操作" aria-label="更多响应操作"><i aria-hidden="true">&#xe5d3;</i></summary><div class="menu-items"><button id="detail-copy-headers" type="button">复制响应头</button><button id="detail-copy-response" type="button">复制响应头和正文</button></div></details>
         </header>
         <div class="detail-tabs" role="tablist" aria-label="响应详情">
           <button id="detail-response-raw" type="button" role="tab" aria-controls="detail-response-content" aria-selected="false" tabindex="-1" data-tab="raw">原始</button>
           <button id="detail-response-headers" type="button" role="tab" aria-controls="detail-response-content" aria-selected="false" tabindex="-1" data-tab="headers">响应头</button>
           <button id="detail-response-body" type="button" role="tab" aria-controls="detail-response-content" aria-selected="true" data-tab="body">响应体</button>
         </div>
-        <p id="detail-response-metrics" class="detail-response-metrics"></p>
+        <p class="detail-response-metrics"><span id="detail-response-time"></span><span id="detail-response-size"></span></p>
         <div id="detail-response-content" class="detail-content" role="tabpanel" aria-labelledby="detail-response-body" tabindex="0"></div>
       </section>
     </div>
