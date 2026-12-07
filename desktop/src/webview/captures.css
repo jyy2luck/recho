@@ -70,8 +70,9 @@
 
 .capture-resize {
   position: absolute;
-  inset: 0 0 0 auto;
+  inset: 0 0 auto auto;
   width: 7px;
+  height: var(--capture-viewport-height, var(--capture-header-height));
   cursor: ew-resize;
   touch-action: none;
 }
@@ -79,9 +80,7 @@
 .capture-resize::after {
   content: "";
   position: absolute;
-  top: 5px;
-  right: 0;
-  bottom: 5px;
+  inset: 0 0 0 auto;
   border-right: 1px solid var(--line);
 }
 

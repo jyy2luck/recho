@@ -124,7 +124,7 @@ function initializeLibrary() {
       const menu = make('details', '', 'library-item-menu');
       const summary = make('summary', '⋯');
       summary.setAttribute('aria-label', `${item.name} 的操作`);
-      const choices = make('div', '', 'library-item-actions');
+      const choices = make('div', '', 'menu-items');
       const replay = () => sendAction({ type: 'replay', id: item.id, compare }, saved => records.open({ saved }));
       choices.append(workspaceButton('编辑请求', replay));
       if (!compare) {
@@ -136,7 +136,6 @@ function initializeLibrary() {
       choices.append(workspaceButton(compare ? '移出对比池' : '删除书签', () => confirm(
         compare ? '移出对比池' : '删除书签', item.name, { type: 'remove', id: item.id, compare })));
       menu.append(summary, choices);
-      menu.addEventListener('click', event => { if (event.target.closest('button')) menu.open = false; });
       row.append(name, menu);
       if (!compare && item.folder) row.append(make('small', item.folder, 'muted'));
       list.append(row);

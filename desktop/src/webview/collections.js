@@ -69,10 +69,9 @@ function initializeCollections() {
     const menu = make('details', '', 'library-item-menu');
     const toggle = make('summary', '⋯');
     toggle.setAttribute('aria-label', '请求操作');
-    const actions = make('div', '', 'library-item-actions');
+    const actions = make('div', '', 'menu-items');
     actions.append(workspaceButton('重命名', () => rename(item)),
       workspaceButton('删除 API', () => remove(item.name || item.url, 'remove_request', item.id)));
-    menu.addEventListener('click', event => { if (event.target.closest('button')) menu.open = false; });
     menu.append(toggle, actions);
     row.append(name, menu);
     return row;

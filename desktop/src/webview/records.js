@@ -305,9 +305,9 @@ function initializeRecords({send, dialog}) {
       if (editor === state) drawEnvironment(state.controls.environment, state);
     }));
     toolbar.append(workspaceButton('管理环境', () => navigate('environments')), workspaceButton('保存 API', () => saveApi(state)));
-    const actions = make('details');
+    const actions = make('details', '', 'composer-action-menu');
     actions.append(make('summary', '请求操作'));
-    const actionItems = make('div', '', 'workspace-toolbar');
+    const actionItems = make('div', '', 'menu-items');
     actionItems.append(workspaceButton('复制请求 JSON', () => copyText(JSON.stringify(draft, null, 2))),
       workspaceButton('导入请求', () => openRequestImport(state)), workspaceButton('另存 API', () => saveApi(state, false, true)));
     if (draft.kind === 'http') actionItems.append(workspaceButton('复制为 cURL', () =>

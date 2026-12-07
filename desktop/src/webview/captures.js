@@ -1,3 +1,10 @@
+function formatCaptureSize(bytes) {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
 function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}, onAction, copyText}) {
   const grid = document.getElementById("capture-grid");
   const table = grid.parentElement;
@@ -192,7 +199,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     const id = history ? (allDates && record.history_date && record.history_id != null
       ? `${record.history_date} / ${record.history_id}` : record.history_id) : record.live_id;
     return [id ?? '—', record.url.startsWith('https:') ? '♢' : '↔', record.method, record.url, record.application,
-      record.status || '…', record.server_ip, `${record.duration_ms} ms`, `${record.response_bytes} B`];
+      record.status || '…', record.server_ip, `${record.duration_ms} ms`, formatCaptureSize(record.response_bytes)];
   }
 
   function fitColumn(index) {
@@ -353,7 +360,10 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     closeMenu();
     schedulePaint();
   }, {passive: true});
-  new ResizeObserver(schedulePaint).observe(grid);
+  new ResizeObserver(() => {
+    grid.style.setProperty('--capture-viewport-height', `${grid.clientHeight}px`);
+    schedulePaint();
+  }).observe(grid);
   rowGroup.addEventListener("click", event => {
     const row = event.target.closest("[data-id]");
     if (!row || !rows.has(row.dataset.id)) return;

@@ -800,7 +800,6 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     }
   }
 
-  detail.querySelector('#detail-reload').addEventListener('click', () => refresh());
   detail.querySelector('#detail-copy-url').addEventListener('click', () => copyText(displayedUrl));
   copyHeaders.addEventListener('click', () => {
     copyText(panels[1].result?.headers);

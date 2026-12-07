@@ -28,6 +28,7 @@ let appFilter = '';
 let hostFilter = '';
 let sidebarVisible = true;
 let inspectorVisible = false;
+let inspectorCollapsed = false;
 let historyTimer;
 let conditionTimer;
 let conditionRequest = 0;
@@ -67,6 +68,121 @@ function selectOptions(options, value) {
   if (value !== undefined) select.value = value;
   return select;
 }
+
+const dropdownSelect = 'select:not([multiple]):is(:not([size]), [size="1"])';
+const selectMenu = make('div', '', 'menu-items select-menu');
+selectMenu.id = 'select-menu';
+selectMenu.setAttribute('role', 'listbox');
+let menuSelect;
+let menuChoice;
+
+function closeSelectMenu() {
+  if (!menuSelect) return;
+  menuSelect.setAttribute('aria-expanded', 'false');
+  menuSelect.removeAttribute('aria-controls');
+  menuSelect.removeAttribute('aria-activedescendant');
+  menuSelect = menuChoice = undefined;
+  selectMenu.remove();
+}
+
+function focusSelectChoice(choice) {
+  if (!choice) return;
+  menuChoice?.removeAttribute('data-active');
+  menuChoice = choice;
+  choice.setAttribute('data-active', '');
+  menuSelect.setAttribute('aria-activedescendant', choice.id);
+  const { offsetTop, offsetHeight } = choice;
+  if (offsetTop < selectMenu.scrollTop) selectMenu.scrollTop = offsetTop;
+  else if (offsetTop + offsetHeight > selectMenu.scrollTop + selectMenu.clientHeight) {
+    selectMenu.scrollTop = offsetTop + offsetHeight - selectMenu.clientHeight;
+  }
+}
+
+function openSelectMenu(select) {
+  closeSelectMenu();
+  select.focus({ preventScroll: true });
+  menuSelect = select;
+  select.setAttribute('aria-expanded', 'true');
+  select.setAttribute('aria-controls', selectMenu.id);
+  selectMenu.replaceChildren(...Array.from(select.options, (option, index) => {
+    const choice = make('button', option.label);
+    choice.type = 'button';
+    choice.tabIndex = -1;
+    choice.id = `select-choice-${index}`;
+    choice.disabled = option.matches(':disabled');
+    choice.setAttribute('role', 'option');
+    choice.setAttribute('aria-selected', String(option.selected));
+    choice.addEventListener('click', () => {
+      closeSelectMenu();
+      if (!select.isConnected || !select.contains(option) || option.matches(':disabled') || select.matches(':disabled')) return;
+      select.focus({ preventScroll: true });
+      if (option.selected) return;
+      select.selectedIndex = option.index;
+      select.dispatchEvent(new Event('input', { bubbles: true }));
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    return choice;
+  }));
+
+  const modal = select.closest('dialog');
+  const inPopover = modal && typeof selectMenu.showPopover === 'function';
+  if (inPopover) selectMenu.setAttribute('popover', 'manual');
+  else selectMenu.removeAttribute('popover');
+  (modal ?? document.body).append(selectMenu);
+  if (inPopover) selectMenu.showPopover();
+  const bounds = modal && !inPopover ? modal.getBoundingClientRect() : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+  const { left, top, bottom, width } = select.getBoundingClientRect();
+  const roomBelow = bounds.bottom - bottom - 5;
+  const roomAbove = top - bounds.top - 5;
+  selectMenu.style.position = modal && !inPopover ? 'absolute' : 'fixed';
+  selectMenu.style.minWidth = `${Math.min(width, bounds.right - bounds.left - 10)}px`;
+  selectMenu.style.maxWidth = `${bounds.right - bounds.left - 10}px`;
+  selectMenu.style.maxHeight = `${Math.max(36, Math.min(430, Math.max(roomBelow, roomAbove)))}px`;
+  const above = selectMenu.offsetHeight > roomBelow && roomAbove > roomBelow;
+  selectMenu.style.left = `${Math.max(5, Math.min(left - bounds.left, bounds.right - bounds.left - selectMenu.offsetWidth - 5))}px`;
+  selectMenu.style.top = `${(above ? top - selectMenu.offsetHeight : bottom) - bounds.top}px`;
+  focusSelectChoice(selectMenu.querySelector('[aria-selected="true"]:enabled') ?? selectMenu.querySelector('button:enabled'));
+}
+
+document.addEventListener('pointerdown', event => {
+  if (event.button === 0 && event.target.matches(`${dropdownSelect}:enabled`)) event.preventDefault();
+  if (menuSelect !== event.target && !selectMenu.contains(event.target)) closeSelectMenu();
+}, true);
+document.addEventListener('click', event => {
+  if (!event.target.matches(`${dropdownSelect}:enabled`)) return;
+  event.preventDefault();
+  if (menuSelect === event.target) closeSelectMenu();
+  else openSelectMenu(event.target);
+}, true);
+document.addEventListener('focusin', event => {
+  if (menuSelect !== event.target && !selectMenu.contains(event.target)) closeSelectMenu();
+});
+document.addEventListener('scroll', event => {
+  if (event.target !== selectMenu) closeSelectMenu();
+}, true);
+window.addEventListener('resize', closeSelectMenu);
+document.addEventListener('keydown', event => {
+  if (!event.target.matches(`${dropdownSelect}:enabled`) && !selectMenu.contains(event.target)) return;
+  const { key } = event;
+  if (key === 'Tab') { closeSelectMenu(); return; }
+  if (!menuSelect && !['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(key)) return;
+  if (key.length > 1 && !['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', 'Escape'].includes(key)) return;
+  if (event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!menuSelect) { openSelectMenu(event.target); return; }
+  if (key === 'Escape') { closeSelectMenu(); return; }
+  if (key === 'Enter' || key === ' ') { menuChoice?.click(); return; }
+  const choices = [...selectMenu.querySelectorAll('button:enabled')];
+  const index = choices.indexOf(menuChoice);
+  if (key === 'Home') focusSelectChoice(choices[0]);
+  else if (key === 'End') focusSelectChoice(choices.at(-1));
+  else if (key === 'ArrowDown') focusSelectChoice(choices[Math.min(index + 1, choices.length - 1)]);
+  else if (key === 'ArrowUp') focusSelectChoice(choices[Math.max(index - 1, 0)]);
+  else focusSelectChoice([...choices.slice(index + 1), ...choices.slice(0, index + 1)].find(choice =>
+    choice.textContent.toLowerCase().startsWith(key.toLowerCase())));
+}, true);
+
 function report(message, error = false) {
   byId(error ? 'error' : 'notice').textContent = message;
   document.querySelector(`[data-action="dismiss-${error ? 'error' : 'notice'}"]`).hidden = !message;
@@ -78,6 +194,9 @@ function report(message, error = false) {
 function copyText(text) {
   if (text) send({type: 'clipboard_write', text});
 }
+document.addEventListener('contextmenu', event => {
+  if (!event.target.isContentEditable && !event.target.closest('input, textarea')) event.preventDefault();
+});
 function dialog(title, content, confirm, label = '确定') {
   const modal = byId('shell-dialog');
   if (modal.open) modal.close();
@@ -140,7 +259,7 @@ const captures = initializeCaptures({
   onSelect(id, reset) {
     if (reset) detail.select(id);
     else detail.refresh();
-    if (id && reset) setInspector(true);
+    if (id && reset && !inspectorCollapsed) setInspector(true);
     updateActions();
   },
   onCount(visible, total, selection = captures.getSelected().length) {
@@ -148,7 +267,7 @@ const captures = initializeCaptures({
     byId('status-count').textContent = `共 ${visible} 项 · 已选择 ${selection}`;
     updateActions();
   },
-  onActivate() { setInspector(true); },
+  onActivate() { inspectorCollapsed = false; setInspector(true); },
   onAction(action, rows) { selectedAction(action, rows); },
 });
 const detail = initializeDetail({ send, getRow: id => captures.getRow(id), copyText, onRuleSource: source => openRuleSource(source) });
@@ -199,13 +318,21 @@ function setThemePreference(key, value) {
   syncNativeMenu();
 }
 
+function updatePaneToggle(id, label, expanded) {
+  const toggle = byId(id);
+  toggle.title = `${expanded ? '收起' : '展开'}${label}`;
+  toggle.setAttribute('aria-label', toggle.title);
+  toggle.setAttribute('aria-expanded', expanded);
+  toggle.previousElementSibling.hidden = !expanded;
+}
+
 function setInspector(visible) {
   if (!visible) detail.setVisible(false);
   inspectorVisible = visible;
   byId('capture-split').classList.toggle('with-detail', visible);
-  byId('detail-divider').hidden = !visible;
   byId('detail').hidden = !visible;
-  const toggle = document.querySelector('[data-action="inspector"]');
+  updatePaneToggle('detail-toggle', '详情面板', visible);
+  const toggle = document.querySelector('.filter-actions [data-action="inspector"]');
   toggle.setAttribute('aria-pressed', visible);
   toggle.title = visible ? '隐藏详情面板' : '显示详情面板';
   if (visible) detail.setVisible(true);
@@ -226,16 +353,20 @@ function resizeWith(separator, current, apply, direction) {
     apply(current() + direction * (event.key === 'ArrowLeft' ? -12 : 12));
   });
 }
-resizeWith(byId('sidebar-divider'), () => byId('sidebar').clientWidth,
+resizeWith(byId('sidebar-divider').querySelector('.pane-resize'), () => byId('sidebar').clientWidth,
   width => document.documentElement.style.setProperty('--sidebar-width', `${Math.max(180, Math.min(400, width))}px`), 1);
-resizeWith(byId('detail-divider'), () => byId('detail').clientWidth, width => {
+const detailResize = byId('detail-divider').querySelector('.pane-resize');
+resizeWith(detailResize, () => byId('detail').clientWidth, width => {
   const split = byId('capture-split').clientWidth;
   document.documentElement.style.setProperty('--detail-width', `${Math.min(70, Math.max(28, width / split * 100))}%`);
 }, -1);
-byId('detail-divider').addEventListener('dblclick', () => captures.fitColumns());
+detailResize.addEventListener('dblclick', () => captures.fitColumns());
 function updateSidebarVisibility() {
-  byId('workbench').classList.toggle('no-sidebar', !sidebarVisible || page === 'rules');
-  for (const control of document.querySelectorAll('[data-action="sidebar"]')) control.setAttribute('aria-pressed', sidebarVisible);
+  const workbench = byId('workbench');
+  workbench.classList.toggle('no-sidebar', page === 'rules');
+  workbench.classList.toggle('sidebar-collapsed', !sidebarVisible);
+  updatePaneToggle('sidebar-toggle', '侧边栏', sidebarVisible);
+  for (const control of document.querySelectorAll('[data-action="sidebar"]:not(#sidebar-toggle)')) control.setAttribute('aria-pressed', sidebarVisible);
   syncNativeMenu();
 }
 
@@ -291,9 +422,11 @@ function renderMenus() {
     region.append(menu);
   }
 }
-function closeMenus() {
-  for (const menu of byId('menus').children) menu.open = false;
-  byId('workbench-new').open = false;
+const openDetailsMenus = 'details[open]:has(> .menu-items)';
+function closeMenus(target = null) {
+  for (const menu of document.querySelectorAll(openDetailsMenus)) {
+    if (!menu.contains(target)) menu.open = false;
+  }
 }
 function captureMode() {
   return status?.incognito ? 'incognito' : status?.auto_save_captures ? 'automatic' : 'manual';
@@ -917,6 +1050,7 @@ function showWorkbenchPanel(root) {
 function navigate(next, reset = false) {
   if (page === next && !reset) return;
   if (page === next && next === 'capture' && !byId('traffic').hidden) return;
+  closeSelectMenu();
   records.unmount();
   rememberGroup();
   if (page === 'history' && history.tabs.has(history.date)) storeHistoryTab();
@@ -1009,7 +1143,7 @@ function action(name, value, target, event) {
     case 'dismiss-error': return report('', true);
     case 'dismiss-notice': return report('');
     case 'sidebar': sidebarVisible = !sidebarVisible; return updateSidebarVisibility();
-    case 'inspector': return setInspector(!inspectorVisible);
+    case 'inspector': inspectorCollapsed = inspectorVisible; return setInspector(!inspectorVisible);
     case 'connection': return settings.open();
     case 'port': return settings.openPort();
     case 'copy-proxy': return copyText(status && `${status.host}:${status.port}`);
@@ -1136,11 +1270,17 @@ function importClipboard(message) {
   }, '导入');
 }
 
+document.addEventListener('pointerdown', event => {
+  if (!event.target.closest('#window-drag')) closeMenus(event.target);
+  if (!saveModeMenu.hidden && !captureSave.contains(event.target)) closeCaptureSaveMenu();
+}, true);
 document.addEventListener('click', event => {
+  const detailsMenu = event.target.closest('details[open] > .menu-items');
+  if (detailsMenu && event.target.closest('button')) detailsMenu.parentElement.open = false;
   const control = event.target.closest('[data-action],[data-page]');
   if (control?.dataset.page) navigate(control.dataset.page, control.dataset.page === 'capture');
   else if (control?.dataset.action) action(control.dataset.action, control.dataset.value, control, event);
-  if (!event.target.closest('#menus summary,#workbench-new summary')) closeMenus();
+  closeMenus(event.target);
   const choseCaptureSetting = saveModeMenu.contains(control);
   if (!saveModeMenu.hidden && (choseCaptureSetting || !captureSave.contains(event.target))) {
     closeCaptureSaveMenu(choseCaptureSetting);
@@ -1148,7 +1288,7 @@ document.addEventListener('click', event => {
 });
 byId('window-drag').addEventListener('mousedown', event => {
   if (event.button !== 0 || event.detail !== 1) return;
-  if (byId('menus').querySelector('details[open]') || byId('workbench-new').open) closeMenus();
+  if (document.querySelector(openDetailsMenus)) closeMenus();
   else send({ type: 'window_drag' });
 });
 byId('window-drag').addEventListener('dblclick', () => action('window-maximize'));

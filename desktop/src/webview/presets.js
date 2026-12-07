@@ -153,7 +153,7 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
     menu.hidden = false;
     toggle.setAttribute('aria-expanded', 'true');
   });
-  document.addEventListener('click', event => { if (!container.contains(event.target)) close(); });
+  document.addEventListener('pointerdown', event => { if (!menu.hidden && !container.contains(event.target)) close(); }, true);
   container.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !menu.hidden) { close(); toggle.focus(); }
   });

@@ -259,6 +259,100 @@ function ruleArea(parent, label, value, rows = 10) {
   return control;
 }
 
+function highlightRuleLine(line, style, content) {
+  if (style) {
+    content.append(make('span', line, style));
+    return;
+  }
+  let first = true;
+  for (const token of line.match(/\s+|#[\s\S]*|\S+/g) ?? []) {
+    const operation = token.indexOf('://');
+    if (token.startsWith('#')) {
+      content.append(make('span', token, 'rule-comment'));
+    } else if (operation > 0 && ruleOperations.includes(token.slice(0, operation))) {
+      content.append(make('span', token.slice(0, operation + 3), 'rule-operation'),
+        make('span', token.slice(operation + 3), 'rule-operand'));
+      first = false;
+    } else if (first && token.trim()) {
+      content.append(make('span', token, 'rule-pattern'));
+      first = false;
+    } else {
+      content.append(token);
+    }
+  }
+}
+
+function decorateRuleSource(source) {
+  const field = source.parentElement;
+  const editor = make('span', '', 'rule-source-editor');
+  const gutter = make('span', '', 'rule-source-gutter');
+  const numbers = make('span');
+  const panel = make('span', '', 'rule-source-panel');
+  const overlay = make('span', '', 'rule-source-overlay');
+  const content = make('span');
+  gutter.setAttribute('aria-hidden', 'true');
+  overlay.setAttribute('aria-hidden', 'true');
+  gutter.append(numbers);
+  overlay.append(content);
+  panel.append(overlay, source);
+  editor.append(gutter, panel);
+  field.classList.add('rule-source-field');
+  field.append(editor);
+  source.wrap = 'off';
+
+  let lines, styles, renderedStart, renderedEnd;
+  function render() {
+    const {clientWidth, clientHeight, scrollTop, scrollLeft} = source;
+    if (!clientHeight) return;
+    const style = getComputedStyle(source);
+    const lineHeight = parseFloat(style.lineHeight);
+    const first = Math.max(0, Math.floor((scrollTop - parseFloat(style.paddingTop)) / lineHeight));
+    const last = Math.min(lines.length, Math.ceil((scrollTop + clientHeight) / lineHeight));
+    if (first !== renderedStart || last !== renderedEnd) {
+      const rows = document.createDocumentFragment();
+      const lineNumbers = [];
+      for (let index = first; index < last; index++) {
+        lineNumbers.push(index + 1);
+        highlightRuleLine(lines[index], styles[index], rows);
+        rows.append('\n');
+      }
+      numbers.textContent = lineNumbers.join('\n');
+      content.replaceChildren(rows);
+      renderedStart = first;
+      renderedEnd = last;
+    }
+    overlay.style.width = `${clientWidth}px`;
+    overlay.style.height = `${clientHeight}px`;
+    const offset = first * lineHeight - scrollTop;
+    numbers.style.transform = `translateY(${offset}px)`;
+    content.style.transform = `translate(${-scrollLeft}px, ${offset}px)`;
+  }
+
+  function update() {
+    lines = source.value.split('\n');
+    let embedded = false;
+    styles = lines.map(line => {
+      if (embedded ? line.trim() === '```' : line.trimStart().startsWith('```')) {
+        embedded = !embedded;
+        return 'rule-fence';
+      }
+      return embedded ? 'rule-operand' : '';
+    });
+    editor.style.setProperty('--rule-line-digits', `${String(lines.length).length}ch`);
+    renderedStart = undefined;
+    render();
+  }
+
+  source.addEventListener('input', update);
+  source.addEventListener('scroll', render);
+  const resize = new ResizeObserver(() => {
+    if (source.isConnected) render();
+    else resize.disconnect();
+  });
+  resize.observe(source);
+  update();
+}
+
 function defaultLocalRule(category, capture) {
   const entry = {
     id: ruleId(), name: '新建规则', enabled: Boolean(category),
@@ -329,6 +423,7 @@ function editRule(view, previous = null, context = {}) {
     const source = ruleArea(form, part === 'files' ? '手写规则内容' : 'Value 内容', entry.text, 16);
     source.dataset.ruleSource = '';
     if (part === 'files') {
+      decorateRuleSource(source);
       source.addEventListener('keydown', event => {
         if (event.key !== 'Tab' || event.shiftKey) return;
         const prefix = source.value.slice(0, source.selectionStart).match(/(?:^|\s)([A-Za-z]+)$/)?.[1];
@@ -336,7 +431,7 @@ function editRule(view, previous = null, context = {}) {
         if (!operation) return;
         event.preventDefault();
         source.setRangeText(operation + '://', source.selectionStart - prefix.length, source.selectionEnd, 'end');
-        view.dirty = true;
+        source.dispatchEvent(new Event('input', {bubbles: true}));
       });
       form.append(make('small', ruleOperations.join(' · '), 'muted'));
       for (const diagnostic of (view.data?.diagnostics ?? []).filter(item => item.file === previous?.name)) {

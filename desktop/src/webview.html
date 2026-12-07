@@ -29,7 +29,10 @@
       <button data-action="connection" title="连接设置"><i>&#xe8b8;</i></button>
     </nav>
     <aside id="sidebar" aria-label="侧边栏"></aside>
-    <div id="sidebar-divider" role="separator" aria-label="调整侧边栏宽度" aria-orientation="vertical" tabindex="0"></div>
+    <div id="sidebar-divider" class="pane-divider">
+      <div class="pane-resize" role="separator" aria-label="调整侧边栏宽度" aria-orientation="vertical" tabindex="0"></div>
+      <button id="sidebar-toggle" class="pane-toggle" type="button" data-action="sidebar" title="收起侧边栏" aria-label="收起侧边栏" aria-controls="sidebar" aria-expanded="true"><i aria-hidden="true">&#xe5cb;</i></button>
+    </div>
     <section id="workspace">
       <div class="proxy-bar" aria-label="代理">
         <div class="proxy-address">
@@ -74,7 +77,10 @@
         </div>
         <div id="capture-split">
           {captures_html}
-          <div id="detail-divider" role="separator" aria-label="调整详情面板宽度" aria-orientation="vertical" tabindex="0" hidden></div>
+          <div id="detail-divider" class="pane-divider">
+            <div class="pane-resize" role="separator" aria-label="调整详情面板宽度" aria-orientation="vertical" tabindex="0" hidden></div>
+            <button id="detail-toggle" class="pane-toggle" type="button" data-action="inspector" title="展开详情面板" aria-label="展开详情面板" aria-controls="detail" aria-expanded="false"><i aria-hidden="true">&#xe5cb;</i></button>
+          </div>
           {detail_html}
         </div>
       </section>
