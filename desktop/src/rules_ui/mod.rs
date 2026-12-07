@@ -88,6 +88,7 @@ impl RuleCategory {
                                         | "python"
                                         | "script"
                                         | "pythonValue"
+                                        | "pythonReuse"
                                         | "scriptValue"
                                 )
                             })

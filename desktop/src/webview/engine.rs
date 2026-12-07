@@ -11,6 +11,7 @@ use recho_core::native::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::{future::Future, pin::Pin};
 use std::{net::Ipv4Addr, path::PathBuf, thread, time::Duration};
 use tokio::sync::mpsc;
@@ -370,6 +371,8 @@ pub(super) enum Message {
         group: String,
         replace: bool,
         rows: Vec<Row>,
+        #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+        removed: BTreeSet<String>,
     },
     History {
         request: u64,
@@ -1140,6 +1143,7 @@ async fn run(
                         group: batch.group,
                         replace: batch.replace,
                         rows: batch.rows.into_values().collect(),
+                        removed: batch.removed,
                     });
                 }
             }

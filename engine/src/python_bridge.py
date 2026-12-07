@@ -7,8 +7,10 @@ import base64
 import email
 import email.policy
 import http.client
+import io
 import json
 import os
+import struct
 import sys
 import time
 import traceback
@@ -250,8 +252,7 @@ class Highlight:
     none, red, yellow, green, blue, teal, strikethrough = 'none', 'red', 'yellow', 'green', 'blue', 'teal', 'strikethrough'
 
 
-def main():
-    payload = json.load(sys.stdin)
+def invoke(payload):
     request = HttpRequest(payload['request'])
     response = HttpResponse(payload['response'], request) if payload.get('response') else None
     context = Context(request, payload.get('shared'))
@@ -274,11 +275,59 @@ def main():
             request = value
         result = {'request': request.wire(), 'shared': context.wire()}
         if response: result['response'] = response.wire()
-    json.dump(result, sys.stdout, ensure_ascii=False, allow_nan=False)
+    return result
+
+
+class Console(io.TextIOBase):
+    encoding = 'utf-8'
+    limit = 64 * 1024
+
+    def __init__(self):
+        self.data = bytearray()
+        self.truncated = False
+
+    def write(self, text):
+        limit = self.limit - len(self.data)
+        chunk = text[:limit].encode('utf-8', errors='replace')
+        self.data.extend(chunk[:limit])
+        self.truncated |= len(chunk) > limit or len(text) > limit
+        return len(text)
+
+
+def worker():
+    # Keep the transport separate from the script's stdout, stderr, and stdin.
+    incoming = os.fdopen(os.dup(sys.stdin.fileno()), 'rb')
+    outgoing = os.fdopen(os.dup(sys.stdout.fileno()), 'wb')
+    del sys.argv[1:]
+    with open(os.devnull, 'r+b', buffering=0) as null:
+        for fd in (0, 1, 2):
+            os.dup2(null.fileno(), fd)
+    for line in incoming:
+        console = Console()
+        status = 0
+        with contextlib.redirect_stderr(console):
+            try:
+                result = json.dumps(invoke(json.loads(line)), ensure_ascii=False, allow_nan=False).encode('utf-8')
+                if len(result) > 40 * 1024 * 1024:
+                    status, result = 2, b''
+            except BaseException:
+                traceback.print_exc()
+                status, result = 1, b''
+        outgoing.write(struct.pack('<BII?', status, len(result), len(console.data), console.truncated))
+        outgoing.write(result)
+        outgoing.write(console.data)
+        outgoing.flush()
+        if status:
+            return
+        del line, result, console
 
 
 if __name__ == '__main__':
-    try: main()
+    try:
+        if sys.argv[1:] == ['--recho-worker']:
+            worker()
+        else:
+            json.dump(invoke(json.load(sys.stdin)), sys.stdout, ensure_ascii=False, allow_nan=False)
     except BaseException:
         traceback.print_exc(file=sys.stderr)
         sys.exit(1)

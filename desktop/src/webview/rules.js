@@ -66,7 +66,7 @@ function ruleCategory(entry, category) {
   if (category === 'breakpoint') return phases.some(phase => phase.breakpoint);
   const scriptKeys = ['python', 'script', 'pythonValue', 'scriptValue'];
   if (category === 'script') return phases.some(phase => scriptKeys.some(key => key in phase));
-  return !category || entry.mock || phases.some(phase => Object.keys(phase).some(key => key !== 'breakpoint' && !scriptKeys.includes(key)));
+  return !category || entry.mock || phases.some(phase => Object.keys(phase).some(key => !['breakpoint', 'pythonReuse', ...scriptKeys].includes(key)));
 }
 
 function withRuleConfirmation(view, callback, message = '放弃未保存的修改？') {
@@ -408,6 +408,24 @@ function localRuleFields(form, entry) {
       choice.value = '';
     });
     if (key !== 'mock') {
+      const reuse = networkInput(fields, '复用 Python 进程（模块状态可能跨请求保留）', false, 'checkbox');
+      const updateReuse = () => {
+        let action;
+        try { action = JSON.parse(area.value || '{}'); }
+        catch { reuse.disabled = true; return; }
+        reuse.disabled = !(action?.python || action?.pythonValue);
+        reuse.parentElement.hidden = reuse.disabled;
+        reuse.checked = action?.pythonReuse === true;
+      };
+      area.addEventListener('input', updateReuse);
+      reuse.addEventListener('change', () => {
+        const action = JSON.parse(area.value);
+        if (reuse.checked) action.pythonReuse = true;
+        else delete action.pythonReuse;
+        area.value = JSON.stringify(action, null, 2);
+        area.dispatchEvent(new Event('input', {bubbles: true}));
+      });
+      updateReuse();
       const sample = ruleArea(fields, '修改预览输入', '', 2);
       const result = make('pre', '', 'rule-preview');
       fields.append(workspaceButton('预览修改', () => {

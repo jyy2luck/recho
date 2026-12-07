@@ -1116,8 +1116,20 @@ impl Recho {
             if captures.replace {
                 self.capture_positions.clear();
                 self.rows.clear();
+            } else if !captures.removed.is_empty() {
+                self.rows.retain(|row| !captures.removed.contains(&row.id));
+                self.capture_positions = self
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| (row.id.clone(), index))
+                    .collect();
             }
-            let changed = (!captures.replace).then(|| captures.rows.keys().cloned().collect());
+            let changed = (!captures.replace).then(|| {
+                let mut changed = captures.removed;
+                changed.extend(captures.rows.keys().cloned());
+                changed
+            });
             let mut incoming: Vec<_> = captures.rows.into_values().collect();
             incoming.sort_by(|a, b| a.started_at.cmp(&b.started_at));
             for row in incoming {

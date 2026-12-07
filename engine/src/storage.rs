@@ -426,6 +426,7 @@ impl History {
         Ok(result)
     }
     pub fn insert(&mut self, session: &Session) {
+        self.trim_live_record_pressure();
         if let Some(pending) = &mut self.pending_captures
             && pending
                 .stage(&mut session.clone(), [None; 4], false)
@@ -718,6 +719,9 @@ impl History {
         Ok(())
     }
     fn forget_captures(&mut self, ids: Vec<String>) {
+        if !ids.is_empty() {
+            self.reset_capture_updates();
+        }
         if let Some(pending) = &mut self.pending_captures {
             for id in &ids {
                 pending.remove(id);
@@ -733,14 +737,15 @@ impl History {
         let removed: std::collections::BTreeSet<_> = ids.into_iter().collect();
         self.sessions.retain(|s| !removed.contains(&s.id));
         self.drop_volatile_bodies(&removed);
-        for id in &removed {
-            self.live_details.remove(id);
-            self.live_ids.remove(id);
-            self.inflight_captures.remove(id);
-            self.session_revisions.remove(id);
+        for id in removed {
+            self.live_details.remove(&id);
+            self.inflight_captures.remove(&id);
+            self.session_revisions.remove(&id);
+            if let Some((group, _)) = self.live_ids.remove(&id) {
+                self.remove_capture_update(id, group);
+            }
         }
         self.revision += 1;
-        self.reset_capture_updates();
     }
     pub fn get(&self, id: &str) -> Result<Option<Session>> {
         if let Some(session) = self.sessions.iter().find(|s| s.id == id) {
@@ -819,7 +824,7 @@ impl History {
             .and_then(|pending| pending.entries.get(id))
             .and_then(|entry| entry.bodies[index].as_ref())
         {
-            return Ok(body.to_vec());
+            return Ok(body.load()?.into_owned());
         }
         if incognito {
             return self

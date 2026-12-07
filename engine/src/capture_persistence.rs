@@ -1,5 +1,10 @@
 use super::*;
-use std::{borrow::Cow, collections::BTreeSet, sync::OnceLock, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::BTreeSet,
+    sync::{OnceLock, Weak},
+    time::Duration,
+};
 
 const BATCH_BYTES: usize = 1024 * 1024;
 const BATCH_RECORDS: usize = 128;
@@ -9,6 +14,7 @@ const MAX_LIVE_BODY_BYTES: usize = 256 * 1024 * 1024;
 pub(super) const MAX_SUMMARY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RECORDS: usize = 4096;
 const PREVIEW_BYTES: usize = 512;
+const SCRATCH_BODY_THRESHOLD: usize = 8 * 1024;
 const LIVE_CLEANUP_INTERVAL: Duration = Duration::from_secs(10);
 const STORAGE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const RECLAIM_PAGES: u32 = 256;
@@ -40,7 +46,7 @@ impl CaptureWriter {
                 self.prune(history, retention)?;
                 maintenance.last_prune = Some((retention, Instant::now()));
             }
-            Self::trim_live_overflow(&mut history.lock().unwrap(), &mut maintenance);
+            Self::trim_live_overflow(&mut history.lock().unwrap(), Some(&mut maintenance));
         }
         loop {
             let (generation, candidates, age) = {
@@ -253,28 +259,33 @@ impl CaptureWriter {
         Ok(())
     }
 
-    fn trim_live_overflow(history: &mut History, maintenance: &mut Maintenance) {
+    fn trim_live_overflow(history: &mut History, mut maintenance: Option<&mut Maintenance>) {
         let mut groups = BTreeMap::new();
         for (group, _) in history.live_ids.values() {
             *groups.entry(group.as_str()).or_insert(0usize) += 1;
         }
         let limit = history.live_capture_limit;
-        maintenance.overflow_since.retain(|group, _| {
-            groups
-                .get(group.as_str())
-                .is_some_and(|&count| count > limit)
-        });
+        if let Some(maintenance) = maintenance.as_deref_mut() {
+            maintenance.overflow_since.retain(|group, _| {
+                groups
+                    .get(group.as_str())
+                    .is_some_and(|&count| count > limit)
+            });
+        }
 
         let mut due = BTreeMap::new();
         for (group, count) in groups {
-            if count > limit {
-                let since = maintenance
-                    .overflow_since
-                    .entry(group.into())
-                    .or_insert_with(Instant::now);
-                if since.elapsed() >= LIVE_CLEANUP_INTERVAL {
-                    due.insert(group, (count - limit, Vec::new()));
-                }
+            if count > limit
+                && maintenance.as_deref_mut().is_none_or(|maintenance| {
+                    maintenance
+                        .overflow_since
+                        .entry(group.into())
+                        .or_insert_with(Instant::now)
+                        .elapsed()
+                        >= LIVE_CLEANUP_INTERVAL
+                })
+            {
+                due.insert(group, (count - limit, Vec::new()));
             }
         }
         for (id, (group, number)) in &history.live_ids {
@@ -364,16 +375,87 @@ impl CaptureWriter {
 
 pub(super) struct PendingCapture {
     pub(super) session: Session,
-    pub(super) bodies: [Option<Arc<[u8]>>; 4],
+    pub(super) bodies: [Option<StoredBody>; 4],
     summary_bytes: usize,
     queued_at: Instant,
     preview_only: bool,
     prepared: OnceLock<PreparedCapture>,
 }
 
+#[derive(Clone)]
+pub(super) enum StoredBody {
+    Memory(Arc<[u8]>),
+    Scratch(Arc<ScratchBody>),
+}
+
+impl StoredBody {
+    fn len(&self) -> usize {
+        match self {
+            Self::Memory(bytes) => bytes.len(),
+            Self::Scratch(body) => body.len,
+        }
+    }
+
+    pub(super) fn load(&self) -> Result<Cow<'_, [u8]>> {
+        Ok(match self {
+            Self::Memory(bytes) => Cow::Borrowed(bytes),
+            Self::Scratch(body) => Cow::Owned(body.db.lock().unwrap().query_row(
+                "SELECT bytes FROM bodies WHERE rowid = ?1",
+                [body.rowid],
+                |row| row.get(0),
+            )?),
+        })
+    }
+}
+
+pub(super) struct ScratchBody {
+    db: Arc<Mutex<Connection>>,
+    rowid: i64,
+    len: usize,
+}
+
+impl ScratchBody {
+    fn store(database: &mut Weak<Mutex<Connection>>, bytes: &[u8]) -> Result<Self> {
+        let db = if let Some(db) = database.upgrade() {
+            db
+        } else {
+            // An empty SQLite filename creates a private database which SQLite deletes on close.
+            let db = Connection::open("")?;
+            db.execute_batch(
+                "PRAGMA temp_store=FILE; PRAGMA cache_size=-2048; PRAGMA journal_mode=MEMORY;
+                 PRAGMA max_page_count=131072; CREATE TABLE bodies(bytes BLOB NOT NULL);",
+            )?;
+            let db = Arc::new(Mutex::new(db));
+            *database = Arc::downgrade(&db);
+            db
+        };
+        let rowid = {
+            let connection = db.lock().unwrap();
+            connection
+                .prepare_cached("INSERT INTO bodies(bytes) VALUES (?1)")?
+                .execute([bytes])?;
+            connection.last_insert_rowid()
+        };
+        Ok(Self {
+            db,
+            rowid,
+            len: bytes.len(),
+        })
+    }
+}
+
+impl Drop for ScratchBody {
+    fn drop(&mut self) {
+        let db = self.db.lock().unwrap();
+        if let Ok(mut delete) = db.prepare_cached("DELETE FROM bodies WHERE rowid = ?1") {
+            let _ = delete.execute([self.rowid]);
+        }
+    }
+}
+
 impl PendingCapture {
     fn body_bytes(&self) -> usize {
-        self.bodies.iter().flatten().map(|body| body.len()).sum()
+        self.bodies.iter().flatten().map(StoredBody::len).sum()
     }
 
     fn prepare(&self) -> Result<&PreparedCapture> {
@@ -394,13 +476,15 @@ impl PendingCapture {
             Cow::Borrowed(_) => previews,
             Cow::Owned(packed) => packed,
         };
-        let bodies = self.bodies.each_ref().map(|body| {
-            body.as_ref()
-                .and_then(|bytes| match capture_codec::pack(bytes) {
-                    (_, Cow::Borrowed(_)) => None,
-                    (codec, Cow::Owned(packed)) => Some((codec, packed)),
-                })
-        });
+        let mut bodies = [None, None, None, None];
+        for (packed, body) in bodies.iter_mut().zip(&self.bodies) {
+            if let Some(body) = body {
+                let bytes = body.load()?;
+                if let (codec, Cow::Owned(bytes)) = capture_codec::pack(&bytes) {
+                    *packed = Some((codec, bytes));
+                }
+            }
+        }
         let document = serde_json::to_string(&session)?;
         Ok(self.prepared.get_or_init(|| PreparedCapture {
             document,
@@ -430,7 +514,7 @@ impl PreparedCapture {
             .zip(&self.bodies)
             .map(|(original, packed)| {
                 packed.as_ref().map_or_else(
-                    || original.as_ref().map_or(0, |bytes| bytes.len()),
+                    || original.as_ref().map_or(0, StoredBody::len),
                     |(_, bytes)| bytes.len(),
                 )
             });
@@ -448,6 +532,7 @@ pub(super) struct PendingCaptures {
     retired_bytes: usize,
     body_bytes: usize,
     summary_bytes: usize,
+    scratch: Weak<Mutex<Connection>>,
 }
 
 impl PendingCaptures {
@@ -471,6 +556,7 @@ impl PendingCaptures {
             retired_bytes: 0,
             body_bytes: 0,
             summary_bytes: 0,
+            scratch: Weak::new(),
         })
     }
 
@@ -548,7 +634,17 @@ impl PendingCaptures {
             if full && capture.length > MAX_LIVE_BODY_BYTES.saturating_sub(used) {
                 return Err(crate::wire::Error::new(507, "实时正文缓冲区已满"));
             }
-            retained[index] = full.then(|| Arc::<[u8]>::from(capture.archive()));
+            retained[index] = full.then(|| {
+                let bytes = capture.archive();
+                if !session.incognito
+                    && bytes.len() >= SCRATCH_BODY_THRESHOLD
+                    && let Ok(body) = ScratchBody::store(&mut self.scratch, bytes)
+                {
+                    StoredBody::Scratch(Arc::new(body))
+                } else {
+                    StoredBody::Memory(Arc::from(bytes))
+                }
+            });
             used += retained[index].as_ref().map_or(0, |body| body.len());
             *session.body_complete_mut(index) = Some(full);
         }
@@ -596,7 +692,10 @@ impl PendingCaptures {
             ));
         }
         let was_saved = self.saved.remove(&session.id);
-        let cached = retained.clone();
+        let cached = retained.each_ref().map(|body| match body {
+            Some(StoredBody::Memory(bytes)) => Some(bytes.clone()),
+            _ => None,
+        });
         let next = Arc::new(PendingCapture {
             session: saved,
             bodies: retained,
@@ -749,13 +848,19 @@ impl PendingCaptures {
                 continue;
             }
             for (index, phase) in CAPTURE_BODY_PHASES.into_iter().enumerate() {
-                if let Some(bytes) = &item.bodies[index] {
-                    let (codec, stored) = prepared.bodies[index]
-                        .as_ref()
-                        .map_or((0, bytes.as_ref()), |(codec, bytes)| {
-                            (*codec, bytes.as_slice())
-                        });
-                    body.execute(params![item.session.id, phase, stored, codec, bytes.len()])?;
+                if let Some(source) = &item.bodies[index] {
+                    let (codec, stored) = if let Some((codec, packed)) = &prepared.bodies[index] {
+                        (*codec, Cow::Borrowed(packed.as_slice()))
+                    } else {
+                        (0, source.load()?)
+                    };
+                    body.execute(params![
+                        item.session.id,
+                        phase,
+                        stored.as_ref(),
+                        codec,
+                        source.len()
+                    ])?;
                 }
             }
         }
@@ -791,6 +896,88 @@ mod tests {
     use super::*;
 
     const TEST_ARCHIVE_AGE: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn scratch_bodies_preserve_detail_and_archive_then_release_on_clear() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut history = History::open(directory.path(), 200).unwrap();
+        history.enable_desktop_captures().unwrap();
+        let writer = history.capture_writer().unwrap();
+        let history = Arc::new(Mutex::new(history));
+        let mut record = Recording::new_hidden(
+            history.clone(),
+            "proxy",
+            "GET",
+            "http://localhost/scratch",
+            Headers::new(),
+            64,
+            false,
+        );
+        record.response.add(b"small");
+        let mut session = record.finish(None);
+        let bytes = vec![b'x'; SCRATCH_BODY_THRESHOLD];
+        let mut capture = Capture::with_archive(64, bytes.len());
+        capture.add(&bytes);
+        {
+            let mut store = history.lock().unwrap();
+            assert_eq!(
+                store
+                    .live_details
+                    .get(&session.id, crate::native::Phase::Response)
+                    .unwrap()
+                    .bytes,
+                b"small"
+            );
+            store.save_desktop(&mut session, [None, Some(&capture), None, None], false);
+            assert!(
+                store
+                    .live_details
+                    .get(&session.id, crate::native::Phase::Response)
+                    .is_none()
+            );
+            let scratch = &store.pending_captures.as_ref().unwrap().scratch;
+            assert!(scratch.upgrade().is_some());
+            assert_eq!(store.body(&session.id, "response").unwrap().0, bytes);
+        }
+        assert_eq!(writer.archive(&history, "default", None).unwrap(), (1, 0));
+        let mut store = history.lock().unwrap();
+        store.clear_group("default");
+        assert!(
+            store
+                .pending_captures
+                .as_ref()
+                .unwrap()
+                .scratch
+                .upgrade()
+                .is_none()
+        );
+        assert_eq!(store.body(&session.id, "response").unwrap().0, bytes);
+        store.incognito = true;
+        drop(store);
+        let mut record = Recording::new_hidden(
+            history.clone(),
+            "proxy",
+            "GET",
+            "http://localhost/private",
+            Headers::new(),
+            64,
+            false,
+        );
+        record.response.add(&bytes);
+        let private = record.finish(None);
+        let store = history.lock().unwrap();
+        assert!(private.incognito);
+        assert!(
+            store
+                .pending_captures
+                .as_ref()
+                .unwrap()
+                .scratch
+                .upgrade()
+                .is_none()
+        );
+        assert_eq!(store.body(&private.id, "response").unwrap().0, bytes);
+    }
 
     #[test]
     fn capture_batches_retry_without_losing_live_data_or_reviving_deleted_records() {
@@ -1032,7 +1219,38 @@ mod tests {
             assert_eq!(preview, &prefix);
             assert!(preview.capacity() <= PREVIEW_BYTES);
         }
-        assert_eq!(entry.bodies[1].as_deref(), Some(text.as_bytes()));
+        assert_eq!(
+            entry.bodies[1].as_ref().unwrap().load().unwrap(),
+            text.as_bytes()
+        );
+    }
+
+    #[test]
+    fn record_pressure_trims_overflow_before_admitting_the_next_capture() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut history = History::open(directory.path(), 200).unwrap();
+        history.enable_desktop_captures().unwrap();
+        history.live_capture_limit = 3_000;
+        for number in 0..MAX_RECORDS {
+            history.insert(&Session {
+                id: number.to_string(),
+                capture_group: "default".into(),
+                ..Default::default()
+            });
+        }
+        assert_eq!(history.live_ids.len(), MAX_RECORDS);
+        history.inflight_captures.insert("0".into());
+        let next = Session {
+            id: "next".into(),
+            capture_group: "default".into(),
+            ..Default::default()
+        };
+        history.insert(&next);
+        assert!(history.error.is_none());
+        assert_eq!(history.live_ids.len(), history.live_capture_limit + 1);
+        assert!(history.live_ids.contains_key("0"));
+        assert!(!history.live_ids.contains_key("1"));
+        assert!(history.live_ids.contains_key(&next.id));
     }
 
     #[test]
@@ -1434,6 +1652,16 @@ mod tests {
 }
 
 impl History {
+    pub(super) fn trim_live_record_pressure(&mut self) {
+        if self
+            .pending_captures
+            .as_ref()
+            .is_some_and(|pending| pending.entries.len() >= MAX_RECORDS)
+        {
+            CaptureWriter::trim_live_overflow(self, None);
+        }
+    }
+
     pub(crate) fn capture_writer(&self) -> Option<CaptureWriter> {
         self.pending_captures.as_ref().map(|p| p.writer.clone())
     }
@@ -1499,6 +1727,18 @@ impl History {
             self.revision += 1;
             self.session_revisions
                 .insert(session.id.clone(), self.revision);
+        }
+        if bodies
+            .iter()
+            .zip([
+                session.request_body_complete,
+                session.response_body_complete,
+                session.original_request.body_complete,
+                session.original_response.body_complete,
+            ])
+            .any(|(body, complete)| body.is_none() && complete == Some(true))
+        {
+            self.live_details.remove(&session.id);
         }
         self.publish_capture_with_bodies(session, bodies);
     }

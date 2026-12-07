@@ -8,12 +8,14 @@ use std::collections::BTreeSet;
 pub(crate) struct CaptureUpdates {
     reload: bool,
     rows: BTreeMap<String, Row>,
+    removed: BTreeMap<String, String>,
 }
 
 pub struct CaptureBatch {
     pub group: String,
     pub replace: bool,
     pub rows: BTreeMap<String, Row>,
+    pub removed: BTreeSet<String>,
 }
 
 pub struct HistoryDay {
@@ -121,13 +123,24 @@ impl History {
             self.live_details.publish(session, bodies);
             let mut row = Row::from(session);
             row.live_id = self.live_ids.get(&session.id).map(|(_, number)| *number);
+            updates.removed.remove(&session.id);
             updates.rows.insert(session.id.clone(), row);
+        }
+    }
+
+    pub(super) fn remove_capture_update(&mut self, id: String, group: String) {
+        if let Some(updates) = &mut self.desktop_updates
+            && !updates.reload
+        {
+            updates.rows.remove(&id);
+            updates.removed.insert(id, group);
         }
     }
 
     pub(super) fn reset_capture_updates(&mut self) {
         if let Some(updates) = &mut self.desktop_updates {
             updates.rows.clear();
+            updates.removed.clear();
             updates.reload = true;
         }
     }
@@ -141,7 +154,7 @@ impl History {
             return Ok(None);
         };
         let replace = switched || updates.reload;
-        let rows = if replace {
+        let (rows, removed) = if replace {
             let ids: Vec<_> = self
                 .live_ids
                 .iter()
@@ -178,20 +191,28 @@ impl History {
             }
             let updates = self.desktop_updates.as_mut().unwrap();
             updates.rows.clear();
+            updates.removed.clear();
             updates.reload = false;
-            rows
+            (rows, BTreeSet::new())
         } else {
-            let mut rows = std::mem::take(&mut self.desktop_updates.as_mut().unwrap().rows);
+            let updates = self.desktop_updates.as_mut().unwrap();
+            let mut rows = std::mem::take(&mut updates.rows);
             rows.retain(|_, row| row.group == group);
-            if rows.is_empty() {
+            let removed: BTreeSet<_> = std::mem::take(&mut updates.removed)
+                .into_iter()
+                .filter(|(_, current)| current == group)
+                .map(|(id, _)| id)
+                .collect();
+            if rows.is_empty() && removed.is_empty() {
                 return Ok(None);
             }
-            rows
+            (rows, removed)
         };
         Ok(Some(CaptureBatch {
             group: group.into(),
             replace,
             rows,
+            removed,
         }))
     }
 
@@ -746,6 +767,55 @@ mod tests {
             history.find_capture("1", true).unwrap().unwrap()["id"],
             other.id
         );
+    }
+
+    #[test]
+    fn live_eviction_publishes_only_removed_ids_and_new_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::open(dir.path(), 200).unwrap();
+        history.enable_desktop_captures().unwrap();
+        let now = "2026-11-25T12:00:00.000Z";
+        history.insert(&capture("old", "default", now));
+        history.insert(&capture("keep", "default", now));
+        history.insert(&capture("other", "other-tab", now));
+        let initial = history
+            .take_capture_batch("default", false)
+            .unwrap()
+            .unwrap();
+        assert!(initial.replace);
+        assert_eq!(initial.rows.len(), 2);
+
+        history.insert(&capture("new", "default", now));
+        history.insert(&capture("evicted-before-publish", "default", now));
+        history.remove_live_rows(vec![
+            "old".into(),
+            "other".into(),
+            "evicted-before-publish".into(),
+        ]);
+        let delta = history
+            .take_capture_batch("default", false)
+            .unwrap()
+            .unwrap();
+        assert!(!delta.replace);
+        assert_eq!(
+            delta.rows.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["new"]
+        );
+        assert_eq!(
+            delta.removed,
+            ["evicted-before-publish".into(), "old".into()].into()
+        );
+        assert!(
+            history
+                .take_capture_batch("default", false)
+                .unwrap()
+                .is_none()
+        );
+        let switched = history
+            .take_capture_batch("other-tab", true)
+            .unwrap()
+            .unwrap();
+        assert!(switched.replace && switched.rows.is_empty() && switched.removed.is_empty());
     }
 
     #[test]

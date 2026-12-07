@@ -680,6 +680,9 @@ impl ActionEditor {
                 self.preview = None;
                 self.preview_reply = None;
             }
+            Action::Python => {
+                fields.remove("pythonReuse");
+            }
             _ => {}
         }
         if fields.is_empty() {
@@ -737,7 +740,16 @@ impl ActionEditor {
                         }
                         Action::Replace => self.replacement(ui, phase, form),
                         Action::Modify => self.modifier(ui, form.worker, phase),
-                        Action::Python => self.script(ui, "python", "pythonValue", "python", form),
+                        Action::Python => {
+                            let changed = bool_field(
+                                ui,
+                                &mut self.value,
+                                "pythonReuse",
+                                "复用 Python 进程（模块状态可能跨请求保留）",
+                                false,
+                            );
+                            self.script(ui, "python", "pythonValue", "python", form) | changed
+                        }
                         Action::JavaScript => {
                             self.script(ui, "script", "scriptValue", "javascript", form)
                         }

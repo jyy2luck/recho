@@ -134,6 +134,13 @@ impl Inbox {
             && pending.group == next.group
             && !next.replace
         {
+            for id in &next.removed {
+                pending.rows.remove(id);
+            }
+            for id in next.rows.keys() {
+                pending.removed.remove(id);
+            }
+            pending.removed.extend(next.removed);
             pending.rows.extend(next.rows);
         } else {
             self.captures = Some(next);
@@ -674,10 +681,11 @@ mod tests {
     #[test]
     fn mailbox_preserves_unread_rows_and_replaces_them_on_clear() {
         let mut inbox = Inbox::default();
-        let batch = |replace, rows| CaptureBatch {
+        let batch = |replace, rows, removed| CaptureBatch {
             group: "default".into(),
             replace,
             rows,
+            removed,
         };
         let row = Row {
             live_id: None,
@@ -706,11 +714,28 @@ mod tests {
         };
         let mut updated = row.clone();
         updated.status = 204;
-        inbox.captures(batch(true, [(row.id.clone(), row)].into()));
-        inbox.captures(batch(false, [(updated.id.clone(), updated)].into()));
+        inbox.captures(batch(
+            true,
+            [(row.id.clone(), row)].into(),
+            Default::default(),
+        ));
+        inbox.captures(batch(
+            false,
+            [(updated.id.clone(), updated.clone())].into(),
+            Default::default(),
+        ));
         assert_eq!(inbox.captures.as_ref().unwrap().rows["one"].status, 204);
         assert!(inbox.captures.as_ref().unwrap().replace);
-        inbox.captures(batch(true, Default::default()));
+        inbox.captures(batch(false, Default::default(), ["one".into()].into()));
+        assert!(inbox.captures.as_ref().unwrap().rows.is_empty());
+        assert!(inbox.captures.as_ref().unwrap().removed.contains("one"));
+        inbox.captures(batch(
+            false,
+            [(updated.id.clone(), updated)].into(),
+            Default::default(),
+        ));
+        assert!(inbox.captures.as_ref().unwrap().removed.is_empty());
+        inbox.captures(batch(true, Default::default(), Default::default()));
         assert!(inbox.captures.unwrap().rows.is_empty());
     }
 }

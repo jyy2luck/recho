@@ -306,6 +306,8 @@ pub struct Action {
     script_value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     python_value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    python_reuse: Option<bool>,
     #[serde(skip)]
     resolved: ResolvedValues,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -399,6 +401,9 @@ impl Action {
         }
         if self.python_value.is_some() && self.python.is_some() {
             return Err(Error::bad("Choose python or pythonValue"));
+        }
+        if self.python_reuse == Some(true) && self.python.is_none() && self.python_value.is_none() {
+            return Err(Error::bad("pythonReuse requires python or pythonValue"));
         }
         if let Some(path) = &self.body_file {
             if !Path::new(path).is_absolute() {
@@ -1023,6 +1028,7 @@ pub struct Rules {
     pending: Mutex<BTreeMap<String, Entry>>,
     breakpoint_ms: u64,
     script_ms: u64,
+    python_workers: crate::python::WorkerPool,
     settings: Mutex<crate::settings::Settings>,
 }
 struct PauseGuard {
@@ -1100,6 +1106,7 @@ impl Rules {
             pending: Mutex::new(BTreeMap::new()),
             breakpoint_ms,
             script_ms,
+            python_workers: crate::python::WorkerPool::default(),
             settings: Mutex::new(crate::settings::Settings::default()),
         })
     }
@@ -1250,12 +1257,14 @@ impl Rules {
                         let python = action.python.take();
                         let resolved_script = action.resolved.script.take();
                         let resolved_python = action.resolved.python.take();
+                        let python_reuse = action.python_reuse;
                         let breakpoint = action.breakpoint;
                         *action = Action::default();
                         action.script = script;
                         action.python = python;
                         action.resolved.script = resolved_script;
                         action.resolved.python = resolved_python;
+                        action.python_reuse = python_reuse;
                         action.breakpoint = breakpoint;
                     }
                     if !settings.script_enabled {
@@ -1263,6 +1272,7 @@ impl Rules {
                         action.python = None;
                         action.resolved.script = None;
                         action.resolved.python = None;
+                        action.python_reuse = None;
                     }
                     if !settings.breakpoint_enabled {
                         action.breakpoint = None;
@@ -1593,15 +1603,19 @@ impl Rules {
                 }
                 let mut scripted = None;
                 if let Some(source) = change.python() {
-                    let (executable, python_timeout) = {
+                    let (executable, python_timeout, reuse) = {
                         let settings = self.settings.lock().unwrap();
                         (
                             settings.python_executable.clone(),
                             settings.python_timeout_ms,
+                            change.python_reuse == Some(true) && !settings.incognito,
                         )
                     };
                     let (updated, _, context) = crate::python::execute_for_rule(
-                        Some(&rule.id),
+                        Some(crate::python::RuleHook {
+                            id: &rule.id,
+                            reuse: reuse.then_some(&self.python_workers),
+                        }),
                         &executable,
                         source,
                         &req,
@@ -1707,15 +1721,19 @@ impl Rules {
             }
             let mut scripted = None;
             if let Some(source) = change.python() {
-                let (executable, python_timeout) = {
+                let (executable, python_timeout, reuse) = {
                     let settings = self.settings.lock().unwrap();
                     (
                         settings.python_executable.clone(),
                         settings.python_timeout_ms,
+                        change.python_reuse == Some(true) && !settings.incognito,
                     )
                 };
                 let (_, updated, context) = crate::python::execute_for_rule(
-                    Some(&rule.id),
+                    Some(crate::python::RuleHook {
+                        id: &rule.id,
+                        reuse: reuse.then_some(&self.python_workers),
+                    }),
                     &executable,
                     source,
                     req,
@@ -1761,5 +1779,6 @@ impl Rules {
     }
     pub fn close(&self) {
         self.pending.lock().unwrap().clear();
+        self.python_workers.close();
     }
 }

@@ -603,7 +603,10 @@ async fn capture_python_rules_beyond_free_quota_keep_their_own_console_output() 
     // Tracebacks must retain the rule identity just like normal console output.
     assert!(
         crate::python::execute_for_rule(
-            Some("console-local-error"),
+            Some(crate::python::RuleHook {
+                id: "console-local-error",
+                reuse: None,
+            }),
             crate::python::default_executable(),
             "def onRequest(context, request):\n    raise ValueError('local console failure')\n",
             &req,

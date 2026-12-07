@@ -32,6 +32,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   let ascending = true;
   let flexibleUrl = true;
   let paintPending = false;
+  let paintedRows = new Map();
   let marked = new Set();
   let highlight = '';
   let history = false;
@@ -51,12 +52,21 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       onSelect(id, true);
     }
     onCount(ids.length, rows.size, selection.size);
-    grid.removeAttribute("aria-activedescendant");
+    paintSelection();
+  }
+
+  function paintSelection() {
+    let activeDescendant = null;
     for (const row of rowGroup.children) {
       const active = row.dataset.id === current;
       row.classList.toggle("active", active);
-      row.setAttribute("aria-selected", selection.has(row.dataset.id));
-      if (active) grid.setAttribute("aria-activedescendant", row.id);
+      const selected = String(selection.has(row.dataset.id));
+      if (row.getAttribute("aria-selected") !== selected) row.setAttribute("aria-selected", selected);
+      if (active) activeDescendant = row.id;
+    }
+    if (grid.getAttribute("aria-activedescendant") !== activeDescendant) {
+      if (activeDescendant === null) grid.removeAttribute("aria-activedescendant");
+      else grid.setAttribute("aria-activedescendant", activeDescendant);
     }
   }
 
@@ -203,16 +213,11 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     layoutColumns();
   }
 
-  function renderRow(record, index) {
+  function renderRow(record) {
     const row = document.createElement("div");
-    row.className = index % 2 === 0 ? "capture-row striped" : "capture-row";
-    if (record.id === current) row.classList.add("active");
-    row.id = `capture-row-${index}`;
+    row.className = "capture-row";
     row.dataset.id = record.id;
-    if (marked.has(record.id)) row.dataset.highlight = highlight;
     row.setAttribute("role", "row");
-    row.setAttribute("aria-rowindex", index + 2);
-    row.setAttribute("aria-selected", selection.has(record.id));
     const values = cellValues(record);
     for (const [column, value] of values.entries()) {
       const cell = document.createElement("div");
@@ -250,15 +255,35 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       paintPending = false;
       const start = Math.max(0, Math.floor(grid.scrollTop / rowHeight) - 4);
       const end = Math.min(ids.length, Math.ceil((grid.scrollTop + grid.clientHeight - header.offsetHeight) / rowHeight) + 4);
-      const visible = document.createDocumentFragment();
-      grid.removeAttribute("aria-activedescendant");
+      const nextRows = new Map();
+      const visible = [];
       for (let index = start; index < end; index++) {
-        const row = renderRow(rows.get(ids[index]), index);
-        visible.append(row);
-        if (ids[index] === current) grid.setAttribute("aria-activedescendant", row.id);
+        const id = ids[index];
+        const record = rows.get(id);
+        const previous = paintedRows.get(id);
+        const entry = previous?.record === record ? previous : {record, node: renderRow(record), index: -1};
+        const row = entry.node;
+        if (entry.index !== index) {
+          entry.index = index;
+          row.classList.toggle("striped", index % 2 === 0);
+          row.id = `capture-row-${index}`;
+          row.setAttribute("aria-rowindex", index + 2);
+        }
+        const color = marked.has(id) ? highlight : undefined;
+        if (row.dataset.highlight !== color) {
+          if (color === undefined) delete row.dataset.highlight;
+          else row.dataset.highlight = color;
+        }
+        nextRows.set(id, entry);
+        visible.push(row);
       }
+      paintedRows = nextRows;
       rowGroup.style.transform = `translateY(${start * rowHeight}px)`;
-      rowGroup.replaceChildren(visible);
+      const children = rowGroup.children;
+      if (visible.length !== children.length || visible.some((row, index) => row !== children[index])) {
+        rowGroup.replaceChildren(...visible);
+      }
+      paintSelection();
     });
   }
 
@@ -427,7 +452,6 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       }
       for (const id of message.removed ?? []) {
         orderChanged = rows.delete(id) || orderChanged;
-        hidden.delete(id);
       }
       if (orderChanged) updateResults();
       if (selectedChanged && current === previousCurrent) onSelect(current, false);
@@ -444,6 +468,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       selectionChanged(selection.has(state?.current) ? state.current : selection.values().next().value ?? null);
     },
     setMode(archived, showDates = false) {
+      if (history !== archived || allDates !== showDates) paintedRows.clear();
       history = archived;
       allDates = showDates;
       headings[0].firstElementChild.textContent = allDates ? '日期 / ID' : 'ID';

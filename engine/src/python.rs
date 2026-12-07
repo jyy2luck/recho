@@ -1,18 +1,166 @@
 use crate::wire::{Error, RequestData, ResponseData, Result};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     process::Stdio,
-    sync::{Mutex, OnceLock},
-    time::Duration,
+    sync::{Arc, Mutex, Once, OnceLock},
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::Semaphore,
 };
 
 static LOGS: OnceLock<Mutex<VecDeque<Value>>> = OnceLock::new();
+const OUTPUT_LIMIT: usize = 40 * 1024 * 1024;
+const CONSOLE_LIMIT: usize = 64 * 1024;
+const WORKER_IDLE: Duration = Duration::from_secs(2);
+const WORKER_MAX_CALLS: usize = 256;
+
+pub(crate) struct WorkerPool {
+    available: Semaphore,
+    idle: Arc<Mutex<Vec<Worker>>>,
+    reaper: Once,
+}
+
+impl Default for WorkerPool {
+    fn default() -> Self {
+        Self {
+            available: Semaphore::new(4),
+            idle: Arc::default(),
+            reaper: Once::new(),
+        }
+    }
+}
+
+struct Worker {
+    executable: String,
+    rule: String,
+    phase: &'static str,
+    source: String,
+    child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+    last_used: Instant,
+    calls: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RuleHook<'a> {
+    pub id: &'a str,
+    pub reuse: Option<&'a WorkerPool>,
+}
+
+#[derive(serde::Serialize)]
+struct HookInput<'a> {
+    source: &'a str,
+    request: &'a RequestData,
+    response: Option<&'a ResponseData>,
+    shared: &'a Value,
+}
+
+#[derive(serde::Deserialize)]
+struct HookOutput {
+    request: RequestData,
+    response: Option<ResponseData>,
+    shared: Value,
+}
+
+impl WorkerPool {
+    pub(crate) fn close(&self) {
+        self.available.close();
+        self.idle.lock().unwrap().clear();
+    }
+
+    async fn exchange(
+        &self,
+        executable: &str,
+        rule: &str,
+        phase: &'static str,
+        source: &str,
+        payload: impl FnOnce() -> Result<Vec<u8>>,
+    ) -> Result<(u8, Vec<u8>, String)> {
+        let _slot = self.available.acquire().await.map_err(Error::bad)?;
+        self.reaper.call_once(|| {
+            let idle = Arc::downgrade(&self.idle);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(WORKER_IDLE).await;
+                    let Some(idle) = idle.upgrade() else { break };
+                    idle.lock()
+                        .unwrap()
+                        .retain(|worker| worker.last_used.elapsed() < WORKER_IDLE);
+                }
+            });
+        });
+        let payload = payload()?;
+        let (mut matching, replaced) = {
+            let mut idle = self.idle.lock().unwrap();
+            if let Some(index) = idle.iter().position(|worker| {
+                worker.executable == executable
+                    && worker.rule == rule
+                    && worker.phase == phase
+                    && worker.source == source
+            }) {
+                (Some(idle.swap_remove(index)), None)
+            } else {
+                let replaced = (idle.len() > self.available.available_permits())
+                    .then(|| idle.pop())
+                    .flatten();
+                (None, replaced)
+            }
+        };
+        if let Some(mut replaced) = replaced {
+            let _ = replaced.child.kill().await;
+        }
+        if let Some(worker) = &mut matching
+            && worker.child.try_wait()?.is_some()
+        {
+            matching = None;
+        }
+        let mut worker = match matching {
+            Some(worker) => worker,
+            None => {
+                let mut child = start(executable, true)?;
+                Worker {
+                    executable: executable.into(),
+                    rule: rule.into(),
+                    phase,
+                    source: source.into(),
+                    input: child.stdin.take().unwrap(),
+                    output: child.stdout.take().unwrap(),
+                    child,
+                    last_used: Instant::now(),
+                    calls: 0,
+                }
+            }
+        };
+        worker.input.write_all(&payload).await?;
+        worker.input.write_all(b"\n").await?;
+        let mut header = [0u8; 10];
+        worker.output.read_exact(&mut header).await?;
+        let output_len = u32::from_le_bytes(header[1..5].try_into().unwrap()) as usize;
+        let console_len = u32::from_le_bytes(header[5..9].try_into().unwrap()) as usize;
+        if output_len > OUTPUT_LIMIT || console_len > CONSOLE_LIMIT || header[0] > 2 {
+            return Err(Error::bad("Invalid Python worker response"));
+        }
+        let mut output = vec![0; output_len];
+        worker.output.read_exact(&mut output).await?;
+        let mut errors = vec![0; console_len];
+        worker.output.read_exact(&mut errors).await?;
+        worker.calls += 1;
+        if header[0] == 0 && worker.calls < WORKER_MAX_CALLS {
+            worker.last_used = Instant::now();
+            let mut idle = self.idle.lock().unwrap();
+            if !self.available.is_closed() {
+                idle.push(worker);
+            }
+        }
+        Ok((header[0], output, console(&errors, header[9] != 0)))
+    }
+}
+
 pub fn default_executable() -> &'static str {
     if cfg!(windows) {
         "python"
@@ -61,6 +209,32 @@ async fn collect(
         truncated |= retain < count;
     }
 }
+
+fn start(executable: &str, reuse: bool) -> Result<Child> {
+    let mut command = Command::new(executable);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    command
+        .env("PYTHONIOENCODING", "utf-8")
+        .args(["-u", "-c", include_str!("python_bridge.py")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(if reuse { Stdio::null() } else { Stdio::piped() })
+        .kill_on_drop(true);
+    if reuse {
+        command.arg("--recho-worker");
+    }
+    command.spawn().map_err(|error| Error::bad(format!("Cannot start Python {executable}: {error}. Select a Python 3 executable in script settings.")))
+}
+
+fn console(errors: &[u8], truncated: bool) -> String {
+    let mut errors = String::from_utf8_lossy(errors).into_owned();
+    if truncated {
+        errors.push_str("\n[Console truncated at 64 KiB]");
+    }
+    errors
+}
+
 pub async fn execute(
     executable: &str,
     source: &str,
@@ -72,8 +246,8 @@ pub async fn execute(
     execute_for_rule(None, executable, source, request, response, shared, timeout).await
 }
 
-pub async fn execute_for_rule(
-    rule_id: Option<&str>,
+pub(crate) async fn execute_for_rule(
+    rule: Option<RuleHook<'_>>,
     executable: &str,
     source: &str,
     request: &RequestData,
@@ -93,79 +267,80 @@ pub async fn execute_for_rule(
     } else {
         executable
     };
-    let mut command = Command::new(executable);
-    #[cfg(windows)]
-    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    let mut child = command.env("PYTHONIOENCODING", "utf-8").args(["-u", "-c", include_str!("python_bridge.py")])
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true)
-        .spawn().map_err(|error| Error::bad(format!("Cannot start Python {executable}: {error}. Select a Python 3 executable in script settings.")))?;
-    let mut input = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
-    let errors = child.stderr.take().unwrap();
-    let mut request_value = serde_json::to_value(request)?;
-    if let Some(bytes) = &request.binary_body {
-        request_value["bodyBase64"] = json!(STANDARD.encode(bytes));
-    }
-    let mut response_value = serde_json::to_value(response)?;
-    if let Some(bytes) = response.and_then(|r| r.binary_body.as_ref()) {
-        response_value["bodyBase64"] = json!(STANDARD.encode(bytes));
-    }
-    let payload = serde_json::to_vec(
-        &json!({"source":source,"request":request_value,"response":response_value,"shared":shared}),
-    )?;
+    let payload = || {
+        Ok(serde_json::to_vec(&HookInput {
+            source,
+            request,
+            response,
+            shared,
+        })?)
+    };
+    let rule_id = rule.map(|rule| rule.id);
     let phase = if response.is_some() {
         "response"
     } else {
         "request"
     };
     let result = tokio::time::timeout(Duration::from_millis(timeout.max(1)), async {
-        let write = async move {
-            input.write_all(&payload).await?;
-            input.shutdown().await?;
-            drop(input);
-            Ok::<(), std::io::Error>(())
-        };
-        let (write, output, errors, status) = tokio::join!(
-            write,
-            collect(output, 40 * 1024 * 1024),
-            collect(errors, 64 * 1024),
-            child.wait()
-        );
-        let (errors, truncated) = errors?;
-        let mut errors = String::from_utf8_lossy(&errors).into_owned();
-        if truncated {
-            errors.push_str("\n[Console truncated at 64 KiB]");
-        }
-        log(&request.url, phase, &errors, rule_id);
-        let status = status?;
-        if !status.success() {
-            return Err(Error::bad(format!("Python hook failed: {errors}")));
-        }
-        write?;
-        let (output, truncated) = output?;
-        if truncated {
-            return Err(Error::new(413, "Python hook output exceeds 40 MiB"));
-        }
-        let mut value: Value = serde_json::from_slice(&output)
-            .map_err(|error| Error::bad(format!("Invalid Python hook output: {error}")))?;
-        let binary = take_binary(&mut value["request"])?;
-        let mut request =
-            serde_json::from_value::<RequestData>(value["request"].clone())?.validate()?;
-        request.binary_body = binary;
-        let response = if let Some(value) = value.get_mut("response") {
-            let binary = take_binary(value)?;
-            let edited = serde_json::from_value::<ResponseData>(value.clone())?;
-            let mut edited = if response.is_some_and(|r| r.status == 101) && edited.status == 101 {
-                edited.validate_for_upgrade()?
-            } else {
-                edited.validate()?
-            };
-            edited.binary_body = binary;
-            Some(edited)
+        let (output, errors) = if let Some(RuleHook {
+            id,
+            reuse: Some(pool),
+        }) = rule
+        {
+            let (status, output, errors) = pool
+                .exchange(executable, id, phase, source, payload)
+                .await?;
+            log(&request.url, phase, &errors, rule_id);
+            match status {
+                0 => (output, errors),
+                1 => return Err(Error::bad(format!("Python hook failed: {errors}"))),
+                _ => return Err(Error::new(413, "Python hook output exceeds 40 MiB")),
+            }
         } else {
-            None
+            let mut child = start(executable, false)?;
+            let mut input = child.stdin.take().unwrap();
+            let output = child.stdout.take().unwrap();
+            let errors = child.stderr.take().unwrap();
+            let payload = payload()?;
+            let write = async move {
+                input.write_all(&payload).await?;
+                input.shutdown().await?;
+                drop(input);
+                Ok::<(), std::io::Error>(())
+            };
+            let (write, output, errors, status) = tokio::join!(
+                write,
+                collect(output, OUTPUT_LIMIT),
+                collect(errors, CONSOLE_LIMIT),
+                child.wait()
+            );
+            let (errors, truncated) = errors?;
+            let errors = console(&errors, truncated);
+            log(&request.url, phase, &errors, rule_id);
+            if !status?.success() {
+                return Err(Error::bad(format!("Python hook failed: {errors}")));
+            }
+            write?;
+            let (output, truncated) = output?;
+            if truncated {
+                return Err(Error::new(413, "Python hook output exceeds 40 MiB"));
+            }
+            (output, errors)
         };
-        let mut shared = value["shared"].clone();
+        let value: HookOutput = serde_json::from_slice(&output)
+            .map_err(|error| Error::bad(format!("Invalid Python hook output: {error}")))?;
+        let request = value.request.validate()?;
+        let response = value
+            .response
+            .map(|edited| {
+                if response.is_some_and(|r| r.status == 101) {
+                    edited.validate_for_upgrade()
+                } else {
+                    edited.validate()
+                }
+            })
+            .transpose()?;
+        let mut shared = value.shared;
         shared["_console"] = json!(errors);
         Ok((request, response, shared))
     })
@@ -173,7 +348,6 @@ pub async fn execute_for_rule(
     match result {
         Ok(result) => result,
         Err(_) => {
-            let _ = child.kill().await;
             let message = format!("Python hook timed out after {timeout} ms");
             log(&request.url, phase, &message, rule_id);
             Err(Error::new(504, message))
@@ -181,25 +355,65 @@ pub async fn execute_for_rule(
     }
 }
 
-fn take_binary(value: &mut Value) -> Result<Option<Vec<u8>>> {
-    value
-        .as_object_mut()
-        .ok_or_else(|| Error::bad("Python message must be an object"))?
-        .remove("bodyBase64")
-        .map(|v| {
-            STANDARD
-                .decode(
-                    v.as_str()
-                        .ok_or_else(|| Error::bad("bodyBase64 must be a string"))?,
-                )
-                .map_err(Error::bad)
-        })
-        .transpose()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reused_worker_refreshes_namespace_and_retires_after_errors() {
+        let pool = WorkerPool::default();
+        let source = "
+import builtins, time
+assert 'counter' not in globals()
+counter = 1
+def onRequest(context, request):
+    if request.path == '/raise':
+        raise ValueError('worker traceback')
+    if request.path == '/sleep':
+        time.sleep(5)
+    assert not __import__('sys').stdin.read()
+    builtins.recho_test_count = getattr(builtins, 'recho_test_count', 0) + counter
+    print('call', builtins.recho_test_count)
+    return request
+";
+        let invoke = |path, timeout| {
+            let pool = &pool;
+            async move {
+                execute_for_rule(
+                    Some(RuleHook {
+                        id: "worker-test",
+                        reuse: Some(pool),
+                    }),
+                    "",
+                    source,
+                    &RequestData {
+                        method: "GET".into(),
+                        url: format!("http://example.test{path}"),
+                        headers: Default::default(),
+                        body: None,
+                        binary_body: None,
+                    },
+                    None,
+                    &Value::Null,
+                    timeout,
+                )
+                .await
+            }
+        };
+        for call in [1, 2] {
+            assert_eq!(
+                invoke("/", 5000).await.unwrap().2["_console"],
+                format!("call {call}\n"),
+            );
+        }
+        let error = invoke("/raise", 5000).await.unwrap_err();
+        assert!(error.message.contains("worker traceback"));
+        assert_eq!(invoke("/", 5000).await.unwrap().2["_console"], "call 1\n");
+        assert_eq!(invoke("/sleep", 40).await.unwrap_err().status, 504);
+        assert_eq!(invoke("/", 5000).await.unwrap().2["_console"], "call 1\n");
+        pool.close();
+        assert!(pool.idle.lock().unwrap().is_empty());
+    }
 
     #[cfg(windows)]
     #[tokio::test]
