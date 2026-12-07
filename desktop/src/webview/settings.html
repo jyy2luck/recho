@@ -1,0 +1,67 @@
+  <dialog id="connection-settings" class="settings-dialog" aria-labelledby="connection-settings-title">
+    <header class="settings-heading">
+      <h2 id="connection-settings-title">连接设置</h2>
+      <form method="dialog"><button type="submit" aria-label="关闭">×</button></form>
+    </header>
+    <div class="settings-row">
+      <span id="settings-address">正在启动引擎…</span>
+      <button type="button" id="settings-port" disabled>修改端口号</button>
+      <button type="button" id="settings-copy-address" disabled>复制代理地址</button>
+    </div>
+    <div class="settings-section">
+      <div class="settings-row">
+        <button type="button" id="settings-system-proxy" disabled>启用系统代理</button>
+        <span id="settings-proxy-state" class="settings-note" role="status"></span>
+      </div>
+      <fieldset id="settings-proxy-preferences" disabled>
+        <legend>系统代理协议</legend>
+        <div class="settings-row">
+          <label><input type="checkbox" data-proxy="http" checked> HTTP</label>
+          <label><input type="checkbox" data-proxy="https" checked> HTTPS</label>
+          <label id="settings-socks-label"><input type="checkbox" data-proxy="socks" disabled> SOCKS5</label>
+        </div>
+        <label class="settings-auto"><input type="checkbox" data-proxy="auto"> 随调试启动启用系统代理</label>
+      </fieldset>
+    </div>
+    <p class="settings-note">客户端可使用上方代理地址。解密 HTTPS 时需信任本地 CA。</p>
+    <button type="button" id="settings-certificates">安装 CA 证书</button>
+    <p id="settings-error" class="settings-error" role="alert" hidden></p>
+  </dialog>
+
+  <dialog id="proxy-port-dialog" class="settings-dialog settings-dialog-small" aria-labelledby="proxy-port-title">
+    <header class="settings-heading">
+      <h2 id="proxy-port-title">修改端口号</h2>
+      <button type="button" id="settings-close-port" aria-label="关闭">×</button>
+    </header>
+    <form id="settings-port-form">
+      <fieldset id="settings-port-fields">
+        <div class="settings-row">
+          <label for="settings-port-number">端口号</label>
+          <input id="settings-port-number" type="text" inputmode="numeric" required autofocus>
+          <button type="button" id="settings-suggest-port">换一个可用端口</button>
+        </div>
+        <p class="settings-note">常用端口</p>
+        <div class="settings-row" id="settings-port-presets">
+          <button type="button" data-port="8000">8000</button>
+          <button type="button" data-port="8080">8080</button>
+          <button type="button" data-port="8888">8888</button>
+          <button type="button" data-port="9000">9000</button>
+          <button type="button" data-port="9090">9090</button>
+          <button type="button" data-port="9999">9999</button>
+        </div>
+        <p id="settings-port-error" class="settings-error" role="alert" hidden></p>
+        <footer class="settings-actions"><button type="submit">完成</button></footer>
+      </fieldset>
+    </form>
+  </dialog>
+
+  <dialog id="proxy-auto-dialog" class="settings-dialog settings-dialog-small" aria-labelledby="proxy-auto-title">
+    <header class="settings-heading">
+      <h2 id="proxy-auto-title">随调试启动启用系统代理</h2>
+    </header>
+    <p>下次启动 recho 或恢复调试时，recho 会将选中的协议指向本机监听端口。暂停、退出或手动恢复时会恢复原设置。</p>
+    <form method="dialog" class="settings-actions">
+      <button type="submit" value="cancel">取消</button>
+      <button type="submit" value="enable">启用</button>
+    </form>
+  </dialog>

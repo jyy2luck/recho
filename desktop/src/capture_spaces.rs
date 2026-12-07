@@ -209,7 +209,7 @@ impl Spaces {
     pub fn current(&self) -> Option<&Space> {
         self.items.get(&self.group)
     }
-    fn save(&mut self) -> Result<(), String> {
+    pub(super) fn save(&mut self) -> Result<(), String> {
         let bytes = serde_json::to_vec(&self.items).map_err(|error| error.to_string())?;
         if bytes.len() > 4 * 1024 * 1024 {
             return Err("抓包工作区超过 4 MiB".into());

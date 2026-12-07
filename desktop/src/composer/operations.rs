@@ -46,7 +46,11 @@ impl Composer {
     }
 }
 
-fn mutate(document: &mut Value, operation: &str, args: &Value) -> Result<(Value, bool), String> {
+pub(crate) fn mutate(
+    document: &mut Value,
+    operation: &str,
+    args: &Value,
+) -> Result<(Value, bool), String> {
     let identity = text(args, "id");
     let name = || {
         let name = text(args, "name").trim();

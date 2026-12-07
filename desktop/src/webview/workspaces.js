@@ -1,0 +1,723 @@
+const workspaceCatalogNames = {
+  collections: '集合', environments: '环境变量', rules: '规则', library: '流量库',
+};
+const workspaceToolNames = {
+  ssl: 'SSL 配置', access: '访问控制', upstream: '二级代理', gateway: '网关',
+  mirror: '镜像', reverse: '反向代理', mcp: 'MCP', tokens: '访问令牌',
+  certificate: '安装 CA 证书', 'export-ca': '导出 CA 证书', highlights: '自动高亮',
+  rewrite: '重写', breakpoint: '断点', script: '脚本', 'new-request': '新建 API 请求',
+  'new-raw': '新建原始请求', bookmark: '加入书签', 'import-har': '导入 HAR', 'export-har': '导出 HAR',
+};
+const networkModes = { intercept: '拦截', bypass: '绕行', allow: '允许', deny: '禁止', blockRequest: '屏蔽请求', blockResponse: '屏蔽响应', suspendRequest: '暂停请求', suspendResponse: '暂停响应' };
+const mirrorPolicies = { original: '保留原始地址', target: '使用镜像地址', preserve: '保留原值' };
+const networkSections = {
+  ssl: {
+    list: 'sslProfiles', active: 'activeSSLProfile', defaults: {mode: 'intercept', patterns: ['*'], hideBypassed: false},
+    fields: [['mode', '模式', {intercept: '拦截匹配流量', bypass: '绕行匹配流量'}], ['hideBypassed', '不显示绕行流量', 'checkbox'], ['patterns', '域名或域名:端口（每行一项）', 'lines']],
+  },
+  access: {
+    list: 'accessProfiles', active: 'activeAccessProfile', enabled: 'accessEnabled', defaults: {mode: 'allow', patterns: ['127.0.0.1']},
+    fields: [['mode', '模式', {allow: '仅允许匹配客户端', deny: '禁止匹配客户端'}], ['patterns', 'IP 地址 / CIDR（每行一项）', 'lines']],
+  },
+  upstream: {
+    list: 'upstreamProfiles', active: 'activeUpstreamProfile', enabled: 'upstreamEnabled', defaults: {host: '127.0.0.1', port: 8080, mode: 'bypass', patterns: []},
+    fields: [['host', 'HTTP 代理服务器地址'], ['port', '端口', 'number'], ['username', '用户名（可选）'], ['password', '密码（可选）', 'password'], ['mode', '模式', {allow: '仅代理匹配域名', bypass: '不代理匹配域名'}], ['patterns', '域名或域名:端口（每行一项）', 'lines']],
+  },
+  gateway: {
+    list: 'gateways', enabled: 'gatewayEnabled', defaults: {enabled: true, layer: 'l7', mode: 'allow', patterns: [], showBlocked: true, matchers: []},
+    fields: [['enabled', '启用此网关', 'checkbox'], ['layer', '控制层', {l4: 'L4', l7: 'L7'}], ['mode', '行为', {allow: '允许', bypass: '绕行', blockRequest: '屏蔽请求', blockResponse: '屏蔽响应', suspendRequest: '暂停请求', suspendResponse: '暂停响应'}], ['showBlocked', '记录被屏蔽的流量', 'checkbox'], ['patterns', '通配规则（每行一项）', 'lines'], ['folder', '文件夹']],
+  },
+  mirror: {
+    list: 'mirrors', enabled: 'mirrorEnabled', defaults: {enabled: true, host: '', target: '127.0.0.1:8080', hostPolicy: 'original', sniPolicy: 'original', cnPolicy: 'original'},
+    fields: [['enabled', '启用此镜像', 'checkbox'], ['host', '来源域名（可含端口，支持 * 和 ?）'], ['target', '镜像地址 · 主机:端口'], ['hostPolicy', 'Host 头部', mirrorPolicies], ['sniPolicy', 'SNI', mirrorPolicies], ['cnPolicy', '证书 CN', mirrorPolicies], ['folder', '文件夹']],
+  },
+  reverse: {
+    list: 'reverseProxies', enabled: 'reverseEnabled', defaults: {enabled: true, listenHost: '127.0.0.1', port: 8081, target: 'http://127.0.0.1:8080', preserveHost: false},
+    fields: [['enabled', '启用此反向代理', 'checkbox'], ['listenHost', '监听 IP'], ['port', '端口', 'number'], ['target', '目标 HTTP / HTTPS URL'], ['preserveHost', '保留原 Host', 'checkbox']],
+  },
+};
+let activeCatalog;
+let activeNetworkTool;
+let activeAccessTokens;
+
+function openHighlightEditor({conditions = {}, color = '蓝色', onSave}) {
+  const colors = ['红色', '黄色', '绿色', '蓝色', '青色', '划线'];
+  const choices = {
+    Method: 'GET POST PUT PATCH DELETE HEAD OPTIONS CONNECT TRACE'.split(' '),
+    Status: '100 101 102 103 200 201 202 203 204 205 206 207 208 226 300 301 302 303 304 305 306 307 308 400 401 402 403 404 405 406 407 408 409 410 411 412 413 414 415 416 417 418 421 422 423 424 425 426 428 429 431 444 451 494 495 496 497 499 500 501 502 503 504 505 506 507 508 510 511 521 522 523 524 525 526 527'.split(' '),
+    Interceptor: ['镜像', '网关', '重写', '断点', '脚本'],
+  };
+  const root = make('div', '', 'workspace-highlight');
+  const toolbar = make('div', '', 'workspace-toolbar workspace-network-options');
+  const colorControl = networkInput(toolbar, '高亮', color, Object.fromEntries(colors.map(choice => [choice, choice])));
+  const combination = networkInput(toolbar, '匹配', conditions.any ? 'any' : 'all', {all: '全部条件 (AND)', any: '任一条件 (OR)'});
+  const list = make('div', '', 'workspace-highlight-list');
+  const rows = new Map();
+  const add = workspaceButton('添加条件', () => append());
+
+  function append(item = {}) {
+    const row = make('div', '', 'workspace-highlight-row');
+    const enabled = conditionToggle('enabled', '启用', item.enabled ?? true);
+    const sensitive = conditionToggle('sensitive', '区分大小写', item.sensitive ?? false);
+    const deep = conditionToggle('deep', '深入', item.deep ?? false);
+    const field = selectOptions(conditionFields.filter(([key]) => key !== 'Highlight'), item.field ?? 'All');
+    field.setAttribute('aria-label', '字段');
+    const value = make('input');
+    value.placeholder = '匹配内容';
+    value.setAttribute('aria-label', '匹配内容');
+    value.maxLength = 1000;
+    value.value = item.value ?? '';
+    const operator = selectOptions(conditionOperators, item.operator ?? 'Contains');
+    operator.setAttribute('aria-label', '匹配方式');
+    const selected = make('select');
+    selected.multiple = true;
+    selected.size = 3;
+    selected.setAttribute('aria-label', '匹配值，可多选');
+    function updateField(wanted = []) {
+      const values = choices[field.value];
+      value.hidden = Boolean(values);
+      selected.hidden = !values;
+      sensitive.hidden = Boolean(values);
+      deep.hidden = !['All', 'RequestBody', 'ResponseBody'].includes(field.value);
+      for (const option of operator.options) option.disabled = Boolean(values) && !['Contains', 'NotContains'].includes(option.value);
+      if (operator.selectedOptions[0]?.disabled) operator.value = operator.value.startsWith('Not') ? 'NotContains' : 'Contains';
+      selected.replaceChildren();
+      for (const choice of values ?? []) {
+        const option = make('option', choice);
+        option.value = choice;
+        option.selected = wanted.includes(choice);
+        selected.append(option);
+      }
+    }
+    field.addEventListener('change', () => updateField());
+    updateField(item.values ?? (item.value ? [item.value] : []));
+    const remove = workspaceButton('×', () => {
+      row.remove();
+      rows.delete(row);
+      add.disabled = false;
+      if (!rows.size) append();
+    });
+    remove.setAttribute('aria-label', '删除条件');
+    row.append(enabled, field, operator, value, selected, sensitive, deep, remove);
+    list.append(row);
+    rows.set(row, () => ({
+      field: field.value, operator: operator.value,
+      value: value.hidden ? '' : value.value,
+      ...(!selected.hidden ? {values: Array.from(selected.selectedOptions, option => option.value)} : {}),
+      enabled: enabled.firstElementChild.checked,
+      sensitive: !sensitive.hidden && sensitive.firstElementChild.checked,
+      deep: !deep.hidden && deep.firstElementChild.checked,
+    }));
+    add.disabled = rows.size >= 32;
+  }
+
+  for (const item of conditions.items?.length ? conditions.items : [{}]) append(item);
+  root.append(toolbar, list, add);
+  dialog('自动高亮', root, () => {
+    const items = Array.from(rows.values(), read => read());
+    onSave({any: combination.value === 'any', items}, colorControl.value);
+  }, '应用');
+}
+
+function workspaceButton(name, action) {
+  const control = make('button', name);
+  control.type = 'button';
+  control.addEventListener('click', action);
+  return control;
+}
+
+function workspaceTable(names) {
+  const table = make('table', '', 'workspace-table');
+  const header = table.createTHead().insertRow();
+  for (const name of names) {
+    const cell = make('th', name);
+    cell.scope = 'col';
+    header.append(cell);
+  }
+  return [table, table.createTBody()];
+}
+
+function loadWorkspaceCatalog(view, offset) {
+  view.offset = offset;
+  view.previous.disabled = view.next.disabled = true;
+  view.state.textContent = '正在读取…';
+  send({type: 'catalog', kind: view.kind, offset});
+}
+
+function renderWorkspaceCatalog(kind, target, title = workspaceCatalogNames[kind], category = '') {
+  const state = make('span', '', 'muted');
+  const view = {kind, target, state, category, offset: 0, editor: make('section', '', 'workspace-catalog-editor')};
+  const previous = workspaceButton('上一页', () => loadWorkspaceCatalog(view, Math.max(0, view.offset - 200)));
+  const next = workspaceButton('下一页', () => loadWorkspaceCatalog(view, view.offset + 200));
+  const toolbar = make('header', '', 'workspace-toolbar');
+  toolbar.append(make('h2', title), workspaceButton('刷新', () => loadWorkspaceCatalog(view, view.offset)), state);
+  if (kind === 'collections' || kind === 'environments') toolbar.append(workspaceButton(kind === 'collections' ? '新建集合' : '新建环境', () => editWorkspaceCatalog(view, null)));
+  if (kind === 'rules') {
+    const categories = selectOptions([['', '全部'], ['rewrite', '重写'], ['breakpoint', '断点'], ['script', '脚本']], category);
+    categories.setAttribute('aria-label', '规则类型');
+    categories.addEventListener('change', () => { view.category = categories.value; drawWorkspaceCatalog(view); });
+    toolbar.append(categories);
+  }
+  const [table, body] = workspaceTable(['名称', '目录', '详情', '状态']);
+  const footer = make('footer', '', 'workspace-toolbar');
+  footer.append(previous, next);
+  target.replaceChildren(toolbar, table, footer, view.editor);
+  Object.assign(view, {previous, next, body});
+  activeCatalog = view;
+  loadWorkspaceCatalog(view, 0);
+}
+
+function drawWorkspaceCatalog(view) {
+  view.body.replaceChildren();
+  for (const item of view.items ?? []) {
+    if (view.category && !item.categories?.includes(view.category)) continue;
+    const row = view.body.insertRow();
+    if (view.kind === 'library') row.insertCell().textContent = item.name || item.id;
+    else {
+      const name = workspaceButton(item.name || item.id, () => {
+        if (view.saving) return;
+        view.editId = item.id;
+        view.form = null;
+        view.editor.replaceChildren(make('p', '正在读取…', 'muted'));
+        send({type: 'catalog_detail', kind: view.kind, id: item.id});
+      });
+      name.className = 'workspace-row-name';
+      row.insertCell().append(name);
+    }
+    const active = view.kind === 'rules' ? (item.active ? '已启用' : '已停用') : (item.active ? '当前' : '');
+    const description = item.categories?.length ? item.categories.map(category => workspaceToolNames[category]).join('、') : item.description;
+    for (const value of [item.group, description, active]) row.insertCell().textContent = value;
+  }
+}
+
+function editWorkspaceCatalog(view, original) {
+  if (view.saving) return;
+  view.editId = original?.id ?? null;
+  const form = make('fieldset', '', 'workspace-editor');
+  view.form = form;
+  const name = networkInput(form, '名称', original?.name);
+  name.required = true;
+  name.maxLength = 512;
+  const parent = view.kind === 'collections' && !original ? networkInput(form, '父集合（可选）', '') : null;
+  const enabled = view.kind === 'rules' ? networkInput(form, '启用规则', original?.enabled, 'checkbox') : null;
+  const readRuleDefinition = enabled ? ruleDefinitionFields(form, original) : null;
+  const active = view.kind === 'environments' ? networkInput(form, '设为当前环境', original?.active, 'checkbox') : null;
+  const variables = new Map();
+  if (view.kind === 'environments') {
+    const list = make('div', '', 'workspace-environment-variables');
+    function appendVariable(variable = {}) {
+      const row = make('div', '', 'workspace-environment-variable');
+      const enabled = networkInput(row, '启用', variable.enabled ?? true, 'checkbox');
+      const key = networkInput(row, '变量名', variable.name);
+      const value = networkInput(row, '值', variable.value);
+      const remove = workspaceButton('×', () => { row.remove(); variables.delete(row); });
+      remove.setAttribute('aria-label', '删除变量');
+      row.append(remove);
+      list.append(row);
+      variables.set(row, () => ({id: variable.id, name: key.value, value: value.value, enabled: enabled.checked}));
+    }
+    for (const variable of original?.variables ?? []) appendVariable(variable);
+    form.append(list, workspaceButton('添加变量', () => appendVariable()));
+  }
+  if (original?.requests?.length) {
+    const [table, body] = workspaceTable(['已保存请求', '方法', 'URL']);
+    for (const request of original.requests) {
+      const row = body.insertRow();
+      for (const value of [request.name, request.method, request.url]) row.insertCell().textContent = value ?? '';
+    }
+    form.append(table);
+  }
+  const error = make('p', '', 'workspace-error');
+  error.setAttribute('role', 'alert');
+  view.editError = error;
+  const actions = make('footer', '', 'workspace-toolbar');
+  actions.append(workspaceButton('保存', () => {
+    const invalid = form.querySelector('input:invalid');
+    if (invalid) { invalid.reportValidity(); return; }
+    const entry = {name: name.value};
+    if (parent) entry.parent = parent.value.trim();
+    if (enabled) Object.assign(entry, {enabled: enabled.checked}, readRuleDefinition());
+    if (active) {
+      entry.active = active.checked;
+      entry.variables = Array.from(variables.values(), read => read());
+    }
+    view.saving = form.disabled = true;
+    error.textContent = '';
+    const expected = enabled ? original.revision : original ? {...original} : undefined;
+    if (expected && !enabled) delete expected.requests;
+    send({type: 'save_catalog_item', kind: view.kind, id: original?.id, entry, expected});
+  }), workspaceButton('取消', () => { view.editId = null; view.form = null; view.editor.replaceChildren(); }));
+  form.append(error, actions);
+  view.editor.replaceChildren(make('h3', original ? '编辑' : '新建'), form);
+  name.focus();
+}
+
+function ruleDefinitionFields(form, rule) {
+  const match = rule.match ?? {};
+  const url = networkInput(form, '匹配 URL', match.url);
+  const method = networkInput(form, '匹配方法', match.method);
+  const exclusions = networkInput(form, '排除 URL（每行一项）', match.exclude, 'lines');
+  url.required = true;
+  const actions = [
+    ['request', '请求动作'], ['response', '响应动作'], ['mock', '模拟响应'],
+  ].map(([key, name]) => {
+    const label = make('label', `${name}（JSON）`);
+    const field = make('textarea');
+    field.value = rule[key] ?? '';
+    field.placeholder = '留空时清除';
+    field.spellcheck = false;
+    label.append(field);
+    form.append(label);
+    return [key, field];
+  });
+
+  return () => {
+    const next = {};
+    if (url.value !== match.url || method.value !== match.method || exclusions.value !== (match.exclude ?? []).join('\n')) {
+      next.match = {
+        ...match,
+        url: url.value,
+        method: method.value,
+        exclude: exclusions.value.split('\n').map(line => line.trim()).filter(Boolean),
+      };
+    }
+    for (const [key, field] of actions) {
+      if (field.value !== (rule[key] ?? '')) next[key] = field.value;
+    }
+    return next;
+  };
+}
+
+function renderWorkspace(name) {
+  const target = byId('workspace-page');
+  if (name !== 'tools') {
+    renderWorkspaceCatalog(name, target);
+    return;
+  }
+  const groups = make('div', '', 'workspace-tool-groups');
+  for (const [label, tools] of toolGroups) {
+    const section = make('section');
+    section.append(make('h3', label));
+    for (const [kind, name] of tools) section.append(workspaceButton(name, () => openTool(kind, name)));
+    groups.append(section);
+  }
+  target.replaceChildren(make('h2', pageNames.tools), groups);
+}
+
+function loadNetworkTool(view) {
+  view.waiting = true;
+  renderNetworkTool(view);
+  send({type: 'tool_settings', kind: view.kind});
+}
+
+function patchNetworkTool(view, settings) {
+  const expected = Object.fromEntries(Object.keys(settings).map(key => [key, view.settings[key] ?? null]));
+  view.waiting = view.saving = true;
+  renderNetworkTool(view);
+  send({type: 'save_tool_settings', kind: view.kind, settings, expected});
+}
+
+function networkInput(parent, label, value, kind = 'text') {
+  const control = typeof kind === 'object'
+    ? selectOptions(Object.entries(kind), value)
+    : make(kind === 'lines' ? 'textarea' : 'input');
+  if (control.tagName === 'INPUT') control.type = kind;
+  if (kind === 'checkbox') control.checked = Boolean(value);
+  else if (kind === 'lines') control.value = (value ?? []).join('\n');
+  else if (typeof kind === 'string') control.value = value ?? '';
+  if (kind === 'password') control.autocomplete = 'off';
+  if (kind === 'number') { control.min = 1; control.max = 65535; control.required = true; }
+  const field = make('label', label);
+  field.append(control);
+  parent.append(field);
+  return control;
+}
+
+function networkId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function editNetworkProfile(view, entry) {
+  const schema = networkSections[view.kind];
+  const draft = entry ?? {id: networkId(), name: `新建${workspaceToolNames[view.kind]}`, ...schema.defaults};
+  const form = make('fieldset', '', 'workspace-editor');
+  const fields = [['name', '名称'], ...schema.fields].map(([key, label, kind]) => [key, kind, networkInput(form, label, draft[key], kind)]);
+  const matchers = [];
+  if (view.kind === 'gateway') {
+    const field = (key) => fields.find(([name]) => name === key)[2];
+    const layer = field('layer');
+    const mode = field('mode');
+    function updateLayer() {
+      const l4 = layer.value === 'l4';
+      const l4Modes = ['allow', 'bypass', 'blockRequest'];
+      const l4Types = ['domain', 'ip'];
+      for (const option of mode.options) option.disabled = l4 && !l4Modes.includes(option.value);
+      if (mode.selectedOptions[0]?.disabled) mode.value = 'allow';
+      for (const {values} of matchers) {
+        for (const option of values.type.options) option.disabled = l4 && !l4Types.includes(option.value);
+        if (values.type.selectedOptions[0]?.disabled) values.type.value = 'domain';
+      }
+    }
+    const list = make('div', '', 'workspace-matchers');
+    list.append(make('strong', '匹配条件'));
+    function addMatcher(matcher = {type: 'domain', pattern: '', method: '*', ports: ''}) {
+      const element = make('div', '', 'workspace-matcher');
+      const values = Object.fromEntries([
+        ['type', '类型', {domain: '域名', ip: 'IP / CIDR', http: 'HTTP', websocket: 'WebSocket'}],
+        ['pattern', '匹配内容'], ['ports', '端口范围（可选）'], ['method', '方法 / *'],
+      ].map(([key, label, kind]) => [key, networkInput(element, label, matcher[key], kind)]));
+      element.append(workspaceButton('移除条件', () => element.remove()));
+      list.append(element);
+      matchers.push({element, values});
+      updateLayer();
+    }
+    for (const matcher of draft.matchers ?? []) addMatcher(matcher);
+    form.append(list, workspaceButton('添加匹配条件', () => addMatcher()));
+    layer.addEventListener('change', updateLayer);
+    updateLayer();
+  }
+  const error = make('p', '', 'workspace-error');
+  error.setAttribute('role', 'alert');
+  const actions = make('footer', '', 'workspace-toolbar');
+  actions.append(workspaceButton('保存配置', () => {
+    const value = {...draft};
+    for (const [key, kind, field] of fields) {
+      if (!field.reportValidity()) return;
+      if (kind === 'checkbox') value[key] = field.checked;
+      else if (kind === 'number') value[key] = Number(field.value);
+      else if (kind === 'lines') value[key] = field.value.split('\n').map(line => line.trim()).filter(Boolean);
+      else if (['username', 'password', 'folder'].includes(key) && field.value === '') delete value[key];
+      else value[key] = field.value;
+    }
+    if (!value.name.trim()) { error.textContent = '请输入配置名称'; return; }
+    if (view.kind === 'gateway') value.matchers = matchers.filter(({element}) => form.contains(element)).map(({values}) => Object.fromEntries(Object.entries(values).map(([key, field]) => [key, field.value])));
+    const entries = [...(view.settings[schema.list] ?? [])];
+    const index = entries.findIndex(profile => profile.id === value.id);
+    if (entry && (index < 0 || JSON.stringify(entries[index]) !== JSON.stringify(entry))) {
+      error.textContent = '此配置已被修改或删除。请保留草稿，再打开当前配置。';
+      return;
+    }
+    if (index < 0) entries.push(value);
+    else entries[index] = value;
+    patchNetworkTool(view, {[schema.list]: entries});
+  }), workspaceButton('取消', () => { view.editor = null; renderNetworkTool(view); }));
+  form.append(error, actions);
+  view.editor = {form, error};
+  renderNetworkTool(view);
+}
+
+function networkSummary(entry) {
+  if (entry.target && entry.listenHost) return `${entry.listenHost}:${entry.port} → ${entry.target}`;
+  if (entry.target) return `${entry.host} → ${entry.target}`;
+  if (entry.host) return `${entry.host}:${entry.port}`;
+  return [...(entry.patterns ?? []), ...(entry.matchers ?? []).map(matcher => matcher.pattern)].join(', ');
+}
+
+function renderNetworkProfiles(view, target) {
+  const schema = networkSections[view.kind];
+  const stored = view.settings;
+  const entries = stored[schema.list] ?? [];
+  const options = make('div', '', 'workspace-toolbar workspace-network-options');
+  const toggle = networkInput(options, view.kind === 'ssl' ? 'SSL 代理' : `启用${workspaceToolNames[view.kind]}`, schema.enabled ? stored[schema.enabled] : status?.intercept_tls, 'checkbox');
+  toggle.addEventListener('change', () => {
+    if (schema.enabled) patchNetworkTool(view, {[schema.enabled]: toggle.checked});
+    else { send({type: 'tls', enabled: toggle.checked}); loadNetworkTool(view); }
+  });
+  if (schema.active) {
+    const active = networkInput(options, '当前配置', stored[schema.active] ?? '', Object.fromEntries([['', '默认配置'], ...entries.map(entry => [entry.id, entry.name])]));
+    active.addEventListener('change', () => patchNetworkTool(view, {[schema.active]: active.value || null}));
+  }
+  const search = make('input');
+  search.type = 'search';
+  search.setAttribute('aria-label', '搜索配置名称或地址');
+  search.placeholder = '搜索配置名称或地址';
+  search.value = view.search ?? '';
+  const [table, body] = workspaceTable([schema.active ? '当前' : '启用', '名称', '地址或匹配条件', '模式']);
+  const actions = make('footer', '', 'workspace-toolbar');
+  const selected = entries.findIndex(entry => entry.id === view.selected);
+  const entry = entries[selected];
+  const replace = (list, extra = {}) => patchNetworkTool(view, {[schema.list]: list, ...extra});
+  const shift = (distance) => {
+    const list = [...entries];
+    [list[selected], list[selected + distance]] = [list[selected + distance], list[selected]];
+    replace(list);
+  };
+  const remove = () => {
+    view.deleting = entry;
+    renderNetworkTool(view);
+  };
+  const copy = () => {
+    const duplicate = {...entry, id: networkId(), name: `${entry.name} 副本`};
+    if (!schema.active) duplicate.enabled = false;
+    const list = [...entries];
+    list.splice(selected + 1, 0, duplicate);
+    replace(list);
+  };
+  for (const [label, run, disabled] of [
+    ['新建配置', () => editNetworkProfile(view), false], ['编辑', () => editNetworkProfile(view, entry), !entry],
+    ['复制', copy, !entry], ['上移', () => shift(-1), selected <= 0],
+    ['下移', () => shift(1), !entry || selected === entries.length - 1], ['删除', remove, !entry],
+  ]) {
+    const control = workspaceButton(label, run);
+    control.disabled = view.waiting || disabled;
+    actions.append(control);
+  }
+  function renderRows() {
+    const query = search.value.toLowerCase();
+    body.replaceChildren();
+    for (const profile of entries) {
+      const summary = networkSummary(profile);
+      if (!`${profile.name} ${summary}`.toLowerCase().includes(query)) continue;
+      const row = body.insertRow();
+      row.classList.toggle('workspace-row-selected', profile.id === view.selected);
+      const control = make('input');
+      control.setAttribute('aria-label', profile.name);
+      control.type = schema.active ? 'radio' : 'checkbox';
+      control.name = `network-profile-${view.kind}`;
+      control.checked = schema.active ? stored[schema.active] === profile.id : profile.enabled !== false;
+      control.disabled = view.waiting;
+      control.addEventListener('change', () => {
+        if (schema.active) patchNetworkTool(view, {[schema.active]: profile.id});
+        else replace(entries.map(item => item.id === profile.id ? {...item, enabled: control.checked} : item));
+      });
+      row.insertCell().append(control);
+      const title = workspaceButton(profile.name, () => { view.selected = profile.id; renderNetworkTool(view); });
+      title.className = 'workspace-row-name';
+      title.disabled = view.waiting;
+      row.insertCell().append(title);
+      row.insertCell().textContent = summary;
+      row.insertCell().textContent = networkModes[profile.mode] ?? '';
+      row.addEventListener('dblclick', () => { if (!view.waiting) editNetworkProfile(view, profile); });
+    }
+  }
+  search.addEventListener('input', () => { view.search = search.value; renderRows(); });
+  renderRows();
+  const controls = make('fieldset', '', 'workspace-network-fields');
+  controls.disabled = view.waiting;
+  controls.append(options, search, table, actions);
+  target.append(controls);
+  if (view.deleting) {
+    const pending = view.deleting;
+    const confirmation = make('div', '', 'workspace-toolbar');
+    confirmation.append(make('p', `确定删除「${pending.name}」？`), workspaceButton('取消', () => { view.deleting = null; renderNetworkTool(view); }), workspaceButton('删除配置', () => {
+      view.deleting = null;
+      const extra = schema.active && stored[schema.active] === pending.id ? {[schema.active]: null} : {};
+      replace(entries.filter(item => item.id !== pending.id), extra);
+    }));
+    target.append(confirmation);
+  }
+}
+
+function renderNetworkTool(view) {
+  const root = view.root;
+  root.replaceChildren();
+  const section = make('section', '', 'workspace-tool-section');
+  const toolbar = make('header', '', 'workspace-toolbar');
+  const refresh = workspaceButton('刷新配置', () => loadNetworkTool(view));
+  refresh.disabled = view.waiting;
+  toolbar.append(make('h3', workspaceToolNames[view.kind]), refresh);
+  if (view.waiting) toolbar.append(make('span', '正在读取…', 'muted'));
+  section.append(toolbar);
+  if (view.error && !view.editor) section.append(make('p', view.error, 'workspace-error'));
+  if (view.editor) {
+    view.editor.form.disabled = view.waiting;
+    view.editor.error.textContent = view.error ?? '';
+    section.append(view.editor.form);
+  } else if (view.settings && view.kind === 'mcp') {
+    const input = networkInput(section, '允许远程客户端访问 MCP', view.settings.mcpRemoteEnabled, 'checkbox');
+    input.disabled = view.waiting;
+    input.addEventListener('change', () => {
+      if (!input.checked) patchNetworkTool(view, {mcpRemoteEnabled: false});
+      else {
+        view.confirmRemote = true;
+        renderNetworkTool(view);
+      }
+    });
+    if (view.confirmRemote) {
+      const confirmation = make('div', '', 'workspace-toolbar');
+      confirmation.append(make('p', 'Recho 将在独立端口监听。只有持有访问令牌的客户端可以连接。'), workspaceButton('取消', () => {
+        view.confirmRemote = false;
+        renderNetworkTool(view);
+      }), workspaceButton('启用', () => {
+        view.confirmRemote = false;
+        patchNetworkTool(view, {mcpRemoteEnabled: true});
+      }));
+      section.append(confirmation);
+    }
+    section.append(workspaceButton('管理访问令牌', openAccessTokens));
+  } else if (view.settings) {
+    renderNetworkProfiles(view, section);
+  }
+  if (view.kind === 'mcp') {
+    root.append(section);
+    return;
+  }
+  const nav = make('nav', '', 'workspace-network-nav');
+  nav.setAttribute('aria-label', '网络配置');
+  for (const key of Object.keys(networkSections)) {
+    const control = workspaceButton(workspaceToolNames[key], () => openTool(key));
+    control.setAttribute('aria-pressed', key === view.kind);
+    control.disabled = Boolean(view.editor || view.deleting || view.waiting);
+    nav.append(control);
+  }
+  root.append(nav, section);
+}
+
+function openAccessTokens() {
+  const root = make('div', '', 'workspace-token-list');
+  const view = {root, waiting: true, tokens: []};
+  activeAccessTokens = view;
+  dialog('管理访问令牌', root);
+  root.append(make('p', '正在读取…', 'muted'));
+  send({type: 'access_tokens'});
+}
+
+function renderAccessTokens(view) {
+  const root = view.root;
+  root.replaceChildren();
+  if (view.error) {
+    const error = make('p', view.error, 'workspace-error');
+    error.setAttribute('role', 'alert');
+    root.append(error);
+  }
+  if (view.editor) {
+    view.editor.control.disabled = view.waiting;
+    root.append(view.editor.control);
+    return;
+  }
+  const entries = make('div', '', 'workspace-token-entries');
+  if (!view.tokens.length) entries.append(make('p', '暂无访问令牌', 'muted'));
+  for (const token of view.tokens) {
+    const row = make('section', '', 'workspace-token-row');
+    const metadata = make('div');
+    metadata.append(make('strong', token.name), make('code', token.masked), make('span', token.last_used_at ? `最近访问  ${token.last_used_at}` : '无访问记录', 'muted'));
+    const rename = workspaceButton('重命名', () => editAccessToken(view, token, false));
+    const copy = workspaceButton('复制', () => {
+      view.copyPending = true;
+      view.waiting = true;
+      view.error = '';
+      renderAccessTokens(view);
+      send({type: 'copy_access_token', id: token.id});
+    });
+    const revoke = workspaceButton('删除', () => editAccessToken(view, token, true));
+    rename.disabled = copy.disabled = revoke.disabled = view.waiting;
+    row.append(metadata, rename, copy, revoke);
+    entries.append(row);
+  }
+  const create = workspaceButton('新建令牌', () => editAccessToken(view, null, false));
+  create.disabled = view.waiting;
+  root.append(entries, create);
+}
+
+function editAccessToken(view, token, revoke) {
+  const control = make('fieldset', '', 'workspace-editor');
+  control.append(make('strong', revoke ? '删除访问令牌' : token ? '重命名访问令牌' : '新建访问令牌'));
+  const input = revoke ? null : networkInput(control, '令牌名称', token?.name);
+  if (input) input.required = true;
+  if (revoke) control.append(make('p', `删除「${token.name}」后，使用它的客户端将立即失去访问权限。`));
+  const submit = workspaceButton(revoke ? '删除' : '完成', () => {
+    const name = input?.value.trim();
+    if (input && (!name || [...name].length > 100 || /\p{Cc}/u.test(name))) {
+      view.error = '令牌名称必须为 1 到 100 个字符，且不能包含控制字符';
+      renderAccessTokens(view);
+      input.focus();
+      return;
+    }
+    view.waiting = true;
+    view.error = '';
+    renderAccessTokens(view);
+    if (revoke) send({type: 'revoke_access_token', id: token.id});
+    else if (token) send({type: 'rename_access_token', id: token.id, name});
+    else send({type: 'create_access_token', name});
+  });
+  const actions = make('footer', '', 'workspace-toolbar');
+  actions.append(workspaceButton('取消', () => { view.editor = null; view.error = ''; renderAccessTokens(view); }), submit);
+  control.append(actions);
+  view.editor = {control};
+  view.error = '';
+  renderAccessTokens(view);
+  input?.focus();
+}
+
+function openTool(kind, title) {
+  title ||= workspaceToolNames[kind] ?? workspaceCatalogNames[kind] ?? '调试工具';
+  if (kind === 'tokens') return openAccessTokens();
+  if (networkSections[kind] || kind === 'mcp') {
+    const root = make('div', '', kind === 'mcp' ? '' : 'workspace-network');
+    const view = {kind, root};
+    activeNetworkTool = view;
+    dialog(kind === 'mcp' ? title : '网络配置', root);
+    loadNetworkTool(view);
+    return;
+  }
+  if (kind === 'certificate') return openCertificates();
+  if (kind === 'export-ca') return certificateExports();
+  if (kind === 'new-request') return records.open();
+  if (kind === 'new-raw') return records.open({raw: true});
+  if (kind === 'import-har') return send({type: 'import_har'});
+  if (kind === 'bookmarks' || kind === 'library' || ['rewrite', 'breakpoint', 'script', 'rules'].includes(kind)) {
+    const root = make('div', '', 'workspace-dialog-list');
+    dialog(title, root);
+    renderWorkspaceCatalog(kind === 'bookmarks' || kind === 'library' ? 'library' : 'rules', root, title, ['rewrite', 'breakpoint', 'script'].includes(kind) ? kind : '');
+    return;
+  }
+  dialog(title, make('p', '请在完整工作台中打开此功能。', 'muted'));
+}
+
+function receiveWorkspace(message) {
+  if (message.type === 'catalog') {
+    const view = activeCatalog;
+    if (!view || view.kind !== message.kind || !view.target.isConnected) return;
+    const {items, error, has_more: hasMore} = message;
+    view.state.textContent = error ?? (items.length ? `${view.offset + 1}–${view.offset + items.length}` : '暂无记录');
+    view.state.classList.toggle('workspace-error', Boolean(error));
+    view.previous.disabled = view.offset === 0;
+    view.next.disabled = !hasMore;
+    view.items = items;
+    drawWorkspaceCatalog(view);
+  } else if (message.type === 'catalog_detail') {
+    const view = activeCatalog;
+    if (!view || view.kind !== message.kind || !view.target.isConnected) return;
+    if (message.saved && view.saving) {
+      view.saving = false;
+      view.form.disabled = false;
+      if (message.error) {
+        view.editError.textContent = message.error;
+      } else {
+        view.form = null;
+        view.editId = null;
+        view.editor.replaceChildren();
+        loadWorkspaceCatalog(view, view.offset);
+      }
+    } else if (!message.saved && view.editId === message.id) {
+      if (message.error) view.editor.replaceChildren(make('p', message.error, 'workspace-error'));
+      else editWorkspaceCatalog(view, message.entry);
+    }
+  } else if (message.type === 'tool_settings') {
+    const view = activeNetworkTool;
+    if (!view || view.kind !== message.kind || !view.root.isConnected) return;
+    view.waiting = false;
+    view.error = message.error;
+    if (!message.error) {
+      if (view.saving) view.editor = null;
+      view.settings = message.settings;
+    }
+    view.saving = false;
+    renderNetworkTool(view);
+  } else if (message.type === 'access_tokens' || message.type === 'access_token_copy') {
+    const view = activeAccessTokens;
+    if (!view || !view.root.isConnected || !byId('shell-dialog').open) return;
+    if (message.type === 'access_token_copy' && !view.copyPending) return;
+    view.waiting = false;
+    view.error = message.error;
+    if (message.type === 'access_tokens' && !message.error) {
+      view.editor = null;
+      view.tokens = message.tokens;
+    }
+    if (message.type === 'access_token_copy') {
+      view.copyPending = false;
+      if (message.token && !message.error) copyText(message.token);
+    }
+    renderAccessTokens(view);
+  }
+}

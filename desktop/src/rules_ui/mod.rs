@@ -65,7 +65,7 @@ impl RuleCategory {
         matches!(self, Self::All | Self::Rewrite)
     }
 
-    fn matches(self, rule: &Value) -> bool {
+    pub(crate) fn matches(self, rule: &Value) -> bool {
         let phases = [&rule["request"], &rule["response"]];
         let breakpoint = phases.iter().any(|action| action["breakpoint"] == true);
         let script = phases.iter().any(|action| {

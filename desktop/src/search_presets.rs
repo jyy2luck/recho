@@ -13,6 +13,18 @@ use std::{collections::BTreeMap, path::PathBuf};
 const KIND: &str = "recho.search";
 const MAX_NAME_CHARS: usize = 80;
 
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WebPresetAction {
+    List,
+    Save,
+    Rename,
+    Remove,
+    Import,
+    Copy,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Preset {
@@ -41,6 +53,54 @@ pub(super) struct SearchPresets {
 }
 
 impl SearchPresets {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) fn web_action(
+        &mut self,
+        action: WebPresetAction,
+        name: String,
+        next_name: String,
+        conditions: ConditionSet,
+        text: String,
+    ) -> serde_json::Value {
+        let result = (|| -> Result<Option<String>, String> {
+            use WebPresetAction::*;
+            match action {
+                List => {
+                    if let Some(error) = &self.load_error {
+                        return Err(error.clone());
+                    }
+                }
+                Save => self.insert(Preset { name, conditions })?,
+                Rename | Remove => {
+                    let mut next = self.entries.clone();
+                    let conditions = next.remove(&name).ok_or("未找到该搜索条件")?;
+                    if matches!(action, Rename) {
+                        let preset = Preset {
+                            name: next_name.trim().into(),
+                            conditions,
+                        };
+                        validate(&preset)?;
+                        if next.insert(preset.name, preset.conditions).is_some() {
+                            return Err("已保存搜索中已有这个名称。".into());
+                        }
+                    }
+                    self.write(next)?;
+                }
+                Import => self.insert(sharing::decode(KIND, &text)?)?,
+                Copy => {
+                    let conditions = self.entries.get(&name).ok_or("未找到该搜索条件")?.clone();
+                    return sharing::encode(KIND, &Preset { name, conditions }).map(Some);
+                }
+            }
+            Ok(None)
+        })();
+        let (copy, error) = match result {
+            Ok(copy) => (copy, None),
+            Err(error) => (None, Some(error)),
+        };
+        serde_json::json!({"type": "search_presets", "entries": self.entries, "error": error, "copy": copy})
+    }
+
     pub(super) fn new(path: PathBuf) -> Self {
         let load = || -> Result<BTreeMap<String, ConditionSet>, String> {
             if !path.try_exists().map_err(|error| error.to_string())? {

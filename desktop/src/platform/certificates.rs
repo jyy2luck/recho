@@ -35,6 +35,104 @@ pub(crate) enum CertificateAction {
     JavaManual(PathBuf),
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WebAction {
+    Check,
+    Trust,
+    Untrust,
+    Copy,
+    Reveal,
+    OpenKeychain,
+    ExportDer,
+    ExportPem,
+    ExportAndroid,
+    ExportMagisk,
+    AndroidSend,
+    JavaTrust,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn for_webview(path: &Path, action: WebAction) -> serde_json::Value {
+    use serde_json::json;
+    let result = (|| {
+        let action = match action {
+            WebAction::Check => CertificateAction::Check,
+            WebAction::Trust => CertificateAction::Trust,
+            WebAction::Untrust => CertificateAction::Untrust,
+            WebAction::Copy => CertificateAction::Copy,
+            WebAction::Reveal => CertificateAction::Reveal,
+            WebAction::OpenKeychain => CertificateAction::OpenKeychain,
+            WebAction::AndroidSend => {
+                let adb = PathBuf::new();
+                let connected = devices::android_devices(&adb)?;
+                let mut ready = connected
+                    .into_iter()
+                    .filter(|device| device.state == "device");
+                let device = ready.next().ok_or("请连接并授权一台 Android 设备")?;
+                if ready.next().is_some() {
+                    return Err("请只连接一台目标 Android 设备，或导出证书后手动安装。".into());
+                }
+                CertificateAction::AndroidSend(adb, device.serial)
+            }
+            WebAction::JavaTrust => {
+                let folder = crate::files::pick_directory(&egui::Context::default());
+                let Some(jdk) = folder
+                    .blocking_recv()
+                    .map_err(|error| error.to_string())??
+                else {
+                    return Ok(json!({"type": "certificate"}));
+                };
+                CertificateAction::JavaTrust(jdk)
+            }
+            export => {
+                let format = match export {
+                    WebAction::ExportDer => CertificateFormat::Der,
+                    WebAction::ExportPem => CertificateFormat::Pem,
+                    WebAction::ExportAndroid => CertificateFormat::Android,
+                    WebAction::ExportMagisk => CertificateFormat::Magisk,
+                    _ => unreachable!(),
+                };
+                let certificate =
+                    PublicCertificate::read(path).map_err(|error| error.to_string())?;
+                let name = format.filename(Some(&exports::android_name(&certificate)));
+                let file =
+                    crate::files::pick_named(format.extension(), name, &egui::Context::default());
+                let Some(destination) =
+                    file.blocking_recv().map_err(|error| error.to_string())??
+                else {
+                    return Ok(json!({"type": "certificate"}));
+                };
+                CertificateAction::Export(destination, format)
+            }
+        };
+        Ok(match perform(path, action)? {
+            Outcome::Status {
+                detail,
+                status,
+                error,
+            } => json!({
+                "type": "certificate", "installed": status.map(|(installed, _)| installed),
+                "trusted": status.map(|(_, trusted)| trusted), "error": error,
+                "subject": detail.subject, "issuer": detail.issuer, "serial": detail.serial,
+                "not_before": detail.not_before, "not_after": detail.not_after,
+                "sha1": detail.sha1, "sha256": detail.sha256,
+            }),
+            Outcome::Copied(text) => json!({"type": "certificate", "copy": text}),
+            Outcome::Notice(text) => json!({"type": "certificate", "notice": text}),
+            Outcome::Java(true) => {
+                json!({"type": "certificate", "notice": "目标 Java 信任库已信任 recho CA"})
+            }
+            Outcome::Java(false) => {
+                json!({"type": "certificate", "error": "目标 Java 信任库未确认信任"})
+            }
+            _ => json!({"type": "certificate"}),
+        })
+    })();
+    result.unwrap_or_else(|error: String| json!({"type": "certificate", "error": error}))
+}
+
 pub(crate) struct CertificateDetail {
     pub subject: String,
     pub issuer: String,

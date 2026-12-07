@@ -1,0 +1,31 @@
+  <section id="detail" class="detail" aria-label="抓包详情">
+    <p id="detail-placeholder" class="detail-placeholder">选择一条抓包查看详情</p>
+    <div id="detail-selection" class="detail-selection" hidden>
+      <header class="detail-toolbar"><strong>详情</strong><button id="detail-reload" type="button">重新读取</button><button data-action="inspector" type="button" aria-label="关闭详情">×</button></header>
+      <div id="detail-url" class="detail-url" aria-label="请求 URL"></div>
+      <section class="detail-phase" data-phase="request" aria-labelledby="detail-request-title">
+        <h2 id="detail-request-title" class="detail-heading">请求</h2>
+        <div class="detail-tabs" role="tablist" aria-label="请求详情">
+          <button id="detail-request-overview" type="button" role="tab" aria-controls="detail-request-content" aria-selected="true" data-tab="overview">总览</button>
+          <button id="detail-request-raw" type="button" role="tab" aria-controls="detail-request-content" aria-selected="false" tabindex="-1" data-tab="raw">原始</button>
+          <button id="detail-request-headers" type="button" role="tab" aria-controls="detail-request-content" aria-selected="false" tabindex="-1" data-tab="headers">请求头</button>
+          <button id="detail-request-body" type="button" role="tab" aria-controls="detail-request-content" aria-selected="false" tabindex="-1" data-tab="body">请求体</button>
+        </div>
+        <div id="detail-request-content" class="detail-content" role="tabpanel" aria-labelledby="detail-request-overview" tabindex="0"></div>
+      </section>
+      <section class="detail-phase" data-phase="response" aria-labelledby="detail-response-title">
+        <header class="detail-response-heading">
+          <h2 id="detail-response-title" class="detail-heading">响应</h2>
+          <span id="detail-protocol" class="detail-badge" hidden></span>
+          <span id="detail-status" class="detail-badge" hidden></span>
+        </header>
+        <div class="detail-tabs" role="tablist" aria-label="响应详情">
+          <button id="detail-response-raw" type="button" role="tab" aria-controls="detail-response-content" aria-selected="false" tabindex="-1" data-tab="raw">原始</button>
+          <button id="detail-response-headers" type="button" role="tab" aria-controls="detail-response-content" aria-selected="false" tabindex="-1" data-tab="headers">响应头</button>
+          <button id="detail-response-body" type="button" role="tab" aria-controls="detail-response-content" aria-selected="true" data-tab="body">响应体</button>
+        </div>
+        <p id="detail-response-metrics" class="detail-response-metrics"></p>
+        <div id="detail-response-content" class="detail-content" role="tabpanel" aria-labelledby="detail-response-body" tabindex="0"></div>
+      </section>
+    </div>
+  </section>

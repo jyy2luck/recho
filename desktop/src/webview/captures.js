@@ -1,0 +1,441 @@
+function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}, onAction}) {
+  const grid = document.getElementById("capture-grid");
+  const table = grid.parentElement;
+  const header = document.getElementById("capture-columns");
+  const rowWindow = document.getElementById("capture-row-window");
+  const rowGroup = document.getElementById("capture-rows");
+  const empty = document.getElementById("capture-empty");
+  const menu = document.getElementById("capture-context-menu");
+  const rowHeight = Number.parseFloat(getComputedStyle(table).getPropertyValue("--capture-row-height"));
+  const columns = [
+    {title: "ID", field: "live_id", width: 58, min: 44},
+    {title: "图标", field: "protocol", width: 58, min: 48},
+    {title: "方法", field: "method", width: 74, min: 52},
+    {title: "URL", field: "url", width: 220, min: 76},
+    {title: "应用程序", field: "application", width: 114, min: 74},
+    {title: "状态码", field: "status", width: 74, min: 64},
+    {title: "服务器 IP", field: "server_ip", width: 115, min: 78},
+    {title: "时长", field: "duration_ms", width: 73, min: 54},
+    {title: "大小", field: "response_bytes", width: 80, min: 54},
+  ];
+  const rows = new Map();
+  const selection = new Set();
+  const hidden = new Set();
+  const headings = [];
+  let ids = [];
+  let filter = [];
+  let predicate = null;
+  let current = null;
+  let anchor = null;
+  let contextId = null;
+  let sortColumn = 0;
+  let ascending = true;
+  let flexibleUrl = true;
+  let paintPending = false;
+  let marked = new Set();
+  let highlight = '';
+
+  function layoutColumns() {
+    const tracks = columns.map(({field, width}) => flexibleUrl && field === "url" ? `minmax(${width}px, 1fr)` : `${width}px`);
+    table.style.setProperty("--capture-columns", tracks.join(" "));
+    table.style.setProperty("--capture-min-width", `${columns.reduce((sum, column) => sum + column.width, 0)}px`);
+  }
+
+  function selectionChanged(id) {
+    if (current !== id) {
+      current = id;
+      onSelect(id, true);
+    }
+    onCount(ids.length, rows.size - hidden.size, selection.size);
+    grid.removeAttribute("aria-activedescendant");
+    for (const row of rowGroup.children) {
+      const active = row.dataset.id === current;
+      row.classList.toggle("active", active);
+      row.setAttribute("aria-selected", selection.has(row.dataset.id));
+      if (active) grid.setAttribute("aria-activedescendant", row.id);
+    }
+  }
+
+  function clearSelection() {
+    selection.clear();
+    anchor = null;
+    selectionChanged(null);
+  }
+
+  function choose(id, event = {}) {
+    const additive = event.ctrlKey || event.metaKey;
+    const start = event.shiftKey ? ids.indexOf(anchor) : -1;
+    if (!additive) selection.clear();
+    if (start !== -1) {
+      const end = ids.indexOf(id);
+      for (const match of ids.slice(Math.min(start, end), Math.max(start, end) + 1)) selection.add(match);
+    } else {
+      anchor = id;
+      if (!additive || event.shiftKey || !selection.delete(id)) selection.add(id);
+    }
+    selectionChanged(selection.has(id) ? id : selection.values().next().value ?? null);
+  }
+
+  function getRows() {
+    return Array.from(rows.values()).filter(record => !hidden.has(record.id));
+  }
+
+  function getSelected() {
+    return Array.from(selection, id => rows.get(id));
+  }
+
+  function updateResults() {
+    let records = getRows();
+    if (predicate) records = records.filter(record => predicate(record));
+    if (filter.length > 0) records = records.filter(record => {
+      const text = [record.live_id, record.method, record.url, record.host, record.application,
+        record.protocol, record.server_ip, record.status, record.content_type].join(" ").toLowerCase();
+      return filter.every(term => text.includes(term));
+    });
+    const field = columns[sortColumn].field;
+    records.sort((first, second) => {
+      const a = first[field];
+      const b = second[field];
+      const order = a < b ? -1 : a > b ? 1 : (first.live_id ?? 0) - (second.live_id ?? 0);
+      return ascending ? order : -order;
+    });
+    ids = records.map(record => record.id);
+    rowWindow.style.height = `${ids.length * rowHeight}px`;
+    grid.setAttribute("aria-rowcount", ids.length + 1);
+    empty.hidden = ids.length > 0;
+    empty.textContent = rows.size === hidden.size ? "暂无抓包记录" : "无匹配记录";
+    for (const id of selection) {
+      if (!rows.has(id) || hidden.has(id)) selection.delete(id);
+    }
+    if (!rows.has(anchor) || hidden.has(anchor)) anchor = null;
+    selectionChanged(selection.has(current) ? current : selection.values().next().value ?? null);
+    if (contextId !== null && !ids.includes(contextId)) closeMenu();
+    schedulePaint();
+  }
+
+  function setSort(index) {
+    headings[sortColumn].removeAttribute("aria-sort");
+    ascending = sortColumn === index ? !ascending : true;
+    sortColumn = index;
+    headings[index].setAttribute("aria-sort", ascending ? "ascending" : "descending");
+    grid.scrollTop = 0;
+    updateResults();
+  }
+
+  function addHeading(column, index) {
+    const heading = document.createElement("div");
+    heading.className = "capture-heading";
+    heading.setAttribute("role", "columnheader");
+    const button = document.createElement("button");
+    button.className = "capture-sort";
+    button.type = "button";
+    button.textContent = column.title;
+    button.addEventListener("click", () => setSort(index));
+    const resize = document.createElement("div");
+    resize.className = "capture-resize";
+    resize.tabIndex = 0;
+    resize.setAttribute("role", "separator");
+    resize.setAttribute("aria-orientation", "vertical");
+    resize.setAttribute("aria-label", `调整${column.title}列宽`);
+    resize.setAttribute("aria-valuemin", column.min);
+    resize.setAttribute("aria-valuemax", 1600);
+    resize.setAttribute("aria-valuenow", column.width);
+    const resizeTo = width => {
+      if (column.field === "url") flexibleUrl = false;
+      column.width = Math.round(Math.min(1600, Math.max(column.min, width)));
+      resize.setAttribute("aria-valuenow", column.width);
+      layoutColumns();
+    };
+    let originX;
+    let originWidth;
+    resize.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      originX = event.clientX;
+      originWidth = heading.offsetWidth;
+      resize.setPointerCapture(event.pointerId);
+    });
+    resize.addEventListener("pointermove", event => {
+      if (resize.hasPointerCapture(event.pointerId)) resizeTo(originWidth + event.clientX - originX);
+    });
+    resize.addEventListener("keydown", event => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      resizeTo(heading.offsetWidth + (event.key === "ArrowLeft" ? -12 : 12));
+    });
+    heading.append(button, resize);
+    header.append(heading);
+    headings.push(heading);
+  }
+
+  function renderRow(record, index) {
+    const row = document.createElement("div");
+    row.className = index % 2 === 0 ? "capture-row striped" : "capture-row";
+    if (record.id === current) row.classList.add("active");
+    row.id = `capture-row-${index}`;
+    row.dataset.id = record.id;
+    if (marked.has(record.id)) row.dataset.highlight = highlight;
+    row.setAttribute("role", "row");
+    row.setAttribute("aria-rowindex", index + 2);
+    row.setAttribute("aria-selected", selection.has(record.id));
+    const icon = record.url.startsWith("https:") ? "♢" : "↔";
+    const values = [record.live_id ?? "—", icon, record.method, record.url, record.application,
+      record.status || "…", record.server_ip, `${record.duration_ms} ms`, `${record.response_bytes} B`];
+    for (const [column, value] of values.entries()) {
+      const cell = document.createElement("div");
+      cell.setAttribute("role", "gridcell");
+      cell.textContent = value;
+      if (column === 0 && record.rule_hit) {
+        const mark = document.createElement("span");
+        mark.className = "capture-rule-hit";
+        mark.textContent = "•";
+        mark.title = "命中本地规则";
+        cell.prepend(mark);
+      }
+      if (column === 1 && record.protocol) {
+        cell.title = record.protocol;
+        cell.setAttribute("aria-label", record.protocol);
+      }
+      if (column === 3 || column === 4 || column === 6) cell.title = value;
+      if (column === 5) cell.className = record.error || record.status >= 400 ? "capture-status-error" : "capture-status-ok";
+      row.append(cell);
+    }
+    return row;
+  }
+
+  function schedulePaint() {
+    if (paintPending) return;
+    paintPending = true;
+    requestAnimationFrame(() => {
+      paintPending = false;
+      const start = Math.max(0, Math.floor(grid.scrollTop / rowHeight) - 4);
+      const end = Math.min(ids.length, Math.ceil((grid.scrollTop + grid.clientHeight - header.offsetHeight) / rowHeight) + 4);
+      const visible = document.createDocumentFragment();
+      grid.removeAttribute("aria-activedescendant");
+      for (let index = start; index < end; index++) {
+        const row = renderRow(rows.get(ids[index]), index);
+        visible.append(row);
+        if (ids[index] === current) grid.setAttribute("aria-activedescendant", row.id);
+      }
+      rowGroup.style.transform = `translateY(${start * rowHeight}px)`;
+      rowGroup.replaceChildren(visible);
+    });
+  }
+
+  function closeMenu(restoreFocus = false) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    contextId = null;
+    if (restoreFocus) grid.focus({preventScroll: true});
+  }
+
+  function openMenu(id, x, y) {
+    if (!selection.has(id)) choose(id);
+    contextId = id;
+    const record = rows.get(id);
+    const comparable = getSelected().filter(item => !item.incognito).length;
+    for (const button of menu.querySelectorAll("button")) {
+      switch (button.dataset.captureAction) {
+        case "edit_resend":
+        case "export_har": button.disabled = !onAction; break;
+        case "bookmark":
+        case "add_compare": button.disabled = !onAction || record.incognito; break;
+        case "compare": button.disabled = !onAction || comparable < 2; break;
+      }
+    }
+    menu.hidden = false;
+    menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - menu.offsetHeight - 4))}px`;
+    menu.querySelector("button:not(:disabled)").focus({preventScroll: true});
+  }
+
+  function copyText(text) {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.readOnly = true;
+    field.style.position = "fixed";
+    field.style.opacity = "0";
+    document.body.append(field);
+    field.select();
+    try {
+      if (document.execCommand?.("copy")) return;
+    } finally {
+      field.remove();
+      grid.focus({preventScroll: true});
+    }
+    if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => onAction?.("clipboard_error", []));
+    else onAction?.("clipboard_error", []);
+  }
+
+  function copyCurl(record) {
+    const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
+    copyText(`curl --request ${quote(record.method)} -- ${quote(record.url)}`);
+  }
+
+  menu.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    const record = rows.get(contextId);
+    if (!button || !record) return;
+    closeMenu(true);
+    const selected = getSelected();
+    switch (button.dataset.captureAction) {
+      case "copy_url": copyText(record.url); break;
+      case "copy_curl": copyCurl(record); break;
+      case "hide":
+        for (const item of selected) hidden.add(item.id);
+        updateResults();
+        break;
+      case "edit_resend":
+      case "bookmark":
+      case "add_compare": onAction?.(button.dataset.captureAction, [record]); break;
+      case "compare": onAction?.("compare", selected.filter(item => !item.incognito)); break;
+      default: onAction?.(button.dataset.captureAction, selected); break;
+    }
+  });
+  menu.addEventListener("keydown", event => {
+    const buttons = Array.from(menu.querySelectorAll("button:not(:disabled)"));
+    const index = buttons.indexOf(document.activeElement);
+    switch (event.key) {
+      case "ArrowDown": buttons[(index + 1) % buttons.length].focus(); break;
+      case "ArrowUp": buttons[(index - 1 + buttons.length) % buttons.length].focus(); break;
+      case "Home": buttons[0].focus(); break;
+      case "End": buttons.at(-1).focus(); break;
+      case "Tab": closeMenu(true); return;
+      case "Escape": closeMenu(true); break;
+      default: return;
+    }
+    event.preventDefault();
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!menu.contains(event.target)) closeMenu();
+  });
+  window.addEventListener("resize", () => closeMenu());
+
+  grid.addEventListener("scroll", () => {
+    closeMenu();
+    schedulePaint();
+  }, {passive: true});
+  new ResizeObserver(schedulePaint).observe(grid);
+  rowGroup.addEventListener("click", event => {
+    const row = event.target.closest("[data-id]");
+    if (!row || !rows.has(row.dataset.id) || hidden.has(row.dataset.id)) return;
+    grid.focus({preventScroll: true});
+    choose(row.dataset.id, event);
+  });
+  rowGroup.addEventListener("dblclick", event => {
+    const row = event.target.closest("[data-id]");
+    if (row && current === row.dataset.id) onActivate(current);
+  });
+  rowGroup.addEventListener("contextmenu", event => {
+    const row = event.target.closest("[data-id]");
+    if (!row || !rows.has(row.dataset.id) || hidden.has(row.dataset.id)) return;
+    event.preventDefault();
+    openMenu(row.dataset.id, event.clientX, event.clientY);
+  });
+  grid.addEventListener("keydown", event => {
+    if (event.target !== grid || event.altKey) return;
+    const command = event.ctrlKey || event.metaKey;
+    if (command && event.key.toLowerCase() === "a" && ids.length > 0) {
+      event.preventDefault();
+      selection.clear();
+      for (const id of ids) selection.add(id);
+      if (!selection.has(anchor)) anchor = ids[0];
+      selectionChanged(selection.has(current) ? current : anchor);
+      return;
+    }
+    if (command && event.shiftKey && event.key.toLowerCase() === "c" && current !== null) {
+      event.preventDefault();
+      copyCurl(rows.get(current));
+      return;
+    }
+    if (command) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      clearSelection();
+      return;
+    }
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      if (current !== null) {
+        event.preventDefault();
+        const rect = grid.getBoundingClientRect();
+        openMenu(current, rect.left + 12, rect.top + header.offsetHeight);
+      }
+      return;
+    }
+    if (event.key === "Enter" && current !== null) {
+      event.preventDefault();
+      onActivate(current);
+      return;
+    }
+    if (ids.length === 0) return;
+    const headerHeight = header.offsetHeight;
+    const page = Math.max(1, Math.floor((grid.clientHeight - headerHeight) / rowHeight));
+    let index = ids.indexOf(current);
+    switch (event.key) {
+      case "ArrowDown": index++; break;
+      case "ArrowUp": index = index === -1 ? ids.length - 1 : index - 1; break;
+      case "PageDown": index += page; break;
+      case "PageUp": index = index === -1 ? ids.length - page : index - page; break;
+      case "Home": index = 0; break;
+      case "End": index = ids.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    index = Math.max(0, Math.min(ids.length - 1, index));
+    choose(ids[index], event);
+    const top = index * rowHeight;
+    if (top < grid.scrollTop) grid.scrollTop = top;
+    else if (top + rowHeight + headerHeight > grid.scrollTop + grid.clientHeight) {
+      grid.scrollTop = top + rowHeight + headerHeight - grid.clientHeight;
+    }
+  });
+
+  columns.forEach(addHeading);
+  headings[sortColumn].setAttribute("aria-sort", "ascending");
+  layoutColumns();
+  return {
+    receive(message) {
+      if (message.replace) rows.clear();
+      const field = columns[sortColumn].field;
+      const previousCurrent = current;
+      let orderChanged = message.replace || filter.length > 0 || predicate !== null;
+      let selectedChanged = false;
+      for (const record of message.rows) {
+        const previous = rows.get(record.id);
+        orderChanged ||= !previous || previous[field] !== record[field] || previous.live_id !== record.live_id;
+        selectedChanged ||= record.id === current;
+        rows.set(record.id, record);
+      }
+      for (const id of message.removed ?? []) {
+        orderChanged = rows.delete(id) || orderChanged;
+        hidden.delete(id);
+      }
+      if (message.replace) {
+        for (const id of hidden) {
+          if (!rows.has(id)) hidden.delete(id);
+        }
+      }
+      if (orderChanged) updateResults();
+      if (selectedChanged && current === previousCurrent) onSelect(current, false);
+      schedulePaint();
+    },
+    getRow: id => rows.get(id),
+    getRows,
+    getSelected,
+    setHighlights(ids, color = '') {
+      marked = new Set(ids);
+      highlight = color;
+      schedulePaint();
+    },
+    setFilter(text) {
+      filter = text.toLowerCase().trim().split(/\s+/u).filter(Boolean);
+      grid.scrollTop = 0;
+      updateResults();
+    },
+    setPredicate(next) {
+      predicate = next ?? null;
+      grid.scrollTop = 0;
+      updateResults();
+    },
+    clearSelection,
+  };
+}

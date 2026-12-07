@@ -1,4 +1,8 @@
 mod certificates;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use certificates::{
+    WebAction as CertificateWebAction, for_webview as certificate_for_webview,
+};
 #[cfg(target_os = "macos")]
 mod macos;
 

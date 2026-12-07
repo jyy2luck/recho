@@ -1,7 +1,16 @@
+mod catalog;
 mod engine;
+mod records;
 
+use crate::{
+    capture_spaces::{Space, Spaces},
+    search_presets::{SearchPresets, WebPresetAction},
+    theme::Theme,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use engine::{Command, Message};
-use std::path::PathBuf;
+use serde::Deserialize;
+use std::{collections::BTreeMap, path::PathBuf};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -12,13 +21,88 @@ use tao::{
 use tokio::sync::mpsc;
 use wry::{NewWindowResponse, WebView, WebViewBuilder};
 
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum HostCommand {
+    WindowClose,
+    Theme {
+        theme: Theme,
+    },
+    CaptureSpaces {
+        spaces: BTreeMap<String, Space>,
+    },
+    SearchPresets {
+        action: WebPresetAction,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        next_name: String,
+        #[serde(default)]
+        conditions: recho_core::native::ConditionSet,
+        #[serde(default)]
+        text: String,
+    },
+    Certificate {
+        action: crate::platform::CertificateWebAction,
+    },
+}
+
+enum UiEvent {
+    Host(HostCommand),
+    Engine(Message),
+    Certificate(serde_json::Value),
+}
+
+fn page(theme: Theme) -> String {
+    let fonts = format!(
+        "@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{})}}\
+         @font-face{{font-family:Material Icons;src:url(data:font/ttf;base64,{})}}",
+        STANDARD.encode(include_bytes!("../assets/fonts/Geist-Regular.ttf")),
+        STANDARD.encode(include_bytes!("../assets/fonts/MaterialIcons-Regular.ttf")),
+    );
+    format!(
+        include_str!("webview.html"),
+        fonts = fonts,
+        theme = serde_json::to_string(&theme).expect("theme contains only enum values"),
+        shell_css = include_str!("webview/shell.css"),
+        captures_css = include_str!("webview/captures.css"),
+        detail_css = include_str!("webview/detail.css"),
+        settings_css = include_str!("webview/settings.css"),
+        workspaces_css = include_str!("webview/workspaces.css"),
+        captures_html = include_str!("webview/captures.html"),
+        detail_html = include_str!("webview/detail.html"),
+        settings_html = include_str!("webview/settings.html"),
+        captures_js = include_str!("webview/captures.js"),
+        detail_js = include_str!("webview/detail.js"),
+        settings_js = include_str!("webview/settings.js"),
+        workspaces_js = include_str!("webview/workspaces.js"),
+        records_js = include_str!("webview/records.js"),
+        presets_js = include_str!("webview/presets.js"),
+        shell_js = include_str!("webview/shell.js"),
+    )
+}
+
 pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
-    let mut event_loop = EventLoopBuilder::<Message>::with_user_event().build();
+    let theme_path = directory.join("desktop-theme.json");
+    let (theme, theme_error) = match Theme::load(&theme_path) {
+        Ok(theme) => (theme, None),
+        Err(error) => (Theme::default(), Some(error)),
+    };
+    let certificate_path = directory.join("certificates").join("ca.pem");
+    let mut spaces = Spaces::new(directory.join("desktop-captures.json"));
+    let mut presets = SearchPresets::new(directory.join("desktop-search-presets.json"));
+    let mut event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title("recho · WebView")
+        .with_title("recho")
         .with_inner_size(LogicalSize::new(1450.0, 900.0))
-        .with_min_inner_size(LogicalSize::new(1050.0, 600.0))
-        .build(&event_loop)?;
+        .with_min_inner_size(LogicalSize::new(1050.0, 600.0));
+    #[cfg(windows)]
+    let window = {
+        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/recho.png"))?;
+        let icon = tao::window::Icon::from_rgba(icon.rgba, icon.width, icon.height)?;
+        window.with_window_icon(Some(icon))
+    };
+    let window = window.build(&event_loop)?;
     let (commands, inbox) = mpsc::channel(32);
     let ipc_commands = commands.clone();
     let replies = event_loop.create_proxy();
@@ -29,14 +113,31 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     let builder = WebViewBuilder::new_with_web_context(&mut context);
     #[cfg(target_os = "macos")]
     let builder = WebViewBuilder::new();
+    let html = page(theme);
+    // WebView2 reports NavigateToString's data URL before committing about:blank.
+    #[cfg(windows)]
+    let page_url = format!(
+        "data:text/html;charset=utf-8;base64,{}",
+        STANDARD.encode(&html)
+    );
     let webview = builder
-        .with_html(include_str!("webview.html"))
+        .with_html(html)
         .with_incognito(true)
-        .with_navigation_handler(|url| url == "about:blank")
+        .with_navigation_handler(move |url| {
+            #[cfg(windows)]
+            if url == page_url {
+                return true;
+            }
+            url == "about:blank"
+        })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_drag_drop_handler(|_| true)
         .with_ipc_handler(move |request| {
-            if request.body().len() > 1024 {
+            if request.body().len() > 512 * 1024 {
+                return;
+            }
+            if let Ok(command) = serde_json::from_str::<HostCommand>(request.body()) {
+                let _ = ipc_replies.send_event(UiEvent::Host(command));
                 return;
             }
             let Ok(command) = serde_json::from_str::<Command>(request.body()) else {
@@ -48,29 +149,38 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
             };
             // Leave one slot for closing the window even if detail requests pile up.
             if ipc_commands.capacity() <= 1 || ipc_commands.try_send(command).is_err() {
-                let _ = ipc_replies.send_event(Message::Error {
+                let _ = ipc_replies.send_event(UiEvent::Engine(Message::Error {
                     message: "抓包引擎暂时无法接收请求，请重试。".into(),
                     request,
-                });
+                }));
             }
         })
         .build(&window)?;
+    let certificate_replies = replies.clone();
     let worker = engine::start(directory, port, inbox, move |message| {
-        let _ = replies.send_event(message);
+        let _ = replies.send_event(UiEvent::Engine(message));
     })?;
     let mut closing = false;
+    let mut certificate_pending = false;
+    let mut theme_error = theme_error;
+    let mut spaces_pending = true;
     event_loop.run_return(|event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } if !closing => match commands.try_send(Command::Close) {
-                Ok(()) => closing = true,
-                Err(_) => *control_flow = ControlFlow::Exit,
-            },
-            Event::UserEvent(Message::Closed) => *control_flow = ControlFlow::Exit,
-            Event::UserEvent(Message::CloseFailed { message }) => {
+            }
+            | Event::UserEvent(UiEvent::Host(HostCommand::WindowClose))
+                if !closing =>
+            {
+                match commands.try_send(Command::Close) {
+                    Ok(()) => closing = true,
+                    Err(_) => *control_flow = ControlFlow::Exit,
+                }
+            }
+            Event::UserEvent(UiEvent::Engine(Message::Closed)) => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(UiEvent::Engine(Message::CloseFailed { message })) => {
                 closing = false;
                 deliver(
                     &webview,
@@ -80,7 +190,98 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                     },
                 );
             }
-            Event::UserEvent(message) => deliver(&webview, &message),
+            Event::UserEvent(UiEvent::Host(HostCommand::Theme { theme })) => {
+                if let Err(message) = theme.save(&theme_path) {
+                    deliver(
+                        &webview,
+                        &Message::Error {
+                            message,
+                            request: None,
+                        },
+                    );
+                }
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::CaptureSpaces { spaces: items })) => {
+                if let Some(message) = spaces.error.clone() {
+                    deliver(
+                        &webview,
+                        &Message::Error {
+                            message,
+                            request: None,
+                        },
+                    );
+                } else {
+                    spaces.items = items;
+                    if let Err(message) = spaces.save() {
+                        deliver(
+                            &webview,
+                            &Message::Error {
+                                message,
+                                request: None,
+                            },
+                        );
+                    }
+                }
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::SearchPresets {
+                action,
+                name,
+                next_name,
+                conditions,
+                text,
+            })) => {
+                deliver(
+                    &webview,
+                    &presets.web_action(action, name, next_name, conditions, text),
+                );
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::Certificate { action }))
+                if !certificate_pending =>
+            {
+                let ca_path = certificate_path.clone();
+                let replies = certificate_replies.clone();
+                match std::thread::Builder::new()
+                    .name("recho-webview-certificate".into())
+                    .spawn(move || {
+                        let result = crate::platform::certificate_for_webview(&ca_path, action);
+                        let _ = replies.send_event(UiEvent::Certificate(result));
+                    }) {
+                    Ok(_) => certificate_pending = true,
+                    Err(error) => deliver(
+                        &webview,
+                        &Message::Error {
+                            message: error.to_string(),
+                            request: None,
+                        },
+                    ),
+                }
+            }
+            Event::UserEvent(UiEvent::Certificate(result)) => {
+                certificate_pending = false;
+                deliver(&webview, &result);
+            }
+            Event::UserEvent(UiEvent::Engine(message)) => {
+                if std::mem::take(&mut spaces_pending) {
+                    deliver(
+                        &webview,
+                        &serde_json::json!({
+                            "type": "capture_spaces",
+                            "spaces": &spaces.items,
+                            "error": &spaces.error,
+                        }),
+                    );
+                }
+                deliver(&webview, &message);
+                if let Some(message) = theme_error.take() {
+                    deliver(
+                        &webview,
+                        &Message::Error {
+                            message,
+                            request: None,
+                        },
+                    );
+                }
+            }
             _ => {}
         }
     });
@@ -91,7 +292,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
         .map_err(|_| std::io::Error::other("抓包引擎异常退出").into())
 }
 
-fn deliver(webview: &WebView, message: &Message) {
+fn deliver(webview: &WebView, message: &impl serde::Serialize) {
     let result = serde_json::to_string(message)
         .map_err(|error| error.to_string())
         .and_then(|json| {

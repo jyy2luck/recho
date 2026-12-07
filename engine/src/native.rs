@@ -547,12 +547,23 @@ impl DesktopEngine {
         conditions: &ConditionSet,
         quick: &QuickFilters,
     ) -> std::result::Result<HistoryPage, String> {
+        self.search_desktop_history_page(date, offset, "", conditions, quick)
+    }
+
+    pub fn search_desktop_history_page(
+        &self,
+        date: Option<&str>,
+        offset: usize,
+        query: &str,
+        conditions: &ConditionSet,
+        quick: &QuickFilters,
+    ) -> std::result::Result<HistoryPage, String> {
         self.running
             .engine
             .history
             .lock()
             .unwrap()
-            .filtered_desktop_history_page(date, offset, "", conditions, quick)
+            .filtered_desktop_history_page(date, offset, query, conditions, quick)
             .map_err(|error| error.to_string())
     }
 

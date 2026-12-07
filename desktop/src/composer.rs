@@ -17,7 +17,7 @@ use std::{
 use tokio::sync::oneshot::{Receiver, error::TryRecvError};
 use uuid::Uuid;
 
-mod operations;
+pub(crate) mod operations;
 mod payload;
 mod protocol;
 mod script_share;
@@ -1927,7 +1927,7 @@ fn requests_at(document: Option<&Value>, index: usize) -> Value {
         .cloned()
         .unwrap_or_default()
 }
-fn folders(document: &Value) -> Vec<String> {
+pub(super) fn folders(document: &Value) -> Vec<String> {
     let mut values = rows(document, "collectionFolders")
         .iter()
         .filter_map(Value::as_str)
