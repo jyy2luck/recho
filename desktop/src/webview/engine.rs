@@ -835,11 +835,7 @@ async fn run(
                     }
                 }
                 Some(Command::FilterCaptures { request, ids, conditions, highlights, highlight }) => {
-                    let result = if ids.len() > 3000 {
-                        Err("一次最多筛选 3000 条捕获".into())
-                    } else {
-                        engine.filter_captures(&ids, &conditions, &highlights, &highlight)
-                    };
+                    let result = engine.filter_captures(&ids, &conditions, &highlights, &highlight);
                     let (visible, marked, error) = match result {
                         Ok(matches) => (matches.visible, matches.marked, None),
                         Err(error) => (None, Vec::new(), Some(error)),

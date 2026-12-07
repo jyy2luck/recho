@@ -4,7 +4,7 @@ use base64::engine::general_purpose::STANDARD;
 use std::{io::Read, path::Path};
 
 const MAX_FILE: usize = 32 * 1024 * 1024;
-const MAX_ENTRIES: usize = 200;
+pub(super) const MAX_ENTRIES: usize = 200;
 
 impl DesktopEngine {
     pub fn import_har(&self, path: &Path) -> std::result::Result<(String, usize), String> {

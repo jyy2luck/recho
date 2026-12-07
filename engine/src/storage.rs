@@ -22,6 +22,7 @@ mod capture_codec;
 mod capture_persistence;
 #[path = "desktop_history.rs"]
 pub(crate) mod desktop_history;
+pub(crate) use capture_persistence::MAX_RECORDS as MAX_PENDING_CAPTURE_RECORDS;
 use capture_persistence::PendingCaptures;
 
 pub(crate) const HISTORY_DATABASE: &str = "capture-history.sqlite";

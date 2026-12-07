@@ -8,11 +8,13 @@ use std::{
 
 const BATCH_BYTES: usize = 1024 * 1024;
 const BATCH_RECORDS: usize = 128;
+// Give each automatic flush a bounded turn with the writer during a backlog.
+const AUTOMATIC_BATCHES_PER_FLUSH: usize = 4;
 const MAX_AUTOMATIC_QUEUE_BYTES: usize = 128 * 1024 * 1024;
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LIVE_BODY_BYTES: usize = 256 * 1024 * 1024;
 pub(super) const MAX_SUMMARY_BYTES: usize = 16 * 1024 * 1024;
-const MAX_RECORDS: usize = 4096;
+pub(crate) const MAX_RECORDS: usize = 4096;
 const PREVIEW_BYTES: usize = 512;
 const SCRATCH_BODY_THRESHOLD: usize = 8 * 1024;
 const LIVE_CLEANUP_INTERVAL: Duration = Duration::from_secs(10);
@@ -48,7 +50,13 @@ impl CaptureWriter {
             }
             Self::trim_live_overflow(&mut history.lock().unwrap(), Some(&mut maintenance));
         }
-        loop {
+        let batch_limit = if force {
+            1
+        } else {
+            AUTOMATIC_BATCHES_PER_FLUSH
+        };
+        let mut written = 0;
+        while written < batch_limit {
             let (generation, candidates, age) = {
                 let history = history.lock().unwrap();
                 let pending = history.pending_captures.as_ref().unwrap();
@@ -57,10 +65,7 @@ impl CaptureWriter {
             };
             let batch = Self::prepare_batch(candidates, force, age)?;
             if batch.is_empty() {
-                if !force {
-                    self.maintain_storage(history, &mut maintenance, true)?;
-                }
-                return Ok(false);
+                break;
             }
             {
                 let mut db = self.db.lock().unwrap();
@@ -78,11 +83,12 @@ impl CaptureWriter {
                 .as_mut()
                 .unwrap()
                 .committed(&batch);
-            if !force {
-                self.maintain_storage(history, &mut maintenance, false)?;
-            }
-            return Ok(true);
+            written += 1;
         }
+        if !force {
+            self.maintain_storage(history, &mut maintenance, written == 0)?;
+        }
+        Ok(written != 0)
     }
 
     fn maintain_storage(
@@ -896,6 +902,37 @@ mod tests {
     use super::*;
 
     const TEST_ARCHIVE_AGE: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn automatic_flush_saves_multiple_ready_batches_and_leaves_work_for_the_next_tick() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut history = History::open(directory.path(), 200).unwrap();
+        history.enable_desktop_captures().unwrap();
+        let writer = history.capture_writer().unwrap();
+        let first_tick_records = BATCH_RECORDS * AUTOMATIC_BATCHES_PER_FLUSH;
+        let total = first_tick_records + BATCH_RECORDS;
+        for number in 0..total {
+            history.insert(&Session {
+                id: format!("capture-{number}"),
+                started_at: now(),
+                capture_group: "default".into(),
+                auto_save: true,
+                ..Default::default()
+            });
+        }
+        let history = Arc::new(Mutex::new(history));
+        let database = Connection::open(directory.path().join(HISTORY_DATABASE)).unwrap();
+        let count = || -> usize {
+            database
+                .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert!(writer.flush(&history, false).unwrap());
+        assert_eq!(count(), first_tick_records);
+        assert!(writer.flush(&history, false).unwrap());
+        assert_eq!(count(), total);
+        assert!(!writer.flush(&history, false).unwrap());
+    }
 
     #[test]
     fn scratch_bodies_preserve_detail_and_archive_then_release_on_clear() {

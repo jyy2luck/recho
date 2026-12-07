@@ -1,6 +1,9 @@
 use super::*;
-use crate::storage::Session;
+use crate::storage::{MAX_PENDING_CAPTURE_RECORDS, Session};
 use serde::{Deserialize, Serialize};
+
+// A HAR group can receive live captures after import.
+const MAX_CAPTURE_FILTER_IDS: usize = MAX_PENDING_CAPTURE_RECORDS + super::har::MAX_ENTRIES;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Field {
@@ -412,6 +415,9 @@ impl DesktopEngine {
         highlights: &ConditionSet,
         highlight: &str,
     ) -> std::result::Result<CaptureMatches, String> {
+        if ids.len() > MAX_CAPTURE_FILTER_IDS {
+            return Err(format!("一次最多筛选 {MAX_CAPTURE_FILTER_IDS} 条捕获"));
+        }
         let run = || -> Result<CaptureMatches> {
             let filters = conditions.compile()?;
             let markers = highlights.compile()?;
@@ -570,11 +576,19 @@ mod tests {
             ..Condition::default()
         });
         highlights.items.clear();
+        let mut ids = ids.to_vec();
+        ids.resize(MAX_CAPTURE_FILTER_IDS, "removed".into());
         let matches = engine
             .filter_captures(&ids, &conditions, &highlights, "划线")
             .unwrap();
         assert_eq!(matches.visible.unwrap(), ["get", "post"]);
         assert!(matches.marked.is_empty());
+        ids.push("removed".into());
+        assert!(
+            engine
+                .filter_captures(&ids, &conditions, &highlights, "划线")
+                .is_err()
+        );
         conditions.items[3].enabled = true;
         assert!(conditions.validate().is_err());
         engine.stop().await;
