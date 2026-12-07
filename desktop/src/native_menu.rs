@@ -1,17 +1,51 @@
 use super::{
-    Navigation, Recho,
     capture_spaces::{CAPTURE_ARCHIVE_INTERVALS, CaptureSaveMode, LIVE_CAPTURE_LIMITS},
-    platform::ProxyProtocol,
+    platform::{CertificateFormat, ProxyProtocol},
+    rules_ui::RuleCategory,
     theme::{Appearance, Theme, ThemeColor},
-    worker::Command,
 };
-use crate::{certificate_ui::Page as CertificatePage, platform::CertificateFormat};
-use crate::{network_ui::NetworkSection, rules_ui::RuleCategory};
-use eframe::egui;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::{MainThreadMarker, NSObject, NSString};
 use std::cell::RefCell;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NetworkSection {
+    Ssl,
+    Access,
+    Upstream,
+    Gateway,
+    Mirror,
+    Reverse,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CertificatePage {
+    Local,
+    Android,
+    Ios,
+    Firefox,
+    Magisk,
+    Java,
+    Detail,
+}
+
+impl CertificatePage {
+    pub(super) const MENU: [(Self, &str); 7] = [
+        (Self::Detail, "查看 CA 证书"),
+        (Self::Local, "安装 CA 证书到本机"),
+        (Self::Android, "安装 CA 证书到 Android 设备"),
+        (Self::Ios, "安装 CA 证书到 iOS 设备"),
+        (Self::Firefox, "安装 CA 证书到 Firefox"),
+        (Self::Java, "安装 CA 证书到 Java VM"),
+        (Self::Magisk, "使用 Magisk 安装 CA 证书"),
+    ];
+    pub(super) const EXPORTS: [(CertificateFormat, &str); 3] = [
+        (CertificateFormat::Der, "导出 CA 公钥 (.crt)"),
+        (CertificateFormat::Pem, "导出 CA 公钥 (.pem)"),
+        (CertificateFormat::Android, "导出 CA 公钥 (.0)"),
+    ];
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
@@ -58,7 +92,6 @@ pub(super) enum Action {
 }
 
 struct MenuTargetState {
-    pending: RefCell<Vec<Action>>,
     items: RefCell<Vec<(Action, Retained<NSMenuItem>)>>,
     capture_interval_item: RefCell<Option<Retained<NSMenuItem>>>,
     dispatch: Box<dyn Fn(Action)>,
@@ -107,7 +140,6 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
         menu
     });
     let target = RechoMenuTarget::alloc(mtm).set_ivars(MenuTargetState {
-        pending: RefCell::new(Vec::new()),
         items: RefCell::new(Vec::new()),
         capture_interval_item: RefCell::new(None),
         dispatch,
@@ -278,114 +310,6 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     target
 }
 
-pub(super) fn show(app: &mut Recho, ui: &mut egui::Ui) {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    let target = TARGET.with_borrow_mut(|target| {
-        target
-            .get_or_insert_with(|| {
-                let ctx = ui.ctx().clone();
-                install(
-                    mtm,
-                    Box::new(move |action| {
-                        TARGET.with_borrow(|target| {
-                            if let Some(target) = target.as_ref() {
-                                let mut pending = target.ivars().pending.borrow_mut();
-                                if pending.len() < 32 {
-                                    pending.push(action);
-                                }
-                            }
-                        });
-                        ctx.request_repaint();
-                    }),
-                )
-            })
-            .clone()
-    });
-    let actions = std::mem::take(&mut *target.ivars().pending.borrow_mut());
-    for action in actions {
-        run(app, ui.ctx(), mtm, action);
-    }
-    let capture_mode = app.spaces.save_mode();
-    let can_set_archive_interval =
-        capture_mode == CaptureSaveMode::Automatic && app.ready && app.spaces.settings.is_none();
-    if let Some(item) = target.ivars().capture_interval_item.borrow().as_ref()
-        && item.isEnabled() != can_set_archive_interval
-    {
-        item.setEnabled(can_set_archive_interval);
-    }
-    for (action, item) in target.ivars().items.borrow().iter() {
-        let enabled = match action {
-            Action::Http
-            | Action::Raw
-            | Action::WebSocket
-            | Action::Grpc
-            | Action::Protobuf
-            | Action::CaptureSpace
-            | Action::ImportHar
-            | Action::ToggleCapture
-            | Action::Clear
-            | Action::Certificates(_)
-            | Action::ExportCertificate(_) => app.ready,
-            Action::ArchiveCaptures => app.can_archive_capture_space(),
-            Action::Save if app.navigation == Navigation::Rules => app.rules.workspace_can_save(),
-            Action::Save => app.composer.active(),
-            Action::CloseTab => {
-                app.mcp.is_open()
-                    || (app.navigation != Navigation::Rules && app.composer.active())
-                    || (app.navigation == Navigation::Capture
-                        && app.spaces.group != "default"
-                        && app.spaces.current().is_some()
-                        && app.spaces.settings.is_none())
-            }
-            Action::ExportHar => app.ready && !app.selection.is_empty() && app.har_file.is_none(),
-            Action::CopyUrl => app.selected.is_some(),
-            Action::SystemProxy => app.ready && (app.running || app.system_proxy.1),
-            Action::ProxyProtocol(protocol) => {
-                protocol.supported() && app.ready && !app.proxy_preferences_saving
-            }
-            Action::ProxyAuto => app.ready && !app.proxy_preferences_saving,
-            Action::CaptureSaveMode(_) | Action::LiveCaptureLimit(_) => {
-                app.ready && app.spaces.settings.is_none()
-            }
-            Action::CaptureArchiveInterval(_) => can_set_archive_interval,
-            Action::Highlights => app.spaces.current().is_some(),
-            _ => true,
-        };
-        if item.isEnabled() != enabled {
-            item.setEnabled(enabled);
-        }
-        let checked = match action {
-            Action::SystemProxy => app.system_proxy.0,
-            Action::ProxyProtocol(protocol) => protocol.enabled(app.proxy_preferences),
-            Action::ProxyAuto => app.proxy_preferences.auto,
-            Action::Sidebar => app.sidebar_visible,
-            Action::ThemeColor(color) => app.theme.color == *color,
-            Action::Appearance(appearance) => app.theme.appearance == *appearance,
-            Action::CaptureSaveMode(mode) => capture_mode == *mode,
-            Action::LiveCaptureLimit(value) => app.spaces.live_capture_limit == *value,
-            Action::CaptureArchiveInterval(seconds) => {
-                app.spaces.capture_archive_interval_secs == *seconds
-            }
-            _ => false,
-        };
-        if item.state() != isize::from(checked) {
-            item.setState(isize::from(checked));
-        }
-        let title = match action {
-            Action::SystemProxy if app.system_proxy.1 && !app.system_proxy.0 => "恢复系统代理",
-            Action::SystemProxy => "系统代理",
-            Action::ToggleCapture if app.running => "停止调试",
-            Action::ToggleCapture => "启动调试",
-            _ => continue,
-        };
-        if item.title().to_string() != title {
-            item.setTitle(&NSString::from_str(title));
-        }
-    }
-}
-
 pub(super) fn install_webview(dispatch: impl Fn(Action) + 'static) {
     if let Some(mtm) = MainThreadMarker::new() {
         TARGET.with_borrow_mut(|target| {
@@ -528,7 +452,6 @@ impl Action {
             Self::LiveCaptureLimit(value) => return ("capture-limit", json!(value)),
             Self::CaptureArchiveInterval(value) => return ("capture-interval", json!(value)),
             Self::Rules(category) => match category {
-                RuleCategory::All => "rules",
                 RuleCategory::Rewrite => "rewrite",
                 RuleCategory::Script => "script",
                 RuleCategory::Breakpoint => "breakpoint",
@@ -582,94 +505,5 @@ impl Action {
             }
         };
         (item, Value::Null)
-    }
-}
-
-fn run(app: &mut Recho, ctx: &egui::Context, mtm: MainThreadMarker, action: Action) {
-    if matches!(
-        action,
-        Action::Http | Action::Raw | Action::WebSocket | Action::Grpc | Action::Protobuf
-    ) {
-        app.navigate(Navigation::Capture);
-    }
-    match action {
-        Action::Http => app.composer.open_new(),
-        Action::Raw => app.composer.open_raw(),
-        Action::WebSocket => app.composer.open_websocket(),
-        Action::Grpc => app.composer.open_grpc(),
-        Action::Protobuf => app.composer.open_protobuf(),
-        Action::CaptureSpace => {
-            app.navigate(Navigation::Capture);
-            app.composer.show_capture();
-            app.new_capture_space();
-        }
-        Action::ImportHar => app.choose_har(ctx, false),
-        Action::ExportHar => app.choose_har(ctx, true),
-        Action::Save if app.navigation == Navigation::Rules => {
-            app.rules.save_workspace(&app.worker)
-        }
-        Action::Save => app.composer.save_active(&app.worker),
-        Action::CloseTab => {
-            if app.mcp.is_open() {
-                app.mcp.back();
-            } else if app.navigation != Navigation::Rules && app.composer.active() {
-                app.composer.close_active(&app.worker);
-            } else if let Some(scope) = app.history_scope.clone() {
-                app.close_history(&scope);
-            } else if matches!(app.navigation, Navigation::Capture | Navigation::History) {
-                app.close_capture_space(&app.spaces.group.clone());
-            }
-        }
-        Action::CopyUrl => {
-            if let Some(row) = app
-                .active_rows()
-                .iter()
-                .find(|row| app.selected.as_ref() == Some(&row.id))
-            {
-                ctx.copy_text(row.url.clone());
-            }
-        }
-        Action::Capture => {
-            app.navigate(Navigation::Capture);
-            app.composer.show_capture();
-        }
-        Action::Collections => app.navigate(Navigation::Collections),
-        Action::Environments => app.navigate(Navigation::Environments),
-        Action::History => app.navigate(Navigation::History),
-        Action::RulesWorkspace => app.navigate(Navigation::Rules),
-        Action::Tools => app.navigate(Navigation::Tools),
-        Action::Library => app.library.open(false),
-        Action::Mcp => app.mcp.open(),
-        Action::McpTokens => app.mcp.open_tokens(),
-        Action::Sidebar => app.sidebar_visible = !app.sidebar_visible,
-        Action::ThemeColor(color) => app.set_theme(Theme { color, ..app.theme }, ctx),
-        Action::Appearance(appearance) => app.set_theme(
-            Theme {
-                appearance,
-                ..app.theme
-            },
-            ctx,
-        ),
-        Action::ToggleCapture => app.toggle_capture(),
-        Action::ArchiveCaptures => app.archive_capture_space(),
-        Action::Clear => app.clear_capture_space(),
-        Action::CaptureSaveMode(mode) => app.set_capture_save_mode(mode),
-        Action::LiveCaptureLimit(limit) => app.set_live_capture_limit(limit),
-        Action::CaptureArchiveInterval(seconds) => app.set_capture_archive_interval(seconds),
-        Action::Rules(category) => app.rules.open(category),
-        Action::Network(section) => app.open_network(section),
-        Action::Highlights => app.edit_highlights(),
-        Action::SystemProxy => app.send(Command::SystemProxy(
-            !app.system_proxy.0 && !app.system_proxy.1,
-        )),
-        Action::ProxyProtocol(protocol) => {
-            app.set_proxy_preferences(protocol.toggled(app.proxy_preferences))
-        }
-        Action::ProxyAuto => app.toggle_proxy_auto(),
-        Action::Connection => app.connection_open = true,
-        Action::Certificates(page) => app.certificates.open(page),
-        Action::ExportCertificate(format) => app.certificates.export(ctx, format),
-        Action::About => NSApplication::sharedApplication(mtm).orderFrontStandardAboutPanel(None),
-        Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
     }
 }

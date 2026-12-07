@@ -1,5 +1,5 @@
 use crate::composer::{
-    self, Composer,
+    self,
     payload::{curl, payload, render, request_from_curl},
     protocol::{
         self,
@@ -142,6 +142,35 @@ async fn update_archive<T>(
     Ok(result)
 }
 
+pub(super) async fn poll_workspace_operations(
+    engine: &DesktopEngine,
+    mut on_change: impl FnMut(&str, &Value),
+) {
+    let pending = engine.pending_workspace_operations();
+    for operation in pending["operations"].as_array().into_iter().flatten() {
+        let (Some(id), Some(name)) = (operation["id"].as_str(), operation["name"].as_str()) else {
+            continue;
+        };
+        let result = update_archive(engine, |document| {
+            composer::operations::apply_once(document, id, name, &operation["arguments"])
+        })
+        .await;
+        let reply = match result {
+            Ok((value, changed)) => {
+                if changed {
+                    on_change(name, &value);
+                }
+                json!({"result":value})
+            }
+            Err(error) => json!({"error":error}),
+        };
+        // Completion can fail when the caller has already disconnected.
+        let _ = engine
+            .request("POST", &format!("/ui-operations/{id}"), reply)
+            .await;
+    }
+}
+
 fn upsert(document: &mut Value, key: &str, entry: Value) -> Result<(), String> {
     let entries = document[key].as_array_mut().ok_or("工作区数据无效")?;
     if let Some(previous) = entries
@@ -270,7 +299,7 @@ pub(super) async fn workspace(
             Ok(fields)
         }
         WorkspaceAction::CopyCurl { draft } => {
-            let variables = Composer::environments(&composer_archive(engine).await?);
+            let variables = composer::environments(&composer_archive(engine).await?);
             Ok(json!({"text": curl(&draft, &variables)?}))
         }
         WorkspaceAction::CopyScript { draft } => {
@@ -287,11 +316,11 @@ pub(super) async fn workspace(
             let specs = document["specifications"]
                 .as_array()
                 .ok_or("规范列表格式无效")?;
-            let body = protocol::schema_input(&draft, specs, &Composer::environments(&document))?;
+            let body = protocol::schema_input(&draft, specs, &composer::environments(&document))?;
             engine.request("POST", "/grpc-client/schema", body).await
         }
         WorkspaceAction::GrpcStart { draft, descriptor } => {
-            let variables = Composer::environments(&composer_archive(engine).await?);
+            let variables = composer::environments(&composer_archive(engine).await?);
             let mut body = protocol::grpc_options(&draft, &variables)?;
             body["method"] = draft["grpcMethod"].clone();
             body["descriptorSet"] = descriptor;
@@ -317,7 +346,7 @@ pub(super) async fn workspace(
             }
             let (operation, body) = match action {
                 GrpcAction::Send => {
-                    let variables = Composer::environments(&composer_archive(engine).await?);
+                    let variables = composer::environments(&composer_archive(engine).await?);
                     (
                         "send",
                         json!({"message":grpc_message(&draft.ok_or("请求消息无效")?, &variables)?}),
@@ -384,18 +413,15 @@ impl Sockets {
                 if self.0.contains_key(&id) {
                     return Err("WebSocket 已连接".into());
                 }
-                let variables = Composer::environments(&composer_archive(engine).await?);
+                let variables = composer::environments(&composer_archive(engine).await?);
                 let options =
                     protocol::websocket_options(&draft, &variables, engine.status().await.port)?;
-                self.0.insert(
-                    id,
-                    Socket::start(options, eframe::egui::Context::default())?,
-                );
+                self.0.insert(id, Socket::start(options)?);
             }
             SocketAction::Send { draft } => {
                 let socket = self.0.get(&id).ok_or("WebSocket 连接已关闭")?;
-                let variables = Composer::environments(&composer_archive(engine).await?);
-                socket.send(protocol::websocket_message(&draft, &variables)?.0)?;
+                let variables = composer::environments(&composer_archive(engine).await?);
+                socket.send(protocol::websocket_message(&draft, &variables)?)?;
             }
             SocketAction::Disconnect => {
                 if let Some(mut socket) = self.0.remove(&id) {
@@ -576,7 +602,7 @@ fn comparison_entry(session: &Value) -> Value {
 }
 
 pub(super) async fn choose_har(export: bool) -> Result<Option<PathBuf>, String> {
-    crate::files::pick("har", export, &eframe::egui::Context::default())
+    crate::files::pick("har", export)
         .await
         .map_err(|error| error.to_string())?
 }
@@ -667,6 +693,46 @@ fn add_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mcp_workspace_operation_acknowledges_a_persisted_draft() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(data.path().join("profile"), Some(0))
+            .await
+            .unwrap();
+        let request = engine.request(
+            "POST",
+            "/workspace",
+            json!({"name":"rest_http_create_from_url","arguments":{"url":"https://example.test"}}),
+        );
+        let process = async {
+            let mut changed = None;
+            while changed.is_none() {
+                poll_workspace_operations(&engine, |name, draft| {
+                    assert_eq!(name, "rest_http_create_from_url");
+                    changed = Some(draft.clone());
+                })
+                .await;
+                tokio::task::yield_now().await;
+            }
+            changed.unwrap()
+        };
+        let (response, notified) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(request, process)
+        })
+        .await
+        .unwrap();
+        let draft = response.unwrap();
+        let document = composer_archive(&engine).await.unwrap();
+        assert_eq!(draft, notified);
+        assert_eq!(document["requests"], json!([draft]));
+        assert_eq!(document["activeRequestID"], draft["id"]);
+        assert_eq!(
+            engine.pending_workspace_operations()["operations"],
+            json!([])
+        );
+        engine.stop().await;
+    }
 
     #[test]
     fn drafts_preserve_existing_collection_ids_and_accept_detached_entries() {
@@ -821,7 +887,7 @@ fn truncate(value: &str) -> &str {
 
 pub(super) async fn send(engine: &DesktopEngine, draft: Value) -> Result<RequestResponse, String> {
     let archive = composer_archive(engine).await?;
-    let variables = Composer::environments(&archive);
+    let variables = composer::environments(&archive);
     let mut body = payload(&draft, &variables)?;
     let raw = draft["kind"] == "rawHTTP";
     if raw {

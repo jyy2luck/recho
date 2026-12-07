@@ -1,12 +1,12 @@
+#[cfg(any(windows, target_os = "macos"))]
 mod certificates;
+#[cfg(target_os = "macos")]
+pub(super) use certificates::CertificateFormat;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use certificates::{WebAction as CertificateWebAction, WebState as CertificateWebState};
 #[cfg(target_os = "macos")]
 mod macos;
 
-pub(super) use certificates::{
-    CERTIFICATE_DOWNLOAD_URL, CertificateAction, CertificateFormat, Certificates,
-};
 use recho_core::native::DesktopEngine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,6 +55,7 @@ impl ProxyPreferences {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProxyProtocol {
     Http,
@@ -62,6 +63,7 @@ pub(super) enum ProxyProtocol {
     Socks,
 }
 
+#[cfg(target_os = "macos")]
 impl ProxyProtocol {
     pub const ALL: [Self; 3] = [Self::Http, Self::Https, Self::Socks];
 
@@ -77,22 +79,12 @@ impl ProxyProtocol {
         self != Self::Socks || ProxyPreferences::SOCKS_SUPPORTED
     }
 
-    fn selected(self, preferences: &mut ProxyPreferences) -> &mut bool {
+    pub fn enabled(self, preferences: ProxyPreferences) -> bool {
         match self {
-            Self::Http => &mut preferences.http,
-            Self::Https => &mut preferences.https,
-            Self::Socks => &mut preferences.socks,
+            Self::Http => preferences.http,
+            Self::Https => preferences.https,
+            Self::Socks => preferences.socks,
         }
-    }
-
-    pub fn enabled(self, mut preferences: ProxyPreferences) -> bool {
-        *self.selected(&mut preferences)
-    }
-
-    pub fn toggled(self, mut preferences: ProxyPreferences) -> ProxyPreferences {
-        let selected = self.selected(&mut preferences);
-        *selected = !*selected;
-        preferences
     }
 }
 

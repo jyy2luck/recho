@@ -417,6 +417,9 @@ pub(super) enum Message {
         data: Option<Value>,
         error: Option<String>,
     },
+    ComposerChanged {
+        draft: Option<Value>,
+    },
     RuleWorkspace {
         request: u64,
         data: Option<Value>,
@@ -600,7 +603,15 @@ async fn run(
 
     loop {
         let result = tokio::select! {
-            _ = tick.tick() => Ok(()),
+            _ = tick.tick() => {
+                Box::pin(records::poll_workspace_operations(&engine, |name, value| {
+                    publish(Message::ComposerChanged {
+                        draft: name.starts_with("rest_http_").then(|| value.clone()),
+                    });
+                }))
+                .await;
+                Ok(())
+            }
             (request, saved_transfer, result) = async {
                 pending_rule.as_mut().expect("pending rule action").await
             }, if pending_rule.is_some() => {
@@ -947,7 +958,7 @@ async fn run(
                 }
                 Some(Command::LibraryFile { request, export }) => {
                     if file_picker.is_empty() {
-                        let picker = crate::files::pick("json", export, &eframe::egui::Context::default());
+                        let picker = crate::files::pick("json", export);
                         file_picker.spawn(async move {
                             let selected = picker.await.map_err(|error| error.to_string()).and_then(|result| result);
                             (HarAction::Library { request, export }, selected)
@@ -1045,22 +1056,21 @@ async fn run(
                     let request_text = || response::request_text(&crate::workbench::raw_head(&row, true, original_line, headers), &content);
                     match action {
                         BodyAction::Save if body_save.is_none() && file_picker.is_empty() => {
-                            let context = eframe::egui::Context::default();
                             body_save = Some(if raw_request {
                                 let name = if notice.is_some() { "request-preview" } else { "request" };
-                                response::save(&context, request_text().into_bytes(), "txt", name)
+                                response::save(request_text().into_bytes(), "txt", name)
                             } else {
-                                response::save_response(&context, &content, content_type(headers), notice.is_some())
+                                response::save_response(&content, content_type(headers), notice.is_some())
                             });
                         }
                         BodyAction::Save => return Err("已有文件对话框打开".into()),
                         action => {
                             let text = match action {
                                 BodyAction::Copy if raw_request => request_text(),
-                                BodyAction::Copy => response::clipboard_text(&content, None),
-                                BodyAction::CopyJson => response::clipboard_text(&content, Some(&response::prepare_json(content.bytes())?)),
+                                BodyAction::Copy => response::clipboard_text(&content),
+                                BodyAction::CopyJson => response::prepare_json(content.bytes())?,
                                 BodyAction::CopyResponse => match content {
-                                    Content::Text { text, .. } if notice.is_none() => format!("{}\r\n\r\n{text}", headers.trim_end_matches(['\r', '\n'])),
+                                    Content::Text(text) if notice.is_none() => format!("{}\r\n\r\n{text}", headers.trim_end_matches(['\r', '\n'])),
                                     _ => return Err("完整文本响应不可用".into()),
                                 },
                                 BodyAction::Save => unreachable!(),

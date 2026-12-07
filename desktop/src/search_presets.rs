@@ -1,19 +1,13 @@
-use crate::{
-    capture_filter_ui::{MAX_CONDITIONS, MAX_VALUE_CHARS},
-    sharing::{self, ShareUi},
-    theme::{Theme, dialog_footer, dialog_header, input_text},
-    workbench::{icon, outlined_menu_style},
-};
-use eframe::egui;
-use egui::containers::menu::{MenuButton, MenuConfig};
+use crate::sharing;
 use recho_core::native::ConditionSet;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
 const KIND: &str = "recho.search";
 const MAX_NAME_CHARS: usize = 80;
+const MAX_CONDITIONS: usize = 32;
+const MAX_VALUE_CHARS: usize = 4096;
 
-#[cfg(any(windows, target_os = "macos"))]
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum WebPresetAction {
@@ -32,28 +26,13 @@ pub(super) struct Preset {
     pub conditions: ConditionSet,
 }
 
-pub(super) enum PresetAction {
-    Save,
-    Apply(Preset),
-    Clear,
-}
-
-enum Edit {
-    Save(Preset),
-    Remove(String),
-}
-
 pub(super) struct SearchPresets {
     path: PathBuf,
     entries: BTreeMap<String, ConditionSet>,
     load_error: Option<String>,
-    error: Option<String>,
-    edit: Option<Edit>,
-    share: ShareUi<Preset>,
 }
 
 impl SearchPresets {
-    #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn web_action(
         &mut self,
         action: WebPresetAction,
@@ -119,232 +98,7 @@ impl SearchPresets {
             path,
             entries,
             load_error,
-            error: None,
-            edit: None,
-            share: ShareUi::default(),
         }
-    }
-
-    pub(super) fn is_applied(&self, name: &str, conditions: &ConditionSet) -> bool {
-        self.entries.get(name) == Some(conditions)
-    }
-
-    pub(super) fn menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        active: Option<&str>,
-        can_save: bool,
-        can_clear: bool,
-    ) -> Option<PresetAction> {
-        let bookmark = if active.is_some() {
-            "\u{e866}"
-        } else {
-            "\u{e867}"
-        };
-        let mut button = egui::Atoms::new(icon(bookmark));
-        if let Some(name) = active {
-            let short: String = name.chars().take(14).collect();
-            let ellipsis = if short.len() < name.len() { "…" } else { "" };
-            button.push_right(format!("{short}{ellipsis}"));
-        }
-        let title = active.map_or_else(
-            || "已保存搜索".to_owned(),
-            |name| format!("已保存搜索 · {name}"),
-        );
-        let mut action = None;
-        let config = MenuConfig::new().style(outlined_menu_style);
-        let (response, _) = MenuButton::new(button).config(config).ui(ui, |ui| {
-            ui.set_min_width(176.0);
-            if let Some(error) = self.load_error.as_ref().or(self.error.as_ref()) {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            if ui
-                .add_enabled(
-                    can_save && self.load_error.is_none(),
-                    egui::Button::new("保存当前搜索…"),
-                )
-                .clicked()
-            {
-                action = Some(PresetAction::Save);
-                ui.close();
-            }
-            if ui
-                .add_enabled(
-                    self.load_error.is_none(),
-                    egui::Button::new("导入搜索条件…"),
-                )
-                .clicked()
-            {
-                self.error = None;
-                self.share.open("导入搜索条件");
-                ui.close();
-            }
-            if can_clear && ui.button("清除搜索条件").clicked() {
-                action = Some(PresetAction::Clear);
-                ui.close();
-            }
-            if !self.entries.is_empty() {
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        for (name, conditions) in &self.entries {
-                            ui.push_id(name, |ui| {
-                                ui.horizontal(|ui| {
-                                    let label =
-                                        egui::Button::selectable(active == Some(name), name)
-                                            .truncate()
-                                            .min_size(egui::vec2(140.0, 0.0));
-                                    if ui.add(label).on_hover_text(name).clicked() {
-                                        action = Some(PresetAction::Apply(Preset {
-                                            name: name.clone(),
-                                            conditions: conditions.clone(),
-                                        }));
-                                        ui.close();
-                                    }
-                                    ui.menu_button("", |ui| {
-                                        self.share.export_menu(ui, "recho-search", || {
-                                            sharing::encode(
-                                                KIND,
-                                                &Preset {
-                                                    name: name.clone(),
-                                                    conditions: conditions.clone(),
-                                                },
-                                            )
-                                        });
-                                        if ui.button("删除已保存搜索…").clicked() {
-                                            self.error = None;
-                                            self.edit = Some(Edit::Remove(name.clone()));
-                                            ui.close();
-                                        }
-                                    })
-                                    .response
-                                    .on_hover_text("分享或管理搜索");
-                                });
-                            });
-                        }
-                    });
-            }
-            if let Some(notice) = self.share.notice() {
-                match notice {
-                    Ok(message) => {
-                        ui.weak(message);
-                    }
-                    Err(error) => {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
-                }
-            }
-        });
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_label(title.as_str()));
-        response.on_hover_text(title);
-        action
-    }
-
-    pub(super) fn save_current(&mut self, conditions: ConditionSet) {
-        self.error = None;
-        self.edit = Some(Edit::Save(Preset {
-            name: String::new(),
-            conditions,
-        }));
-    }
-
-    pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
-        if let Some(preset) = self.share.poll(ctx, |text| {
-            let mut preset: Preset = sharing::decode(KIND, text)?;
-            preset.name = preset.name.trim().to_owned();
-            validate(&preset)?;
-            if self.entries.contains_key(&preset.name) {
-                let original = preset.name.clone();
-                for number in 2.. {
-                    let suffix = format!(" ({number})");
-                    let base: String = original
-                        .chars()
-                        .take(MAX_NAME_CHARS - suffix.len())
-                        .collect();
-                    preset.name = format!("{base}{suffix}");
-                    if !self.entries.contains_key(&preset.name) {
-                        break;
-                    }
-                }
-            }
-            let preview = describe(&preset);
-            Ok((preset, preview))
-        }) {
-            self.error = self.insert(preset).err();
-        }
-        let Some(mut edit) = self.edit.take() else {
-            return;
-        };
-        let title = match edit {
-            Edit::Save(_) => "保存搜索条件",
-            Edit::Remove(_) => "删除已保存搜索",
-        };
-        let dialog = Theme::modal(ctx, egui::Id::new("edit_saved_search")).show(ctx, |ui| {
-            Theme::dialog_width(ui, (ctx.content_rect().width() - 48.0).clamp(240.0, 360.0));
-            let colors = Theme::current_palette(ctx);
-            let mut cancel = dialog_header(ui, title, true);
-            match &mut edit {
-                Edit::Save(preset) => {
-                    ui.label("名称");
-                    let width = ui.available_width() - 2.0;
-                    let mut frame = colors.input_frame().begin(ui);
-                    let field = frame.content_ui.add(
-                        input_text(&mut preset.name, "例如「接口错误」", width)
-                            .char_limit(MAX_NAME_CHARS),
-                    );
-                    frame.frame.stroke = colors.input_stroke(&field);
-                    frame.end(ui);
-                    ctx.accesskit_node_builder(field.id, |node| node.set_label("名称"));
-                    if field.changed() {
-                        self.error = None;
-                    }
-                }
-                Edit::Remove(name) => {
-                    ui.label(format!("删除「{name}」？"));
-                }
-            }
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            let confirmed = dialog_footer(ui, |ui| {
-                let (label, enabled) = match &edit {
-                    Edit::Save(preset) => ("保存", !preset.name.trim().is_empty()),
-                    Edit::Remove(_) => ("删除", true),
-                };
-                let color = match &edit {
-                    Edit::Save(_) => colors.accent,
-                    Edit::Remove(_) => colors.red,
-                };
-                let confirmed = ui
-                    .add_enabled(enabled, colors.dialog_action(label, color))
-                    .clicked();
-                cancel |= ui.button("取消").clicked();
-                confirmed
-            });
-            (confirmed, cancel)
-        });
-        let (confirmed, cancel) = dialog.inner;
-        if cancel || dialog.should_close() {
-            self.error = None;
-            return;
-        }
-        if confirmed {
-            let result = match &edit {
-                Edit::Save(preset) => self.insert(preset.clone()),
-                Edit::Remove(name) => {
-                    let mut next = self.entries.clone();
-                    next.remove(name);
-                    self.write(next)
-                }
-            };
-            self.error = result.err();
-            if self.error.is_none() {
-                return;
-            }
-        }
-        self.edit = Some(edit);
     }
 
     fn insert(&mut self, mut preset: Preset) -> Result<(), String> {
@@ -397,38 +151,6 @@ fn validate(preset: &Preset) -> Result<(), String> {
         }
     }
     conditions.validate()
-}
-
-fn describe(preset: &Preset) -> String {
-    let mut lines = vec![
-        preset.name.clone(),
-        if preset.conditions.any {
-            "任一条件（OR）"
-        } else {
-            "全部条件（AND）"
-        }
-        .into(),
-    ];
-    for item in &preset.conditions.items {
-        let value = item
-            .values
-            .as_ref()
-            .map_or_else(|| item.value.clone(), |values| values.join("、"));
-        let modifiers = [
-            (!item.enabled).then_some("［停用］"),
-            item.sensitive.then_some("［区分大小写］"),
-            item.deep.then_some("［深度搜索］"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<String>();
-        lines.push(format!(
-            "{} {} {value} {modifiers}",
-            item.field.label(),
-            item.operator.label()
-        ));
-    }
-    lines.join("\n")
 }
 
 #[cfg(test)]

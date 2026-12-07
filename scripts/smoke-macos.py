@@ -1,4 +1,4 @@
-"""Isolated native smoke and a single Release memory sample; requires macOS UI access."""
+"""Isolated WebView smoke and app-process Release memory sample; requires macOS UI access."""
 import argparse
 import ctypes
 import gzip
@@ -19,7 +19,7 @@ import urllib.request
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--executable", type=Path, default=Path("app/build/release/recho.app/Contents/MacOS/recho"))
-parser.add_argument("--evidence-dir", type=Path, default=Path("research/evidence/native-macos"))
+parser.add_argument("--evidence-dir", type=Path, default=Path("research/evidence/webview-macos"))
 args = parser.parse_args()
 root = Path(__file__).resolve().parent.parent
 evidence = args.evidence_dir.resolve()
@@ -28,7 +28,7 @@ helper = evidence / "macos-ui"
 subprocess.run(["swiftc", str(root / "scripts/macos-ui.swift"), "-o", str(helper)], check=True)
 data = Path(tempfile.mkdtemp(prefix="recho-smoke-"))
 log = (evidence / "app.log").open("w")
-app = subprocess.Popen([str(args.executable.resolve()), "--egui"], env=dict(os.environ, RECHO_DATA_DIR=str(data), RECHO_PROXY_PORT="0"), stdout=log, stderr=log)
+app = subprocess.Popen([str(args.executable.resolve())], env=dict(os.environ, RECHO_DATA_DIR=str(data), RECHO_PROXY_PORT="0"), stdout=log, stderr=log)
 libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
 samples = []
 phase = "startup"
@@ -52,7 +52,7 @@ def wait_for(predicate, timeout=12):
             return
         assert app.poll() is None, f"App exited {app.returncode}: {(evidence / 'app.log').read_text()}"
         time.sleep(.15)
-    raise AssertionError("Timed out waiting for native state")
+    raise AssertionError("Timed out waiting for app state")
 
 
 def ui(action, *values):
@@ -72,37 +72,52 @@ def window_contains(*texts):
     return all(text in window for text in texts)
 
 
-def click_prefix(prefix):
-    def caption(node):
-        for name in ("AXTitle", "AXDescription", "AXValue"):
-            value = node.get(name, "")
-            if value.startswith(prefix):
-                return value
+def window_nodes():
+    def walk(node):
+        yield node
         for child in node.get("children", []):
-            if value := caption(child):
-                return value
-        return None
+            yield from walk(child)
 
+    for window in windows_tree():
+        yield from walk(window)
+
+
+def labels(node):
+    return [node.get(name, "") for name in ("AXTitle", "AXDescription", "AXValue", "AXHelp")]
+
+
+def click_prefix(prefix):
     title = None
 
     def find():
         nonlocal title
-        title = next((value for node in windows_tree() if (value := caption(node))), None)
+        title = next((label for node in window_nodes() for label in labels(node) if label.startswith(prefix)), None)
         return title is not None
 
     wait_for(find)
     ui("click-text", title)
 
 
-def copy_body(expected):
+def within(label, text):
+    return any(label in labels(node) and text in json.dumps(node, ensure_ascii=False) for node in window_nodes())
+
+
+def open_capture(url):
+    wait_for(lambda: url in tree())
+    ui("double-click-text", url)
+    wait_for(lambda: within("抓包详情", url))
+
+
+def copy_body(expected, phase="响应"):
+    wait_for(lambda: within(phase, "复制正文"))
     ui("clear-clipboard")
-    ui("press", "复制正文")
+    ui("press", "复制正文", phase)
     wait_for(lambda: subprocess.check_output(["pbpaste"]) == expected, timeout=3)
 
 
 def screenshot(name):
     windows = json.loads(ui("windows"))
-    window = next(window for window in windows if window.get("kCGWindowName") == "recho")
+    window = next((window for window in windows if window.get("kCGWindowName") == "recho"), windows[0])
     subprocess.run(["screencapture", "-x", "-l", str(window["kCGWindowNumber"]), str(evidence / (name + ".png"))], check=True)
 
 
@@ -124,7 +139,7 @@ class Origin(BaseHTTPRequestHandler):
 
 origin = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
 threading.Thread(target=origin.serve_forever, daemon=True).start()
-report = {"platform": platform.platform(), "data_directory": str(data), "pid": app.pid}
+report = {"platform": platform.platform(), "data_directory": str(data), "pid": app.pid, "memory_scope": "app process"}
 try:
     wait_for(lambda: (data / "control.json").exists())
     descriptor = json.loads((data / "control.json").read_text())
@@ -146,7 +161,7 @@ try:
     wait_for(lambda: "暂不解密" in tree())
     ui("click-text", "暂不解密")
     wait_for(lambda: api("/settings")["interceptTLSConfigured"])
-    wait_for(lambda: "添加条件" in tree())
+    wait_for(lambda: "抓包保存" in tree())
     phase = "empty"
     time.sleep(5)
     screenshot("empty")
@@ -168,41 +183,37 @@ try:
         return database.execute("SELECT count(*) FROM sessions").fetchone()[0]
 
     phase = "capture_controls"
-    click_prefix("手动归档")
+    ui("press", "抓包保存")
     click_prefix("实时列表上限")
     row_options = [f'"{count} 条"' for count in (500, 1000, 1500, 2000, 2500, 3000)]
     wait_for(lambda: window_contains(*row_options))
     ui("click-text", "500 条")
     wait_for(lambda: api("/settings")["liveCaptureLimit"] == 500)
-    ui("key", 53)
     interval_options = [f'"{seconds} 秒"' for seconds in (5, 10, 20, 30, 60)]
-    click_prefix("手动归档")
-    click_prefix("自动归档间隔")
-    assert not window_contains(*interval_options)
+    ui("press", "抓包保存")
+    assert not any(window_contains(option) for option in interval_options)
     ui("click-text", "自动归档")
     wait_for(lambda: api("/settings")["autoSaveCaptures"])
-    click_prefix("自动归档")
+    ui("press", "抓包保存")
     click_prefix("自动归档间隔")
     wait_for(lambda: window_contains(*interval_options))
     ui("click-text", "5 秒")
     wait_for(lambda: api("/settings")["captureArchiveIntervalSecs"] == 5)
-    ui("key", 53)
-    click_prefix("自动归档")
+    ui("press", "抓包保存")
     ui("click-text", "无痕抓包")
     wait_for(lambda: api("/settings")["incognito"])
     assert not api("/settings")["autoSaveCaptures"]
     proxy("/private", b"incognito")
     wait_for(lambda: "/private" in tree())
-    click_prefix("无痕抓包")
-    click_prefix("自动归档间隔 · 5 秒")
-    assert not window_contains(*interval_options)
+    ui("press", "抓包保存")
+    assert not any(window_contains(option) for option in interval_options)
     ui("key", 53)
-    ui("click-text", "归档捕获")
+    assert any("归档捕获" in labels(node) and node.get("AXEnabled") in ("0", "false") for node in window_nodes())
     assert history_count() == 0 and api("/state")["sessions"]
-    ui("click-text", "清空捕获")
+    ui("key", 7, "ctrl")  # Ctrl+X clears live captures.
     wait_for(lambda: not api("/state")["sessions"])
     assert history_count() == 0
-    click_prefix("无痕抓包")
+    ui("press", "抓包保存")
     ui("click-text", "手动归档")
     wait_for(lambda: not api("/settings")["incognito"])
     report["capture_controls"] = {
@@ -213,41 +224,39 @@ try:
     }
     print("Capture mode and settings controls passed", flush=True)
 
-    text = ("native-start\n" + ("abcdefghijklmnopqrstuvwxyz0123456789" * 2 + "\n") * 1100 + "中文正文\nnative-tail-END\n").encode()
-    phase = "native_interaction"
+    text = ("webview-start\n" + ("abcdefghijklmnopqrstuvwxyz0123456789" * 2 + "\n") * 1100 + "中文正文\nwebview-tail-END\n").encode()
+    phase = "webview_interaction"
     proxy("/plain", text)
     url = f"http://127.0.0.1:{origin.server_port}/plain"
-    wait_for(lambda: url in tree())
-    ui("double-click-text", url)
-    wait_for(lambda: "复制正文" in tree())
+    open_capture(url)
     copy_body(text)
     screenshot("plain-detail")
     ui("click-text", "请求体")
-    copy_body(text)
+    copy_body(text, "请求")
     ui("click-text", "请求头")
-    wait_for(lambda: "80342" in tree() and "text/plain" in tree())
+    wait_for(lambda: window_contains(str(len(text)), "text/plain"))
     screenshot("request-headers")
     ui("click-text", "总览")
-    ui("hover-text", "native-start")
+    ui("press", "加载更多正文")
+    wait_for(lambda: "webview-tail-END" in tree())
+    ui("hover-text", "响应体", 60)
     ui("scroll", -10000)
-    wait_for(lambda: "native-tail-END" in tree())
     screenshot("plain-tail")
+    ui("scroll", 10000)
     ui("click-text", "Hex")
-    wait_for(lambda: "00000000  " in tree())
-    first_hex = next(value for value in tree().split('"') if value.startswith("00000000  "))
-    ui("hover-text", first_hex)
-    ui("scroll", -10000)
     hex_tail = f"{(len(text) - 1) // 16 * 16:08x}  "
-    wait_for(lambda: hex_tail in tree())
+    wait_for(lambda: window_contains("00000000  ", hex_tail))
+    ui("hover-text", "响应体", 60)
+    ui("scroll", -10000)
     screenshot("hex-tail")
+    ui("scroll", 10000)
     ui("click-text", "Raw")
     proxy("/gzip", text)
     gzip_url = f"http://127.0.0.1:{origin.server_port}/gzip"
-    wait_for(lambda: gzip_url in tree())
-    ui("double-click-text", gzip_url)
-    wait_for(lambda: "复制正文" in tree())
+    open_capture(gzip_url)
     copy_body(text)
     screenshot("gzip-detail")
+    ui("press", "关闭详情")
     ui("click-text", "JSON")
     wait_for(lambda: "共 0 项" in tree())
     ui("click-text", "All")
@@ -255,38 +264,38 @@ try:
     binary = bytes(range(256)) * 320 + b"binary-END"
     proxy("/binary", binary)
     binary_url = f"http://127.0.0.1:{origin.server_port}/binary"
-    wait_for(lambda: binary_url in tree())
-    ui("double-click-text", binary_url)
+    open_capture(binary_url)
     wait_for(lambda: "00000000  00 01 02" in tree())
-    first_hex = next(value for value in tree().split('"') if value.startswith("00000000  00 01 02"))
-    ui("hover-text", first_hex)
-    ui("scroll", -10000)
+    ui("press", "加载更多正文")
     binary_tail = f"{(len(binary) - 1) // 16 * 16:08x}  "
     wait_for(lambda: binary_tail in tree())
+    ui("hover-text", "响应体", 60)
+    ui("scroll", -10000)
     screenshot("binary-tail")
-    ui("key", 126)  # Up selects the previous capture and updates the open details.
-    wait_for(lambda: tree().count(gzip_url) >= 2)
+    ui("click-text", binary_url)  # Focus the grid before moving between rows.
+    ui("key", 126)
+    wait_for(lambda: within("抓包详情", gzip_url))
     ui("key", 125)
-    wait_for(lambda: tree().count(binary_url) >= 2)
-    ui("click-text", "\ue047 停止")
+    wait_for(lambda: within("抓包详情", binary_url))
+    ui("key", 5, "ctrl")  # Ctrl+G toggles capture.
     wait_for(lambda: not api("/state")["running"])
-    ui("click-text", "\ue037 调试")
+    ui("key", 5, "ctrl")
     wait_for(lambda: api("/state")["running"])
     screenshot("resumed")
     assert history_count() == 0
-    ui("click-text", "归档捕获")
+    ui("press", "归档捕获")
     wait_for(lambda: history_count() == 3)
     assert len(api("/state")["sessions"]) == 3
-    ui("click-text", "归档捕获")
+    ui("press", "归档捕获")
     wait_for(lambda: "没有新增归档" in tree())
     assert history_count() == 3
     proxy("/discard", b"unarchived")
     wait_for(lambda: len(api("/state")["sessions"]) == 4)
-    ui("click-text", "清空捕获")
+    ui("key", 7, "ctrl")
     wait_for(lambda: not api("/state")["sessions"])
     assert history_count() == 3
-    report["native"] = {"plain_and_gzip_decoded_bytes": len(text), "binary_bytes": len(binary), "exact_copy": True, "request_body_and_headers": True, "text_and_hex_scroll_to_tail": True, "quick_filters": True, "pause_resume": True, "archive_preserves_live_and_deduplicates": True, "clear_discards_unarchived_and_preserves_history": True}
-    print("Native capture, copy, pause/resume, archive and clear passed", flush=True)
+    report["webview"] = {"plain_and_gzip_decoded_bytes": len(text), "binary_bytes": len(binary), "exact_copy": True, "request_body_and_headers": True, "expanded_text_and_hex_tail": True, "quick_filters": True, "pause_resume": True, "archive_preserves_live_and_deduplicates": True, "clear_discards_unarchived_and_preserves_history": True}
+    print("WebView capture, copy, pause/resume, archive and clear passed", flush=True)
 
     payload = ("p" * 400 + "\n") * 160
     payload = payload.encode()
@@ -301,15 +310,14 @@ try:
     report["workload"] = {"sequential_posts": 200, "request_and_response_bytes_each": len(payload), "spacing_ms": 30, "stable_window_seconds": 3}
     phase = "keyboard"
     first = f"http://127.0.0.1:{origin.server_port}/load/0"
-    ui("double-click-text", first)
-    wait_for(lambda: tree().count(first + '"') >= 2)
+    open_capture(first)
     for _ in range(35):
         ui("key", 125)
     target = f"http://127.0.0.1:{origin.server_port}/load/35"
-    wait_for(lambda: tree().count(target + '"') >= 2)
+    wait_for(lambda: within("抓包详情", target))
     screenshot("keyboard-scrolled")
-    report["native"]["keyboard_detail_and_cross_viewport"] = True
-    ui("click-text", "＋")
+    report["webview"]["keyboard_detail_and_cross_viewport"] = True
+    ui("click-text", "新建标签")
     wait_for(lambda: window_contains("新建临时捕获"))
     ui("click-text", "新建临时捕获")
     wait_for(lambda: api("/settings")["captureGroup"] != "default")
@@ -330,7 +338,7 @@ try:
     wait_for(lambda: "第 1 页" in tree())
     assert any(row["url"] == url for row in api(f"/history?query=127.0.0.1:{origin.server_port}/plain"))
     assert not any(row["url"] == second for row in api(f"/history?query=127.0.0.1:{origin.server_port}/second-space"))
-    report["native"]["independent_capture_tabs_and_history"] = True
+    report["webview"]["independent_capture_tabs_and_history"] = True
     phase = "shutdown"
     ui("close")
     app.wait(timeout=10)

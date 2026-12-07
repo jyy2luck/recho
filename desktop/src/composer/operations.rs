@@ -1,49 +1,33 @@
 use super::{
-    Composer, DEFAULT_FOLDER, VERSIONS, draft, folders, id, normalized, request_from_curl, rows,
+    DEFAULT_FOLDER, VERSIONS, draft, folders, id, normalized, payload::request_from_curl, rows,
     rows_mut, text,
 };
 use serde_json::{Value, json};
 
-impl Composer {
-    pub(in crate::composer) fn handle_operation(
-        &mut self,
-        operation_id: Option<&str>,
-        operation: &str,
-        args: &Value,
-    ) -> Result<Value, String> {
-        let document = self.document.as_mut().ok_or("工作区仍在读取")?;
-        if let Some(operation_id) = operation_id {
-            if let Some(previous) = rows(document, "completedUIOperations")
-                .iter()
-                .find(|entry| text(entry, "id") == operation_id)
-            {
-                return serde_json::from_str(text(previous, "result"))
-                    .map_err(|error| error.to_string());
-            }
-        }
-        let identity = args["id"].as_str().unwrap_or_default();
-        if self.volatile_tabs.contains(identity) && operation == "rest_http_update" {
-            return Err("无痕草稿只能在窗口中编辑".into());
-        }
-        let (value, changed) = mutate(document, operation, args)?;
-        if changed {
-            if let Some(operation_id) = operation_id {
-                let completed = rows_mut(document, "completedUIOperations");
-                let serialized =
-                    serde_json::to_string(&value).map_err(|error| error.to_string())?;
-                completed.push(json!({"id":operation_id,"result":serialized}));
-                let excess = completed.len().saturating_sub(128);
-                completed.drain(..excess);
-            }
-            let next = text(document, "activeRequestID");
-            if next != self.active {
-                self.active = next.into();
-                self.reply = None;
-            }
-            self.mark_dirty();
-        }
-        Ok(value)
+pub(crate) fn apply_once(
+    document: &mut Value,
+    operation_id: &str,
+    operation: &str,
+    args: &Value,
+) -> Result<(Value, bool), String> {
+    if let Some(previous) = rows(document, "completedUIOperations")
+        .iter()
+        .find(|entry| entry["id"] == operation_id)
+    {
+        return serde_json::from_str(text(previous, "result"))
+            .map(|result| (result, false))
+            .map_err(|error| error.to_string());
     }
+
+    let (value, changed) = mutate(document, operation, args)?;
+    if changed {
+        let result = serde_json::to_string(&value).map_err(|error| error.to_string())?;
+        let completed = rows_mut(document, "completedUIOperations");
+        completed.push(json!({"id":operation_id,"result":result}));
+        let excess = completed.len().saturating_sub(128);
+        completed.drain(..excess);
+    }
+    Ok((value, changed))
 }
 
 pub(crate) fn mutate(
@@ -385,53 +369,56 @@ fn detach(document: &mut Value, ids: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn updates_environment_and_collections_without_replaying_or_losing_data() {
-        let document = json!({"version":1,"requests":[],"environments":[],"collections":[],"collectionFolders":[DEFAULT_FOLDER]});
-        let mut composer = Composer {
-            document: Some(document),
-            ..Default::default()
-        };
-        let env = composer
-            .handle_operation(
-                Some("operation-1"),
+    fn adds_environment_and_collection_without_mutating_on_invalid_request() {
+        let mut document = json!({
+            "version": 1, "requests": [], "environments": [], "collections": [],
+            "collectionFolders": [DEFAULT_FOLDER]
+        });
+        let (environment, changed) = apply_once(
+            &mut document,
+            "operation-1",
+            "environment_create",
+            &json!({"name":"Local","variables":{"host":"127.0.0.1"}}),
+        )
+        .unwrap();
+        assert!(changed);
+        assert_eq!(
+            apply_once(
+                &mut document,
+                "operation-1",
                 "environment_create",
-                &json!({"name":"Local","variables":{"host":"127.0.0.1"}}),
-            )
-            .unwrap();
-        assert_eq!(
-            composer
-                .handle_operation(
-                    Some("operation-1"),
-                    "environment_create",
-                    &json!({"name":"Local"})
-                )
-                .unwrap(),
-            env
+                &json!({"name":"Another"}),
+            ),
+            Ok((environment, false))
         );
-        assert_eq!(
-            rows(composer.document.as_ref().unwrap(), "environments").len(),
-            1
-        );
-        composer
-            .handle_operation(
-                None,
-                "collection_create",
-                &json!({"name":"folder","parent":DEFAULT_FOLDER}),
-            )
-            .unwrap();
-        let value = composer.handle_operation(None,"collection_api_add",&json!({"collectionId":format!("{DEFAULT_FOLDER}/folder"),"request":{"url":"http://127.0.0.1/","headers":{"X-Hello":["one","two"]}}})).unwrap();
+        assert_eq!(rows(&document, "environments").len(), 1);
+        mutate(
+            &mut document,
+            "collection_create",
+            &json!({"name":"folder","parent":DEFAULT_FOLDER}),
+        )
+        .unwrap();
+        let (value, _) = mutate(
+            &mut document,
+            "collection_api_add",
+            &json!({
+                "collectionId":format!("{DEFAULT_FOLDER}/folder"),
+                "request":{"url":"http://127.0.0.1/","headers":{"X-Hello":["one","two"]}}
+            }),
+        )
+        .unwrap();
         assert_eq!(value["request"]["headers"], "X-Hello: one\r\nX-Hello: two");
-        let old = composer.document.clone();
+        let previous = document.clone();
         assert!(
-            composer
-                .handle_operation(
-                    None,
-                    "collection_api_update",
-                    &json!({"id":value["id"],"request":{"url":"file:///tmp/test"}})
-                )
-                .is_err()
+            mutate(
+                &mut document,
+                "collection_api_update",
+                &json!({"id":value["id"],"request":{"url":"file:///tmp/test"}}),
+            )
+            .is_err()
         );
-        assert_eq!(composer.document, old);
+        assert_eq!(document, previous);
     }
 }

@@ -1,7 +1,3 @@
-mod ui;
-
-pub(super) use ui::ShareUi;
-
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{io::Read, path::Path};
 

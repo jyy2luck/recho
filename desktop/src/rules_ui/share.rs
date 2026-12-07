@@ -8,7 +8,7 @@ pub(crate) fn encode_rule(rule: &Value, values: &[Value]) -> Result<String, Stri
     sharing::encode(KIND, &portable(inline_values(rule, values)?)?)
 }
 
-pub(super) fn inline_values(rule: &Value, values: &[Value]) -> Result<Value, String> {
+fn inline_values(rule: &Value, values: &[Value]) -> Result<Value, String> {
     let mut rule = rule.clone();
     for phase in ["request", "response", "mock"] {
         let Some(action) = rule.get_mut(phase).and_then(Value::as_object_mut) else {
@@ -54,7 +54,7 @@ pub(crate) fn preview_rule(text: &str) -> Result<(Value, String), String> {
     Ok((rule, summary))
 }
 
-pub(super) fn requires_local_file(rule: &Value) -> bool {
+fn requires_local_file(rule: &Value) -> bool {
     ["request", "response"]
         .into_iter()
         .any(|phase| rule[phase].get("bodyFile").is_some())

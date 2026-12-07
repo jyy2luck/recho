@@ -1,10 +1,11 @@
-// Native UI smoke helper: operates only the PID passed by the test.
+// App UI smoke helper: operates only the PID passed by the test.
 import AppKit
 import ApplicationServices
 
 let pid = pid_t(CommandLine.arguments[1])!
 let action = CommandLine.arguments[2]
 let app = AXUIElementCreateApplication(pid)
+let labelAttributes = ["AXTitle", "AXDescription", "AXValue", "AXHelp"]
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
     AXUIElementCopyAttributeValue(element, name as CFString, &value)
@@ -16,20 +17,28 @@ func windows() -> [[String: Any]] {
 }
 func walk(_ element: AXUIElement, depth: Int = 0) -> [String: Any] {
     var result: [String: Any] = [:]
-    for name in ["AXRole", "AXTitle", "AXDescription", "AXValue"] {
+    for name in ["AXRole", "AXEnabled"] + labelAttributes {
         if let value = attribute(element, name) { result[name] = String(describing: value) }
     }
-    if depth < 15, let children = attribute(element, "AXChildren") as? [AXUIElement] {
+    if depth < 24, let children = attribute(element, "AXChildren") as? [AXUIElement] {
         result["children"] = children.map { walk($0, depth: depth + 1) }
     }
     return result
 }
-func find(_ element: AXUIElement, title: String, depth: Int = 0) -> AXUIElement? {
-    if ["AXTitle", "AXDescription", "AXValue"].contains(where: { (attribute(element, $0) as? String) == title }) { return element }
-    if depth < 15, let children = attribute(element, "AXChildren") as? [AXUIElement] {
-        for child in children { if let found = find(child, title: title, depth: depth + 1) { return found } }
+func find(_ element: AXUIElement, title: String, within scope: String?, depth: Int = 0) -> AXUIElement? {
+    let labels = labelAttributes.compactMap { attribute(element, $0) as? String }
+    let remainingScope = scope.flatMap { labels.contains($0) ? nil : $0 }
+    if remainingScope == nil && labels.contains(title) { return element }
+    if depth < 24, let children = attribute(element, "AXChildren") as? [AXUIElement] {
+        for child in children {
+            if let found = find(child, title: title, within: remainingScope, depth: depth + 1) { return found }
+        }
     }
     return nil
+}
+func findInWindows(_ title: String, within scope: String? = nil) -> AXUIElement? {
+    let appWindows = attribute(app, "AXWindows") as? [AXUIElement] ?? []
+    return appWindows.lazy.compactMap { find($0, title: title, within: scope) }.first
 }
 func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
     for down in [true, false] {
@@ -62,7 +71,8 @@ case "tree":
     let data = try JSONSerialization.data(withJSONObject: walk(app), options: [.prettyPrinted, .sortedKeys])
     print(String(data: data, encoding: .utf8)!)
 case "press":
-    guard let element = find(app, title: CommandLine.arguments[3]) else { fputs("AX control not found\n", stderr); exit(2) }
+    let scope = CommandLine.arguments.count > 4 ? CommandLine.arguments[4] : nil
+    guard let element = findInWindows(CommandLine.arguments[3], within: scope) else { fputs("AX control not found\n", stderr); exit(2) }
     let result = AXUIElementPerformAction(element, "AXPress" as CFString)
     if result != .success { fputs("AXPress failed: \(result.rawValue)\n", stderr); exit(3) }
 case "activate":
@@ -73,12 +83,13 @@ case "click":
     let point = CGPoint(x: bounds["X"]! + Double(CommandLine.arguments[3])!, y: bounds["Y"]! + Double(CommandLine.arguments[4])!)
     click(point)
 case "click-text", "double-click-text", "hover-text":
-    guard let element = find(app, title: CommandLine.arguments[3]),
+    guard let element = findInWindows(CommandLine.arguments[3]),
           let position = attribute(element, "AXPosition"), let size = attribute(element, "AXSize") else { exit(5) }
     var point = CGPoint.zero
     var dimensions = CGSize.zero
     guard AXValueGetValue(position as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &dimensions) else { exit(6) }
-    let center = CGPoint(x: point.x + dimensions.width / 2, y: point.y + dimensions.height / 2)
+    let offset = CommandLine.arguments.count > 4 ? CGFloat(Double(CommandLine.arguments[4])!) : 0
+    let center = CGPoint(x: point.x + dimensions.width / 2, y: point.y + dimensions.height / 2 + offset)
     if action == "hover-text" {
         CGWarpMouseCursorPosition(center)
         let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: center, mouseButton: .left)!
@@ -89,7 +100,9 @@ case "click-text", "double-click-text", "hover-text":
         click(center, twice: action == "double-click-text")
     }
 case "key":
-    key(CGKeyCode(CommandLine.arguments[3])!, flags: CommandLine.arguments.count > 4 ? .maskCommand : [])
+    let modifier = CommandLine.arguments.count > 4 ? CommandLine.arguments[4] : ""
+    let flags: CGEventFlags = modifier == "ctrl" ? .maskControl : modifier == "" ? [] : .maskCommand
+    key(CGKeyCode(CommandLine.arguments[3])!, flags: flags)
 case "paste":
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(CommandLine.arguments[3], forType: .string)

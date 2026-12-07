@@ -73,10 +73,14 @@ function initializeRecords({send, dialog}) {
     editor = state;
     drawComposer(state);
     renderWorkbenchTabs();
+    refreshPreferences(state);
+  }
+
+  function refreshPreferences(state) {
     requestWorkspace(null, {type: 'composer_state'}, (data, error) => {
       if (error) return;
       Object.assign(preferences, {folders: data.folders, collection_folders: data.collection_folders, environments: data.environments, environment: data.environment});
-      if (editor === state && state.controls?.environment?.isConnected) drawEnvironment(state.controls.environment, state);
+      if (editor === state && state?.controls?.environment?.isConnected) drawEnvironment(state.controls.environment, state);
     });
   }
 
@@ -948,6 +952,21 @@ function initializeRecords({send, dialog}) {
   }
 
   function receive(message) {
+    if (message.type === 'composer_changed') {
+      const draft = message.draft;
+      if (draft) {
+        const state = drafts.get(draft.id) ?? store(draft);
+        // shortcut: pending local edits take precedence until remote and local drafts can be merged.
+        if (!state.loading && !state.saveTimer && !state.pendingSave && !state.saveError) {
+          state.draft = draft;
+          activate(state);
+        }
+      } else {
+        collections.refresh();
+        refreshPreferences(editor);
+      }
+      return;
+    }
     if (message.type === "record_workspace") {
       const pending = workspaces.get(message.request);
       workspaces.delete(message.request);

@@ -1,18 +1,11 @@
 # recho
 
-Windows/macOS 抓包工具。当前实验分支默认用系统 **WebView** 展示实时抓包，
-直接链接 Rust 引擎。用 `--egui` 可打开完整工作台。
+Windows/macOS 抓包工具。桌面工作台使用系统 **WebView**，直接链接 Rust 引擎。
 
-## WebView 实验
+## 工作台
 
-直接运行本分支构建的应用即可使用。macOS 使用 WKWebView，Windows 需要 WebView2 Runtime。
+macOS 使用 WKWebView，Windows 需要 WebView2 Runtime。
 窗口顶部显示代理地址和端口。将测试客户端的 HTTP 代理指向该地址，再在列表中选一条记录查看请求或响应。
-实验版提供启停抓包、实时列表和正文预览。默认数据目录为 macOS 的
-`~/Library/Application Support/recho-webview` 和 Windows 的 `%LOCALAPPDATA%\recho-webview`。
-测试流量需要在客户端手动配置代理，默认抓包仅在本次会话中保留。
-
-用 `cargo run --release --locked -p recho -- --egui` 启动完整工作台。
-下面列出的完整工作台功能均可在该模式下试用。
 
 界面与操作以 [Respable](https://github.com/jyy2luck/Respable) 的 `a24b1c9` 为参照。引擎以 `762a5902c84f91ec250640c6123c1a5286cd658d` 的独立副本为基础，可单独构建。
 
@@ -21,8 +14,7 @@ Windows/macOS 抓包工具。当前实验分支默认用系统 **WebView** 展�
 - 调试工具支持重写、脚本、请求和响应断点、SSL、访问控制、上游代理、网关、镜像、反向代理和 MCP 配置。
 - macOS 使用原生系统菜单，Windows 使用窗口菜单。两个平台均提供代理、证书入口和六种配色。每种配色都有深浅两版，默认使用黑白配色并跟随系统外观。
 
-抓包列表只同步摘要，打开详情时读取正文。列表与长文本使用虚拟滚动，空闲时按事件重绘。
-Windows 使用 wgpu/Direct3D 12 渲染，macOS 使用 wgpu/Metal 渲染。
+抓包列表只同步摘要，打开详情时读取正文。列表与长文本使用虚拟滚动，空闲时按事件更新。
 
 ![recho 工作台](research/workbench.png)
 
@@ -47,7 +39,7 @@ Windows 在 Visual Studio Developer PowerShell 中执行：
 也可直接 `cargo run --release --locked -p recho`。构建缓存及产物统一在 `app/build/`，
 macOS app 使用本地 ad-hoc 签名，尚未公证；Windows 尚未签名。
 
-默认数据目录为 macOS `~/Library/Application Support/recho`、Windows `%LOCALAPPDATA%\recho`。
+默认数据目录为 macOS `~/Library/Application Support/recho-webview`、Windows `%LOCALAPPDATA%\recho-webview`。
 首次运行默认分配随机代理端口，应用固定端口后会记住该选择。窗口顶部显示实际监听地址。
 系统代理可在连接设置中手动启用，也可选择以后启动调试时自动启用。
 开启 HTTPS 解密后，客户端需单独信任本地 CA，证书信任需要用户确认。
@@ -72,7 +64,7 @@ RECHO_DATA_DIR="$(mktemp -d)" RECHO_PROXY_PORT=0 app/build/release/recho
 # Windows: ./scripts/check.ps1
 ```
 
-详见 [阶段规格](specs/001-rust-desktop.md) 和 [对齐、验证记录](research/VALIDATION.md)。
+详见 [桌面端规格](specs/001-rust-desktop.md) 和 [对齐、验证记录](research/VALIDATION.md)。
 内存以实际 Release 测量为准，不设固定的 50 MB 门槛。
 
 ## 项目设计技能（可选）

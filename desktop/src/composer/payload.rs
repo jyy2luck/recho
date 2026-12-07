@@ -245,49 +245,6 @@ pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result
     Ok(result)
 }
 
-pub(super) fn query_rows(url: &str) -> Vec<Value> {
-    let base = url.split_once('#').map_or(url, |(base, _)| base);
-    let Some((_, query)) = base.split_once('?') else {
-        return vec![];
-    };
-    query.split('&').filter(|item| !item.is_empty()).map(|item| {
-        let value = form_urlencoded::parse(item.as_bytes()).next();
-        let (name,value) = value.as_ref().map_or(("", ""), |(name,value)| (name.as_ref(), value.as_ref()));
-        json!({"name":name,"value":value,"enabled":true,"raw":item,"originalName":name,"originalValue":value})
-    }).collect()
-}
-pub(super) fn query_url(url: &str, entries: &[Value]) -> String {
-    let (base, fragment) = url.find('#').map_or((url, ""), |index| url.split_at(index));
-    let base = base.split_once('?').map_or(base, |(base, _)| base);
-    let query = entries
-        .iter()
-        .filter(|field| field["enabled"] != false)
-        .filter(|field| {
-            !text(field, "name").is_empty()
-                || !text(field, "value").is_empty()
-                || field["raw"].is_string()
-        })
-        .map(|field| {
-            if field["raw"].is_string()
-                && field["name"] == field["originalName"]
-                && field["value"] == field["originalValue"]
-            {
-                text(field, "raw").to_owned()
-            } else {
-                form_urlencoded::Serializer::new(String::new())
-                    .append_pair(text(field, "name"), text(field, "value"))
-                    .finish()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("&");
-    if query.is_empty() {
-        format!("{base}{fragment}")
-    } else {
-        format!("{base}?{query}{fragment}")
-    }
-}
-
 // Import the subset exported by this editor. Parse arguments as data, never run curl or a shell.
 fn words(command: &str) -> Result<Vec<String>, String> {
     let mut tokens = Vec::new();
@@ -456,12 +413,9 @@ mod tests {
         let mut request = request_from_curl("curl -X POST 'https://example.test/?a=%2f&a=2#frag' -H 'X-Test: one' -H 'x-test: two' --data-raw 'we'\\''re'").unwrap();
         assert_eq!(text(&request, "body"), "we're");
         assert_eq!(text(&request, "headers"), "X-Test: one\r\nx-test: two");
-        let url = text(&request, "url");
-        let mut params = query_rows(url);
-        params[1]["value"] = json!("foo bar");
         assert_eq!(
-            query_url(url, &params),
-            "https://example.test/?a=%2f&a=foo+bar#frag"
+            text(&request, "url"),
+            "https://example.test/?a=%2f&a=2#frag"
         );
         request["url"] = json!("{{base}}/api");
         request["bodyMode"] = json!("Base64");

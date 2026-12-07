@@ -1,4 +1,3 @@
-use eframe::egui;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -7,15 +6,15 @@ use tokio::sync::oneshot;
 
 pub type FilePick = oneshot::Receiver<Result<Option<PathBuf>, String>>;
 
-pub fn pick(extension: &'static str, save: bool, ctx: &egui::Context) -> FilePick {
+pub fn pick(extension: &'static str, save: bool) -> FilePick {
     if save {
-        pick_named(extension, format!("recho.{extension}"), ctx)
+        pick_named(extension, format!("recho.{extension}"))
     } else {
-        spawn_pick(Choice::Open(extension), ctx)
+        spawn_pick(Choice::Open(extension))
     }
 }
 
-pub fn pick_named(extension: &'static str, name: String, ctx: &egui::Context) -> FilePick {
+pub fn pick_named(extension: &'static str, name: String) -> FilePick {
     let name = if Path::new(&name)
         .extension()
         .is_some_and(|suffix| suffix == extension)
@@ -24,11 +23,11 @@ pub fn pick_named(extension: &'static str, name: String, ctx: &egui::Context) ->
     } else {
         format!("{name}.{extension}")
     };
-    spawn_pick(Choice::Save(name), ctx)
+    spawn_pick(Choice::Save(name))
 }
 
-pub fn pick_directory(ctx: &egui::Context) -> FilePick {
-    spawn_pick(Choice::Directory, ctx)
+pub fn pick_directory() -> FilePick {
+    spawn_pick(Choice::Directory)
 }
 
 enum Choice {
@@ -37,12 +36,10 @@ enum Choice {
     Directory,
 }
 
-fn spawn_pick(choice: Choice, ctx: &egui::Context) -> FilePick {
+fn spawn_pick(choice: Choice) -> FilePick {
     let (sender, receiver) = oneshot::channel();
-    let ctx = ctx.clone();
     std::thread::spawn(move || {
         let _ = sender.send(choose(choice));
-        ctx.request_repaint();
     });
     receiver
 }

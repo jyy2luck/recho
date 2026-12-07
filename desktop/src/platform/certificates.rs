@@ -1,7 +1,6 @@
 mod devices;
 mod exports;
 
-use eframe::egui;
 use recho_core::native::PublicCertificate;
 use sha2::Digest as _;
 #[cfg(windows)]
@@ -10,22 +9,19 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread,
 };
 
 use devices::AndroidDevice;
 pub(crate) use exports::CertificateFormat;
-pub(crate) use recho_core::native::CERTIFICATE_DOWNLOAD_URL;
+use recho_core::native::CERTIFICATE_DOWNLOAD_URL;
 
-pub(crate) enum CertificateAction {
+enum CertificateAction {
     Check,
     Trust,
     Untrust,
     Copy,
     Reveal,
     OpenKeychain,
-    Details,
     Export(PathBuf, CertificateFormat),
     AndroidDevices(PathBuf),
     AndroidSend(PathBuf, String),
@@ -35,7 +31,6 @@ pub(crate) enum CertificateAction {
     JavaManual(PathBuf),
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(crate) enum WebAction {
@@ -60,19 +55,16 @@ pub(crate) enum WebAction {
     JavaManual,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[derive(Default)]
 pub(crate) struct WebState {
     adb: PathBuf,
     jdk: Option<PathBuf>,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 impl WebState {
     pub(crate) fn perform(&mut self, path: &Path, action: WebAction) -> serde_json::Value {
         use serde_json::json;
         let result = (|| {
-            let ctx = egui::Context::default();
             let jdk = || {
                 self.jdk
                     .clone()
@@ -100,7 +92,7 @@ impl WebState {
                 WebAction::OpenKeychain => CertificateAction::OpenKeychain,
                 WebAction::AndroidDevices => CertificateAction::AndroidDevices(self.adb.clone()),
                 WebAction::AndroidPick => {
-                    let Some(adb) = crate::files::pick("", false, &ctx)
+                    let Some(adb) = crate::files::pick("", false)
                         .blocking_recv()
                         .map_err(|error| error.to_string())??
                     else {
@@ -116,7 +108,7 @@ impl WebState {
                     CertificateAction::AndroidSettings(self.adb.clone(), serial)
                 }
                 WebAction::JavaPick => {
-                    let Some(jdk) = crate::files::pick_directory(&ctx)
+                    let Some(jdk) = crate::files::pick_directory()
                         .blocking_recv()
                         .map_err(|error| error.to_string())??
                     else {
@@ -139,7 +131,7 @@ impl WebState {
                     let certificate =
                         PublicCertificate::read(path).map_err(|error| error.to_string())?;
                     let name = format.filename(Some(&exports::android_name(&certificate)));
-                    let file = crate::files::pick_named(format.extension(), name, &ctx);
+                    let file = crate::files::pick_named(format.extension(), name);
                     let Some(destination) =
                         file.blocking_recv().map_err(|error| error.to_string())??
                     else {
@@ -166,7 +158,7 @@ impl WebState {
                 "model": device.model, "serial": device.serial, "state": device.state,
             })).collect::<Vec<_>>()}),
                 Outcome::Java(trusted) => json!({"java_trusted": trusted}),
-                _ => json!({}),
+                Outcome::Revealed => json!({}),
             })
         })();
         let mut message = result.unwrap_or_else(|error: String| json!({"error": error}));
@@ -177,7 +169,7 @@ impl WebState {
     }
 }
 
-pub(crate) struct CertificateDetail {
+struct CertificateDetail {
     pub subject: String,
     pub issuer: String,
     pub serial: String,
@@ -220,91 +212,10 @@ enum Outcome {
         error: Option<String>,
     },
     Copied(String),
-    Details(CertificateDetail),
     Devices(Vec<AndroidDevice>),
     Java(bool),
     Notice(String),
     Revealed,
-}
-
-#[derive(Default)]
-pub(crate) struct Certificates {
-    pub status: Option<bool>,
-    pub installed: Option<bool>,
-    pub detail: Option<CertificateDetail>,
-    pub devices: Vec<AndroidDevice>,
-    pub java_status: Option<bool>,
-    pub notice: Option<String>,
-    pub error: Option<String>,
-    job: Option<Receiver<Result<Outcome, String>>>,
-}
-
-impl Certificates {
-    pub(crate) fn poll(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.job else {
-            return;
-        };
-        let result = match job.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("证书操作未完成".into()),
-        };
-        self.job = None;
-        match result {
-            Ok(Outcome::Status {
-                detail,
-                status,
-                error,
-            }) => {
-                self.detail = Some(detail);
-                self.installed = status.map(|(installed, _)| installed);
-                self.status = status.map(|(_, trusted)| trusted);
-                self.error = error;
-            }
-            Ok(Outcome::Copied(text)) => ctx.copy_text(text),
-            Ok(Outcome::Details(detail)) => self.detail = Some(detail),
-            Ok(Outcome::Devices(devices)) => self.devices = devices,
-            Ok(Outcome::Java(trusted)) => self.java_status = Some(trusted),
-            Ok(Outcome::Notice(notice)) => self.notice = Some(notice),
-            Ok(Outcome::Revealed) => (),
-            Err(error) => self.error = Some(error),
-        }
-    }
-
-    pub(crate) fn busy(&self) -> bool {
-        self.job.is_some()
-    }
-
-    pub(crate) fn start(&mut self, ctx: &egui::Context, ca_path: &Path, action: CertificateAction) {
-        if self.busy() {
-            return;
-        }
-        self.error = None;
-        self.notice = None;
-        use CertificateAction::*;
-        match action {
-            Check | Trust | Untrust => {
-                self.installed = None;
-                self.status = None;
-            }
-            AndroidDevices(_) => self.devices.clear(),
-            JavaCheck(_) | JavaTrust(_) => self.java_status = None,
-            _ => (),
-        }
-        let path = ca_path.to_path_buf();
-        let ctx = ctx.clone();
-        let (send, receive) = mpsc::sync_channel(1);
-        match thread::Builder::new()
-            .name("recho-certificate".into())
-            .spawn(move || {
-                let result = perform(&path, action);
-                let _ = send.send(result);
-                ctx.request_repaint();
-            }) {
-            Ok(_) => self.job = Some(receive),
-            Err(error) => self.error = Some(error.to_string()),
-        }
-    }
 }
 
 fn perform(path: &Path, action: CertificateAction) -> Result<Outcome, String> {
@@ -329,7 +240,6 @@ fn perform(path: &Path, action: CertificateAction) -> Result<Outcome, String> {
         .map_err(|error| format!("无法读取本地 CA 公钥证书：{error}"))?;
     match action {
         Copy => Ok(Outcome::Copied(cert.pem)),
-        Details => Ok(Outcome::Details(cert.into())),
         Check | Trust | Untrust => {
             let mut snapshot = tempfile::Builder::new()
                 .suffix(".crt")
@@ -555,27 +465,7 @@ fn reveal(path: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-fn trust_status(_: &Path, _: &[u8]) -> Result<(bool, bool), String> {
-    Err("当前平台不支持系统证书管理".into())
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn change_trust(_: &Path, _: bool) -> Result<(), String> {
-    Err("当前平台不支持系统证书管理".into())
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn open_keychain() -> Result<(), String> {
-    Err("当前平台不支持系统证书管理".into())
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn reveal(_: &Path) -> Result<(), String> {
-    Err("当前平台不支持显示证书文件".into())
-}
-
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use recho_core::native::DesktopEngine;

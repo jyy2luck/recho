@@ -1,9 +1,22 @@
-# 纯 Rust 桌面端验证
+# 桌面端规格
 
 用户于 2026-11-20 授权开始重写，仅面向 Windows/macOS；源目录 `../Respable`
 作为只读参照。本目录独立构建、运行和存储数据，现阶段不替换原版。
 
-## 第一阶段
+## 当前桌面工作台
+
+Windows 使用 WebView2，macOS 使用 WKWebView。应用直接启动系统 WebView 工作台，并在同一进程中运行 Rust 引擎。`--egui` 入口及 egui、eframe、wgpu 构建依赖已移除。
+
+- 工作台提供实时抓包、详情和历史、请求编辑、规则、证书和 MCP 配置。导入导出、保存正文及选择证书目录使用系统文件对话框。MCP 可以读写集合、环境和 HTTP 草稿。
+- 默认数据目录为 Windows 的 `%LOCALAPPDATA%\recho-webview` 和 macOS 的 `~/Library/Application Support/recho-webview`。可用绝对路径 `RECHO_DATA_DIR` 打开已有工作区，包括早期版本保存在 `recho` 目录中的数据。`RECHO_PROXY_PORT` 可覆盖监听端口。
+
+### 当前版本验收
+
+1. 对桌面包运行 `cargo tree --locked -p recho --target all`，确认依赖树中没有 egui、eframe、wgpu 及其渲染组件。
+2. 在 Windows 和 macOS 上直接启动应用，使用隔离数据目录和随机代理端口。通过本地 HTTP 服务验证转发、实时抓包、正文查看和复制、归档、历史及正常退出。
+3. 运行平台检查脚本验证 Rust 测试和引擎集成测试。macOS 界面回归使用 [smoke-macos.py](../scripts/smoke-macos.py)。
+
+## 第一阶段 · 历史记录
 
 - egui/eframe + Glow 原生窗口，直接链接 Rust 引擎；无 Flutter、Dart、WebView。
 - 复制参照提交 `762a5902c84f91ec250640c6123c1a5286cd658d` 的引擎以保留代理、
@@ -16,7 +29,7 @@
   `RECHO_DATA_DIR`、`RECHO_PROXY_PORT` 可覆盖，目录必须为绝对路径。
 - 不自动配置系统代理、导入证书或修改系统信任。
 
-## 验收
+## 第一阶段验收
 
 1. Release 原生窗口能显示经真实代理转发的请求、状态、请求/响应头和原样正文。
 2. 大于 64 KiB 的正文能滚动到末尾；文本完整复制；二进制显示 Hex，压缩正文解码。
@@ -30,7 +43,7 @@ API 编辑器、规则管理 UI、断点 UI、历史浏览、MCP 配置 UI、系
 API 多窗口/多标签、六主题、原版像素级对齐及正式签名安装包不属于第一阶段。
 这些已有引擎能力不能据此宣称完成桌面迁移。中文界面与嵌入式中文字体；复杂输入法体验另验收。
 
-## 风险
+## 第一阶段风险
 
 Glow 使用 OpenGL；macOS 已将 OpenGL 标为弃用，Windows 驱动兼容性待真机验证。
 如原生功能或驱动验证失败，再评估其他 Rust UI 后端。完整引擎仍有自身有界预览、

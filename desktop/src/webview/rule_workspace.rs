@@ -244,7 +244,7 @@ pub(super) async fn run(
             Ok(json!({}))
         }
         Action::PickImport { values } => {
-            let path = crate::files::pick("", false, &eframe::egui::Context::default())
+            let path = crate::files::pick("", false)
                 .await
                 .map_err(|error| error.to_string())??;
             if let Some(path) = path {
@@ -295,10 +295,9 @@ pub(super) async fn run(
             } else {
                 "recho-rules.json"
             };
-            let path =
-                crate::files::pick_named("json", name.into(), &eframe::egui::Context::default())
-                    .await
-                    .map_err(|error| error.to_string())??;
+            let path = crate::files::pick_named("json", name.into())
+                .await
+                .map_err(|error| error.to_string())??;
             let Some(path) = path else {
                 return Ok(json!({}));
             };

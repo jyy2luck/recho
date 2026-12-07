@@ -143,8 +143,9 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
         .with_min_inner_size(LogicalSize::new(1050.0, 600.0));
     #[cfg(windows)]
     let window = {
-        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/recho.png"))?;
-        let icon = tao::window::Icon::from_rgba(icon.rgba, icon.width, icon.height)?;
+        use tao::{platform::windows::IconExtWindows, window::Icon};
+
+        let icon = Icon::from_resource(1, None)?;
         window.with_decorations(false).with_window_icon(Some(icon))
     };
     let window = window.build(&event_loop)?;

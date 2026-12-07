@@ -1,4 +1,3 @@
-use eframe::egui;
 use futures_util::{SinkExt, StreamExt};
 use std::{thread, time::Duration};
 use tokio::{
@@ -40,7 +39,7 @@ pub(crate) struct Options {
     pub(super) ping: Option<Duration>,
 }
 impl Socket {
-    pub(crate) fn start(options: Options, ctx: egui::Context) -> Result<Self, String> {
+    pub(crate) fn start(options: Options) -> Result<Self, String> {
         let (outgoing, mut commands) = mpsc::channel(4);
         let (events, incoming) = mpsc::channel(8);
         let (cancel, mut close) = oneshot::channel();
@@ -63,14 +62,14 @@ impl Socket {
                             Err(_) => "连接超时".into(),
                             _ => unreachable!(),
                         };
-                        let _ = publish(&events, &ctx, Event::Error(error)).await;
+                        let _ = publish(&events, Event::Error(error)).await;
                         return;
                     }
                 };
                 let response = response.headers().iter().filter_map(|(name,value)| {
                     value.to_str().ok().map(|value| format!("{name}: {value}"))
                 }).collect::<Vec<_>>().join("\n");
-                if !publish(&events, &ctx, Event::Connected(response)).await {
+                if !publish(&events, Event::Connected(response)).await {
                     return;
                 }
                 let mut ping = tokio::time::interval(options.ping.unwrap_or(Duration::from_secs(3600)));
@@ -93,11 +92,11 @@ impl Socket {
                         }
                         message = socket.next() => match message {
                             Some(Ok(Message::Text(text))) => {
-                                if !publish(&events,&ctx,Event::Text(text.to_string())).await { break; }
+                                if !publish(&events, Event::Text(text.to_string())).await { break; }
                                 Ok(())
                             }
                             Some(Ok(Message::Binary(bytes))) => {
-                                if !publish(&events,&ctx,Event::Binary(bytes.to_vec())).await { break; }
+                                if !publish(&events, Event::Binary(bytes.to_vec())).await { break; }
                                 Ok(())
                             }
                             Some(Ok(Message::Close(_))) | None => break,
@@ -106,11 +105,11 @@ impl Socket {
                         },
                     };
                     if let Err(error) = result {
-                        let _ = publish(&events, &ctx, Event::Error(error)).await;
+                        let _ = publish(&events, Event::Error(error)).await;
                         return;
                     }
                 }
-                let _ = publish(&events, &ctx, Event::Closed).await;
+                let _ = publish(&events, Event::Closed).await;
             })).map_err(|error| error.to_string())?;
         Ok(Self {
             outgoing,
@@ -130,21 +129,14 @@ impl Socket {
     }
 }
 
-async fn publish(events: &mpsc::Sender<Event>, ctx: &egui::Context, event: Event) -> bool {
-    ctx.request_repaint();
+async fn publish(events: &mpsc::Sender<Event>, event: Event) -> bool {
     match events.try_send(event) {
-        Ok(()) => {
-            ctx.request_repaint();
-            true
-        }
-        // Stop a connection which is producing messages faster than the UI can present.
-        // A bounded send also lets dropping the tab release the connection immediately.
+        Ok(()) => true,
+        // Stop a connection that produces messages faster than the UI can present.
         Err(mpsc::error::TrySendError::Full(event)) => {
-            let ok = tokio::time::timeout(Duration::from_millis(350), events.send(event))
+            tokio::time::timeout(Duration::from_millis(350), events.send(event))
                 .await
-                .is_ok_and(|result| result.is_ok());
-            ctx.request_repaint();
-            ok
+                .is_ok_and(|result| result.is_ok())
         }
         Err(mpsc::error::TrySendError::Closed(_)) => false,
     }
@@ -293,17 +285,14 @@ mod tests {
                 }
             }
         });
-        let mut socket = Socket::start(
-            Options {
-                url: format!("ws://127.0.0.1:{port}/echo"),
-                headers: "X-Test: recho".into(),
-                protocols: String::new(),
-                proxy: None,
-                timeout: Duration::from_secs(3),
-                ping: None,
-            },
-            egui::Context::default(),
-        )
+        let mut socket = Socket::start(Options {
+            url: format!("ws://127.0.0.1:{port}/echo"),
+            headers: "X-Test: recho".into(),
+            protocols: String::new(),
+            proxy: None,
+            timeout: Duration::from_secs(3),
+            ping: None,
+        })
         .unwrap();
         async fn receive(socket: &mut Socket) -> Event {
             tokio::time::timeout(Duration::from_secs(3), socket.events.recv())
