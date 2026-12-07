@@ -10,10 +10,10 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
   toggle.append(icon, caption);
   const menu = document.createElement('div');
   menu.className = 'menu-items';
-  menu.style.cssText = 'z-index:10;max-height:320px;overflow:auto;min-width:200px;max-width:360px';
+  menu.style.cssText = 'z-index:10;inset:100% 0 auto auto;max-height:320px;overflow:auto;min-width:200px;max-width:360px';
   menu.hidden = true;
   container.append(toggle, menu);
-  document.querySelector('[data-action="conditions"]').after(container);
+  document.querySelector('[data-action="conditions"]').before(container);
   let entries = {};
   let loading = false;
   let requested = false;
@@ -22,10 +22,11 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
 
   function key(conditions) {
     const items = (conditions.items ?? []).filter(item => item.enabled !== false && (item.values?.length || item.value));
-    return JSON.stringify([Boolean(conditions.any), items.map(item => [
+    return JSON.stringify(items.map((item, index) => [
       item.field ?? 'All', item.operator ?? 'Contains', item.values?.length ? item.values : item.value,
       Boolean(item.sensitive), Boolean(item.deep),
-    ])]);
+      index ? item.relation ?? (conditions.any ? 'Or' : 'And') : null,
+    ]));
   }
 
   function refreshSelection() {

@@ -1,3 +1,68 @@
+function jsonTokens(value) {
+  const pattern = /"|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|true|false|null/g;
+  const keySuffix = /\s*:/y;
+  const tokens = [];
+  // shortcut: Color the first 32,768 tokens of a loaded body, virtualize if larger bodies need full highlighting.
+  for (let match; tokens.length < 32768 && (match = pattern.exec(value));) {
+    let kind = match[1] ? 'number' : 'literal';
+    if (match[0] === '"') {
+      let quote = value.indexOf('"', pattern.lastIndex);
+      while (quote !== -1) {
+        let escape = quote;
+        while (value[escape - 1] === '\\') escape--;
+        if ((quote - escape) % 2 === 0) break;
+        quote = value.indexOf('"', quote + 1);
+      }
+      pattern.lastIndex = quote + 1;
+      keySuffix.lastIndex = pattern.lastIndex;
+      kind = keySuffix.test(value) ? 'key' : 'string';
+    }
+    tokens.push({start: match.index, end: pattern.lastIndex, className: `detail-json-${kind}`});
+  }
+  return tokens;
+}
+
+function renderMatchSource(node, pattern, matches) {
+  const value = node.matchSource;
+  const tokens = node.matchTokens ?? [];
+  const fragment = document.createDocumentFragment();
+  let tokenIndex = 0;
+  function append(parent, start, end) {
+    while (start < end && tokenIndex < tokens.length) {
+      const token = tokens[tokenIndex];
+      if (token.start >= end) break;
+      if (start < token.start) parent.append(value.slice(start, token.start));
+      const span = document.createElement('span');
+      span.textContent = value.slice(Math.max(start, token.start), Math.min(end, token.end));
+      span.className = token.className;
+      parent.append(span);
+      if (end < token.end) return;
+      tokenIndex++;
+      start = token.end;
+    }
+    if (start < end) parent.append(value.slice(start, end));
+  }
+
+  let start = 0;
+  if (pattern) for (const match of value.matchAll(pattern)) {
+    if (matches.length >= 10000) break;
+    append(fragment, start, match.index);
+    const mark = document.createElement('mark');
+    start = match.index + match[0].length;
+    append(mark, match.index, start);
+    fragment.append(mark);
+    matches.push(mark);
+  }
+  append(fragment, start, value.length);
+  node.replaceChildren(fragment);
+}
+
+function prepareJsonHighlight(node, value) {
+  node.classList.add('detail-json');
+  node.matchSource = value;
+  node.matchTokens = jsonTokens(value);
+}
+
 function initializeDetail({send, getRow, copyText, onRuleSource}) {
   const detail = document.getElementById("detail");
   const placeholder = detail.querySelector("#detail-placeholder");
@@ -208,21 +273,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       const pattern = panel.query && new RegExp(panel.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
       matches = [];
       current = 0;
-      for (const node of target.querySelectorAll('[data-match-source]')) {
-        const value = node.matchSource;
-        let start = 0;
-        const fragment = document.createDocumentFragment();
-        if (pattern) for (const match of value.matchAll(pattern)) {
-          if (matches.length >= 10000) break;
-          fragment.append(value.slice(start, match.index));
-          const mark = text('mark', match[0]);
-          fragment.append(mark);
-          matches.push(mark);
-          start = match.index + match[0].length;
-        }
-        fragment.append(value.slice(start));
-        node.replaceChildren(fragment);
-      }
+      for (const node of target.querySelectorAll('[data-match-source]')) renderMatchSource(node, pattern, matches);
       select(0, reveal);
     }
     input.addEventListener('input', () => update(true));
@@ -234,7 +285,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     });
     search.append(input, count, action('上一处', () => select(-1)), action('下一处', () => select(1)));
     search.hidden = !panel.searchOpen;
-    if (input.value) update(false);
+    if (input.value || target.querySelector('.detail-json')) update(false);
     return {search, input};
   }
 
@@ -250,6 +301,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     let json;
     if (!binary && !raw && !result.limited) try { json = JSON.parse(body); } catch { /* Plain text and incomplete bodies are common. */ }
     const format = raw ? 'Raw' : binary ? 'Hex' : panel.bodyFormat ?? (panel.phase === 'response' && json !== undefined ? 'JSON' : 'Raw');
+    const jsonFormat = format === 'JSON' && json !== undefined;
     const toolbar = text('div', '');
     toolbar.className = 'detail-formats';
     const availableFormats = panel.phase === 'response' ? ['JSON', 'Tree', 'Raw', 'Hex'] : ['Raw', 'JSON', 'Tree', 'Hex'];
@@ -267,20 +319,36 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     let output;
     if (format === 'Tree' && json !== undefined) {
       content.className = 'detail-tree';
-      content.append(tree(json));
-      for (const [label, open] of [['展开全部节点', true], ['收起全部节点', false]]) {
-        toolbar.append(action(label, () => {
-          for (const branch of content.querySelectorAll('details')) branch.open = open;
-        }));
+      const root = tree(json);
+      if (root.tagName === 'DETAILS') {
+        const branches = [root, ...root.querySelectorAll('details')];
+        const canExpand = () => branches.some(branch => !branch.open);
+        const toggle = iconAction('', '', () => {
+          const open = canExpand();
+          for (const branch of branches) branch.open = open;
+          updateToggle();
+        });
+        function updateToggle() {
+          const expand = canExpand();
+          toggle.title = expand ? '展开全部节点' : '收起全部节点';
+          toggle.setAttribute('aria-label', toggle.title);
+          toggle.firstElementChild.textContent = expand ? '\ue5d7' : '\ue5d6';
+        }
+        new MutationObserver(updateToggle).observe(root, {subtree: true, attributeFilter: ['open']});
+        updateToggle();
+        toggle.classList.add('detail-tree-toggle');
+        content.append(toggle);
       }
+      content.append(root);
     } else {
       output = raw ? [rawHead, body].filter(Boolean).join('\r\n\r\n')
-        : format === 'JSON' && json !== undefined ? JSON.stringify(json, null, 2)
+        : jsonFormat ? JSON.stringify(json, null, 2)
         : format === 'Hex' && !binary ? hexDump(body) : body;
-      const pre = text('pre', output);
+      const pre = text('pre', jsonFormat ? '' : output);
       if (binary || format === 'Hex') pre.className = 'detail-hex';
       pre.dataset.matchSource = '';
-      pre.matchSource = output;
+      if (jsonFormat) prepareJsonHighlight(pre, output);
+      else pre.matchSource = output;
       content.append(pre);
     }
     const {search, input} = findInBody(panel, content);
@@ -291,7 +359,6 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       else if (input.value) { input.value = ''; input.dispatchEvent(new Event('input')); }
     }));
     const original = panel.active.dataset.original === 'true';
-    const jsonFormat = format === 'JSON' && json !== undefined;
     const copy = iconAction(jsonFormat ? '复制格式化 JSON' : '复制正文', '\ue14d', () => transact(panel, jsonFormat ? 'copy_json' : 'copy', raw, original));
     copy.disabled = !body && !rawHead || format === 'JSON' && !jsonFormat;
     if (panel.phase === 'response' || raw) {

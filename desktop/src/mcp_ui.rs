@@ -81,18 +81,24 @@ impl WebConfig {
             }
             Some(_) => return Err("连接地址不可用".into()),
         };
-        let token = if self.action == Preview {
-            "<ACCESS_TOKEN>"
-        } else {
-            let id = self.token.as_deref().ok_or("请选择访问令牌")?;
-            access["tokens"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|item| item["id"].as_str() == Some(id))
-                .and_then(|item| item["token"].as_str())
-                .filter(|token| !token.is_empty())
-                .ok_or("访问令牌不存在")?
+        let selected_token = self
+            .token
+            .as_deref()
+            .map(|id| {
+                access["tokens"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|item| item["id"].as_str() == Some(id))
+                    .and_then(|item| item["token"].as_str())
+                    .filter(|token| !token.is_empty())
+                    .ok_or("访问令牌不存在")
+            })
+            .transpose()?;
+        let token = match self.action {
+            Preview if self.http => selected_token.unwrap_or("<ACCESS_TOKEN>"),
+            Preview => "<ACCESS_TOKEN>",
+            _ => selected_token.ok_or("请选择访问令牌")?,
         };
         let executable = std::env::current_exe().ok();
         let path = executable.as_deref().and_then(Path::to_str);
@@ -111,7 +117,11 @@ impl WebConfig {
                 "instructions": self.client.config_instructions(self.http),
                 "command": config.command(),
                 "config": config.text(),
-                "address": if self.http { config.endpoint() } else { path.unwrap_or_default() },
+                "address": if self.http {
+                    config.connection_url(selected_token)
+                } else {
+                    path.unwrap_or_default().to_owned()
+                },
                 "codex_path": codex_path.as_ref().map(|path| path.to_string_lossy()),
                 "installable": matches!(self.client, Client::Cursor | Client::VsCode),
             })),
@@ -754,11 +764,18 @@ impl McpUi {
                         &mut self.feedback,
                     );
                     let (title, value) = if self.http {
-                        ("服务器 URL", config.endpoint())
+                        ("服务器 URL", config.connection_url(token))
                     } else {
-                        ("辅助程序路径", path.unwrap_or_default())
+                        ("辅助程序路径", path.unwrap_or_default().to_owned())
                     };
-                    code_block(ui, title, value, true, "复制地址或路径", &mut self.feedback);
+                    code_block(
+                        ui,
+                        title,
+                        &value,
+                        !self.http || can_copy,
+                        "复制地址或路径",
+                        &mut self.feedback,
+                    );
                 } else {
                     ui.label("等待代理端口或 Stdio 辅助程序可用。");
                 }
@@ -1209,6 +1226,14 @@ impl Config {
         )
     }
 
+    fn connection_url(&self, token: Option<&str>) -> String {
+        let mut url = url::Url::parse(self.endpoint()).expect("generated MCP endpoint");
+        if let Some(token) = token {
+            url.query_pairs_mut().append_pair("access_token", token);
+        }
+        url.into()
+    }
+
     fn text(&self) -> String {
         if self.client == Client::Codex {
             if self.http {
@@ -1352,49 +1377,56 @@ mod tests {
 
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn web_client_config_masks_preview_and_validates_remote_addresses() {
+    fn web_client_config_uses_selected_token_and_validates_remote_addresses() {
         let access = json!({
             "remoteEnabled": true,
             "remotePort": 8081,
             "addresses": ["192.0.2.1"],
             "tokens": [{"id": "fixture-id", "token": "fixture-secret"}],
         });
-        let config = |action: &str, host: &str| -> WebConfig {
+        let config = |action: &str, host: &str, token: Option<&str>| -> WebConfig {
             serde_json::from_value(json!({
-                "client": "vs_code",
+                "client": "codex",
                 "http": true,
                 "host": host,
-                "token": "fixture-id",
+                "token": token,
                 "all_tools": false,
                 "action": action,
             }))
             .unwrap()
         };
-        let preview = config("preview", "192.0.2.1")
+        let preview = config("preview", "192.0.2.1", Some("fixture-id"))
             .perform(&access, 8080)
             .unwrap();
         assert_eq!(
             preview["address"],
-            "http://192.0.2.1:8081/mcp?scope=minimal"
+            "http://192.0.2.1:8081/mcp?scope=minimal&access_token=fixture-secret"
         );
-        assert!(!preview.to_string().contains("fixture-secret"));
         assert!(
             preview["config"]
                 .as_str()
                 .unwrap()
-                .contains("<ACCESS_TOKEN>")
-        );
-        let copied = config("copy_config", "127.0.0.1")
-            .perform(&access, 8080)
-            .unwrap();
-        assert!(
-            copied["copy"]
-                .as_str()
-                .unwrap()
                 .contains("Bearer fixture-secret")
         );
+        let copied = config("copy_config", "192.0.2.1", Some("fixture-id"))
+            .perform(&access, 8080)
+            .unwrap();
+        assert_eq!(copied["copy"], preview["config"]);
+        let without_token = config("preview", "127.0.0.1", None)
+            .perform(&access, 8080)
+            .unwrap();
+        assert_eq!(
+            without_token["address"],
+            "http://127.0.0.1:8080/mcp?scope=minimal"
+        );
         assert!(
-            config("preview", "192.0.2.2")
+            without_token["config"]
+                .as_str()
+                .unwrap()
+                .contains("<ACCESS_TOKEN>")
+        );
+        assert!(
+            config("preview", "192.0.2.2", Some("fixture-id"))
                 .perform(&access, 8080)
                 .is_err()
         );

@@ -1400,11 +1400,22 @@ impl Engine {
                     return Err(Error::new(403, "Foreign MCP origin"));
                 }
             }
-            let supplied = request
-                .headers()
-                .get("authorization")
-                .map(|v| v.as_bytes())
-                .unwrap_or_default();
+            let query = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes());
+            let query_bearer;
+            let supplied = if let Some(header) = request.headers().get("authorization") {
+                header.as_bytes()
+            } else {
+                let mut tokens =
+                    query.filter_map(|(key, value)| (key == "access_token").then_some(value));
+                let token = tokens
+                    .next()
+                    .ok_or_else(|| Error::new(401, "Unauthorized MCP token"))?;
+                if tokens.next().is_some() {
+                    return Err(Error::bad("Duplicate MCP access token"));
+                }
+                query_bearer = format!("Bearer {token}");
+                query_bearer.as_bytes()
+            };
             let token_id = self
                 .mcp_tokens
                 .lock()
@@ -1414,9 +1425,7 @@ impl Engine {
                 .ok_or_else(|| Error::new(401, "Unauthorized MCP token"))?;
             let mut scope = crate::mcp::Scope::All;
             let mut scope_seen = false;
-            for (key, value) in
-                url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
-            {
+            for (key, value) in query {
                 if key == "scope" {
                     if scope_seen {
                         return Err(Error::bad("Duplicate MCP scope"));

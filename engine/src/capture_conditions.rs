@@ -147,9 +147,17 @@ impl Operator {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Relation {
+    And,
+    Or,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Condition {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation: Option<Relation>,
     pub field: Field,
     pub operator: Operator,
     pub value: String,
@@ -162,6 +170,7 @@ pub struct Condition {
 impl Default for Condition {
     fn default() -> Self {
         Self {
+            relation: None,
             field: Field::All,
             operator: Operator::Contains,
             value: String::new(),
@@ -235,9 +244,7 @@ impl ConditionSet {
 
     pub(crate) fn history_matcher(&self) -> Result<impl Fn(&Session) -> bool + '_> {
         let matchers = self.compile()?;
-        Ok(move |session: &Session| {
-            matchers.is_empty() || matches_set(&matchers, self.any, session, "无")
-        })
+        Ok(move |session: &Session| matches_set(&matchers, self.any, session, "无"))
     }
 }
 
@@ -443,16 +450,54 @@ pub struct CaptureMatches {
 }
 
 fn matches_set(matchers: &[Matcher<'_>], any: bool, session: &Session, highlight: &str) -> bool {
-    if any {
-        matchers.iter().any(|rule| rule.matches(session, highlight))
-    } else {
-        matchers.iter().all(|rule| rule.matches(session, highlight))
+    let Some((first, remaining)) = matchers.split_first() else {
+        return true;
+    };
+    let fallback = if any { Relation::Or } else { Relation::And };
+    let mut matched = first.matches(session, highlight);
+    for rule in remaining {
+        // OR starts a new group so AND takes precedence.
+        if rule.condition.relation.unwrap_or(fallback) == Relation::Or {
+            if matched {
+                return true;
+            }
+            matched = rule.matches(session, highlight);
+        } else {
+            matched = matched && rule.matches(session, highlight);
+        }
     }
+    matched
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn condition_relations_use_and_precedence_and_keep_legacy_group_mode() {
+        let session = Session {
+            method: "GET".into(),
+            status: 200,
+            ..Session::default()
+        };
+        let mut conditions: ConditionSet = serde_json::from_value(json!({
+            "items": [
+                {"field": "Method", "value": "GET"},
+                {"field": "Method", "value": "POST", "relation": "Or"},
+                {"field": "Status", "value": "404", "relation": "And"}
+            ]
+        }))
+        .unwrap();
+        assert!(conditions.history_matcher().unwrap()(&session));
+        conditions.items[0].enabled = false;
+        assert!(!conditions.history_matcher().unwrap()(&session));
+        conditions.items[0].enabled = true;
+        conditions.items[1].relation = None;
+        conditions.items[2].relation = None;
+        assert!(!conditions.history_matcher().unwrap()(&session));
+        conditions.any = true;
+        assert!(conditions.history_matcher().unwrap()(&session));
+    }
 
     #[tokio::test]
     async fn filters_use_saved_metadata_and_the_displayed_highlight() {

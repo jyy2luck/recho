@@ -13,10 +13,10 @@
   height: 100%;
   overflow: auto;
   overflow-anchor: none;
-  outline-offset: -2px;
 }
 
-#capture-grid:focus-visible { outline: 2px solid var(--focus); }
+#capture-grid:focus-visible { outline: none; }
+#capture-grid:focus-visible:not([aria-activedescendant]) .capture-columns { box-shadow: inset 0 0 0 1px var(--focus); }
 
 .capture-columns, .capture-row {
   box-sizing: border-box;
@@ -72,7 +72,7 @@
   position: absolute;
   inset: 0 0 0 auto;
   width: 7px;
-  cursor: col-resize;
+  cursor: ew-resize;
   touch-action: none;
 }
 
@@ -155,5 +155,5 @@
 
 #capture-context-menu[hidden] { display: none; }
 #capture-context-menu > button { padding: 5px 8px; text-align: left; border-color: transparent; background: transparent; }
-#capture-context-menu > button:focus-visible { background: var(--hover, var(--chrome)); }
+#capture-context-menu > button:enabled:is(:hover, :focus-visible) { border-color: var(--focus); background: var(--hover, var(--chrome)); }
 #capture-context-menu > hr { width: 100%; margin: 3px 0; border: 0; border-top: 1px solid var(--line); }

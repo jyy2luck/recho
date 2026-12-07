@@ -623,7 +623,7 @@ function mcpClient(t, directory, token, args = []) {
 }
 
 test('MCP helper requires explicit credentials, validates options and enforces minimal/all selection', async t => {
-  const { directory, api } = await fixture(t);
+  const { directory, api, engine } = await fixture(t);
   for (const [token, args] of [['', []], ['dummy', ['--port', '0']], ['dummy', ['--scope', 'unknown']], ['dummy', ['--host', 'http://other/']], ['dummy', ['--port']], ['dummy', ['--unknown', 'x']]]) {
     const child = spawn(engineBinary, ['--mcp', ...args], { env: { ...process.env, RECHO_DATA_DIR: directory, RECHO_TOKEN: token }, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = ''; child.stdout.on('data', chunk => { output += chunk; });
@@ -640,6 +640,17 @@ test('MCP helper requires explicit credentials, validates options and enforces m
   assert.ok(tools.some(tool => tool.name === 'capture_search'));
   assert.ok(tools.some(tool => tool.name === 'history_get_by_id'));
   assert.equal(tools.some(tool => tool.name === 'capture_live_clear'), false);
+  const url = `http://127.0.0.1:${engine.proxyPort}/mcp?scope=minimal&access_token=`;
+  const fromUrl = (query, authorization) => fetch(url + query, {
+    method: 'POST', headers: {'content-type': 'application/json', ...(authorization ? {authorization} : {})},
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'}),
+  });
+  const urlReply = await fromUrl(token);
+  assert.equal(urlReply.status, 200);
+  assert.deepEqual((await urlReply.json()).result.tools, tools);
+  assert.equal((await fromUrl('wrong-token')).status, 401);
+  assert.equal((await fromUrl(token + '&access_token=' + token)).status, 400);
+  assert.equal((await fromUrl(token, 'Bearer wrong-token')).status, 401);
   assert.equal((await minimal('tools/call', { name: 'capture_live_clear', arguments: {} })).error.code, -32602);
   const all = mcpClient(t, directory, token, ['--scope', 'all']);
   assert.equal((await all('tools/list')).result.tools.length, 64);
@@ -651,6 +662,7 @@ test('MCP helper requires explicit credentials, validates options and enforces m
   const rotated = (await api('/mcp-access', 'POST', { name: 'Replacement' })).value.tokens.at(-1).token;
   await api('/mcp-access/' + access.find(item => item.token === token).id, 'DELETE', {});
   assert.notEqual(rotated, token);
+  assert.equal((await fromUrl(token)).status, 401);
   assert.match((await all('tools/list')).error.message, /Unauthorized/);
   const current = mcpClient(t, directory, rotated);
   assert.ok((await current('tools/list')).result.tools.length > 0);

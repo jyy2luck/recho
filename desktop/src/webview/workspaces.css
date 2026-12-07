@@ -78,11 +78,15 @@
 .rule-workspace-dialog { width: auto; }
 .rule-confirm { border: 1px solid var(--line); border-radius: 5px; padding: 7px; }
 .composer-tab { display: inline-flex; align-items: center; min-width: 0; padding-right: 2px; border: 1px solid var(--line); border-radius: 5px; }
-.composer-tab button { border-color: transparent; background: transparent; }
 .composer-tab button[role="tab"] { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-tab:has([aria-selected="true"]) { background: var(--selected); }
+.composer-workspace:has(> .composer-results:not(:empty)) { display: flex; height: 100%; flex-direction: column; }
+.composer-workspace > :not(.composer-results) { flex: none; }
 .composer-workspace .workspace-toolbar label { display: flex; align-items: center; }
 .composer-urlbar label:last-of-type { flex: 1 1 220px; }
 .composer-urlbar label:first-child:not(:last-of-type) input { width: 6.5rem; }
 .composer-results { border-top: 1px solid var(--line); padding-top: 5px; }
+.composer-results:not(:empty) { display: flex; flex: 1; flex-direction: column; min-height: 10rem; }
+.composer-results > .workspace-toolbar { flex: none; }
+.composer-response-text { flex: 1; min-height: 0; margin: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; font: 12px/1.55 ui-monospace, monospace; }
 .composer-status { margin: 0; }

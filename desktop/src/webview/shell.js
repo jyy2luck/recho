@@ -94,6 +94,47 @@ byId('shell-dialog').addEventListener('submit', event => {
   if (event.submitter?.value === 'confirm' && confirmDialog?.() === false) event.preventDefault();
 });
 
+function requestDialogClose(modal) {
+  if (!modal.open) return;
+  if (modal.requestClose) modal.requestClose('cancel');
+  else if (modal.dispatchEvent(new Event('cancel', { cancelable: true }))) modal.close('cancel');
+}
+
+for (const modal of document.querySelectorAll('dialog')) {
+  const heading = modal.querySelector('header');
+  let x = 0, y = 0, drag, backdropPress;
+  const onBackdrop = event => {
+    if (event.target !== modal) return false;
+    const { left, top, right, bottom } = modal.getBoundingClientRect();
+    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+  };
+  modal.addEventListener('pointerdown', event => { backdropPress = event.button === 0 && onBackdrop(event); });
+  modal.addEventListener('click', event => {
+    if (backdropPress && onBackdrop(event)) requestDialogClose(modal);
+    backdropPress = false;
+  });
+  heading.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.target.closest('button, a, input, select, textarea')) return;
+    event.preventDefault();
+    heading.setPointerCapture(event.pointerId);
+    drag = { pointer: event.pointerId, startX: event.clientX, startY: event.clientY, x, y, bounds: modal.getBoundingClientRect() };
+  });
+  heading.addEventListener('pointermove', event => {
+    if (drag?.pointer !== event.pointerId) return;
+    const { left, top, right, bottom } = drag.bounds;
+    x = drag.x + Math.max(-left, Math.min(window.innerWidth - right, event.clientX - drag.startX));
+    y = drag.y + Math.max(-top, Math.min(window.innerHeight - bottom, event.clientY - drag.startY));
+    modal.style.translate = `${x}px ${y}px`;
+  });
+  heading.addEventListener('lostpointercapture', () => { drag = null; });
+  modal.addEventListener('close', () => {
+    x = y = 0;
+    drag = null;
+    backdropPress = false;
+    modal.style.removeProperty('translate');
+  });
+}
+
 const captures = initializeCaptures({
   copyText,
   onSelect(id, reset) {
@@ -117,7 +158,7 @@ const settings = initializeSettings({ send, openCertificates: () => certificates
 const records = initializeRecords({ send, dialog });
 const library = initializeLibrary();
 const collections = initializeCollections();
-const presets = initializePresets({ send, captureConditions, getConditions: captureConditions, applyConditions, dialog, report, copyText });
+const presets = initializePresets({ send, getConditions: () => captureConditions(true), applyConditions, dialog, report, copyText });
 const theme = { ...savedTheme };
 let menuState;
 function syncNativeMenu() {
@@ -192,7 +233,7 @@ resizeWith(byId('detail-divider'), () => byId('detail').clientWidth, width => {
 byId('detail-divider').addEventListener('dblclick', () => captures.fitColumns());
 function updateSidebarVisibility() {
   byId('workbench').classList.toggle('no-sidebar', !sidebarVisible || page === 'rules');
-  document.querySelector('[data-action="sidebar"]').setAttribute('aria-pressed', sidebarVisible);
+  for (const control of document.querySelectorAll('[data-action="sidebar"]')) control.setAttribute('aria-pressed', sidebarVisible);
   syncNativeMenu();
 }
 
@@ -230,7 +271,14 @@ function renderMenus() {
   for (const [title, items] of menus) {
     const menu = make('details');
     const list = make('div', '', 'menu-items');
-    for (const [id, label, value] of items) list.append(button(label, id, value));
+    for (const [id, label, value] of items) {
+      const control = button(label, id, value);
+      if (['sidebar', 'system-proxy', 'proxy-preference'].includes(id)) {
+        control.setAttribute('aria-pressed', id === 'sidebar' && sidebarVisible);
+        control.disabled = id !== 'sidebar';
+      }
+      list.append(control);
+    }
     menu.append(make('summary', title), list);
     menu.addEventListener('toggle', () => {
       if (menu.open) for (const other of region.children) if (other !== menu) other.open = false;
@@ -330,7 +378,16 @@ function conditionToggle(name, label, checked = false) {
   return container;
 }
 function addCondition(item = {}) {
+  const list = byId('condition-list');
+  const first = !list.children.length;
   const line = make('div', '', 'condition');
+  if (!first) {
+    const relation = selectOptions([['And', 'AND'], ['Or', 'OR']], item.relation);
+    relation.name = 'relation';
+    relation.setAttribute('aria-label', '条件关系');
+    relation.title = 'AND 优先于 OR';
+    line.append(relation);
+  }
   const field = selectOptions(conditionFields, item.field);
   field.name = 'field';
   field.setAttribute('aria-label', '字段');
@@ -352,28 +409,44 @@ function addCondition(item = {}) {
     deep.hidden = !['All', 'RequestBody', 'ResponseBody'].includes(field.value);
     if (deep.hidden) deep.firstElementChild.checked = false;
   }
-  field.addEventListener('change', updateField);
+  field.addEventListener('input', updateField);
   updateField();
-  line.append(conditionToggle('enabled', '启用', item.enabled ?? true), field, operator, value, conditionToggle('sensitive', '区分大小写', item.sensitive), deep, button('×', 'remove-condition'));
-  byId('condition-list').append(line);
+  const edit = button(first ? '+' : '−', first ? 'add-condition' : 'remove-condition');
+  edit.title = first ? '添加条件' : '删除条件';
+  edit.setAttribute('aria-label', edit.title);
+  line.append(conditionToggle('enabled', '启用', item.enabled ?? true), field, operator, value, conditionToggle('sensitive', '区分大小写', item.sensitive), deep, edit);
+  list.append(line);
+  updateConditionLimit();
+  return value;
 }
-function captureConditions() {
+function updateConditionLimit() {
+  const list = byId('condition-list');
+  list.querySelector('[data-action="add-condition"]').disabled = list.children.length >= 32;
+}
+function captureConditions(activeOnly = false) {
   const items = [];
   for (const row of byId('condition-list').children) {
     const field = name => row.querySelector(`[name="${name}"]`);
-    if (!field('enabled').checked || !field('value').value) continue;
+    const enabled = field('enabled').checked;
+    if (activeOnly && (!enabled || !field('value').value)) continue;
     items.push({
       field: field('field').value, operator: field('operator').value, value: field('value').value,
       ...(field('value').dataset.values ? {values: JSON.parse(field('value').dataset.values)} : {}),
-      enabled: true, sensitive: field('sensitive').checked, deep: field('deep').checked,
+      relation: field('relation')?.value,
+      enabled, sensitive: field('sensitive').checked, deep: field('deep').checked,
     });
   }
-  return { any: byId('condition-mode').value === 'any', items };
+  return { items };
+}
+function restoreConditions(conditions) {
+  byId('condition-list').replaceChildren();
+  const items = conditions?.items?.length ? conditions.items : [{}];
+  for (const item of items) {
+    addCondition({ ...item, relation: item.relation ?? (conditions?.any ? 'Or' : 'And') });
+  }
 }
 function applyConditions(conditions) {
-  byId('condition-mode').value = conditions.any ? 'any' : 'all';
-  byId('condition-list').replaceChildren();
-  for (const item of conditions.items ?? []) addCondition(item);
+  restoreConditions(conditions);
   if (conditions.items?.length) {
     byId('conditions').hidden = false;
     document.querySelector('[data-action="conditions"]').setAttribute('aria-pressed', 'true');
@@ -383,7 +456,6 @@ function applyConditions(conditions) {
 function rememberGroup() {
   if (page !== 'capture') return;
   const group = ensureGroup(activeGroup);
-  group.query = byId('search').value;
   group.selection = captures.selectionState();
   const highlighted = highlightsByGroup.get(activeGroup);
   group.options = { ...group.options, application: appFilter, host: hostFilter,
@@ -404,33 +476,27 @@ function persistGroups(immediate = false) {
 function restoreGroup() {
   const group = ensureGroup(activeGroup);
   const options = group.options || {};
-  byId('search').value = group.query ?? '';
   Object.assign(quick, { protocol: options.protocol || '', version: options.version || '', content: options.content_type || '', status: options.status ? `${options.status}xx` : '' });
   appFilter = options.application || '';
   hostFilter = options.host || '';
   conditionMatches = undefined;
   captures.setHighlights([], '');
   renderQuickFilters();
-  byId('condition-list').replaceChildren();
-  byId('condition-mode').value = options.conditions?.any ? 'any' : 'all';
-  for (const item of options.conditions?.items ?? []) addCondition(item);
+  restoreConditions(options.conditions);
 }
 function storeHistoryTab() {
-  history.tabs.set(history.date, { offset: history.offset, quick: {...quick}, conditions: captureConditions(), query: byId('search').value });
+  history.tabs.set(history.date, { offset: history.offset, quick: {...quick}, conditions: captureConditions() });
 }
 function restoreHistoryTab() {
   const tab = history.tabs.get(history.date) ?? {};
-  byId('search').value = tab.query ?? '';
   for (const key of Object.keys(quick)) delete quick[key];
   Object.assign(quick, tab.quick);
   renderQuickFilters();
-  byId('condition-list').replaceChildren();
-  byId('condition-mode').value = tab.conditions?.any ? 'any' : 'all';
-  for (const item of tab.conditions?.items ?? []) addCondition(item);
+  restoreConditions(tab.conditions);
 }
 function scheduleConditions() {
   clearTimeout(conditionTimer);
-  const conditions = captureConditions();
+  const conditions = captureConditions(true);
   const request = ++conditionRequest;
   if (page === 'history') {
     clearTimeout(historyTimer);
@@ -464,7 +530,6 @@ function applyFilters(refreshConditions = true) {
     rememberGroup();
     persistGroups();
   }
-  captures.setFilter(page === 'history' ? '' : byId('search').value);
   const enabledFilters = status?.enabled_list_filters ?? [];
   if (page !== 'capture' || !appFilter && !hostFilter && !conditionMatches && !enabledFilters.length && Object.values(quick).every(value => !value)) {
     captures.setPredicate(null);
@@ -577,7 +642,7 @@ function receiveRows(message) {
   if (page === 'capture' && id === activeGroup) {
     captures.receive(message);
     if (dirtyFacets) renderFacets();
-    if (captureConditions().items.length || highlightsByGroup.get(id)?.conditions.items.length) scheduleConditions();
+    if (captureConditions(true).items.length || highlightsByGroup.get(id)?.conditions.items.length) scheduleConditions();
     updateActiveTab();
   }
 }
@@ -797,8 +862,8 @@ function loadHistory(offset = 0) {
   byId('history-page').textContent = '正在读取归档…';
   updateActions();
   send({
-    type: 'history', request: ++history.request, date: history.date, offset, query: byId('search').value.slice(0, 400),
-    conditions: captureConditions(),
+    type: 'history', request: ++history.request, date: history.date, offset, query: '',
+    conditions: captureConditions(true),
     quick: { protocol: quick.protocol ?? '', version: quick.version ?? '', content_type: quick.content ?? '', status: Number(quick.status?.[0] ?? 0) },
   });
 }
@@ -956,13 +1021,17 @@ function action(name, value, target, event) {
       renderQuickFilters();
       return applyFilters();
     case 'conditions':
-      if (!byId('condition-list').children.length) addCondition();
       byId('conditions').hidden = !byId('conditions').hidden;
       target.setAttribute('aria-pressed', !byId('conditions').hidden);
       return;
-    case 'add-condition': return addCondition();
-    case 'remove-condition': target.closest('.condition').remove(); return applyFilters();
-    case 'clear-conditions': byId('condition-list').replaceChildren(); addCondition(); return applyFilters();
+    case 'add-condition':
+      addCondition().focus();
+      return;
+    case 'remove-condition':
+      target.closest('.condition').remove();
+      updateConditionLimit();
+      byId('condition-list').querySelector('[data-action="add-condition"]').focus();
+      return applyFilters();
     case 'facet':
       if (target.dataset.filter === 'apps') appFilter = appFilter === value ? '' : value;
       else hostFilter = hostFilter === value ? '' : value;
@@ -1018,8 +1087,8 @@ function action(name, value, target, event) {
     case 'import-clipboard': return send({ type: 'clipboard_read' });
     case 'save-tab': return saveActiveRule() || records.saveActive?.();
     case 'close-tab': {
-      const modal = document.querySelector('dialog[open]');
-      if (modal) return modal.close();
+      const modal = document.activeElement?.closest('dialog[open]') ?? document.querySelector('dialog[open]');
+      if (modal) return requestDialogClose(modal);
       if (records.closeActive?.()) return;
       if (page === 'history') return closeHistoryTab();
       if (page === 'capture' && activeGroup !== 'default') return action('close-group', activeGroup);
@@ -1073,7 +1142,9 @@ document.addEventListener('click', event => {
   }
 });
 byId('window-drag').addEventListener('mousedown', event => {
-  if (event.button === 0 && event.detail === 1) send({ type: 'window_drag' });
+  if (event.button !== 0 || event.detail !== 1) return;
+  if (byId('menus').querySelector('details[open]') || byId('workbench-new').open) closeMenus();
+  else send({ type: 'window_drag' });
 });
 byId('window-drag').addEventListener('dblclick', () => action('window-maximize'));
 document.addEventListener('keydown', event => {
@@ -1103,12 +1174,7 @@ document.addEventListener('keydown', event => {
     action(shortcut);
   }
 });
-byId('search').addEventListener('input', () => {
-  if (page === 'history') { clearTimeout(historyTimer); historyTimer = setTimeout(() => loadHistory(), 180); }
-  else applyFilters();
-});
 byId('conditions').addEventListener('input', () => applyFilters());
-byId('conditions').addEventListener('change', () => applyFilters());
 saveModeButton.addEventListener('click', () => {
   if (saveModeMenu.hidden) openCaptureSaveMenu();
   else closeCaptureSaveMenu();
@@ -1249,6 +1315,7 @@ renderSidebar();
 renderTabs();
 renderWorkbenchTabs();
 renderQuickFilters();
+restoreConditions();
 setInspector(false);
 applyTheme();
 updateActions();

@@ -23,7 +23,6 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   const selection = new Set();
   const headings = [];
   let ids = [];
-  let filter = [];
   let predicate = null;
   let current = null;
   let anchor = null;
@@ -101,11 +100,6 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   function updateResults() {
     let records = getRows();
     if (predicate) records = records.filter(record => predicate(record));
-    if (filter.length > 0) records = records.filter(record => {
-      const text = [record.live_id, record.method, record.url, record.host, record.application,
-        record.protocol, record.server_ip, record.status, record.content_type].join(" ").toLowerCase();
-      return filter.every(term => text.includes(term));
-    });
     const field = columns[sortColumn].field;
     if (!history) records.sort((first, second) => {
       const a = first[field];
@@ -442,7 +436,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       if (message.replace) rows.clear();
       const field = columns[sortColumn].field;
       const previousCurrent = current;
-      let orderChanged = message.replace || filter.length > 0 || predicate !== null;
+      let orderChanged = message.replace || predicate !== null;
       let selectedChanged = false;
       for (const record of message.rows) {
         const previous = rows.get(record.id);
@@ -485,11 +479,6 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       marked = new Set(ids);
       highlight = color;
       schedulePaint();
-    },
-    setFilter(text) {
-      filter = text.toLowerCase().trim().split(/\s+/u).filter(Boolean);
-      grid.scrollTop = 0;
-      updateResults();
     },
     setPredicate(next) {
       predicate = next ?? null;

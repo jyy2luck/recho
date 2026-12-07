@@ -252,6 +252,12 @@ function initializeCertificates({send, copyText}) {
     else if (page === 'android' || page === 'ios') request('network');
     render();
   }
+  function dismiss(trust = false) {
+    if (pending) return;
+    if (setup && !status?.intercept_tls_configured) send({type: 'tls', enabled: trust});
+    setup = false;
+    modal.close();
+  }
   function finish(trust = false) {
     if (pending) return;
     if (confirmation) {
@@ -260,9 +266,7 @@ function initializeCertificates({send, copyText}) {
     } else if (previous) {
       open(previous);
     } else {
-      if (setup && !status?.intercept_tls_configured) send({type: 'tls', enabled: trust});
-      setup = false;
-      modal.close();
+      dismiss(trust);
     }
   }
   function step(label, description, ...items) {
@@ -419,8 +423,8 @@ function initializeCertificates({send, copyText}) {
     feedback.className = message?.error ? 'settings-error' : 'settings-note';
     feedback.hidden = !feedback.textContent;
   }
-  close.addEventListener('click', () => finish());
-  modal.addEventListener('cancel', event => { event.preventDefault(); finish(); });
+  close.addEventListener('click', () => dismiss());
+  modal.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
   return {
     open,
     export(format) {
@@ -469,7 +473,7 @@ function initializeMcp() {
   }
   function go(page, client = view?.client) {
     view ??= { root: make('div', '', 'mcp-settings') };
-    Object.assign(view, {page, client, feedback: null, confirm: null, pending: null});
+    Object.assign(view, {page, client, feedback: null, confirm: null, pending: null, data: null});
     const title = page === 'client' ? `将 Recho 连接到 ${clients[client]}`
       : page === 'service' ? 'MCP 服务' : '配置 MCP 客户端';
     if (!visible()) dialog(title, view.root);
@@ -484,6 +488,7 @@ function initializeMcp() {
   }
   function loadAccess() {
     view.loading = true;
+    view.data = null;
     send({type: 'access_tokens'});
     render();
   }
@@ -591,7 +596,7 @@ function initializeMcp() {
       const options = make('fieldset', '', 'mcp-options');
       options.disabled = Boolean(view.confirm);
       options.append(toolbar(
-        choice('访问令牌', tokens.length ? tokens : [['', '未选择']], token, value => { token = value; view.feedback = null; render(); }),
+        choice('访问令牌', tokens.length ? tokens : [['', '未选择']], token, value => { token = value; preview(); }),
         action('管理访问令牌', manageTokens)),
         toolbar(choice('工具范围', [['minimal', 'minimal · 常用工具'], ['all', 'all · 全部工具']], allTools ? 'all' : 'minimal',
           value => { allTools = value === 'all'; preview(); })),
@@ -602,7 +607,7 @@ function initializeMcp() {
       const snippets = make('div', '', 'mcp-snippets');
       if (data.command) snippets.append(code('终端命令', data.command, '复制命令', () => request('copy_command'), blocked));
       snippets.append(code('手动配置', data.config, '复制配置', () => request('copy_config'), blocked),
-        code(view.http ? '服务器 URL' : '辅助程序路径', data.address, '复制地址或路径', () => copyText(data.address)));
+        code(view.http ? '服务器 URL' : '辅助程序路径', data.address, '复制地址或路径', () => copyText(data.address), view.http && blocked));
       root.append(snippets);
     }
     if (access && !token) root.append(make('p', '新建访问令牌后即可复制命令或配置。', 'muted'));
@@ -679,5 +684,12 @@ function initializeMcp() {
       render();
     }
   }
+
+  byId('shell-dialog').addEventListener('close', () => {
+    if (!view || visible()) return;
+    view.data = null;
+    view.pending = null;
+    view.root.replaceChildren();
+  });
   return {open, receive};
 }

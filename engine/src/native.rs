@@ -18,7 +18,7 @@ pub use crate::whistle::{
     RuleFile, RuleFileDiagnostic, RuleFileLine, RuleFileStatus, SUPPORTED_OPERATIONS,
     Source as RuleSource, Workspace as RuleWorkspace,
 };
-pub use capture_conditions::{CaptureMatches, Condition, ConditionSet, Field, Operator};
+pub use capture_conditions::{CaptureMatches, Condition, ConditionSet, Field, Operator, Relation};
 pub use live_details::LiveDetails;
 
 pub fn write_local_file(path: &std::path::Path, bytes: &[u8]) -> std::result::Result<(), String> {

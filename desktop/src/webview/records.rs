@@ -49,6 +49,9 @@ pub(super) enum WorkspaceAction {
     ParseRequest {
         text: String,
     },
+    ParseCurl {
+        text: String,
+    },
     CopyCurl {
         draft: Value,
     },
@@ -252,7 +255,7 @@ pub(super) async fn workspace(
         }
         WorkspaceAction::ParseRequest { text } => {
             let source = text.trim();
-            let draft = if source.starts_with("curl ") || source.starts_with("curl.exe ") {
+            let draft = if matches!(source.split_whitespace().next(), Some("curl" | "curl.exe")) {
                 request_from_curl(source)?
             } else {
                 let raw = serde_json::from_str(source)
@@ -260,6 +263,11 @@ pub(super) async fn workspace(
                 composer::normalized(&raw)?
             };
             Ok(json!({"draft":draft}))
+        }
+        WorkspaceAction::ParseCurl { text } => {
+            let mut fields = json!({});
+            composer::apply_curl(&mut fields, request_from_curl(text.trim())?);
+            Ok(fields)
         }
         WorkspaceAction::CopyCurl { draft } => {
             let variables = Composer::environments(&composer_archive(engine).await?);

@@ -57,18 +57,15 @@
         </details>
       </div>
       <section id="traffic" aria-label="捕获记录">
-        <div id="quick-filters" aria-label="快捷筛选"></div>
-        <div class="search-row">
-          <button data-action="conditions" aria-pressed="false">条件筛选</button>
-          <label class="search"><i>&#xe8b6;</i><input id="search" type="search" placeholder="搜索 URL、方法、状态" aria-label="搜索捕获"></label>
-          <span class="spacer"></span>
-          <button data-action="inspector" aria-pressed="false" title="显示详情面板"><i>&#xe8f3;</i></button>
+        <div class="filter-toolbar">
+          <div id="quick-filters" aria-label="快捷筛选"></div>
+          <div class="filter-actions">
+            <button data-action="inspector" aria-pressed="false" title="显示详情面板"><i>&#xe8f3;</i></button>
+            <button data-action="conditions" aria-pressed="true" aria-controls="conditions">条件筛选</button>
+          </div>
         </div>
-        <div id="conditions" hidden>
+        <div id="conditions">
           <div id="condition-list"></div>
-          <button data-action="add-condition" title="添加条件"><i>&#xe145;</i></button>
-          <select id="condition-mode" aria-label="条件组合"><option value="all">全部满足</option><option value="any">任一满足</option></select>
-          <button data-action="clear-conditions">清除条件</button>
         </div>
         <div id="history-pagination" hidden>
           <button data-action="history-delete" disabled>删除所选</button><button data-action="history-refresh">刷新</button>

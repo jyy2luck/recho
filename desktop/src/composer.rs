@@ -2084,7 +2084,7 @@ fn request_input(
     frame.end(ui);
     response
 }
-fn apply_curl(request: &mut Value, mut imported: Value) {
+pub(crate) fn apply_curl(request: &mut Value, mut imported: Value) {
     for key in [
         "method",
         "url",

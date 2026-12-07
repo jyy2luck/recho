@@ -329,11 +329,20 @@ function initializeRecords({send, dialog}) {
     const urlbar = make('div', '', 'workspace-toolbar composer-urlbar');
     const raw = state.draft.kind === 'rawHTTP';
     if (!raw) { bound(state, urlbar, '方法', 'method'); bound(state, urlbar, '协议', 'protocolVersion', {'HTTP/1.1': 'HTTP/1.1', 'HTTP/2': 'HTTP/2', 'HTTP/3': 'HTTP/3'}); }
-    const url = bound(state, urlbar, raw ? '服务器 URL' : '请求 URL', 'url');
+    const url = state.controls.url = bound(state, urlbar, raw ? '服务器 URL' : '请求 URL', 'url');
     url.placeholder = 'https://example.com/';
     const sendButton = state.controls.send = workspaceButton('发送', () => transmit(state));
     const cancel = state.controls.cancel = workspaceButton('取消发送', () => cancelRequest(state));
-    url.addEventListener('keydown', event => { if (event.key === 'Enter') transmit(state); });
+    url.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) transmit(state); });
+    if (!raw) {
+      url.addEventListener('paste', event => {
+        if (importUrlCurl(state, event.clipboardData?.getData('text/plain') ?? '')) event.preventDefault();
+      });
+      url.addEventListener('input', () => {
+        state.curlImport = null;
+        refreshComposerStatus(state);
+      });
+    }
     urlbar.append(sendButton, cancel);
     root.append(urlbar);
     if (raw) {
@@ -355,6 +364,29 @@ function initializeRecords({send, dialog}) {
     for (const name of Object.keys(tabs)) choice.append(workspaceButton(name, () => display(name)));
     root.append(choice, panel);
     display(tabs[state.draft.editorTab] ? state.draft.editorTab : '参数');
+  }
+
+  function importUrlCurl(state, text) {
+    if (!/^\s*curl(?:\.exe)?(?:\s|$)/.test(text)) return false;
+    if (state.loading) return true;
+    const pending = state.curlImport = {};
+    refreshComposerStatus(state);
+    requestWorkspace(null, {type: 'parse_curl', text}, (fields, error) => {
+      if (!drafts.has(state.draft.id) || state.curlImport !== pending) return;
+      state.curlImport = null;
+      refreshComposerStatus(state);
+      if (error) { report(error, true); return; }
+      Object.assign(state.draft, fields);
+      delete state.draft.queryFields;
+      state.dirty = true;
+      if (editor === state && state.panel.isConnected && !byId('workspace-page').hidden) {
+        const focused = document.activeElement === state.controls.url;
+        drawComposer(state);
+        if (focused) state.controls.url.focus();
+      }
+      persist(state);
+    });
+    return true;
   }
 
   function drawParameters(state, panel) {
@@ -524,7 +556,8 @@ function initializeRecords({send, dialog}) {
   }
 
   function transmit(state) {
-    if (state.sending || state.loading || state.volatile || !state.draft.url.trim()) return;
+    if (state.sending || state.loading || state.curlImport || state.volatile || !state.draft.url.trim()) return;
+    if (state.draft.kind === 'http' && importUrlCurl(state, state.draft.url)) return;
     state.sending = ++nextRequest;
     requests.set(state.sending, state);
     state.notice = '正在发送请求';
@@ -546,7 +579,7 @@ function initializeRecords({send, dialog}) {
     const response = state.response;
     if (!response && !state.events.length) return;
     const nav = make('nav', '', 'workspace-toolbar');
-    const body = make('pre', '', 'rule-preview');
+    const body = make('pre', '', 'composer-response-text');
     const choices = response ? {
       '响应体': response.body, '响应头': response.headers, '测试': (response.tests ?? []).map(test => typeof test === 'string' ? test : JSON.stringify(test)).join('\n'),
       '控制台': (response.logs ?? []).join('\n'),
@@ -558,13 +591,28 @@ function initializeRecords({send, dialog}) {
       button.setAttribute('aria-pressed', String(tab === key));
       nav.append(button);
     }
-    const value = choices[tab];
-    if (tab === '响应体') nav.append(workspaceButton('格式化 JSON', () => {
-      try { body.textContent = JSON.stringify(JSON.parse(body.textContent), null, 2); }
-      catch (error) { report('响应不是有效 JSON', true); }
-    }));
+    const value = choices[tab] || '—';
+    body.textContent = value;
+    body.tabIndex = 0;
+    body.setAttribute('role', 'region');
+    body.setAttribute('aria-label', tab);
+    if (tab === '响应体') {
+      function showJson(format) {
+        let output;
+        try {
+          const json = JSON.parse(value);
+          output = format ? JSON.stringify(json, null, 2) : value;
+        } catch {
+          if (format) report('响应不是有效 JSON', true);
+          return;
+        }
+        prepareJsonHighlight(body, output);
+        renderMatchSource(body);
+      }
+      showJson(false);
+      nav.append(workspaceButton('格式化 JSON', () => showJson(true)));
+    }
     nav.append(workspaceButton('复制', () => copyText(body.textContent)));
-    body.textContent = value || '—';
     root.append(nav, body);
   }
 
@@ -573,7 +621,7 @@ function initializeRecords({send, dialog}) {
     if (!controls?.status) return;
     controls.status.textContent = state.notice ?? '';
     controls.status.classList.toggle('workspace-error', Boolean(state.failed));
-    if (controls.send) controls.send.disabled = !!(state.loading || state.sending || state.volatile || state.draft.bodyIncomplete);
+    if (controls.send) controls.send.disabled = !!(state.loading || state.sending || state.curlImport || state.volatile || state.draft.bodyIncomplete);
     if (controls.cancel) controls.cancel.hidden = !state.sending;
     if (controls.connect) controls.connect.textContent = state.socket ? '断开' : '连接';
     if (controls.socketSend) controls.socketSend.disabled = state.socket !== 'connected';
