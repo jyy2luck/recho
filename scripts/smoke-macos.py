@@ -28,7 +28,7 @@ helper = evidence / "macos-ui"
 subprocess.run(["swiftc", str(root / "scripts/macos-ui.swift"), "-o", str(helper)], check=True)
 data = Path(tempfile.mkdtemp(prefix="recho-smoke-"))
 log = (evidence / "app.log").open("w")
-app = subprocess.Popen([str(args.executable.resolve())], env=dict(os.environ, RECHO_DATA_DIR=str(data), RECHO_PROXY_PORT="0"), stdout=log, stderr=log)
+app = subprocess.Popen([str(args.executable.resolve()), "--egui"], env=dict(os.environ, RECHO_DATA_DIR=str(data), RECHO_PROXY_PORT="0"), stdout=log, stderr=log)
 libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
 samples = []
 phase = "startup"

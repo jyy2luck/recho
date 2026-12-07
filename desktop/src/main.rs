@@ -19,6 +19,8 @@ mod sharing;
 mod theme;
 #[cfg(windows)]
 mod title_bar;
+#[cfg(any(windows, target_os = "macos"))]
+mod webview;
 mod workbench;
 mod worker;
 
@@ -1443,7 +1445,8 @@ fn windows_wgpu_options() -> eframe::WgpuConfiguration {
 }
 
 fn main() -> eframe::Result {
-    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+    let mode = std::env::args().nth(1);
+    if mode.as_deref() == Some("--mcp") {
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1457,6 +1460,17 @@ fn main() -> eframe::Result {
     }
     let (directory, port) = options()
         .map_err(|error| eframe::Error::AppCreation(Box::new(std::io::Error::other(error))))?;
+    #[cfg(any(windows, target_os = "macos"))]
+    if mode.as_deref() != Some("--egui") {
+        let directory = if std::env::var_os("RECHO_DATA_DIR").is_some() {
+            directory
+        } else {
+            directory.with_file_name("recho-webview")
+        };
+        return webview::run(directory, port).map_err(|error| {
+            eframe::Error::AppCreation(Box::new(std::io::Error::other(error.to_string())))
+        });
+    }
     #[cfg(target_os = "windows")]
     let icon = std::sync::Arc::new(
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/recho.png"))

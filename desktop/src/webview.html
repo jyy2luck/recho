@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Recho</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --surface: #fff;
+      --chrome: #f6f7f8;
+      --stripe: #fafbfc;
+      --line: #e1e4e8;
+      --text: #24292f;
+      --muted: #59636e;
+      --hover: #eef3f8;
+      --selected: #dfeeff;
+      --focus: #1669b4;
+      --success: #18783d;
+      --danger: #a5232b;
+      --columns: 60px 55px 82px minmax(245px, 1fr) 135px 72px 125px 87px 92px;
+      --row-height: 28px;
+      font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --surface: #181a1d;
+        --chrome: #212327;
+        --stripe: #1c1e22;
+        --line: #343941;
+        --text: #e7eaf0;
+        --muted: #a2abb6;
+        --hover: #252d37;
+        --selected: #263e58;
+        --focus: #81baff;
+        --success: #77d89e;
+        --danger: #ff969a;
+      }
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      height: 100vh;
+      margin: 0;
+      display: grid;
+      grid-template-rows: auto auto minmax(0, 1fr) minmax(0, 35%);
+      color: var(--text);
+      background: var(--surface);
+    }
+    .toolbar, .detail-bar {
+      min-height: 46px;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--chrome);
+    }
+    .toolbar { grid-row: 1; border-bottom: 1px solid var(--line); }
+    .toolbar strong { font-size: 14px; }
+    button {
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      padding: 5px 10px;
+      color: var(--text);
+      background: var(--surface);
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: var(--hover); }
+    button:disabled { color: var(--muted); cursor: default; }
+    button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+    .address, .count, .message { color: var(--muted); }
+    .count { margin-inline-start: auto; white-space: nowrap; }
+    #capture-state[data-running="true"], .success { color: var(--success); }
+    .error { color: var(--danger); }
+    #error { grid-row: 2; margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+    .table { grid-row: 3; position: relative; min-height: 0; min-width: 0; }
+    #grid { height: 100%; overflow: auto; outline: none; overflow-anchor: none; }
+    #grid:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+    .columns, .capture-row { min-width: 953px; display: grid; grid-template-columns: var(--columns); }
+    .columns {
+      height: var(--row-height);
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      border-bottom: 1px solid var(--line);
+      background: var(--chrome);
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .capture-row { height: var(--row-height); cursor: default; border-bottom: 1px solid var(--line); }
+    .capture-row.striped { background: var(--stripe); }
+    .capture-row:hover { background: var(--hover); }
+    .capture-row[aria-selected="true"] { background: var(--selected); }
+    .columns > *, .capture-row > * {
+      align-content: center;
+      min-width: 0;
+      padding: 0 8px;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
+    }
+    #row-window { min-width: 953px; overflow: clip; }
+    #empty { position: absolute; inset: var(--row-height) 0 0; padding: 12px 14px; pointer-events: none; }
+    .detail {
+      grid-row: 4;
+      min-height: 0;
+      min-width: 0;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      border-top: 1px solid var(--line);
+    }
+    .detail-bar { min-height: 41px; gap: 6px; border-bottom: 1px solid var(--line); }
+    .detail-bar button[aria-pressed="true"] { color: var(--focus); border-color: var(--focus); }
+    #detail-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-inline-start: 6px; }
+    .detail-scroll { overflow: auto; padding: 0 14px 14px; }
+    .detail-scroll h2 { margin: 12px 0 5px; font-size: 12px; font-weight: 600; }
+    pre { margin: 0; font: 12px/1.55 ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+  <header class="toolbar">
+    <strong>Recho</strong>
+    <button id="capture" disabled>开始抓包</button>
+    <span id="capture-state" role="status">正在启动代理</span>
+    <span id="address" class="address"></span>
+    <span id="count" class="count">0 条</span>
+  </header>
+  <p id="error" class="error" role="alert" hidden></p>
+  <main class="table">
+    <div id="grid" role="grid" aria-label="实时抓包" aria-colcount="9" aria-rowcount="1" tabindex="0">
+      <div id="columns" class="columns" role="row" aria-rowindex="1">
+        <div role="columnheader">ID</div>
+        <div role="columnheader">协议</div>
+        <div role="columnheader">方法</div>
+        <div role="columnheader">URL</div>
+        <div role="columnheader">应用程序</div>
+        <div role="columnheader">状态码</div>
+        <div role="columnheader">服务器 IP</div>
+        <div role="columnheader">时长</div>
+        <div role="columnheader">大小</div>
+      </div>
+      <div id="row-window" role="presentation">
+        <div id="rows" role="rowgroup"></div>
+      </div>
+    </div>
+    <div id="empty" class="message">暂无抓包记录</div>
+  </main>
+  <section class="detail" aria-label="抓包详情">
+    <header class="detail-bar" aria-label="正文类型">
+      <button id="request" aria-pressed="false" disabled>请求</button>
+      <button id="response" aria-pressed="true" disabled>响应</button>
+      <span id="detail-url" class="message"></span>
+    </header>
+    <div id="detail-scroll" class="detail-scroll">
+      <p id="detail-message" class="message" role="status">选择记录查看请求和响应</p>
+      <div id="detail-content" hidden>
+        <h2>头部</h2>
+        <pre id="headers"></pre>
+        <div id="trailer-section" hidden>
+          <h2>尾部</h2>
+          <pre id="trailers"></pre>
+        </div>
+        <h2>正文</h2>
+        <pre id="body"></pre>
+      </div>
+    </div>
+  </section>
+  <script>
+    "use strict";
+
+    const element = (id) => document.getElementById(id);
+    const grid = element("grid");
+    const columns = element("columns");
+    const rowWindow = element("row-window");
+    const rowGroup = element("rows");
+    const capture = element("capture");
+    const error = element("error");
+    const request = element("request");
+    const response = element("response");
+    const detailScroll = element("detail-scroll");
+    const detailMessage = element("detail-message");
+    const detailContent = element("detail-content");
+    const rows = new Map();
+    let ids = [];
+    let running = false;
+    let hasStatus = false;
+    let selected = null;
+    let phase = "response";
+    let detailRequest = 0;
+    let paint = null;
+
+    function send(message) {
+      window.ipc.postMessage(JSON.stringify(message));
+    }
+
+    function schedulePaint() {
+      if (paint !== null) return;
+      paint = requestAnimationFrame(() => {
+        paint = null;
+        const height = columns.offsetHeight;
+        const start = Math.max(0, Math.floor(grid.scrollTop / height) - 4);
+        const end = Math.min(ids.length, Math.ceil((grid.scrollTop + grid.clientHeight - height) / height) + 4);
+        const visible = document.createDocumentFragment();
+        grid.removeAttribute("aria-activedescendant");
+        for (let index = start; index < end; index++) {
+          const record = rows.get(ids[index]);
+          const row = document.createElement("div");
+          row.className = index % 2 === 0 ? "capture-row striped" : "capture-row";
+          row.id = `capture-row-${index}`;
+          row.dataset.id = record.id;
+          row.setAttribute("role", "row");
+          row.setAttribute("aria-rowindex", index + 2);
+          row.setAttribute("aria-selected", record.id === selected);
+          const values = [record.live_id ?? "—", record.protocol || "—", record.method,
+            record.url, record.application, record.status || "…", record.server_ip,
+            `${record.duration_ms} ms`, `${record.response_bytes} B`];
+          for (const [column, value] of values.entries()) {
+            const cell = document.createElement("div");
+            cell.setAttribute("role", "gridcell");
+            cell.textContent = value;
+            if (column === 3) cell.title = record.url;
+            if (column === 5) {
+              if (record.error || record.status >= 400) cell.className = "error";
+              else if (record.status >= 200) cell.className = "success";
+            }
+            row.append(cell);
+          }
+          visible.append(row);
+        }
+        rowGroup.style.transform = `translateY(${start * height}px)`;
+        rowGroup.replaceChildren(visible);
+        const active = rowGroup.querySelector('[aria-selected="true"]');
+        if (active) grid.setAttribute("aria-activedescendant", active.id);
+      });
+    }
+
+    function updateRows(message) {
+      if (message.replace) rows.clear();
+      let orderChanged = message.replace;
+      let selectedChanged = false;
+      for (const record of message.rows) {
+        const previous = rows.get(record.id);
+        orderChanged ||= !previous || previous.live_id !== record.live_id;
+        selectedChanged ||= record.id === selected;
+        rows.set(record.id, record);
+      }
+      if (orderChanged) {
+        ids = Array.from(rows.keys()).sort((a, b) => (rows.get(a).live_id ?? 0) - (rows.get(b).live_id ?? 0));
+        rowWindow.style.height = `${ids.length * columns.offsetHeight}px`;
+        grid.setAttribute("aria-rowcount", ids.length + 1);
+        element("count").textContent = `${ids.length} 条`;
+        element("empty").hidden = ids.length > 0;
+      }
+      if (selected !== null && !rows.has(selected)) select(null);
+      else if (selectedChanged) loadDetail(false);
+      schedulePaint();
+    }
+
+    function loadDetail(reset) {
+      const record = rows.get(selected);
+      detailRequest++;
+      request.disabled = response.disabled = !record;
+      request.setAttribute("aria-pressed", phase === "request");
+      response.setAttribute("aria-pressed", phase === "response");
+      const url = element("detail-url");
+      url.textContent = record ? `${record.method} ${record.url}` : "";
+      url.title = url.textContent;
+      if (reset) {
+        detailContent.hidden = true;
+        detailMessage.hidden = false;
+        detailMessage.className = "message";
+        detailMessage.textContent = record ? "正在读取详情" : "选择记录查看请求和响应";
+        detailScroll.scrollTop = detailScroll.scrollLeft = 0;
+      }
+      if (record) send({type: "detail", id: selected, phase, request: detailRequest});
+    }
+
+    function select(id) {
+      if (selected === id) return;
+      selected = id;
+      loadDetail(true);
+      schedulePaint();
+    }
+
+    function setPhase(next) {
+      if (phase === next) return;
+      phase = next;
+      loadDetail(true);
+    }
+
+    capture.addEventListener("click", () => {
+      capture.disabled = true;
+      error.hidden = true;
+      send({type: "capture", running: !running});
+    });
+    request.addEventListener("click", () => setPhase("request"));
+    response.addEventListener("click", () => setPhase("response"));
+    grid.addEventListener("scroll", schedulePaint, {passive: true});
+    new ResizeObserver(schedulePaint).observe(grid);
+    rowGroup.addEventListener("click", (event) => {
+      const row = event.target.closest("[data-id]");
+      if (!row || !rows.has(row.dataset.id)) return;
+      grid.focus({preventScroll: true});
+      select(row.dataset.id);
+    });
+    grid.addEventListener("keydown", (event) => {
+      if (ids.length === 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+      const height = columns.offsetHeight;
+      const page = Math.max(1, Math.floor((grid.clientHeight - height) / height));
+      let index = ids.indexOf(selected);
+      switch (event.key) {
+        case "ArrowDown": index++; break;
+        case "ArrowUp": index = index === -1 ? ids.length - 1 : index - 1; break;
+        case "PageDown": index += page; break;
+        case "PageUp": index -= page; break;
+        case "Home": index = 0; break;
+        case "End": index = ids.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      index = Math.max(0, Math.min(ids.length - 1, index));
+      select(ids[index]);
+      const top = index * height;
+      if (top < grid.scrollTop) grid.scrollTop = top;
+      else if (top + 2 * height > grid.scrollTop + grid.clientHeight) {
+        grid.scrollTop = top + 2 * height - grid.clientHeight;
+      }
+    });
+
+    window.rechoReceive = (message) => {
+      switch (message.type) {
+        case "status": {
+          running = message.running;
+          hasStatus = true;
+          capture.disabled = false;
+          capture.textContent = running ? "暂停抓包" : "开始抓包";
+          const state = element("capture-state");
+          state.dataset.running = running;
+          state.textContent = running ? "抓包中" : "已暂停";
+          element("address").textContent = `${message.host}:${message.port}`;
+          break;
+        }
+        case "rows":
+          updateRows(message);
+          break;
+        case "detail":
+          if (message.request !== detailRequest) break;
+          detailContent.hidden = false;
+          detailMessage.hidden = !message.notice;
+          detailMessage.className = "message";
+          detailMessage.textContent = message.notice ?? "";
+          element("headers").textContent = message.headers || "—";
+          element("trailer-section").hidden = !message.trailers;
+          element("trailers").textContent = message.trailers;
+          element("body").textContent = message.body || "—";
+          break;
+        case "error":
+          if (message.request === undefined || message.request === null) {
+            capture.disabled = !hasStatus;
+            error.hidden = false;
+            error.textContent = message.message;
+          } else if (message.request === detailRequest) {
+            detailContent.hidden = true;
+            detailMessage.hidden = false;
+            detailMessage.className = "error";
+            detailMessage.textContent = message.message;
+          }
+          break;
+      }
+    };
+
+    send({type: "ready"});
+  </script>
+</body>
+</html>

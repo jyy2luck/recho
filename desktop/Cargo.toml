@@ -32,6 +32,10 @@ winresource = { version = "0.1.34", default-features = false }
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 eframe = { version = "=0.36.2", default-features = false, features = ["glow"] }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tao = { version = "0.37.2", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.57.1", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 eframe = { version = "=0.36.2", default-features = false, features = ["wgpu_no_default_features"] }
 wgpu = { version = "30.0", default-features = false, features = ["metal"] }

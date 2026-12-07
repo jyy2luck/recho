@@ -1,7 +1,18 @@
 # recho
 
-Windows/macOS 抓包工具的纯 Rust 重写，使用 **egui/eframe** 构建界面，
-直接链接 Rust 引擎。无需 Flutter、Dart 或 WebView，无账号和云服务。
+Windows/macOS 抓包工具。当前实验分支默认用系统 **WebView** 展示实时抓包，
+直接链接 Rust 引擎。用 `--egui` 可打开完整工作台。
+
+## WebView 实验
+
+直接运行本分支构建的应用即可使用。macOS 使用 WKWebView，Windows 需要 WebView2 Runtime。
+窗口顶部显示代理地址和端口。将测试客户端的 HTTP 代理指向该地址，再在列表中选一条记录查看请求或响应。
+实验版提供启停抓包、实时列表和正文预览。默认数据目录为 macOS 的
+`~/Library/Application Support/recho-webview` 和 Windows 的 `%LOCALAPPDATA%\recho-webview`。
+测试流量需要在客户端手动配置代理，默认抓包仅在本次会话中保留。
+
+用 `cargo run --release --locked -p recho -- --egui` 启动完整工作台。
+下面列出的完整工作台功能均可在该模式下试用。
 
 界面与操作以 [Respable](https://github.com/jyy2luck/Respable) 的 `a24b1c9` 为参照。引擎以 `762a5902c84f91ec250640c6123c1a5286cd658d` 的独立副本为基础，可单独构建。
 
