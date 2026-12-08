@@ -95,6 +95,10 @@ impl PublicCertificate {
 }
 
 impl Authority {
+    pub(crate) fn root_der(&self) -> &[u8] {
+        self.root.as_ref()
+    }
+
     pub fn info(&self) -> Result<serde_json::Value> {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         let certificate = PublicCertificate::read(&self.ca_path)?;

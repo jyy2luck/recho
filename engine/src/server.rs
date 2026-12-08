@@ -7,7 +7,7 @@ use std::{
     env,
     future::Future,
     hash::{DefaultHasher, Hash, Hasher},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
     pin::Pin,
     sync::{
@@ -805,11 +805,52 @@ struct ApiExecution {
     observer: Option<native::ComposerObserver>,
 }
 
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct VerifiedTlsPeers {
+    #[serde(skip)]
+    path: PathBuf,
+    ca: String,
+    peers: BTreeMap<IpAddr, String>,
+}
+
+impl VerifiedTlsPeers {
+    const LIMIT: usize = 256;
+
+    fn open(authority: &Authority) -> Self {
+        let path = authority.ca_path.with_file_name("verified-tls-peers.json");
+        let ca = base64::engine::general_purpose::STANDARD.encode(authority.root_der());
+        let stored = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<Self>(&bytes).map_err(Error::from),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Self {
+                    path,
+                    ca,
+                    peers: BTreeMap::new(),
+                };
+            }
+            Err(error) => Err(error.into()),
+        };
+        let peers = match stored {
+            Ok(stored) if stored.ca == ca && stored.peers.len() <= Self::LIMIT => stored.peers,
+            Ok(_) => BTreeMap::new(),
+            Err(error) => {
+                eprintln!("Could not load verified TLS clients: {error}");
+                BTreeMap::new()
+            }
+        };
+        Self { path, ca, peers }
+    }
+
+    fn save(&self) -> Result<()> {
+        crate::storage::atomic_write(&self.path, &serde_json::to_vec(self)?)
+    }
+}
+
 pub(crate) struct Engine {
     config: Config,
     mcp_tokens: Mutex<crate::mcp::AccessTokens>,
     authority: Authority,
-    verified_tls_peers: Mutex<BTreeMap<std::net::IpAddr, Instant>>,
+    verified_tls_peers: Mutex<VerifiedTlsPeers>,
     client_tls: Arc<rustls::ClientConfig>,
     client_roots: rustls::RootCertStore,
     composer_cookies: Mutex<std::collections::HashMap<url::Origin, cookie_store::CookieStore>>,
@@ -2423,14 +2464,17 @@ impl Engine {
             .get::<std::net::IpAddr>()
             .copied()
             .ok_or_else(|| Error::new(400, "Cannot identify certificate verification client"))?;
-        let mut peers = self.verified_tls_peers.lock().unwrap();
-        // shortcut: trust follows the source IP for this run, use device identity once pairing is available.
-        if peers.len() >= 256 && !peers.contains_key(&peer) {
+        let mut verified = self.verified_tls_peers.lock().unwrap();
+        // shortcut: trust follows the source IP, use device identity once pairing is available.
+        if verified.peers.len() >= VerifiedTlsPeers::LIMIT && !verified.peers.contains_key(&peer) {
             return Err(Error::new(503, "Too many verified TLS clients"));
         }
-        peers.insert(peer, Instant::now());
+        let mut next = verified.clone();
+        next.peers.insert(peer, uuid::Uuid::new_v4().to_string());
+        next.save()?;
+        *verified = next;
         let message = if self.settings.snapshot().ssl_enabled() {
-            "CA 验证成功。Recho 将在本次运行期间按 SSL 配置分析此设备的流量。"
+            "CA 验证成功。Recho 已保存此设备的验证状态，重启后仍会按 SSL 配置解密流量。"
         } else {
             "CA 验证成功。请在 Recho 的 SSL 配置中开启 SSL 代理。"
         };
@@ -3838,7 +3882,13 @@ impl Engine {
         let mut intercept = false;
         if tls_enabled && ssl_matches && !policy.bypass && !policy.block_request {
             if let Some(peer) = client_ip {
-                verification = self.verified_tls_peers.lock().unwrap().get(&peer).copied();
+                verification = self
+                    .verified_tls_peers
+                    .lock()
+                    .unwrap()
+                    .peers
+                    .get(&peer)
+                    .cloned();
                 intercept = verification.is_some()
                     || (local_client && self.authority.locally_trusted().await);
             }
@@ -3947,9 +3997,12 @@ impl Engine {
                     let handshake = tokio::time::timeout(engine.config.timeout, TlsAcceptor::from(certificate).accept(socket)).await.map_err(|_| Error::new(504, "Client TLS handshake timed out"))?;
                     if let (Err(error), Some(peer), Some(verification)) = (&handshake, client_ip, verification) {
                         if matches!(error.get_ref().and_then(|source| source.downcast_ref::<rustls::Error>()), Some(rustls::Error::AlertReceived(rustls::AlertDescription::UnknownCA))) {
-                            let mut peers = engine.verified_tls_peers.lock().unwrap();
-                            if peers.get(&peer) == Some(&verification) {
-                                peers.remove(&peer);
+                            let mut verified = engine.verified_tls_peers.lock().unwrap();
+                            if verified.peers.get(&peer) == Some(&verification) {
+                                verified.peers.remove(&peer);
+                                if let Err(error) = verified.save() {
+                                    eprintln!("Could not save removal of verified TLS client: {error}");
+                                }
                             }
                         }
                     }
@@ -4149,6 +4202,7 @@ async fn start(config: Config) -> Result<Running> {
         })?;
     }
     let authority = Authority::open(&config.directory).await?;
+    let verified_tls_peers = Mutex::new(VerifiedTlsPeers::open(&authority));
     let history = Arc::new(Mutex::new(History::open(
         &config.directory,
         config.sessions,
@@ -4174,7 +4228,7 @@ async fn start(config: Config) -> Result<Running> {
         }),
         config,
         authority,
-        verified_tls_peers: Mutex::new(BTreeMap::new()),
+        verified_tls_peers,
         client_tls,
         client_roots,
         composer_cookies: Mutex::new(Default::default()),

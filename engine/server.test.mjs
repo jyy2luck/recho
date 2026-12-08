@@ -1081,7 +1081,7 @@ test('selected proxy ports persist while explicit environment ports take precede
   assert.equal(local.proxyPort, selectedPort);
 });
 
-test('SSL settings survive restarts, but peer verification is limited to the engine run', async t => {
+test('SSL settings and CA verification survive engine restarts', async t => {
   const isolated = await mkdtemp(path.join(directory, 'tls-preference-'));
   const authority = await createCertificateAuthority(isolated);
   const localCA = await readFile(authority.caPath);
@@ -1103,12 +1103,24 @@ test('SSL settings survive restarts, but peer verification is limited to the eng
   assert.match(await httpsThroughProxy(local, localCA), /local TLS payload/);
   await local.close();
   local = await startEngine({ token, dataDir: isolated, proxyPort: 0, upstreamCA: ca });
-  assert.match(await httpsThroughProxy(local, ca), /local TLS payload/);
+  assert.match(await httpsThroughProxy(local, localCA), /local TLS payload/);
+  let sessions = (await localAPI('/state')).value.sessions;
+  assert.ok(sessions.some(s => s.method === 'GET' && s.tls && s.status === 200));
+
+  const verifiedFile = path.join(isolated, 'certificates', 'verified-tls-peers.json');
+  const verified = JSON.parse(await readFile(verifiedFile));
+  await assertPrivateFile(verifiedFile);
   await local.close();
+  await writeFile(verifiedFile, JSON.stringify({ ...verified, ca: 'different CA' }));
+  local = await startEngine({ token, dataDir: isolated, proxyPort: 0, upstreamCA: ca });
+  assert.match(await httpsThroughProxy(local, ca), /local TLS payload/);
+  assert.ok((await localAPI('/state')).value.sessions.every(s => s.method === 'CONNECT'));
+  await local.close();
+
   local = await startEngine({ token, dataDir: isolated, proxyPort: 0, upstreamCA: ca, nativeCA: authority.caPath });
   assert.equal((await localAPI('/state')).value.interceptTLS, true);
   assert.match(await httpsThroughProxy(local, localCA), /local TLS payload/);
-  let sessions = (await localAPI('/state')).value.sessions;
+  sessions = (await localAPI('/state')).value.sessions;
   assert.ok(sessions.some(s => s.method === 'GET' && s.tls && s.status === 200));
 
   const settingsFile = path.join(isolated, 'settings.json');

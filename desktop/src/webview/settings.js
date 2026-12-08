@@ -374,12 +374,12 @@ function initializeCertificates({send, copyText}) {
   function verify(mobile = true) {
     if (!network?.verify || !status?.running || (mobile && !network.lan)) return;
     if (!mobile) {
-      step('验证 CA 信任', '安装并信任 CA 后，从使用该信任库的应用通过 Recho 代理访问此地址。重启 Recho 后需重新验证。', value('验证地址', network.verify.url));
+      step('验证 CA 信任', '安装并信任 CA 后，从使用该信任库的应用通过 Recho 代理访问此地址。验证状态在重启后保留。', value('验证地址', network.verify.url));
       return;
     }
     const activation = status.intercept_tls === false
-      ? '当前 SSL 代理已关闭。验证成功后，请在 SSL 配置中开启。'
-      : '验证成功后，Recho 会在本次运行期间自动为此设备开启 SSL 解密。';
+      ? '验证状态在重启后保留。当前 SSL 代理已关闭，请在 SSL 配置中开启。'
+      : '验证成功后，Recho 会按 SSL 配置解密此设备的流量，重启后仍然有效。';
     const section = step('第 2 步 · 验证 CA 证书', `安装并信任 CA 后，用手机扫描验证二维码。${activation}`);
     appendQr(section, 'verify', '验证', '验证地址');
   }
