@@ -148,8 +148,8 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   let history = false;
   let allDates = false;
   let running = false;
-  let draggedColumn;
   let columnMenuReturn;
+  let columnMenuTop;
 
   function makeHeaderColumn(side, name) {
     const label = side === 'request' ? '请求头' : '响应头';
@@ -333,24 +333,50 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     button.className = "capture-sort";
     button.type = "button";
     button.textContent = columnTitle(column);
-    button.draggable = true;
-    button.addEventListener("click", () => setSort(column));
-    button.addEventListener('dragstart', event => {
-      draggedColumn = column;
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', column.field);
+    let originX;
+    let dropTarget;
+    let ghost;
+    let suppressClick = false;
+    const headingAt = x => {
+      const {top, height} = heading.getBoundingClientRect();
+      return document.elementFromPoint(x, top + height / 2)?.closest('.capture-heading');
+    };
+    button.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      originX = event.clientX;
+      suppressClick = false;
+      button.setPointerCapture(event.pointerId);
     });
-    button.addEventListener('dragend', () => { draggedColumn = undefined; });
-    heading.addEventListener('dragover', event => {
-      if (!draggedColumn || draggedColumn === column) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
+    button.addEventListener('pointermove', event => {
+      if (!button.hasPointerCapture(event.pointerId)) return;
+      if (!ghost) {
+        if (Math.abs(event.clientX - originX) < 5) return;
+        suppressClick = true;
+        ghost = document.createElement('span');
+        ghost.className = 'capture-heading-ghost';
+        ghost.textContent = button.textContent;
+        ghost.setAttribute('aria-hidden', 'true');
+        heading.append(ghost);
+      }
+      ghost.style.transform = `translate(${event.clientX + 10}px, ${event.clientY + 12}px)`;
+      dropTarget?.removeAttribute('data-drop-target');
+      dropTarget = headingAt(event.clientX);
+      if (dropTarget && dropTarget !== heading) dropTarget.dataset.dropTarget = '';
     });
-    heading.addEventListener('drop', event => {
-      if (!draggedColumn || draggedColumn === column) return;
-      event.preventDefault();
-      moveColumn(draggedColumn, visibleColumns.indexOf(column));
-      draggedColumn = undefined;
+    button.addEventListener('lostpointercapture', () => {
+      dropTarget?.removeAttribute('data-drop-target');
+      dropTarget = undefined;
+      ghost?.remove();
+      ghost = undefined;
+    });
+    button.addEventListener('pointerup', event => {
+      if (!button.hasPointerCapture(event.pointerId) || !suppressClick) return;
+      const target = [...header.children].indexOf(headingAt(event.clientX));
+      if (moveColumn(column, target)) header.children[target].firstElementChild.focus({preventScroll: true});
+    });
+    button.addEventListener('click', event => {
+      if (!suppressClick || event.detail === 0) setSort(column);
+      suppressClick = false;
     });
     button.addEventListener('keydown', event => {
       if (!event.altKey || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
@@ -370,16 +396,16 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     const resizeTo = width => {
       setColumnWidth(column, width);
     };
-    let originX;
+    let resizeX;
     let originWidth;
     resize.addEventListener("pointerdown", event => {
       if (event.button !== 0) return;
-      originX = event.clientX;
+      resizeX = event.clientX;
       originWidth = heading.offsetWidth;
       resize.setPointerCapture(event.pointerId);
     });
     resize.addEventListener("pointermove", event => {
-      if (resize.hasPointerCapture(event.pointerId)) resizeTo(originWidth + event.clientX - originX);
+      if (resize.hasPointerCapture(event.pointerId)) resizeTo(originWidth + event.clientX - resizeX);
     });
     resize.addEventListener('lostpointercapture', persistColumns);
     resize.addEventListener('dblclick', () => {
@@ -512,7 +538,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
 
   function moveColumn(column, target) {
     const index = visibleColumns.indexOf(column);
-    if (index === target || target < 0 || target >= visibleColumns.length) return false;
+    if (index < 0 || index === target || target < 0 || target >= visibleColumns.length) return false;
     visibleColumns.splice(index, 1);
     visibleColumns.splice(target, 0, column);
     refreshColumns();
@@ -605,16 +631,22 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     if (restoreFocus) (columnMenuReturn?.isConnected ? columnMenuReturn : columnToggle).focus({preventScroll: true});
   }
 
+  function positionColumnMenu() {
+    if (!columnMenu.hidden) {
+      columnMenu.style.top = `${Math.max(4, Math.min(columnMenuTop, window.innerHeight - columnMenu.offsetHeight - 4))}px`;
+    }
+  }
+
+  new ResizeObserver(positionColumnMenu).observe(columnMenu);
+
   function openColumnMenu(x, y, returnFocus) {
     closeMenu();
     columnMenuReturn = returnFocus;
+    columnMenuTop = y;
     columnMenu.hidden = false;
     columnToggle.setAttribute('aria-expanded', 'true');
     columnMenu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - columnMenu.offsetWidth - 4))}px`;
-    columnMenu.style.removeProperty('--capture-menu-room');
-    const top = Math.max(4, Math.min(y, window.innerHeight - columnMenu.offsetHeight - 4));
-    columnMenu.style.top = `${top}px`;
-    columnMenu.style.setProperty('--capture-menu-room', `${window.innerHeight - top - 4}px`);
+    positionColumnMenu();
     columnMenu.querySelector('input:enabled').focus({preventScroll: true});
   }
 
@@ -743,6 +775,12 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     const rect = columnToggle.getBoundingClientRect();
     openColumnMenu(rect.right - 330, rect.bottom + 4, columnToggle);
   });
+  columnMenu.addEventListener('wheel', event => {
+    const {scrollTop, scrollHeight, clientHeight} = columnMenu;
+    const atTop = scrollTop <= 0;
+    const atBottom = scrollTop + clientHeight >= scrollHeight - 1;
+    if (!event.deltaY || (event.deltaY < 0 ? atTop : atBottom)) event.preventDefault();
+  }, {passive: false});
   columnMenu.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     event.preventDefault();

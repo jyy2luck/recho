@@ -58,10 +58,32 @@
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+  touch-action: none;
+  user-select: none;
 }
 
+.capture-heading .capture-sort:enabled { cursor: default; }
+.capture-heading[data-drop-target] .capture-sort { box-shadow: inset 0 0 0 2px var(--focus); }
 .capture-sort:focus-visible { outline-offset: -3px; }
 .capture-heading .capture-sort:hover { background: var(--chrome); }
+.capture-heading-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  max-width: 220px;
+  padding: 4px 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--chrome);
+  box-shadow: 0 2px 6px #0002;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: .76;
+  pointer-events: none;
+}
 .capture-heading[aria-sort] .capture-sort::after { margin-left: 3px; color: var(--muted); }
 .capture-heading[aria-sort="ascending"] .capture-sort::after { content: "▴"; }
 .capture-heading[aria-sort="descending"] .capture-sort::after { content: "▾"; }
@@ -121,6 +143,7 @@
 .capture-row > div { position: relative; }
 .capture-rule-hit { position: absolute; inset: 0 auto 0 2px; width: 7px; color: var(--focus); }
 .capture-app-icon { margin-right: 5px; color: var(--muted); font-size: 14px; }
+.capture-app-android { color: var(--success); }
 .capture-interceptor-icon { margin-right: 5px; color: var(--muted); font-size: 15px; }
 .capture-status-ok { color: var(--success, #18783d); }
 .capture-status-error { color: var(--danger, #b42318); }
@@ -143,7 +166,6 @@
   position: fixed;
   z-index: 12;
   display: grid;
-.capture-app-android { color: var(--success); }
   min-width: 150px;
   padding: 4px;
   background: var(--surface);
@@ -157,10 +179,13 @@
   display: block;
   box-sizing: border-box;
   width: min(360px, calc(100vw - 8px));
-  max-height: min(570px, var(--capture-menu-room, calc(100vh - 8px)));
+  max-height: calc(100vh - 8px);
   padding: 8px;
   overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
 }
+#capture-column-options::-webkit-scrollbar { display: none; }
 .capture-column-menu-bar { display: flex; align-items: center; gap: 6px; }
 .capture-column-menu-bar strong { flex: 1; }
 #capture-column-options details { border-top: 1px solid var(--line); padding: 5px 0; }
