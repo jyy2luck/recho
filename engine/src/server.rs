@@ -42,6 +42,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
     certificates::{Authority, client_config},
+    network_condition::{LimitedIo, NetworkPreset},
     rules::{Rule, Rules},
     settings::{GatewayDecision, Mirror, Settings, SettingsStore},
     storage::{HISTORY_DATABASE, History, Recording, private_dir},
@@ -249,6 +250,21 @@ impl UpstreamSender {
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 type BoxIo = Box<dyn Io>;
+
+async fn simulate_network(preset: Option<NetworkPreset>, record: &Record) -> Result<()> {
+    if let Some(preset) = preset {
+        record.lock().unwrap().intercepted_by("网络环境");
+        preset.start().await?;
+    }
+    Ok(())
+}
+
+fn limit_transport(transport: BoxIo, preset: Option<NetworkPreset>) -> BoxIo {
+    match preset {
+        Some(preset) => Box::new(LimitedIo::new(transport, preset)),
+        None => transport,
+    }
+}
 
 fn capture_headers(headers: &hyper::HeaderMap) -> wire::Headers {
     let mut headers = from_headers(headers);
@@ -2443,6 +2459,12 @@ impl Engine {
             );
         }
         let upstream = settings.upstream(host, port);
+        let preset = settings.network_condition.preset_for(host, port);
+        if let Err(error) = simulate_network(preset, &record).await {
+            record.lock().unwrap().finish(Some(error.message.clone()));
+            guard.armed = false;
+            return Err(error);
+        }
         let absolute = upstream.is_some() && url.scheme() == "http";
         let (transport, _, server_addr) = self
             .transport(
@@ -2460,7 +2482,7 @@ impl Engine {
             .await?;
         record.lock().unwrap().set_server_address(server_addr);
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
-            IdleIo::new(transport, self.config.timeout),
+            IdleIo::new(limit_transport(transport, preset), self.config.timeout),
         ))
         .await
         .map_err(Error::upstream)?;
@@ -3161,6 +3183,10 @@ impl Engine {
         let settings = self.settings.snapshot();
         let host = url.host_str().unwrap();
         let port = url.port_or_known_default().unwrap();
+        let preset = (record.lock().unwrap().session.source == "proxy")
+            .then(|| settings.network_condition.preset_for(host, port))
+            .flatten();
+        simulate_network(preset, &record).await?;
         let destination = Destination::for_url(&settings, &url, route.as_ref())?;
         let upstream = settings.upstream(host.trim_matches(['[', ']']), port);
         if version == "HTTP/3" && (upstream.is_some() || destination.mirror.is_some()) {
@@ -3252,6 +3278,7 @@ impl Engine {
                 .await?
             };
         record.lock().unwrap().set_server_address(server_addr);
+        let transport = limit_transport(transport, preset);
         if version == "HTTP/2" && !negotiated_h2 {
             return Err(Error::upstream("Origin did not negotiate HTTP/2"));
         }
@@ -3633,6 +3660,16 @@ impl Engine {
             recording.finish(Some("Blocked by gateway L4 rule".into()));
             return Err(Error::new(403, "Blocked by gateway L4 rule"));
         }
+        let preset = (!intercept)
+            .then(|| settings.network_condition.preset_for(host, port))
+            .flatten();
+        if let Some(preset) = preset {
+            recording.intercepted_by("网络环境");
+            if let Err(error) = preset.start().await {
+                recording.finish(Some(error.message.clone()));
+                return Err(error);
+            }
+        }
         let route = self.rules.compiled_files().resolve_host(&target, "CONNECT");
         let destination = Destination::for_url(&settings, &target, route.as_ref())?;
         if destination.mirror.is_some() {
@@ -3709,7 +3746,8 @@ impl Engine {
                     recording.session.response_body = tunnel_notice.into();
                     recording.publish();
                     let mut socket = IdleIo::new(socket, engine.config.timeout);
-                    let mut upstream = IdleIo::new(upstream.unwrap(), engine.config.timeout);
+                    let transport = limit_transport(Box::new(upstream.unwrap()), preset);
+                    let mut upstream = IdleIo::new(transport, engine.config.timeout);
                     let (sent, received) = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await?;
                     recording.request.length = sent as usize; recording.response.length = received as usize;
                 }

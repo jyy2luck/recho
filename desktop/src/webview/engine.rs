@@ -284,6 +284,7 @@ pub(super) enum ToolKind {
     Gateway,
     Mirror,
     Reverse,
+    NetworkCondition,
     Mcp,
 }
 
@@ -300,6 +301,7 @@ impl ToolKind {
             Self::Gateway => &["gateways", "gatewayEnabled"],
             Self::Mirror => &["mirrors", "mirrorEnabled"],
             Self::Reverse => &["reverseProxies", "reverseEnabled"],
+            Self::NetworkCondition => &["networkCondition"],
             Self::Mcp => &["mcpRemoteEnabled"],
         }
     }

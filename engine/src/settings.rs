@@ -1,4 +1,5 @@
 use crate::{
+    network_condition::NetworkCondition,
     rules::wildcard,
     storage::atomic_write,
     wire::{Error, Result, parse_url},
@@ -180,6 +181,7 @@ pub struct Settings {
     pub gateway_enabled: bool,
     pub reverse_proxies: Vec<ReverseProxy>,
     pub reverse_enabled: bool,
+    pub network_condition: NetworkCondition,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -215,6 +217,7 @@ impl Default for Settings {
             gateway_enabled: false,
             reverse_proxies: vec![],
             reverse_enabled: false,
+            network_condition: NetworkCondition::default(),
         }
     }
 }
@@ -247,6 +250,7 @@ fn active_valid<'a>(active: &Option<String>, ids: impl Iterator<Item = &'a str>)
 }
 impl Settings {
     pub fn validate(&self) -> Result<()> {
+        self.network_condition.validate()?;
         if ![500, 1000, 1500, 2000, 2500, 3000].contains(&self.live_capture_limit) {
             return Err(Error::bad("Invalid liveCaptureLimit"));
         }

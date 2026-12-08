@@ -33,6 +33,67 @@ async function fixture(t) {
 }
 async function listen(server) { server.listen(0, '127.0.0.1'); await once(server, 'listening'); return server.address().port; }
 
+test('network conditions apply to matching proxy connections and persist', async t => {
+  const { api, engine, restart } = await fixture(t);
+  let received = 0;
+  const payload = 'x'.repeat(90_000);
+  const origin = http.createServer(async (req, res) => {
+    for await (const chunk of req) received += chunk.length;
+    res.end(payload);
+  });
+  const port = await listen(origin);
+  t.after(() => origin.close());
+  const configure = (config) => api('/settings', 'PATCH', { networkCondition: config });
+  const send = (proxy, host) => fetch('http://127.0.0.1:' + proxy.proxyPort, {
+    method: 'POST', path: 'http://' + host + '/network-condition', body: payload,
+  });
+  const target = '127.0.0.1:' + port;
+  const offline = { enabled: true, pattern: '127.0.0.?:' + port, preset: 'offline' };
+  assert.equal((await configure({ ...offline, pattern: 'https://127.0.0.1' })).status, 400);
+  assert.equal((await configure({ ...offline, pattern: '127.0.0.*:0' })).status, 400);
+  const differentPort = port === 1 ? 2 : port - 1;
+  assert.equal((await configure({ ...offline, pattern: '127.0.0.?:' + differentPort })).status, 200);
+  assert.equal(await (await send(engine, target)).text(), payload);
+  assert.equal(received, payload.length);
+
+  assert.equal((await configure(offline)).status, 200);
+  const denied = await send(engine, target);
+  assert.equal(denied.status, 502);
+  assert.match((await denied.json()).error, /模拟离线/);
+  const tunnelStatus = await new Promise((resolve, reject) => {
+    const request = http.request('http://127.0.0.1:' + engine.proxyPort, {
+      method: 'CONNECT', path: target, headers: { host: target }, agent: false,
+    });
+    request.once('connect', (response, socket) => {
+      socket.destroy();
+      resolve(response.statusCode);
+    });
+    request.once('error', reject);
+    request.setTimeout(5000, () => request.destroy(new Error('CONNECT timed out')));
+    request.end();
+  });
+  assert.equal(tunnelStatus, 502);
+  assert.equal(received, payload.length);
+  const session = (await api('/state')).value.sessions[0];
+  assert.deepEqual(session.interceptors, ['网络环境']);
+  assert.match(session.error, /模拟离线/);
+
+  assert.equal((await configure({ ...offline, pattern: '[0:0:0:0:0:0:0:1]:' + port })).status, 200);
+  const ipv6 = await send(engine, '[::1]:' + port);
+  assert.equal(ipv6.status, 502);
+  assert.match((await ipv6.json()).error, /模拟离线/);
+  const slower = { ...offline, preset: 'slower' };
+  assert.equal((await configure(slower)).status, 200);
+  const restarted = await restart();
+  assert.deepEqual((await api('/settings')).value.networkCondition, slower);
+  const before = performance.now();
+  assert.equal(await (await send(restarted, target)).text(), payload);
+  assert.equal(received, 2 * payload.length);
+  assert.ok(performance.now() - before >= 470, '100 ms latency plus paced upload and download');
+  assert.equal((await configure({ ...offline, enabled: false })).status, 200);
+  assert.equal(await (await send(restarted, target)).text(), payload);
+});
+
 test('rule files apply atomically to real traffic and retain capture provenance', async t => {
   const { engine, api, restart } = await fixture(t);
   let upstreamHits = 0;

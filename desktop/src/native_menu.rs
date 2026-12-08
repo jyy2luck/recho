@@ -17,6 +17,7 @@ pub(super) enum NetworkSection {
     Gateway,
     Mirror,
     Reverse,
+    Condition,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,6 +170,9 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
                 NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
             );
         }
+        if action == Action::Network(NetworkSection::Condition) {
+            item.setKeyEquivalentModifierMask(NSEventModifierFlags::Option);
+        }
         item.setTag(items.len() as isize);
         unsafe { item.setTarget(Some(&target)) };
         menu.addItem(&item);
@@ -208,6 +212,12 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     let tools = top(mtm, &menu, "工具");
     add(&tools, "调试工具", "", Action::Tools);
     add(&tools, "书签与对比池", "", Action::Library);
+    add(
+        &tools,
+        "网络环境",
+        "j",
+        Action::Network(NetworkSection::Condition),
+    );
     add(&tools, "MCP", "", Action::Mcp);
     add(&tools, "访问令牌", "", Action::McpTokens);
     let view = top(mtm, &menu, "视图");
@@ -469,6 +479,7 @@ impl Action {
                 NetworkSection::Gateway => "gateway",
                 NetworkSection::Mirror => "mirror",
                 NetworkSection::Reverse => "reverse",
+                NetworkSection::Condition => "network_condition",
             },
             Self::ProxyProtocol(protocol) => {
                 return (

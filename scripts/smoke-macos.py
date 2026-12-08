@@ -189,6 +189,13 @@ try:
     def history_count():
         return database.execute("SELECT count(*) FROM sessions").fetchone()[0]
 
+    ui("press", "调试工具")
+    ui("press", "网络环境")
+    wait_for(lambda: window_contains("启用网络环境", "预设", "应用"))
+    ui("key", 53)
+    ui("key", 122)  # F1 returns to the capture workbench.
+    report["network_condition_settings"] = True
+
     phase = "capture_controls"
     ui("press", "抓包保存")
     click_prefix("实时列表上限")

@@ -8,6 +8,7 @@ mod grpc_client;
 mod identity;
 mod local_network;
 mod mcp;
+mod network_condition;
 mod protocol_client;
 mod python;
 mod raw_client;

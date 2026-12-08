@@ -4,6 +4,7 @@ const workspaceCatalogNames = {
 const workspaceToolNames = {
   ssl: 'SSL 配置', access: '访问控制', upstream: '二级代理', gateway: '网关',
   mirror: '镜像', reverse: '反向代理', mcp: 'MCP', tokens: '访问令牌',
+  network_condition: '网络环境',
   certificate: '安装 CA 证书', 'export-ca': '导出 CA 证书', highlights: '自动高亮',
   rewrite: '重写', breakpoint: '断点', script: '脚本', 'new-request': '新建 API 请求',
   'new-raw': '新建原始请求', bookmark: '加入书签', 'import-har': '导入 HAR', 'export-har': '导出 HAR',
@@ -316,6 +317,7 @@ function renderWorkspace(name) {
 }
 
 function loadNetworkTool(view) {
+  delete view.conditionDraft;
   view.waiting = true;
   renderNetworkTool(view);
   send({type: 'tool_settings', kind: view.kind});
@@ -686,6 +688,39 @@ function renderNetworkProfiles(view, target) {
   }
 }
 
+function renderNetworkCondition(view, section) {
+  const settings = view.conditionDraft ?? view.settings.networkCondition;
+  const fields = make('fieldset', '', 'workspace-editor');
+  fields.disabled = view.waiting;
+  const enabled = networkInput(fields, '启用网络环境', settings.enabled, 'checkbox');
+  const pattern = networkInput(fields, '域名或 IP（可带端口）', settings.pattern);
+  pattern.required = true;
+  pattern.spellcheck = false;
+  pattern.placeholder = '*.example.com:443';
+  const preset = networkInput(fields, '预设', settings.preset, {
+    offline: '离线', weak: '弱网', slower: '较慢', faster: '较快',
+    '2g': '2G', '3g': '3G', '4g': '4G', '5g': '5G', wifi: 'Wi-Fi',
+  });
+  const save = workspaceButton('应用', () => {
+    if (!pattern.value.trim()) {
+      pattern.value = '';
+      pattern.reportValidity();
+      return;
+    }
+    view.conditionDraft = {enabled: enabled.checked, pattern: pattern.value.trim(), preset: preset.value};
+    patchNetworkTool(view, {networkCondition: view.conditionDraft});
+  });
+  pattern.addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); save.click(); }
+  });
+  const actions = make('footer', '', 'workspace-toolbar');
+  actions.append(save);
+  fields.append(make('p', '可用 * 匹配任意字符，? 匹配单个字符。输入 * 即匹配全部域名。', 'muted'),
+    make('p', '对经过代理的新请求或新建隧道生效。带宽采用预设范围的中值，丢包按请求或连接模拟。', 'muted'),
+    actions);
+  section.append(fields);
+}
+
 function renderNetworkTool(view) {
   const root = view.root;
   root.replaceChildren();
@@ -709,11 +744,12 @@ function renderNetworkTool(view) {
       section.append(confirm);
     }
   } else if (view.settings) {
-    renderNetworkProfiles(view, section);
+    if (view.kind === 'network_condition') renderNetworkCondition(view, section);
+    else renderNetworkProfiles(view, section);
   }
   const nav = make('nav', '', 'workspace-network-nav');
   nav.setAttribute('aria-label', '网络配置');
-  for (const key of Object.keys(networkSections)) {
+  for (const key of [...Object.keys(networkSections), 'network_condition']) {
     const control = workspaceButton(workspaceToolNames[key], () => openTool(key));
     control.setAttribute('aria-pressed', key === view.kind);
     control.disabled = Boolean(view.editor || view.deleting || view.waiting);
@@ -805,7 +841,7 @@ function openTool(kind, title, capture) {
   title ||= workspaceToolNames[kind] ?? workspaceCatalogNames[kind] ?? '调试工具';
   if (kind === 'tokens') return openAccessTokens();
   if (kind === 'mcp') return mcp.open();
-  if (networkSections[kind]) {
+  if (kind === 'network_condition' || networkSections[kind]) {
     const root = make('div', '', 'workspace-network');
     const view = {kind, root, capture};
     activeNetworkTool = view;
@@ -870,6 +906,7 @@ function receiveWorkspace(message) {
     view.error = message.error;
     if (!message.error) {
       if (view.saving) view.editor = null;
+      delete view.conditionDraft;
       view.settings = message.settings;
     }
     view.saving = false;
