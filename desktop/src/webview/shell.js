@@ -1301,7 +1301,8 @@ function showWorkbenchPanel(root) {
   renderTabs();
 }
 function navigate(next, reset = false) {
-  if (page === next && !reset) return;
+  const showingCollectionRequest = next === 'collections' && byId('workspace-page').querySelector('.composer-workspace');
+  if (page === next && !reset && !showingCollectionRequest) return;
   if (page === next && next === 'capture' && !byId('traffic').hidden) return;
   closeSelectMenu();
   records.unmount();

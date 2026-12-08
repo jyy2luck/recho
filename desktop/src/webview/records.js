@@ -70,7 +70,7 @@ function initializeRecords({send, dialog}) {
   function activate(state) {
     if (editor !== state && editor) flush(editor);
     byId('shell-dialog').close();
-    navigate('capture', true);
+    if (page !== 'collections') navigate('capture', true);
     editor = state;
     drawComposer(state);
     renderWorkbenchTabs();
@@ -172,7 +172,7 @@ function initializeRecords({send, dialog}) {
       unmount();
       const next = [...drafts.values()].at(-1);
       if (next) activate(next);
-      else navigate('capture', true);
+      else navigate(page, true);
     }
     renderWorkbenchTabs();
   }
