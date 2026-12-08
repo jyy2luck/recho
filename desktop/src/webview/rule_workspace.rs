@@ -87,6 +87,10 @@ pub(super) enum Action {
         edit: Value,
         sample: String,
     },
+    LoadRewriteRequest {
+        id: String,
+    },
+    PickRewriteBody,
     ClearImport,
     PickImport {
         values: bool,
@@ -238,6 +242,16 @@ pub(super) async fn run(
                     json!({"edit":edit,"data":sample}),
                 )
                 .await
+        }
+        Action::LoadRewriteRequest { id } => {
+            let draft = super::records::load(engine, &id)?;
+            serde_json::to_value(draft).map_err(|error| error.to_string())
+        }
+        Action::PickRewriteBody => {
+            let path = crate::files::pick("", false)
+                .await
+                .map_err(|error| error.to_string())??;
+            Ok(json!({"path": path}))
         }
         Action::ClearImport => {
             *transfer = Transfer::default();

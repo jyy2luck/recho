@@ -129,6 +129,21 @@
 .rule-workspace-dialog { width: auto; }
 .rule-confirm { border: 1px solid var(--line); border-radius: 5px; padding: 8px; background: var(--chrome); }
 .rule-confirm p { margin-inline-end: auto; }
+.rewrite-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.rewrite-choices legend, .rewrite-action-heading { font-size: 13px; font-weight: 600; }
+.rewrite-choices legend { margin-bottom: 8px; }
+.rewrite-choices button { display: grid; gap: 3px; text-align: start; padding: 9px; }
+.rewrite-choices small { color: var(--muted); white-space: normal; }
+.rewrite-action-heading { margin: 4px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.rewrite-file label { flex: 1 1 220px; }
+.rewrite-edit-preview .rule-preview:empty { display: none; }
 .composer-tab { display: inline-flex; align-items: center; min-width: 0; padding-right: 2px; border: 1px solid var(--line); border-radius: 5px; }
 .composer-tab button[role="tab"] { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-tab:has([aria-selected="true"]) { background: var(--selected); }
