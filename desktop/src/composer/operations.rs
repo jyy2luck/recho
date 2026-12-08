@@ -297,6 +297,7 @@ fn request(args: &Value, previous: &Value) -> Result<Value, String> {
         "authorizationType",
         "authorizationUser",
         "authorizationSecret",
+        "authorizationLocation",
         "protocolVersion",
     ] {
         if let Some(edit) = edits.get(key) {

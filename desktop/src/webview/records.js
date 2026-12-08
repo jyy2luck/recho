@@ -46,7 +46,7 @@ function initializeRecords({send, dialog}) {
       id: networkId(), name: row ? (row.method + ' ' + row.url) : '未命名',
       kind, url: row?.url ?? '', method: row?.method || 'GET',
       protocolVersion: ['HTTP/2', 'HTTP/3'].includes(row?.protocol?.replace(/\.0$/, '')) ? row.protocol.replace(/\.0$/, '') : 'HTTP/1.1',
-      headers: '', authorizationType: '无', authorizationUser: '', authorizationSecret: '',
+      headers: '', authorizationType: '无', authorizationUser: '', authorizationSecret: '', authorizationLocation: 'header',
       bodyMode: '文本', body: kind === 'rawHTTP' ? 'GET / HTTP/1.1\r\nUser-Agent: recho/0.1.0\r\n\r\n' : kind === 'grpc' ? '{}' : '',
       bodyFields: [], bodyMIME: '', bodyFile: '', scriptEnabled: false, scriptLanguage: 'python',
       pythonScript: 'def onRequest(context, request):\n    return request\n\ndef onResponse(context, response):\n    return response\n',
@@ -495,10 +495,17 @@ function initializeRecords({send, dialog}) {
   }
 
   function drawAuthorization(state, panel) {
-    const type = bound(state, panel, '授权类型', 'authorizationType', {'无': '无', Basic: 'Basic', Bearer: 'Bearer'});
+    const type = bound(state, panel, '授权类型', 'authorizationType', {'无': '无', Basic: 'Basic', Bearer: 'Bearer', 'API Key': 'API Key'});
     const user = bound(state, panel, '用户名', 'authorizationUser');
     const password = bound(state, panel, '密码或令牌', 'authorizationSecret', 'password');
-    function show() { user.parentElement.hidden = type.value !== 'Basic'; password.parentElement.hidden = type.value === '无'; }
+    const location = bound(state, panel, '添加到', 'authorizationLocation', {header: '请求头', query: '查询参数'});
+    function show() {
+      const apiKey = type.value === 'API Key';
+      user.parentElement.hidden = type.value !== 'Basic' && !apiKey;
+      user.parentElement.firstChild.textContent = apiKey ? 'API Key 名称' : '用户名';
+      password.parentElement.hidden = type.value === '无';
+      location.parentElement.hidden = !apiKey;
+    }
     type.addEventListener('change', show);
     show();
   }

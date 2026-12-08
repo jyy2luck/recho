@@ -45,6 +45,7 @@ pub(crate) fn draft(kind: &str) -> Value {
         "id": id(), "kind": kind, "name": name, "method": "GET", "url": "",
         "protocolVersion": "HTTP/1.1", "headers":"", "editorTab":"参数", "responseTab":"响应体",
         "authorizationType": "无", "authorizationUser": "", "authorizationSecret":"",
+        "authorizationLocation": "header",
         "bodyMode": "文本", "bodyFile": "", "bodyMIME": "", "bodyFields": [],
         "body": body,
         "scriptEnabled": false, "scriptLanguage": "python",
@@ -169,6 +170,7 @@ pub(crate) fn apply_curl(request: &mut Value, mut imported: Value) {
         "authorizationType",
         "authorizationUser",
         "authorizationSecret",
+        "authorizationLocation",
         "protocolVersion",
     ] {
         request[key] = imported[key].take();

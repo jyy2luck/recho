@@ -434,6 +434,16 @@ try:
     assert any(row["url"] == url for row in api(f"/history?query=127.0.0.1:{origin.server_port}/plain"))
     assert not any(row["url"] == second for row in api(f"/history?query=127.0.0.1:{origin.server_port}/second-space"))
     report["webview"]["independent_capture_tabs_and_history"] = True
+    ui("click-text", "新建标签")
+    ui("click-text", "新建 HTTP")
+    wait_for(lambda: window_contains("授权", "发送"))
+    ui("click-text", "授权")
+    wait_for(lambda: window_contains("授权类型"))
+    ui("click-text", "授权类型")
+    wait_for(lambda: window_contains("API Key"))
+    ui("click-text", "API Key")
+    wait_for(lambda: window_contains("API Key 名称", "添加到", "请求头"))
+    report["api_key_authorization"] = True
     phase = "shutdown"
     ui("close")
     app.wait(timeout=10)

@@ -88,7 +88,7 @@ pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result
     let field = |key| render(text(request, key), variables);
     let url = field("url")?;
     let url = url.trim();
-    let parsed = Url::parse(url).map_err(|_| "请输入有效的 HTTP/HTTPS URL")?;
+    let mut parsed = Url::parse(url).map_err(|_| "请输入有效的 HTTP/HTTPS URL")?;
     if !["http", "https"].contains(&parsed.scheme())
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -122,6 +122,25 @@ pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result
                 "Authorization",
                 &format!("Bearer {}", field("authorizationSecret")?),
             )?,
+            "API Key" => {
+                let name = field("authorizationUser")?;
+                let value = field("authorizationSecret")?;
+                if name.trim().is_empty() {
+                    return Err("请输入 API Key 名称".into());
+                }
+                match text(request, "authorizationLocation") {
+                    "query" => {
+                        parsed.query_pairs_mut().append_pair(&name, &value);
+                        result["url"] = json!(parsed.as_str());
+                    }
+                    "" | "header" => {
+                        http::header::HeaderName::from_bytes(name.as_bytes())
+                            .map_err(|_| "API Key 请求头名称无效")?;
+                        header(&mut headers, &name, &value)?;
+                    }
+                    _ => return Err("API Key 位置无效".into()),
+                }
+            }
             _ => {}
         }
         let body_fields = || {
@@ -408,6 +427,31 @@ pub(crate) fn curl(request: &Value, variables: &Map<String, Value>) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_key_authorization_supports_headers_and_encoded_query_parameters() {
+        let mut request = draft("http");
+        request["url"] = json!("https://example.test/?a=%2f#fragment");
+        request["headers"] = json!("x-test-key: stale\r\nAccept: */*");
+        request["authorizationType"] = json!("API Key");
+        request["authorizationUser"] = json!("X-Test-Key");
+        request["authorizationSecret"] = json!("{{secret}}");
+        let variables = Map::from_iter([("secret".into(), json!("a+b &c"))]);
+        let result = payload(&request, &variables).unwrap();
+        assert_eq!(result["headers"], "Accept: */*\r\nX-Test-Key: a+b &c");
+        assert_eq!(result["url"], request["url"]);
+
+        request["authorizationLocation"] = json!("query");
+        request["headers"] = json!("");
+        assert_eq!(
+            payload(&request, &variables).unwrap()["url"],
+            "https://example.test/?a=%2f&X-Test-Key=a%2Bb+%26c#fragment"
+        );
+        request["authorizationLocation"] = json!("header");
+        request["authorizationUser"] = json!("X-Test-Key: invalid");
+        assert!(payload(&request, &variables).is_err());
+    }
+
     #[test]
     fn preserves_duplicate_headers_query_encoding_and_binary_data() {
         let mut request = request_from_curl("curl -X POST 'https://example.test/?a=%2f&a=2#frag' -H 'X-Test: one' -H 'x-test: two' --data-raw 'we'\\''re'").unwrap();
