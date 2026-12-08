@@ -202,7 +202,7 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     sep(&file);
     add(&file, "新建临时捕获", "", Action::CaptureSpace);
     sep(&file);
-    add(&file, "导入 HAR…", "o", Action::ImportHar);
+    add(&file, "导入 HAR / Charles…", "o", Action::ImportHar);
     add(&file, "导出所选 HAR…", "", Action::ExportHar);
     sep(&file);
     add(&file, "保存", "s", Action::Save);

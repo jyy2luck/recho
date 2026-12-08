@@ -619,9 +619,118 @@ fn comparison_entry(session: &Value) -> Value {
 }
 
 pub(super) async fn choose_har(export: bool) -> Result<Option<PathBuf>, String> {
-    crate::files::pick("har", export)
+    crate::files::pick(if export { "har" } else { "" }, export)
         .await
         .map_err(|error| error.to_string())?
+}
+
+pub(super) async fn prepare_har_import(
+    path: PathBuf,
+) -> Result<(PathBuf, Option<tempfile::TempDir>), String> {
+    let extension = path
+        .extension()
+        .and_then(|suffix| suffix.to_str())
+        .unwrap_or_default();
+    if extension.eq_ignore_ascii_case("har") {
+        return Ok((path, None));
+    }
+    if !extension.eq_ignore_ascii_case("chls") {
+        return Err("请选择 HAR 或 Charles .chls 会话文件".into());
+    }
+    let binary = charles_binary().ok_or("找不到 Charles 命令行工具。请安装 Charles、通过 RECHO_CHARLES_CLI 指定可执行文件，或先在 Charles 将会话导出为 HAR。")?;
+    let (har, directory) = convert_charles(&binary, &path).await?;
+    Ok((har, Some(directory)))
+}
+
+fn charles_binary() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("RECHO_CHARLES_CLI") {
+        let path = PathBuf::from(path);
+        return (path.is_absolute() && path.is_file()).then_some(path);
+    }
+    let mut locations = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        let app = "Charles.app/Contents/MacOS/Charles";
+        locations.push(Path::new("/Applications").join(app));
+        if let Some(directory) = std::env::home_dir() {
+            locations.push(directory.join("Applications").join(app));
+        }
+    }
+    #[cfg(windows)]
+    locations.extend(
+        ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(|directory| PathBuf::from(directory).join("Charles").join("Charles.exe")),
+    );
+    let executable = if cfg!(windows) {
+        "charles.exe"
+    } else {
+        "charles"
+    };
+    if let Some(path) = std::env::var_os("PATH") {
+        locations.extend(
+            std::env::split_paths(&path)
+                .filter(|directory| directory.is_absolute())
+                .map(|directory| directory.join(executable)),
+        );
+    }
+    locations
+        .into_iter()
+        .find(|path| path.is_absolute() && path.is_file())
+}
+
+async fn convert_charles(
+    binary: &Path,
+    input: &Path,
+) -> Result<(PathBuf, tempfile::TempDir), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let name = input.file_name().ok_or("Charles 会话文件名无效")?;
+    let har = directory.path().join(name).with_extension("har");
+    let mut command = tokio::process::Command::new(binary);
+    command
+        .arg("convert")
+        .arg(input)
+        .arg(&har)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let status = tokio::time::timeout(std::time::Duration::from_secs(45), command.status())
+        .await
+        .map_err(|_| "Charles 会话转换超时")?
+        .map_err(|error| format!("无法启动 Charles 命令行工具：{error}"))?;
+    if !status.success() || !har.is_file() {
+        return Err("Charles 无法将会话转换为 HAR，请确认该文件可在 Charles 中打开。".into());
+    }
+    Ok((har, directory))
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn charles_import_uses_a_private_har_path_and_preserves_the_session_name() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let binary = fixture.path().join("test-converter");
+    let input = fixture.path().join("Session With Spaces.chls");
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\n[ \"$1\" = convert ] || exit 1\ncp \"$2\" \"$3\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&input, br#"{"log":{"version":"1.2","entries":[]}}"#).unwrap();
+    let (output, temporary) = convert_charles(&binary, &input).await.unwrap();
+    assert_eq!(output.file_name().unwrap(), "Session With Spaces.har");
+    assert_ne!(output.parent(), input.parent());
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        std::fs::read(&input).unwrap()
+    );
+    drop(temporary);
+    assert!(!output.exists());
 }
 
 pub(super) fn import_har(

@@ -442,7 +442,7 @@ function renderWorkbenchTabs() {
 }
 function renderMenus() {
   const menus = [
-    ['文件', [...newTabItems, ['import-har', '导入 HAR…'], ['export-har', '导出所选 HAR…'], ['save-tab', '保存'], ['close-tab', '关闭标签'], ['exit', '退出']]],
+    ['文件', [...newTabItems, ['import-har', '导入 HAR / Charles…'], ['export-har', '导出所选 HAR…'], ['save-tab', '保存'], ['close-tab', '关闭标签'], ['exit', '退出']]],
     ['编辑', [['copy-url', '复制所选 URL']]],
     ['视图', [...Object.entries(pageNames).map(([id, name]) => ['page', name, id]), ['sidebar', '显示侧边栏'], ['theme', '主题'], ['appearance', '外观']]],
     ['工具', [['tools', '调试工具'], ['library', '书签与对比池'], ['mcp', 'MCP'], ['tokens', '访问令牌']]],

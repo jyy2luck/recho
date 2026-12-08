@@ -248,7 +248,7 @@ impl From<WireQuick> for QuickFilters {
 }
 
 enum HarAction {
-    Import,
+    Import(Option<tempfile::TempDir>),
     Export(Vec<String>),
     Library { request: u64, export: bool },
 }
@@ -710,7 +710,7 @@ async fn run(
                         Ok(())
                     }
                     Some(Ok((action, Ok(Some(path))))) => match action {
-                        HarAction::Import => records::import_har(&engine, &path).map(|(name, group, count)| {
+                        HarAction::Import(_converted) => records::import_har(&engine, &path).map(|(name, group, count)| {
                             publish(Message::HarImported { name, group, count });
                         }),
                         HarAction::Export(ids) => records::export_har(&engine, &path, &ids).map(|count| {
@@ -1000,7 +1000,18 @@ async fn run(
                     engine.configure(None, enabled).await
                 }
                 Some(Command::ImportHar) if file_picker.is_empty() => {
-                    file_picker.spawn(async { (HarAction::Import, records::choose_har(false).await) });
+                    file_picker.spawn(async {
+                        let selection = match records::choose_har(false).await {
+                            Ok(Some(path)) => records::prepare_har_import(path).await.map(Some),
+                            Ok(None) => Ok(None),
+                            Err(error) => Err(error),
+                        };
+                        match selection {
+                            Ok(Some((path, converted))) => (HarAction::Import(converted), Ok(Some(path))),
+                            Ok(None) => (HarAction::Import(None), Ok(None)),
+                            Err(error) => (HarAction::Import(None), Err(error)),
+                        }
+                    });
                     Ok(())
                 }
                 Some(Command::ExportHar { ids }) if file_picker.is_empty() => {
