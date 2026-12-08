@@ -16,12 +16,24 @@ pub(super) enum Part {
 }
 
 impl Part {
-    fn endpoint(self) -> (&'static str, &'static str, &'static str) {
+    fn endpoint(self) -> (&'static str, &'static str) {
         match self {
-            Self::Rules => (RULES, "rules", "id"),
-            Self::Files => (FILES, "files", "name"),
-            Self::Values => (VALUES, "values", "id"),
+            Self::Rules => (RULES, "rules"),
+            Self::Files => (FILES, "files"),
+            Self::Values => (VALUES, "values"),
         }
+    }
+
+    fn key(self, entry: &Value) -> Option<String> {
+        if matches!(self, Self::Files) {
+            let name = entry["name"].as_str()?;
+            return (!name.trim().is_empty())
+                .then(|| json!([entry["group"].as_str().unwrap_or(""), name]).to_string());
+        }
+        entry["id"]
+            .as_str()
+            .filter(|key| !key.trim().is_empty())
+            .map(str::to_owned)
     }
 }
 
@@ -169,20 +181,20 @@ pub(super) async fn run(
             entry,
         } => {
             let current = load(engine, part).await?;
-            let (_, list, identity) = part.endpoint();
+            let (_, list) = part.endpoint();
             let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
-            let selected = replace_entry(&mut entries, identity, previous.as_ref(), entry)?;
+            let selected = replace_entry(&mut entries, part, previous.as_ref(), entry)?;
             let mut saved = write(engine, part, current, entries, None).await?;
             saved["selected"] = selected;
             Ok(saved)
         }
         Action::Move { part, key, down } => {
             let current = load(engine, part).await?;
-            let (_, list, identity) = part.endpoint();
+            let (_, list) = part.endpoint();
             let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
             let index = entries
                 .iter()
-                .position(|entry| entry[identity] == key)
+                .position(|entry| part.key(entry).as_deref() == Some(&key))
                 .ok_or("条目不存在")?;
             let destination = if down {
                 index.checked_add(1)
@@ -202,7 +214,7 @@ pub(super) async fn run(
                 return Err("文件夹路径无效".into());
             }
             let current = load(engine, part).await?;
-            let (_, list, _) = part.endpoint();
+            let (_, list) = part.endpoint();
             let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
             if regroup(&mut entries, &from, to.as_deref()) {
                 write(engine, part, current, entries, None).await
@@ -537,7 +549,7 @@ fn regroup(entries: &mut [Value], from: &str, to: Option<&str>) -> bool {
 
 fn replace_entry(
     entries: &mut Vec<Value>,
-    identity: &str,
+    part: Part,
     previous: Option<&Value>,
     entry: Option<Value>,
 ) -> Result<Value, String> {
@@ -553,16 +565,18 @@ fn replace_entry(
         entries.remove(position.ok_or("请选择要删除的条目")?);
         return Ok(Value::Null);
     };
-    let key = entry[identity]
-        .as_str()
-        .filter(|key| !key.trim().is_empty())
-        .ok_or("条目标识不能为空")?;
-    if entries
-        .iter()
-        .enumerate()
-        .any(|(index, current)| Some(index) != position && current[identity] == key)
-    {
-        return Err("同名条目已存在".into());
+    let key = part.key(&entry).ok_or("条目标识不能为空")?;
+    let same_group = |current: &Value| {
+        current["group"].as_str().unwrap_or("") == entry["group"].as_str().unwrap_or("")
+    };
+    if entries.iter().enumerate().any(|(index, current)| {
+        Some(index) != position
+            && (part.key(current).as_deref() == Some(&key)
+                || !matches!(part, Part::Rules)
+                    && same_group(current)
+                    && current["name"] == entry["name"])
+    }) {
+        return Err("当前文件夹已存在同名条目".into());
     }
     let selected = json!(key);
     if let Some(position) = position {
@@ -583,7 +597,7 @@ async fn write(
     if let Some(error) = current["error"].as_str() {
         return Err(error.to_owned());
     }
-    let (endpoint, list, _) = part.endpoint();
+    let (endpoint, list) = part.endpoint();
     let mut payload = Map::from_iter([(list.into(), json!(entries))]);
     let expected = if matches!(part, Part::Files) {
         payload.insert(
@@ -647,17 +661,17 @@ mod tests {
     fn stale_entries_do_not_overwrite_rules() {
         let mut entries = vec![json!({"name":"现有","text":"new"})];
         let previous = json!({"name":"现有","text":"old"});
-        assert!(replace_entry(&mut entries, "name", Some(&previous), None).is_err());
+        assert!(replace_entry(&mut entries, Part::Files, Some(&previous), None).is_err());
         let previous = entries[0].clone();
         assert_eq!(
             replace_entry(
                 &mut entries,
-                "name",
+                Part::Files,
                 Some(&previous),
                 Some(json!({"name":"改名","text":"new"}))
             )
             .unwrap(),
-            "改名"
+            r#"["","改名"]"#
         );
     }
 
@@ -715,7 +729,7 @@ mod tests {
         ))
         .await
         .unwrap();
-        assert_eq!(saved["selected"], "Test");
+        assert_eq!(saved["selected"], r#"["Local","Test"]"#);
         assert_eq!(saved["lines"][0]["editableStatus"]["code"], 202);
         let loaded = Box::pin(run(
             &engine,

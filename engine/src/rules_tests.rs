@@ -830,7 +830,7 @@ fn file_rule_lines_keep_source_order_and_only_offer_unambiguous_status_edits() {
     assert_eq!(first.source.file, "Off");
     assert_eq!(first.source.line, 2);
     assert_eq!(first.source.text, text);
-    assert_eq!(first.group, "Fixtures");
+    assert_eq!(first.source.group, "Fixtures");
     assert_eq!(first.patterns, ["*"]);
     assert_eq!(first.include_methods, ["GET"]);
     assert_eq!(first.actions, ["statusCode"]);
@@ -860,12 +860,18 @@ fn legacy_files_and_unreferenced_duplicate_value_names_keep_their_old_format() {
         json!({"rules":[]})
     );
     let values = json!([{"id":"1","name":"Existing name","kind":"text","text":"one"},{"id":"2","name":"Existing name","kind":"text","text":"two"}]);
-    rules.set_values(values.clone(), &json!([])).unwrap();
+    assert!(rules.set_values(values.clone(), &json!([])).is_err());
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({"rules":[],"values":values})).unwrap(),
+    )
+    .unwrap();
+    let reloaded = Rules::open(dir.path(), 1000, 20);
+    reloaded.set_values(values.clone(), &values).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
         json!({"rules":[],"values":values})
     );
-    let reloaded = Rules::open(dir.path(), 1000, 20);
     assert_eq!(
         reloaded.get_files(),
         json!({"files":[],"enabled":true,"error":null,"lines":[]})
@@ -935,4 +941,37 @@ fn text_value_usage_refers_to_shared_names_even_in_disabled_files() {
         .unwrap();
     assert!(rules.get_values().get("valueReferences").is_none());
     rules.set_values(json!([]), &values).unwrap();
+}
+
+#[test]
+fn grouped_text_rules_resolve_qualified_values_and_keep_dotted_root_names() {
+    let (_dir, rules) = fixture(1000);
+    let values = json!([
+        {"id":"first","name":"body.txt","group":"My Folder/Sub","kind":"text","text":"query=first"},
+        {"id":"second","name":"body.txt","group":"Other","kind":"text","text":"second"},
+        {"id":"root","name":"Other.body.txt","kind":"text","text":"root"}
+    ]);
+    rules.set_values(values.clone(), &json!([])).unwrap();
+    let files = json!([
+        {"group":"Folder","name":"Demo","text":"first.test urlParams://{My Folder.Sub.body.txt} # comment"},
+        {"group":"Other","name":"Demo","text":"other.test file://{Other.body.txt}\n* file://{/Other/body.txt}\n* file://{/Other.body.txt}"}
+    ]);
+    let reply = rules
+        .set_files(json!({"enabled":true,"files":files,"expected":{"enabled":true,"files":[]}}))
+        .unwrap();
+    assert_eq!(reply["valueReferencesById"]["first"][0]["group"], "Folder");
+    assert_eq!(reply["valueReferencesById"]["root"][0]["group"], "Other");
+    assert_eq!(reply["valueReferencesById"]["second"][0]["line"], 2);
+    assert_eq!(reply["valueReferencesById"]["root"][1]["line"], 3);
+    let mut duplicate_files = files.clone();
+    duplicate_files[1]["group"] = json!("Folder");
+    assert!(
+        rules
+            .set_files(json!({"enabled":true,"files":duplicate_files,
+                "expected":{"enabled":true,"files":reply["files"]}}))
+            .is_err()
+    );
+    let mut duplicate_values = values.clone();
+    duplicate_values[1]["group"] = json!("My Folder/Sub");
+    assert!(rules.set_values(duplicate_values, &values).is_err());
 }

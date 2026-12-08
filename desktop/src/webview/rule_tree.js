@@ -1,6 +1,10 @@
 const ruleDrafts = new Map(Object.entries(startupRuleWorkspace.drafts ?? {}));
 const ruleFolders = {files: [], values: [], ...startupRuleWorkspace.folders};
 const ruleValueKinds = {text: '文本', json: 'JSON', javascript: 'JavaScript', python: 'Python'};
+const ruleTreeNames = {
+  files: ['规则', '新建规则'],
+  values: ['Value', '新建 Value'],
+};
 let ruleTreeWidth;
 
 function ruleTreeDivider(area, sidebar) {
@@ -21,7 +25,7 @@ function ruleTreeDivider(area, sidebar) {
 }
 
 function ruleTextIdentity(part, entry) {
-  return part === 'files' ? entry.name : entry.id;
+  return part === 'files' ? JSON.stringify([entry.group || '', entry.name]) : entry.id;
 }
 
 function ruleTextKey(part, entry) {
@@ -37,10 +41,15 @@ function cacheRuleDraft(key, draft) {
 function reconcileRuleDrafts(view) {
   const {part, data} = view;
   const saved = new Map((data?.[part] ?? []).map(entry => [ruleTextKey(part, entry), entry]));
-  for (const [key, draft] of ruleDrafts) {
+  for (const [key, draft] of [...ruleDrafts]) {
     if (draft.part !== part) continue;
     const entry = saved.get(ruleTextKey(part, draft.entry));
     if (entry && sameRuleText(entry, draft.entry)) cacheRuleDraft(key, null);
+    else if (part === 'files' && draft.previous && key === JSON.stringify([part, draft.previous.name])) {
+      const nextKey = ruleTextKey(part, draft.previous);
+      if (!ruleDrafts.has(nextKey)) cacheRuleDraft(nextKey, draft);
+      cacheRuleDraft(key, null);
+    }
   }
 }
 
@@ -61,9 +70,24 @@ function sameRuleText(first, second) {
     (first.group || '') === (second.group || '');
 }
 
+function ruleNameTaken(view, name, group, except) {
+  for (const [key, {previous, entry}] of ruleTreeEntries(view)) {
+    if (key !== except && [entry, previous].some(item => item?.name === name && (item.group || '') === (group || ''))) return true;
+  }
+  return false;
+}
+
 function addRuleText(view, context) {
   if (view.busy || !view.data) return;
   const {part} = view;
+  if (!context.copy && !context.migrate && context.name === undefined) {
+    ruleTreePrompt(view, ruleTreeNames[part][0] + '名称', '', name => {
+      if (!name) return '请输入名称';
+      if (ruleNameTaken(view, name, context.group)) return '此目录已有同名条目';
+      addRuleText(view, {...context, name});
+    });
+    return;
+  }
   let entry = part === 'files'
     ? {...defaultRuleFile(view.rewriteKind, context), enabled: false}
     : {id: ruleId(), name: '新建 Value', group: context.group || '', kind: 'text', text: ''};
@@ -78,9 +102,11 @@ function addRuleText(view, context) {
     entry.text = '# 请按文本规则语法填写匹配条件和动作，验证后再停用原规则。\n# 原规则\n' +
       JSON.stringify(context.migrate, null, 2).split('\n').map(line => '# ' + line).join('\n') + '\n';
   }
-  const names = new Set([...ruleTreeEntries(view).values()].map(item => item.entry.name));
-  const name = entry.name;
-  for (let suffix = 2; names.has(entry.name); suffix++) entry.name = name + ' ' + suffix;
+  if (context.name !== undefined) entry.name = context.name;
+  else {
+    const name = entry.name;
+    for (let suffix = 2; ruleNameTaken(view, entry.name, entry.group); suffix++) entry.name = name + ' ' + suffix;
+  }
   const key = JSON.stringify([part, ruleId(), 'draft']);
   cacheRuleDraft(key, {part, previous: null, entry});
   view.search.value = '';
@@ -125,12 +151,14 @@ function selectRuleText(view, key) {
       source.setRangeText(operation + '://', source.selectionStart - prefix.length, source.selectionEnd, 'end');
       source.dispatchEvent(new Event('input', {bubbles: true}));
     });
-    for (const diagnostic of (view.data?.diagnostics ?? []).filter(item => item.file === previous?.name)) {
+    for (const diagnostic of (view.data?.diagnostics ?? []).filter(item =>
+      item.file === previous?.name && (item.group || '') === (previous?.group || ''))) {
       diagnostics.append(workspaceButton('第 ' + diagnostic.line + ' 行 · ' + diagnostic.message, () => focusRuleLine(source, diagnostic.line)));
     }
   } else {
-    for (const reference of view.data?.valueReferences?.[previous?.name] ?? []) {
-      diagnostics.append(workspaceButton(reference.file + ':' + reference.line, () => openRuleSource(reference)));
+    for (const reference of view.data?.valueReferencesById?.[previous?.id] ?? []) {
+      const path = reference.group ? reference.group + '/' + reference.file : reference.file;
+      diagnostics.append(workspaceButton(path + ':' + reference.line, () => openRuleSource(reference)));
     }
   }
   if (diagnostics.childElementCount) form.append(diagnostics);
@@ -306,6 +334,7 @@ function openRuleTreePath(view, path) {
 function moveRuleText(view, key, folder) {
   const item = ruleTreeEntries(view).get(key);
   if (!item || (item.entry.group || '') === folder) return;
+  if (ruleNameTaken(view, item.entry.name, folder, key)) return '此目录已有同名条目';
   openRuleTreePath(view, folder);
   changeRuleText(view, key, {group: folder});
 }
@@ -315,21 +344,37 @@ function changeRuleFolder(view, from, to) {
   const {part} = view;
   const contains = path => path === from || path.startsWith(from + '/');
   const destination = path => to === null ? '' : to + path.slice(from.length);
+  const moveEntry = entry => contains(entry.group || '') ? {...entry, group: destination(entry.group || '')} : entry;
   const paths = ruleFolderPaths(view);
+  const entries = ruleTreeEntries(view);
+  const names = new Set();
+  for (const {entry} of entries.values()) {
+    const next = moveEntry(entry);
+    const name = JSON.stringify([next.group || '', next.name]);
+    if (names.has(name)) {
+      view.error.textContent = '目标目录已有同名条目';
+      return;
+    }
+    names.add(name);
+  }
   ruleData(view, {type: 'regroup', part, from, to}, data => {
     const previousEntries = new Map((view.data[part] ?? []).map(entry => [ruleTextKey(part, entry), entry]));
     updateRuleTreeData(view, data);
     const saved = new Map(data[part].map(entry => [ruleTextKey(part, entry), entry]));
-    for (const [key, draft] of ruleDrafts) {
+    for (const [key, draft] of [...ruleDrafts]) {
       if (draft.part !== part || !contains(draft.entry.group || '')) continue;
       const {previous, entry} = draft;
       const before = previousEntries.get(key);
-      const updated = saved.get(key);
+      const nextKey = previous ? ruleTextKey(part, moveEntry(previous)) : key;
+      const updated = saved.get(nextKey);
       const moved = updated && before && JSON.stringify(previous) === JSON.stringify(before) ? updated : previous;
-      cacheRuleDraft(key, {...draft, previous: moved, entry: {...entry, group: destination(entry.group)}});
+      cacheRuleDraft(nextKey, {...draft, previous: moved, entry: moveEntry(entry)});
+      if (key !== nextKey) cacheRuleDraft(key, null);
     }
     saveRuleFolders(view, [...paths].map(path => contains(path) ? destination(path) : path));
     if (to !== null) openRuleTreePath(view, to);
+    const previous = entries.get(view.selected)?.previous;
+    if (previous && contains(previous.group || '')) selectRuleText(view, ruleTextKey(part, moveEntry(previous)));
     drawRules(view);
   });
 }
@@ -378,8 +423,45 @@ function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确�
   } else cancel.focus();
 }
 
-function nameRuleFolder(view, parent, path = '') {
-  ruleTreePrompt(view, path ? '重命名文件夹' : '文件夹名称', path.split('/').at(-1), name => {
+function renameRuleTreeRow(view, anchor, label, name, apply) {
+  view.cancelTreeRename?.();
+  const input = make('input', '', 'rule-tree-rename');
+  input.type = 'text';
+  input.value = name;
+  input.setAttribute('aria-label', label);
+  const folder = anchor.matches('summary');
+  const contents = [...anchor.childNodes];
+  function close(restoreFocus = false) {
+    if (view.cancelTreeRename !== close) return;
+    view.cancelTreeRename = null;
+    if (folder) anchor.replaceChildren(...contents);
+    else input.replaceWith(anchor);
+    if (restoreFocus) anchor.focus({preventScroll: true});
+  }
+  view.cancelTreeRename = close;
+  input.addEventListener('click', event => event.stopPropagation());
+  input.addEventListener('input', () => input.setCustomValidity(''));
+  input.addEventListener('blur', () => close());
+  input.addEventListener('keydown', event => {
+    if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape') return close(true);
+    if (view.busy) return;
+    const error = apply(input.value.trim());
+    if (typeof error === 'string') {
+      input.setCustomValidity(error);
+      input.reportValidity();
+    } else close(true);
+  });
+  if (folder) anchor.replaceChildren(input);
+  else anchor.replaceWith(input);
+  input.focus({preventScroll: true});
+  input.select();
+}
+
+function nameRuleFolder(view, parent, path = '', anchor = null) {
+  function apply(name) {
     if (!name || /[\\\/]/.test(name) || name === '.' || name === '..') return '请输入有效的文件夹名称';
     const next = parent ? parent + '/' + name : name;
     if (next === path) return;
@@ -392,14 +474,16 @@ function nameRuleFolder(view, parent, path = '') {
       drawRuleTree(view);
       [...view.items.querySelectorAll('summary')].find(item => item.dataset.folder === next)?.focus();
     }
-  });
+  }
+  if (anchor) renameRuleTreeRow(view, anchor, '重命名文件夹', path.split('/').at(-1), apply);
+  else ruleTreePrompt(view, '文件夹名称', '', apply);
 }
 
-function renameRuleText(view, key, entry) {
-  ruleTreePrompt(view, '重命名', entry.name, name => {
+function renameRuleText(view, key, entry, anchor) {
+  renameRuleTreeRow(view, anchor, '重命名', entry.name, name => {
     if (!name) return '请输入名称';
     if (name === entry.name) return;
-    if ([...ruleTreeEntries(view).values()].some(item => item.entry.name === name || item.previous?.name === name)) return '同名条目已存在';
+    if (ruleNameTaken(view, name, entry.group, key)) return '此目录已有同名条目';
     changeRuleText(view, key, {name});
   });
 }
@@ -461,9 +545,10 @@ function drawRuleTree(view) {
   const entries = ruleTreeEntries(view);
   const query = view.search.value.trim().toLowerCase();
   const isFile = part === 'files';
-  const create = isFile ? '新建规则' : '新建 Value';
+  const create = ruleTreeNames[part][1];
   closeRuleTreeMenu?.();
   view.closeRuleDelete?.();
+  view.cancelTreeRename?.();
   view.ruleRows = new Map();
   actions.replaceChildren(
     workspaceButton(create, () => addRuleText(view, {group: ruleTreeEntries(view).get(view.selected)?.entry.group || ''})),
@@ -476,7 +561,7 @@ function drawRuleTree(view) {
   items.replaceChildren();
   function folder(path) {
     if (folders.has(path)) return folders.get(path);
-    const name = path.split('/').at(-1) || '未分组';
+    const name = path.split('/').at(-1) || '根目录';
     const group = make('details', '', 'rule-tree-folder');
     const summary = make('summary', name);
     summary.dataset.folder = path;
@@ -496,11 +581,11 @@ function drawRuleTree(view) {
         ['新建子文件夹…', () => nameRuleFolder(view, path)],
       ];
       if (path) options.push(
-        ['重命名文件夹…', () => nameRuleFolder(view, separator > 0 ? path.slice(0, separator) : '', path)],
+        ['重命名文件夹…', () => nameRuleFolder(view, separator > 0 ? path.slice(0, separator) : '', path, summary)],
         ['删除文件夹…', () => {
           const count = [...ruleTreeEntries(view).values()].filter(({entry}) =>
             entry.group === path || entry.group?.startsWith(path + '/')).length;
-          const message = count ? '删除此文件夹，并将其中的 ' + count + ' 个条目移到未分组？' : '删除「' + name + '」及其子文件夹？';
+          const message = count ? '删除此文件夹，并将其中的 ' + count + ' 个条目移到根目录？' : '删除「' + name + '」及其子文件夹？';
           ruleTreePrompt(view, message, null, () => changeRuleFolder(view, path, null), null, '删除文件夹');
         }]
       );
@@ -522,19 +607,21 @@ function drawRuleTree(view) {
       clearDrop();
       const key = view.draggedRule;
       view.draggedRule = null;
-      moveRuleText(view, key, path);
+      const error = moveRuleText(view, key, path);
+      if (error) view.error.textContent = error;
     });
     return group;
   }
   for (const path of paths) if (!query || path.toLowerCase().includes(query)) folder(path);
   const lineActions = new Map();
   if (isFile) for (const line of view.data?.lines ?? []) {
-    if (!lineActions.has(line.file)) lineActions.set(line.file, new Set());
-    for (const action of line.actions) lineActions.get(line.file).add(action);
+    const identity = ruleTextIdentity(part, {group: line.group, name: line.file});
+    if (!lineActions.has(identity)) lineActions.set(identity, new Set());
+    for (const action of line.actions) lineActions.get(identity).add(action);
   }
   for (const [key, {entry, previous}] of entries) {
     if (isFile && key !== view.selected) {
-      const available = lineActions.get(previous?.name);
+      const available = lineActions.get(ruleTextIdentity(part, previous ?? entry));
       const matches = entry.kind ? entry.kind === view.rewriteKind : available?.size
         ? rewriteOperations[view.rewriteKind].some(action => available.has(action))
         : view.rewriteKind === 'replaceRequest';
@@ -583,18 +670,19 @@ function drawRuleTree(view) {
       const current = ruleTreeEntries(view).get(key)?.entry;
       if (!current) return;
       const options = [
-        ['重命名…', () => renameRuleText(view, key, current)],
+        ['重命名…', () => renameRuleText(view, key, current, button)],
         ['创建副本', () => addRuleText(view, {copy: current})],
         ['复制内容', () => copyText(current.text)],
         ['移动到…', () => ruleTreePrompt(view, '移动到', current.group || '', next => moveRuleText(view, key, next),
-          [...ruleFolderPaths(view)].map(path => [path, path || '未分组']))],
+          [...ruleFolderPaths(view)].map(path => [path, path || '根目录']))],
       ];
       if (!isFile) options.push(['Value 类型…', () => ruleTreePrompt(view, 'Value 类型', current.kind,
         kind => changeRuleText(view, key, {kind}), Object.entries(ruleValueKinds))]);
       else if (previous) for (const [label, down] of [['上移', false], ['下移', true]]) {
         const files = view.data.files;
-        const index = files.findIndex(file => file.name === previous.name);
-        options.push([label, () => ruleData(view, {type: 'move', part, key: previous.name, down}, data => {
+        const identity = ruleTextIdentity(part, previous);
+        const index = files.findIndex(file => ruleTextIdentity(part, file) === identity);
+        options.push([label, () => ruleData(view, {type: 'move', part, key: identity, down}, data => {
           updateRuleTreeData(view, data);
           drawRules(view);
         }), down ? index >= files.length - 1 : index <= 0]);

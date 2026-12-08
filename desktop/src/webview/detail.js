@@ -183,7 +183,8 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       for (const source of result.rule_sources) {
         const entry = text('div', '');
         entry.className = 'detail-rule-source';
-        entry.append(action(`${source.file} · 第 ${source.line} 行`, () => onRuleSource(source)), text('pre', source.text));
+        const path = source.group ? `${source.group}/${source.file}` : source.file;
+        entry.append(action(`${path} · 第 ${source.line} 行`, () => onRuleSource(source)), text('pre', source.text));
         target.append(entry);
       }
     }

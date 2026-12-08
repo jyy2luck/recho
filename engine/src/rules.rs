@@ -241,6 +241,26 @@ fn validate_values(input: Value) -> Result<Vec<RuleValue>> {
     Ok(values)
 }
 
+fn reject_duplicate_value_names(values: &[RuleValue], previous: &[RuleValue]) -> Result<()> {
+    let saved: HashSet<_> = previous
+        .iter()
+        .map(|value| (&value.id, &value.group, &value.name))
+        .collect();
+    let mut names = BTreeMap::new();
+    for value in values {
+        let unchanged = saved.contains(&(&value.id, &value.group, &value.name));
+        if let Some(other_unchanged) = names.insert((&value.group, &value.name), unchanged)
+            && !(unchanged && other_unchanged)
+        {
+            return Err(Error::bad(format!(
+                "文件夹 {:?} 中有同名 Value {:?}",
+                value.group, value.name
+            )));
+        }
+    }
+    Ok(())
+}
+
 struct ValueSources<'a> {
     entries: BTreeMap<&'a str, (ValueKind, Arc<str>)>,
     changed_kinds: HashSet<&'a str>,
@@ -1019,7 +1039,14 @@ struct Saved {
 fn compile_files(files: &Workspace, values: &[RuleValue]) -> Result<Arc<Compiled>> {
     Compiled::compile(
         files,
-        values.iter().map(|v| (v.name.as_str(), v.text.as_str())),
+        values.iter().map(|value| {
+            (
+                value.id.as_str(),
+                value.group.as_str(),
+                value.name.as_str(),
+                value.text.as_str(),
+            )
+        }),
     )
     .map(Arc::new)
 }
@@ -1229,13 +1256,14 @@ impl Rules {
                 "Values changed since they were loaded; reload before saving",
             ));
         }
+        reject_duplicate_value_names(&values, &saved.values)?;
         let sources = ValueSources::new(&values, &saved.values);
         let mut rules = saved.rules.clone();
         for rule in &mut rules {
             rule.resolve(&sources)?;
         }
         let compiled = compile_files(&saved.files, &values)?;
-        compiled.reject_new_diagnostics(&saved.compiled, |_| true)?;
+        compiled.reject_new_diagnostics(&saved.compiled, |_, _| true)?;
         self.store(&rules, &values, &saved.files)?;
         saved.compiled = compiled;
         saved.rules = rules;

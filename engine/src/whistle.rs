@@ -86,6 +86,8 @@ impl Default for RuleFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub file: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     pub line: usize,
     pub text: String,
 }
@@ -95,7 +97,6 @@ pub struct Source {
 pub struct RuleFileLine {
     #[serde(flatten)]
     pub source: Source,
-    pub group: String,
     pub patterns: Vec<String>,
     pub include_methods: Vec<String>,
     pub exclude_methods: Vec<String>,
@@ -116,6 +117,8 @@ pub struct RuleFileStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleFileDiagnostic {
     pub file: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     pub line: usize,
     pub message: String,
 }
@@ -379,7 +382,7 @@ pub(crate) struct Compiled {
     pub(crate) rule_lines: Vec<RuleFileLine>,
     pub(crate) diagnostics: Vec<RuleFileDiagnostic>,
     // Include inactive files so a shared Value cannot be removed from underneath them.
-    references: Vec<(Source, HashSet<String>)>,
+    references: Vec<(Source, HashSet<(String, String)>)>,
 }
 
 #[derive(Debug)]
@@ -901,6 +904,74 @@ fn valid_key(key: &str) -> bool {
     valid_name(key) && !key.chars().any(char::is_whitespace) && !key.contains(['{', '}', '`'])
 }
 
+pub(crate) fn rule_tokens(mut line: &str) -> impl Iterator<Item = &str> + Clone {
+    std::iter::from_fn(move || {
+        line = line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            return None;
+        }
+        let mut end = line.find(char::is_whitespace).unwrap_or(line.len());
+        if let Some((_, operand)) = line[..end].split_once("://")
+            && operand.starts_with('{')
+            && !operand.contains('}')
+            && let Some(close) = line[end..].find('}')
+        {
+            let close = end + close + 1;
+            if line[close..].chars().next().is_none_or(char::is_whitespace) {
+                end = close;
+            }
+        }
+        let (token, rest) = line.split_at(end);
+        line = rest;
+        Some(token)
+    })
+}
+
+pub(crate) fn qualified_value_name(group: &str, name: &str) -> String {
+    if group.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{}.{name}", group.replace('/', "."))
+    }
+}
+
+pub(crate) fn absolute_value_name(group: &str, name: &str) -> String {
+    if group.is_empty() {
+        format!("/{name}")
+    } else {
+        format!("/{group}/{name}")
+    }
+}
+
+pub(crate) fn value_names<'a, T: Copy>(
+    values: impl IntoIterator<Item = (&'a str, &'a str, T)>,
+) -> BTreeMap<String, Option<T>> {
+    fn add<T>(names: &mut BTreeMap<String, Option<T>>, key: String, value: T) {
+        names
+            .entry(key)
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(value));
+    }
+
+    let mut bare = BTreeMap::new();
+    let mut qualified = BTreeMap::new();
+    let mut root = BTreeMap::new();
+    let mut absolute = BTreeMap::new();
+    for (group, name, value) in values {
+        add(&mut bare, name.into(), value);
+        add(&mut absolute, absolute_value_name(group, name), value);
+        if group.is_empty() {
+            add(&mut root, name.into(), value);
+        } else {
+            add(&mut qualified, qualified_value_name(group, name), value);
+        }
+    }
+    bare.extend(qualified);
+    bare.extend(root);
+    bare.extend(absolute);
+    bare
+}
+
 fn windows_file_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     let prefix = bytes[..bytes.len().min(7)].to_ascii_lowercase();
@@ -925,7 +996,7 @@ fn windows_file_path(path: &str) -> bool {
 impl Compiled {
     pub(crate) fn compile<'a>(
         workspace: &Workspace,
-        shared: impl IntoIterator<Item = (&'a str, &'a str)>,
+        shared: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
     ) -> Result<Self> {
         if workspace.files.is_empty() {
             return Ok(Self::default());
@@ -935,19 +1006,17 @@ impl Compiled {
         let mut references = vec![];
         let mut diagnostics = vec![];
         let mut names = HashSet::new();
-        let mut values = BTreeMap::new();
-        for (key, text) in shared {
-            match values.entry(key) {
-                Entry::Vacant(entry) => {
-                    entry.insert(Some(Operand::new(text)));
-                }
-                Entry::Occupied(mut entry) => {
-                    entry.insert(None);
-                }
-            }
-        }
+        let shared: Vec<_> = shared
+            .into_iter()
+            .map(|(id, group, name, text)| (id, group, name, Operand::new(text)))
+            .collect();
+        let values = value_names(
+            shared
+                .iter()
+                .map(|(id, group, name, operand)| (*group, *name, (*id, operand))),
+        );
         for file in &workspace.files {
-            if !valid_name(&file.name) || !names.insert(&file.name) {
+            if !valid_name(&file.name) || !names.insert((&file.group, &file.name)) {
                 return Err(Error::bad(format!(
                     "规则文件名为空、无效或重复 {0:?}",
                     file.name
@@ -960,6 +1029,7 @@ impl Compiled {
                 }
                 diagnostics.push(RuleFileDiagnostic {
                     file: file.name.clone(),
+                    group: file.group.clone(),
                     line,
                     message,
                 });
@@ -997,6 +1067,7 @@ impl Compiled {
             for (line, raw) in rules {
                 let source = Source {
                     file: file.name.clone(),
+                    group: file.group.clone(),
                     line,
                     text: raw.to_owned(),
                 };
@@ -1015,7 +1086,6 @@ impl Compiled {
                 let enabled = workspace.enabled && file.enabled;
                 rule_lines.push(RuleFileLine {
                     source: parsed.source.clone(),
-                    group: file.group.clone(),
                     patterns,
                     include_methods: parsed.include.clone(),
                     exclude_methods: parsed.exclude.clone(),
@@ -1043,15 +1113,16 @@ impl Compiled {
     pub(crate) fn reject_new_diagnostics(
         &self,
         previous: &Self,
-        retained_file: impl Fn(&str) -> bool,
+        retained_file: impl Fn(&str, &str) -> bool,
     ) -> Result<()> {
         let previous: HashSet<_> = previous
             .diagnostics
             .iter()
-            .map(|item| (item.file.as_str(), item.line))
+            .map(|item| (item.group.as_str(), item.file.as_str(), item.line))
             .collect();
         if let Some(item) = self.diagnostics.iter().find(|item| {
-            retained_file(&item.file) && !previous.contains(&(item.file.as_str(), item.line))
+            retained_file(&item.group, &item.file)
+                && !previous.contains(&(item.group.as_str(), item.file.as_str(), item.line))
         }) {
             return Err(Error::bad(format!(
                 "{}:{} {}",
@@ -1067,12 +1138,18 @@ impl Compiled {
         }
         if !self.references.is_empty() {
             let mut names: BTreeMap<&str, Vec<&Source>> = BTreeMap::new();
+            let mut ids: BTreeMap<&str, Vec<&Source>> = BTreeMap::new();
             for (source, keys) in &self.references {
-                for key in keys {
+                let mut seen = HashSet::new();
+                for (key, id) in keys {
                     names.entry(key).or_default().push(source);
+                    if seen.insert(id) {
+                        ids.entry(id).or_default().push(source);
+                    }
                 }
             }
             reply["valueReferences"] = serde_json::json!(names);
+            reply["valueReferencesById"] = serde_json::json!(ids);
         }
         reply
     }
@@ -1239,13 +1316,10 @@ impl Line {
     fn parse(
         source: Source,
         local: &BTreeMap<String, Operand>,
-        values: &BTreeMap<&str, Option<Operand>>,
-        referenced_keys: &mut HashSet<String>,
+        values: &BTreeMap<String, Option<(&str, &Operand)>>,
+        referenced_keys: &mut HashSet<(String, String)>,
     ) -> Result<(Self, Vec<String>, Option<RuleFileStatus>)> {
-        let mut tokens = source
-            .text
-            .split_whitespace()
-            .take_while(|token| !token.starts_with('#'));
+        let mut tokens = rule_tokens(&source.text);
         let first = tokens.next().unwrap_or("");
         let pattern_token = |token: &str| {
             !token.contains("://")
@@ -1339,8 +1413,7 @@ impl Line {
                 let value = match local.get(key) {
                     Some(value) => value,
                     None => {
-                        referenced_keys.insert(key.to_owned());
-                        values
+                        let (id, value) = *values
                             .get(key)
                             .ok_or_else(|| Error::bad(format!("找不到 Values 或内嵌值 {{{key}}}")))?
                             .as_ref()
@@ -1348,7 +1421,9 @@ impl Line {
                                 Error::bad(format!(
                                     "多个共享 Values 同名 {{{key}}}，请为引用选择唯一名称"
                                 ))
-                            })?
+                            })?;
+                        referenced_keys.insert((key.to_owned(), id.to_owned()));
+                        value
                     }
                 };
                 (value, Some(key))
@@ -1668,7 +1743,7 @@ mod tests {
         let mut ws = workspace(
             "# file one\nexample.com file://{mock.json} includeFilter://m:get excludeFilter://m:post\n* reqHeaders://x-first=1 resHeaders://x-both=first\n* reqHeaders://x-first=ignored\n* replaceStatus://201\n* replaceStatus://202\n",
         );
-        let values = [("mock.json", r#"{"ok":true}"#)];
+        let values = [("mock", "", "mock.json", r#"{"ok":true}"#)];
         ws.files.push(RuleFile { name: "Next".into(), text: "* resHeaders://x-both=important&x-last=yes lineProps://important\n* statusCode://404\n* reqHeaders://x-first=last&x-next=yes".into(), ..RuleFile::default() });
         let compiled = Compiled::compile(&ws, values).unwrap();
         let mut resolved = compiled.resolve(&request("https://example.com/items", "GET"));
@@ -1781,7 +1856,7 @@ mod tests {
         let ws = workspace(
             "* file://{mock.txt} resHeaders://{headers.json}\n``` mock.txt\nhello world\n second line\n```\n``` headers.json\nX-Test: yes\nCache-Control: max-age=1\n```",
         );
-        let values = [("mock.txt", "old")];
+        let values = [("mock", "", "mock.txt", "old")];
         let result = Compiled::compile(&ws, values)
             .unwrap()
             .resolve(&request("http://example.com", "GET"));
@@ -1798,7 +1873,10 @@ mod tests {
             "* file://{large.txt} reqHeaders://{shared}\n* file://{large.txt} resHeaders://{shared}",
         );
         let large = "x".repeat(1024 * 1024);
-        let values = [("large.txt", large.as_str()), ("shared", "X-Name: value")];
+        let values = [
+            ("large", "", "large.txt", large.as_str()),
+            ("shared", "", "shared", "X-Name: value"),
+        ];
         let compiled = Compiled::compile(&ws, values).unwrap();
         let [Action::File { body: a, .. }, Action::RequestHeaders(h1)] =
             compiled.lines[0].actions.as_slice()
@@ -1922,7 +2000,7 @@ mod tests {
             "example.test replaceStatus://503\n",
             "``` unclosed\nvalue",
         ));
-        let values = [("body", "demo")];
+        let values = [("body", "", "body", "demo")];
         ws.enabled = false;
         assert!(Compiled::compile(&ws, values).is_err());
         ws.enabled = true;

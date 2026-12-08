@@ -289,7 +289,7 @@ function drawRules(view) {
       if (group.open) view.closedGroups.delete(folder);
       else view.closedGroups.add(folder);
     });
-    group.append(make('summary', folder || '未分组'));
+    group.append(make('summary', folder || '根目录'));
     for (const entry of entries) {
       const row = make('div', '', 'rule-workspace-row');
       const enabled = make('input');
@@ -1079,13 +1079,19 @@ function focusRuleLine(control, line, expected) {
 }
 
 function showRuleSource(view, source) {
-  const entry = view.data?.files?.find(item => item.name === source.file);
+  const candidates = (view.data?.files ?? []).filter(item => item.name === source.file);
+  const sourceLines = (view.data?.lines ?? []).filter(item => item.file === source.file && item.line === source.line
+    && (!source.text || item.text === source.text));
+  let entry = candidates.find(item => (item.group || '') === (source.group || ''));
+  if (!source.group && sourceLines.length === 1) {
+    entry = candidates.find(item => (item.group || '') === (sourceLines[0].group || '')) ?? entry;
+  }
+  if (!entry && !source.group && candidates.length === 1) [entry] = candidates;
   if (!entry) {
-    view.error.textContent = '规则文件已移除';
+    view.error.textContent = candidates.length > 1 ? '请在左侧选择对应文件夹下的同名规则' : '规则文件已移除';
     return;
   }
-  const match = (view.data?.lines ?? []).find(item => item.file === source.file && item.line === source.line
-    && (!source.text || item.text === source.text));
+  const match = sourceLines.find(item => (item.group || '') === (entry.group || ''));
   view.rewriteKind = entry.kind || Object.keys(rewriteOperations).find(kind =>
     match?.actions.some(action => rewriteOperations[kind].includes(action))) || view.rewriteKind;
   const key = ruleTextKey(view.part, entry);
@@ -1319,7 +1325,7 @@ function openRuleTransfer() {
     report('已导入规则与 Values');
     const rulesPage = [...ruleViews].find(view => view.target === byId('workspace-page'));
     if (rulesPage && !rulesPage.dirty) loadRules(rulesPage);
-    if (data.firstFile) openRuleSource({file: data.firstFile, line: 1});
+    if (data.firstFile) openRuleSource({file: data.firstFile, group: data.firstFileGroup, line: 1});
   }));
   root.append(make('p', '支持 Recho (.json) 和 Whistle (.txt)，可同时导入规则与 Values。', 'muted'), sources, state, results, inspect, commit);
   dialog('导入规则与 Values', root);

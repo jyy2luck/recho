@@ -9,7 +9,9 @@ api.test/items reqBody://{request.json} includeFilter://m:POST
 api.test/items resBody://{response.json}
 ```
 
-`{request.json}` 引用 Values 中同名条目。五个类型共享 Values，引用使用条目名。简单内容可以直接写成 `(hello)`。
+`{request.json}` 引用 Values 根目录里的同名条目。五个类型共享 Values。用 `{A.a}` 引用 A 文件夹里的 `a`，用 `{B.a}` 引用 B 文件夹里的同名条目。嵌套文件夹可写成 `{A.测试.a}`。简单内容可以直接写成 `(hello)`。
+
+当根目录同时有名为 `A.a` 的 Value 时，`{A.a}` 优先引用根目录条目。用 `{/A/a}` 可明确引用 A 文件夹里的 `a`。
 
 ## 五类常用写法
 

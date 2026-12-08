@@ -324,12 +324,12 @@ impl Rules {
         let bundle_names: HashSet<_> = bundle
             .values
             .iter()
-            .map(|value| value.name.as_str())
+            .map(|value| (&value.group, &value.name))
             .collect();
         if let Some(duplicate) = values_bundle
             .values
             .iter()
-            .find(|value| bundle_names.contains(value.name.as_str()))
+            .find(|value| bundle_names.contains(&(&value.group, &value.name)))
         {
             return Err(Error::bad(format!(
                 "两个导入文件包含同名 Value {:?}",
@@ -383,13 +383,14 @@ impl Rules {
                     .values
                     .iter()
                     .enumerate()
-                    .filter(|(_, item)| item.name == value.name);
+                    .filter(|(_, item)| item.group == value.group && item.name == value.name);
                 let existing = by_id.or_else(|| by_name.next().map(|(index, _)| index));
                 if let Some(index) = existing {
                     let previous = &saved.values[index];
                     let ambiguous = by_id.is_none() && by_name.next().is_some();
                     let key = if whistle { &value.name } else { &value.id };
                     let differs = ambiguous
+                        || previous.group != value.group
                         || previous.name != value.name
                         || previous.kind != value.kind
                         || previous.text != value.text;
@@ -449,14 +450,14 @@ impl Rules {
         let mut file_names = HashSet::new();
         let mut imported_files = HashSet::new();
         for file in bundle.files {
-            if !file_names.insert(file.name.clone()) {
+            if !file_names.insert((file.group.clone(), file.name.clone())) {
                 return Err(Error::bad(format!("重复的导入规则文件 {:?}", file.name)));
             }
             let existing = saved
                 .files
                 .files
                 .iter()
-                .position(|item| item.name == file.name);
+                .position(|item| item.group == file.group && item.name == file.name);
             if let Some(index) = existing {
                 let previous = &saved.files.files[index];
                 if previous == &file
@@ -464,19 +465,25 @@ impl Rules {
                         && previous.text == file.text
                         && previous.group == file.group)
                 {
-                    if file.name == "Default" {
-                        first_file = Some(file.name);
+                    if file.name == "Default" && file.group.is_empty() {
+                        first_file = Some((file.group, file.name));
                     }
                     continue;
                 }
-                if !conflicts.replace("file", &file.name, &file.name, vec![]) {
+                let key = json!([file.group, file.name]).to_string();
+                let name = if file.group.is_empty() {
+                    file.name.clone()
+                } else {
+                    format!("{}/{}", file.group, file.name)
+                };
+                if !conflicts.replace("file", &key, &name, vec![]) {
                     continue;
                 }
             }
-            if first_file.is_none() || file.name == "Default" {
-                first_file = Some(file.name.clone());
+            if first_file.is_none() || (file.name == "Default" && file.group.is_empty()) {
+                first_file = Some((file.group.clone(), file.name.clone()));
             }
-            imported_files.insert(file.name.clone());
+            imported_files.insert((file.group.clone(), file.name.clone()));
             if let Some(index) = existing {
                 files.files[index] = file;
             } else {
@@ -511,6 +518,7 @@ impl Rules {
         }
         if can_import {
             let validated = validate_values(serde_json::to_value(&values)?)?;
+            reject_duplicate_value_names(&validated, &saved.values)?;
             let existing_sources = ValueSources::new(&validated, &saved.values);
             let imported_sources = ValueSources::new(&validated, &[]);
             for rule in &mut rules {
@@ -524,8 +532,9 @@ impl Rules {
         }
         let compiled = if can_import {
             let compiled = compile_files(&files, &values)?;
-            compiled
-                .reject_new_diagnostics(&saved.compiled, |name| !imported_files.contains(name))?;
+            compiled.reject_new_diagnostics(&saved.compiled, |group, name| {
+                !imported_files.contains(&(group.to_owned(), name.to_owned()))
+            })?;
             Some(compiled)
         } else {
             compile_files(&files, &values).ok()
@@ -533,14 +542,15 @@ impl Rules {
         let diagnostics: Vec<_> = compiled
             .iter()
             .flat_map(|compiled| &compiled.diagnostics)
-            .filter(|item| imported_files.contains(&item.file))
+            .filter(|item| imported_files.contains(&(item.group.clone(), item.file.clone())))
             .collect();
         let reply = json!({
             "counts": {"rules": new_rule_ids.len(), "files": file_count, "values": value_count},
             "conflicts": conflicts.found,
             "diagnostics": diagnostics,
             "expected": expected,
-            "firstFile": first_file,
+            "firstFile": first_file.as_ref().map(|(_, name)| name),
+            "firstFileGroup": first_file.as_ref().map(|(group, _)| group),
             "canImport": can_import,
         });
         if let Some(compiled) = compiled.filter(|_| commit) {
@@ -573,24 +583,35 @@ fn affected_by_value(
         )
         .map(|rule| rule.name.clone())
         .collect();
-    if let Some(lines) = references["valueReferences"][&previous.name].as_array() {
+    if let Some(lines) = references["valueReferencesById"][&previous.id].as_array() {
         for line in lines {
             if let (Some(file), Some(number)) = (line["file"].as_str(), line["line"].as_u64()) {
-                affected.push(format!("{file}:{number}"));
+                let group = line["group"].as_str().unwrap_or_default();
+                if group.is_empty() {
+                    affected.push(format!("{file}:{number}"));
+                } else {
+                    affected.push(format!("{group}/{file}:{number}"));
+                }
             }
         }
     }
+    let qualified = crate::whistle::qualified_value_name(&incoming.group, &incoming.name);
+    let absolute = crate::whistle::absolute_value_name(&incoming.group, &incoming.name);
     for file in imported_files {
         for (number, line) in file.text.lines().enumerate() {
-            if line
-                .split_whitespace()
-                .take_while(|token| !token.starts_with('#'))
+            if crate::whistle::rule_tokens(line)
                 .filter_map(|token| token.split_once("://"))
                 .any(|(_, operand)| {
-                    operand
+                    let key = operand
                         .strip_prefix('{')
-                        .and_then(|text| text.strip_suffix('}'))
-                        == Some(incoming.name.as_str())
+                        .and_then(|text| text.strip_suffix('}'));
+                    [
+                        incoming.name.as_str(),
+                        qualified.as_str(),
+                        absolute.as_str(),
+                    ]
+                    .iter()
+                    .any(|name| key == Some(name))
                 })
             {
                 affected.push(format!("{}:{}", file.name, number + 1));
