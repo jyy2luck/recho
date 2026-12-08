@@ -631,6 +631,44 @@ test('CONNECT transports actual TLS without decrypting its payload by default', 
   if (process.platform === 'darwin') assert.equal(session.application.pid, process.pid);
 });
 
+test('the shared proxy port accepts TLS for HTTP forwarding and CONNECT', async () => {
+  const proxyCA = await readFile(engine.caPath);
+  const endpoint = {host: '127.0.0.1', port: engine.proxyPort, ca: proxyCA, agent: false};
+  const url = `http://127.0.0.1:${origin.address().port}/https-proxy`;
+  const response = await new Promise((resolve, reject) => {
+    const outgoing = https.get({...endpoint, path: url}, incoming => {
+      const chunks = [];
+      incoming.on('data', chunk => chunks.push(chunk));
+      incoming.once('end', () => resolve({status: incoming.statusCode, body: Buffer.concat(chunks)}));
+      incoming.once('error', reject);
+    });
+    outgoing.once('error', reject);
+  });
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse(response.body).path, '/https-proxy');
+  const observed = (await api('/state')).value.sessions.find(session => session.url === url);
+  assert.equal(observed.proxy, 'HTTPS');
+
+  const unexpectedName = tls.connect({...endpoint, servername: 'unrelated-proxy.test'});
+  await assert.rejects(once(unexpectedName, 'secureConnect'));
+
+  const target = `127.0.0.1:${secureOrigin.address().port}`;
+  const outer = https.request({...endpoint, method: 'CONNECT', path: target, headers: {host: target}});
+  const connected = once(outer, 'connect');
+  outer.end();
+  const [reply, socket, head] = await connected;
+  assert.equal(reply.statusCode, 200);
+  if (head.length) socket.unshift(head);
+  const inner = tls.connect({socket, host: '127.0.0.1', ca});
+  await once(inner, 'secureConnect');
+  const chunks = [];
+  inner.on('data', chunk => chunks.push(chunk));
+  const finished = once(inner, 'end');
+  inner.write(`GET /secure HTTP/1.1\r\nHost: ${target}\r\nConnection: close\r\n\r\n`);
+  await finished;
+  assert.match(Buffer.concat(chunks).toString(), /^HTTP\/1\.1 200[\s\S]*local TLS payload/);
+});
+
 test('a verified peer is decrypted automatically while another peer stays tunneled', async () => {
   const invalid = await request({ host: '127.0.0.1', port: engine.proxyPort, path: 'http://cert.recho.local/verify' });
   assert.equal(invalid.status, 404);
@@ -1399,6 +1437,61 @@ test('settings compare-and-set protects only touched fields from stale saves', a
   assert.equal((await api('/settings','PATCH',{_expected:{rewriteEnabled:settings.rewriteEnabled},rewriteEnabled:settings.rewriteEnabled})).status,409);
   assert.equal((await api('/settings','PATCH',{_expected:{scriptEnabled:settings.scriptEnabled},scriptEnabled:settings.scriptEnabled})).status,200);
   await api('/settings','PATCH',{rewriteEnabled:settings.rewriteEnabled});
+});
+
+test('upstream TLS uses a local identity and CA only for the configured HTTPS origin', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'recho-upstream-tls-'));
+  const originAuthority = await createCertificateAuthority(path.join(dataDir, 'origin'));
+  const identityAuthority = await createCertificateAuthority(path.join(dataDir, 'identity'));
+  const certificate = await originAuthority.certificateForHost('127.0.0.1');
+  const client = await identityAuthority.certificateForHost('loopback-client.test', 'clientAuth');
+  const clientCertificate = path.join(dataDir, 'client.pem');
+  const privateKey = path.join(dataDir, 'client.key');
+  const wrongKey = path.join(dataDir, 'wrong.key');
+  await Promise.all([
+    writeFile(clientCertificate, client.cert, {mode: 0o600}),
+    writeFile(privateKey, client.key, {mode: 0o600}),
+    writeFile(wrongKey, certificate.key, {mode: 0o600}),
+  ]);
+  const trust = await readFile(identityAuthority.caPath);
+  const origin = https.createServer({ ...certificate, ca: trust, requestCert: true },
+    (incoming, response) => { response.setHeader('content-type', 'text/plain'); response.end(incoming.socket.getPeerCertificate().subject.CN); });
+  const other = https.createServer({ ...certificate, ca: trust, requestCert: true, rejectUnauthorized: false },
+    (incoming, response) => { response.setHeader('content-type', 'text/plain'); response.end(incoming.socket.getPeerCertificate().subject?.CN ?? 'no client certificate'); });
+  const [port, otherPort] = await Promise.all([listen(origin), listen(other)]);
+  const instance = await startEngine({token, dataDir: path.join(dataDir, 'recho'), proxyPort: 0});
+  t.after(async () => {
+    await instance.close();
+    await Promise.all([origin, other].map(server => new Promise(resolve => server.close(resolve))));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const control = async (route, method, body) => {
+    const result = await request({
+      host: '127.0.0.1', port: instance.controlPort, path: route, method,
+      headers: {authorization: `Bearer ${token}`, 'content-type': 'application/json'},
+    }, JSON.stringify(body));
+    return {status: result.status, value: JSON.parse(result.body)};
+  };
+  const url = `https://127.0.0.1:${port}`;
+  const otherUrl = `https://127.0.0.1:${otherPort}`;
+  const profile = {id: 'exact', name: 'Exact HTTPS origin', origin: url, clientCertificate, privateKey, serverCa: originAuthority.caPath};
+  const caOnly = {id: 'other', name: 'CA-only trust', origin: otherUrl, serverCa: originAuthority.caPath};
+  const baseline = await control('/request', 'POST', {url});
+  assert.match(baseline.value.error, /UnknownIssuer|certificate/i);
+  assert.equal((await control('/settings', 'PATCH', {upstreamTlsProfiles: [{...profile, privateKey: wrongKey}]})).status, 400);
+  assert.equal((await control('/settings', 'PATCH', {upstreamTlsProfiles: [profile, {...profile, id: 'duplicate', origin: url + '/'}]})).status, 400);
+  assert.equal((await control('/settings', 'PATCH', {upstreamTlsProfiles: [profile, caOnly]})).status, 200);
+  const direct = await control('/request', 'POST', {url});
+  assert.equal(direct.value.responseBody, 'loopback-client.test');
+  const unrelated = await control('/request', 'POST', {url: otherUrl});
+  assert.equal(unrelated.value.responseBody, 'no client certificate');
+  const raw = await control('/request/raw', 'POST', {url, raw: 'GET / HTTP/1.1\r\nConnection: close\r\n\r\n'});
+  assert.equal(raw.value.responseBody, 'loopback-client.test');
+  assert.equal((await control('/proxy', 'POST', {interceptTLS: true})).status, 200);
+  const rechoCA = await readFile(instance.caPath);
+  await verifyCA(instance, rechoCA);
+  const proxied = await tlsGet(`127.0.0.1:${port}`, '/', {host: '127.0.0.1', ca: rechoCA}, instance);
+  assert.match(proxied, /^HTTP\/1\.1 200[\s\S]*loopback-client\.test/);
 });
 
 test('WebSocket upgrades through a hosts file preserve Host, relay frames and expose live history', async t=>{

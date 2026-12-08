@@ -234,6 +234,10 @@ impl Authority {
 }
 
 pub fn client_config(extra_ca: Option<&Path>) -> Result<Arc<ClientConfig>> {
+    upstream_client_config(&client_roots(extra_ca)?, None)
+}
+
+pub(crate) fn client_roots(extra_ca: Option<&Path>) -> Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
     for cert in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(cert);
@@ -266,11 +270,65 @@ pub fn client_config(extra_ca: Option<&Path>) -> Result<Arc<ClientConfig>> {
     if roots.is_empty() {
         return Err(Error::new(500, "No trusted TLS roots could be loaded"));
     }
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    Ok(roots)
+}
+
+pub(crate) fn upstream_client_config(
+    roots: &RootCertStore,
+    profile: Option<&crate::settings::UpstreamTls>,
+) -> Result<Arc<ClientConfig>> {
+    let mut roots = roots.clone();
+    if let Some(profile) = profile.filter(|profile| !profile.server_ca.is_empty()) {
+        for ca in read_certificate_chain(&profile.server_ca, "服务端 CA")? {
+            roots.add(ca).map_err(Error::bad)?;
+        }
+    }
+    let builder = ClientConfig::builder().with_root_certificates(roots);
+    let mut config =
+        if let Some(profile) = profile.filter(|profile| !profile.client_certificate.is_empty()) {
+            let chain = read_certificate_chain(&profile.client_certificate, "客户端证书")?;
+            let key = read_pem_file(&profile.private_key, "客户端私钥")?;
+            let key = rustls_pemfile::private_key(&mut key.as_slice())
+                .map_err(|error| Error::bad(format!("客户端私钥无效：{error}")))?
+                .ok_or_else(|| Error::bad("客户端私钥必须为未加密的 PEM"))?;
+            builder
+                .with_client_auth_cert(chain, key)
+                .map_err(Error::bad)?
+        } else {
+            builder.with_no_client_auth()
+        };
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
+}
+
+fn read_certificate_chain(path: &str, label: &str) -> Result<Vec<CertificateDer<'static>>> {
+    let bytes = read_pem_file(path, label)?;
+    let chain = rustls_pemfile::certs(&mut bytes.as_slice())
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| Error::bad(format!("{label}无效：{error}")))?;
+    if chain.is_empty() {
+        return Err(Error::bad(format!("{label}中找不到 PEM 证书")));
+    }
+    Ok(chain)
+}
+
+fn read_pem_file(path: &str, label: &str) -> Result<Vec<u8>> {
+    const LIMIT: u64 = 1024 * 1024;
+    let error = |error: std::io::Error| Error::bad(format!("无法读取{label}：{error}"));
+    let metadata = fs::metadata(path).map_err(error)?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return Err(Error::bad(format!("{label}必须为不超过 1 MiB 的普通文件")));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(error)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Error::bad(format!("{label}超过 1 MiB")));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

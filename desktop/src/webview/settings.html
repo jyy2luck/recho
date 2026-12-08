@@ -7,6 +7,7 @@
       <span id="settings-address">正在启动引擎…</span>
       <button type="button" id="settings-port" disabled>修改端口号</button>
       <button type="button" id="settings-copy-address" disabled>复制代理地址</button>
+      <button type="button" id="settings-copy-https-address" disabled>复制 HTTPS 代理 URL</button>
     </div>
     <div class="settings-section">
       <div class="settings-row">
@@ -23,7 +24,7 @@
         <label class="settings-auto"><input type="checkbox" data-proxy="auto"> 随调试启动启用系统代理</label>
       </fieldset>
     </div>
-    <p class="settings-note">客户端可使用上方代理地址。解密 HTTPS 时需信任本地 CA。</p>
+    <p class="settings-note">HTTPS 代理连接和 HTTPS 流量解密需要在客户端信任本地 CA。</p>
     <button type="button" id="settings-certificates">安装 CA 证书</button>
     <p id="settings-error" class="settings-error" role="alert" hidden></p>
   </dialog>

@@ -13,6 +13,70 @@ use std::{
     sync::Mutex,
 };
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Ssl,
+    UpstreamTls,
+    Access,
+    Upstream,
+    Gateway,
+    Mirror,
+    Reverse,
+    NetworkCondition,
+    ReportServer,
+    Mcp,
+}
+
+impl ToolKind {
+    pub fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Ssl => &["sslProfiles", "activeSSLProfile"],
+            Self::UpstreamTls => &["upstreamTlsProfiles", "upstreamTlsEnabled"],
+            Self::Access => &["accessProfiles", "activeAccessProfile", "accessEnabled"],
+            Self::Upstream => &[
+                "upstreamProfiles",
+                "activeUpstreamProfile",
+                "upstreamEnabled",
+            ],
+            Self::Gateway => &["gateways", "gatewayEnabled"],
+            Self::Mirror => &["mirrors", "mirrorEnabled"],
+            Self::Reverse => &["reverseProxies", "reverseEnabled"],
+            Self::NetworkCondition => &["networkCondition"],
+            Self::ReportServer => &["reportServer"],
+            Self::Mcp => &["mcpRemoteEnabled"],
+        }
+    }
+
+    pub fn patch(
+        self,
+        mut settings: serde_json::Map<String, Value>,
+        expected: serde_json::Map<String, Value>,
+    ) -> Result<Value> {
+        if settings.is_empty()
+            || settings.len() != expected.len()
+            || !settings
+                .keys()
+                .all(|key| expected.contains_key(key) && self.fields().contains(&key.as_str()))
+        {
+            return Err(Error::bad(
+                "Tool settings require allowed keys and a matching original value for every field",
+            ));
+        }
+        settings.insert("_expected".into(), Value::Object(expected));
+        Ok(Value::Object(settings))
+    }
+
+    pub fn select(self, value: &Value) -> Value {
+        Value::Object(
+            self.fields()
+                .iter()
+                .map(|&key| (key.to_owned(), value[key].clone()))
+                .collect(),
+        )
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -167,6 +231,8 @@ pub struct Settings {
     pub python_executable: String,
     pub python_timeout_ms: u64,
     pub ssl_profiles: Vec<Profile>,
+    pub upstream_tls_profiles: Vec<UpstreamTls>,
+    pub upstream_tls_enabled: bool,
     #[serde(rename = "activeSSLProfile", alias = "activeSslProfile")]
     pub active_ssl_profile: Option<String>,
     pub access_profiles: Vec<Profile>,
@@ -182,6 +248,60 @@ pub struct Settings {
     pub reverse_proxies: Vec<ReverseProxy>,
     pub reverse_enabled: bool,
     pub network_condition: NetworkCondition,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpstreamTls {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    pub origin: String,
+    #[serde(default)]
+    pub client_certificate: String,
+    #[serde(default)]
+    pub private_key: String,
+    #[serde(default)]
+    pub server_ca: String,
+}
+
+impl UpstreamTls {
+    pub fn origin(&self) -> Result<url::Origin> {
+        let url = parse_url(&self.origin)?;
+        if url.scheme() != "https"
+            || url.path() != "/"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port() == Some(0)
+            || url.host_str().is_some_and(|host| host.contains('*'))
+        {
+            return Err(Error::bad("TLS 配置要求精确 HTTPS 源，可指定端口"));
+        }
+        Ok(url.origin())
+    }
+
+    fn validate(&self) -> Result<url::Origin> {
+        let origin = self.origin()?;
+        if self.client_certificate.is_empty() != self.private_key.is_empty() {
+            return Err(Error::bad("客户端证书和私钥必须成对填写"));
+        }
+        if self.client_certificate.is_empty() && self.server_ca.is_empty() {
+            return Err(Error::bad("请至少填写客户端证书和私钥或服务端 CA"));
+        }
+        for path in [&self.client_certificate, &self.private_key, &self.server_ca] {
+            if !path.is_empty()
+                && (!Path::new(path).is_absolute() || path.chars().any(char::is_control))
+            {
+                return Err(Error::bad("证书和私钥必须使用绝对文件路径"));
+            }
+        }
+        Ok(origin)
+    }
+}
+}
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -204,6 +324,8 @@ impl Default for Settings {
             python_executable: default_python(),
             python_timeout_ms: 5000,
             ssl_profiles: vec![],
+            upstream_tls_profiles: vec![],
+            upstream_tls_enabled: true,
             active_ssl_profile: None,
             access_profiles: vec![],
             active_access_profile: None,
@@ -251,6 +373,18 @@ fn active_valid<'a>(active: &Option<String>, ids: impl Iterator<Item = &'a str>)
 impl Settings {
     pub fn validate(&self) -> Result<()> {
         self.network_condition.validate()?;
+        check_ids(
+            self.upstream_tls_profiles
+                .iter()
+                .map(|profile| profile.id.as_str()),
+        )?;
+        let mut origins = HashSet::new();
+        for profile in &self.upstream_tls_profiles {
+            let origin = profile.validate()?;
+            if profile.enabled && !origins.insert(origin) {
+                return Err(Error::bad("每个 HTTPS 源只能启用一个 TLS 配置"));
+            }
+        }
         if ![500, 1000, 1500, 2000, 2500, 3000].contains(&self.live_capture_limit) {
             return Err(Error::bad("Invalid liveCaptureLimit"));
         }

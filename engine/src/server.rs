@@ -41,7 +41,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    certificates::{Authority, client_config},
+    certificates::{Authority, client_roots, upstream_client_config},
     network_condition::{LimitedIo, NetworkPreset},
     rules::{Rule, Rules},
     settings::{GatewayDecision, Mirror, Settings, SettingsStore},
@@ -811,6 +811,7 @@ pub(crate) struct Engine {
     authority: Authority,
     verified_tls_peers: Mutex<BTreeMap<std::net::IpAddr, Instant>>,
     client_tls: Arc<rustls::ClientConfig>,
+    client_roots: rustls::RootCertStore,
     composer_cookies: Mutex<std::collections::HashMap<url::Origin, cookie_store::CookieStore>>,
     history: Arc<Mutex<History>>,
     rules: Arc<Rules>,
@@ -894,6 +895,7 @@ impl Engine {
         socket: TcpStream,
         destination: crate::android_vpn::Destination,
         cancel: CancellationToken,
+        proxy_protocol: &'static str,
     ) -> Result<()> {
         let traffic = {
             let proxy = self.proxy.lock().await;
@@ -903,7 +905,7 @@ impl Engine {
             proxy.cancel.clone()
         };
         let operation = async {
-            let mut prefix = [0; 65536];
+            let mut prefix = vec![0; 65536];
             let mut length = tokio::time::timeout(Duration::from_secs(1), socket.peek(&mut prefix))
                 .await
                 .unwrap_or(Ok(0))?;
@@ -941,10 +943,10 @@ impl Engine {
                 .any(|method| prefix[..length].starts_with(method))
             {
                 let target = parse_url(&format!("http://{authority}"))?;
-                let connection = socket
-                    .peer_addr()
-                    .ok()
-                    .map(|peer| CaptureConnection::new(peer, "SOCKS5"));
+                let connection = socket.peer_addr().ok().map(|peer| {
+                    let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
+                    CaptureConnection::new(peer, proxy_protocol)
+                });
                 self.clone()
                     .serve(
                         Box::new(socket),
@@ -1085,7 +1087,28 @@ impl Engine {
                 format!("Cannot listen on proxy address {host}:{port}: {error}"),
             )
         };
-        let socket = tokio::net::TcpSocket::new_v4().map_err(failure)?;
+        let dual = host
+            .is_unspecified()
+            .then(|| {
+                let socket =
+                    socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None)?;
+                socket.set_only_v6(false)?;
+                Ok::<_, std::io::Error>(socket)
+            })
+            .and_then(std::result::Result::ok);
+        let (socket, address) = if let Some(socket) = dual {
+            (
+                socket,
+                std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)),
+            )
+        } else {
+            (
+                socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
+                    .map_err(failure)?,
+                std::net::SocketAddr::from((host, port)),
+            )
+        };
+        socket.set_nonblocking(true).map_err(failure)?;
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawSocket;
@@ -1109,22 +1132,22 @@ impl Engine {
                 })));
             }
         }
-        socket.set_reuseaddr(false).map_err(failure)?;
-        let address = (host, port).into();
+        socket.set_reuse_address(false).map_err(failure)?;
+        let address = address.into();
         #[cfg(windows)]
-        socket.bind(address).map_err(failure)?;
+        socket.bind(&address).map_err(failure)?;
         #[cfg(unix)]
         {
-            if let Err(error) = socket.bind(address) {
+            if let Err(error) = socket.bind(&address) {
                 if error.kind() != std::io::ErrorKind::AddrInUse {
                     return Err(failure(error));
                 }
                 // A recently closed connection can leave TIME_WAIT sockets behind.
                 // Reuse supports an immediate pause/resume, but on macOS it also
                 // permits wildcard/specific-address listeners to overlap. Probe the
-                // machine's IPv4 addresses before accepting that fallback.
-                socket.set_reuseaddr(true).map_err(failure)?;
-                socket.bind(address).map_err(failure)?;
+                // machine's addresses before accepting that fallback.
+                socket.set_reuse_address(true).map_err(failure)?;
+                socket.bind(&address).map_err(failure)?;
                 for host in Self::local_proxy_addresses().map_err(failure)? {
                     if tokio::time::timeout(
                         Duration::from_millis(150),
@@ -1141,18 +1164,21 @@ impl Engine {
                 }
             } else {
                 // Future rebinds may reuse sockets after their connections close.
-                socket.set_reuseaddr(true).map_err(failure)?;
+                socket.set_reuse_address(true).map_err(failure)?;
             }
         }
-        socket.listen(1024).map_err(failure)
+        socket.listen(1024).map_err(failure)?;
+        TcpListener::from_std(socket.into()).map_err(failure)
     }
-    fn local_proxy_addresses() -> std::io::Result<Vec<std::net::Ipv4Addr>> {
-        let mut addresses = vec![std::net::Ipv4Addr::LOCALHOST];
+    fn local_proxy_addresses() -> std::io::Result<Vec<std::net::IpAddr>> {
+        let mut addresses = vec![
+            std::net::Ipv4Addr::LOCALHOST.into(),
+            std::net::Ipv6Addr::LOCALHOST.into(),
+        ];
         for interface in if_addrs::get_if_addrs()? {
-            if let std::net::IpAddr::V4(address) = interface.ip() {
-                if !addresses.contains(&address) {
-                    addresses.push(address);
-                }
+            let address = interface.ip();
+            if !addresses.contains(&address) {
+                addresses.push(address);
             }
         }
         Ok(addresses)
@@ -1314,10 +1340,12 @@ impl Engine {
                 _ = cancel.cancelled() => break,
                 accepted = listener.accept() => match accepted {
                     Ok((socket, peer)) => {
+                        let peer = std::net::SocketAddr::new(peer.ip().to_canonical(), peer.port());
                         if !control && !self.settings.snapshot().permits(peer.ip()) {drop(socket);continue;}
                         let engine = self.clone();
                         let cancel = cancel.clone();
                         self.tasks.spawn(async move {
+                            let mut secure_proxy = false;
                             if !control {
                                 let mut prefix = [0; 1];
                                 let first = tokio::select! {
@@ -1325,7 +1353,8 @@ impl Engine {
                                     result = tokio::time::timeout(engine.config.timeout, socket.peek(&mut prefix)) => result,
                                 };
                                 if let Ok(Ok(1)) = first {
-                                    if prefix[0] == 5 {
+                                    secure_proxy = prefix[0] == 0x16;
+                                    if matches!(prefix[0], 4 | 5) {
                                         // System SOCKS clients use the same local port as HTTP.
                                         // Keep UDP associations local and bound the shared pools.
                                         if !peer.ip().is_loopback() { return; }
@@ -1335,23 +1364,75 @@ impl Engine {
                                             if !proxy.running { return; }
                                             proxy.cancel.clone()
                                         };
-                                        let udp = engine.socks_udp.clone();
-                                        crate::android_vpn::serve_connection(socket, engine, traffic, udp).await;
+                                        if prefix[0] == 4 {
+                                            crate::android_vpn::serve_connection4(socket, engine, traffic).await;
+                                        } else {
+                                            let udp = engine.socks_udp.clone();
+                                            crate::android_vpn::serve_connection(socket, engine, traffic, udp).await;
+                                        }
                                         return;
                                     }
                                 } else { return; }
                             }
-                            let local = socket.local_addr().ok();
+                            let local = socket.local_addr().ok().map(|address| {
+                                std::net::SocketAddr::new(address.ip().to_canonical(), address.port())
+                            });
+                            let socket: BoxIo = if secure_proxy {
+                                let Some(local) = local else { return; };
+                                let Ok(socket) = engine.accept_tls_proxy(socket, local.ip(), &cancel).await else { return; };
+                                Box::new(socket)
+                            } else {
+                                Box::new(socket)
+                            };
                             let application = match local {
                                 Some(local) if !control => crate::application::identify(peer, local).await,
                                 _ => None,
                             };
                             let local_peer = peer.ip().is_loopback() || local.is_some_and(|local| peer.ip() == local.ip()) || application.is_some();
-                            engine.serve(Box::new(socket), control, (!control).then_some((peer.ip(), local_peer)), (!control).then(|| CaptureConnection::new(peer, "HTTP")), None, None, cancel, application).await;
+                            let protocol = if secure_proxy { "HTTPS" } else { "HTTP" };
+                            engine.serve(socket, control, (!control).then_some((peer.ip(), local_peer)), (!control).then(|| CaptureConnection::new(peer, protocol)), None, None, cancel, application).await;
                         });
                     }
                     Err(error) => { eprintln!("Local listener failed: {error}"); break; }
                 }
+            }
+        }
+    }
+    async fn accept_tls_proxy(
+        &self,
+        socket: TcpStream,
+        local: std::net::IpAddr,
+        cancel: &CancellationToken,
+    ) -> Result<tokio_rustls::server::TlsStream<TcpStream>> {
+        let _permit = self
+            .tunnels
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::new(503, "Proxy TLS handshake limit reached"))?;
+        let handshake = async {
+            let hello =
+                tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), socket)
+                    .await?;
+            let address = local.to_string();
+            let host = match hello.client_hello().server_name() {
+                None => &address,
+                Some(host) if local.is_loopback() && host.eq_ignore_ascii_case("localhost") => {
+                    "localhost"
+                }
+                Some(host) if host == address => &address,
+                Some(_) => {
+                    return Err(Error::bad(
+                        "Use the proxy's listening address as its TLS server name",
+                    ));
+                }
+            };
+            let config = self.authority.certificate(host).await?;
+            Ok(hello.into_stream(config).await?)
+        };
+        tokio::select! {
+            _ = cancel.cancelled() => Err(Error::new(503, "HTTPS proxy stopped")),
+            result = tokio::time::timeout(self.config.timeout.min(Duration::from_secs(10)), handshake) => {
+                result.map_err(|_| Error::new(504, "Proxy TLS handshake timed out"))?
             }
         }
     }
@@ -1739,6 +1820,7 @@ impl Engine {
                 ("PATCH", "/settings") => {
                     let input = self.read_json(&mut request).await?;
                     let _serial = self.settings_change.lock().await;
+                    let previous = self.settings.snapshot();
                     let next = self.settings.updated(input)?;
                     if next.proxy_port != self.settings.snapshot().proxy_port {
                         return Err(Error::bad("Change the listening port using POST /proxy"));
@@ -1746,6 +1828,11 @@ impl Engine {
                     if next.intercept_tls != self.settings.snapshot().intercept_tls
                         || next.intercept_tls_configured != self.settings.snapshot().intercept_tls_configured {
                         return Err(Error::bad("Change HTTPS interception using POST /proxy"));
+                    }
+                    for profile in &next.upstream_tls_profiles {
+                        if !previous.upstream_tls_profiles.contains(profile) {
+                            upstream_client_config(&self.client_roots, Some(profile))?;
+                        }
                     }
                     let prepared = self.prepare_reverse(&next).await?;
                     let remote_changed=next.mcp_remote_enabled!=self.settings.snapshot().mcp_remote_enabled;
@@ -1977,7 +2064,11 @@ impl Engine {
                     let settings = self.settings.snapshot();
                     let _permit = self.requests.clone().try_acquire_owned().map_err(|_| Error::new(503, "At most 100 requests may run concurrently"))?;
                     let history = record_history.then(|| (self.history.clone(), self.config.preview));
-                    let mut value = crate::raw_client::request_with_history(input, self.client_tls.clone(), self.config.request, self.config.timeout, &settings.python_executable, settings.python_timeout_ms, history).await?;
+                    let tls = input["url"].as_str().and_then(|url| parse_url(url).ok())
+                        .filter(|_| input["verifyTLS"] != false)
+                        .map(|url| self.upstream_tls_config(&settings, &url, true))
+                        .transpose()?.flatten().unwrap_or_else(|| self.client_tls.clone());
+                    let mut value = crate::raw_client::request_with_history(input, tls, self.config.request, self.config.timeout, &settings.python_executable, settings.python_timeout_ms, history).await?;
                     if !record_history { value["incognito"] = json!(settings.incognito); }
                     Ok(json_reply(200, value))
                 }
@@ -2486,7 +2577,7 @@ impl Engine {
             .transport(
                 destination_host,
                 destination_port,
-                url.scheme() == "https",
+                self.upstream_tls_config(&settings, &url, mirror.is_none())?,
                 upstream.as_ref(),
                 if mirror.as_ref().is_some_and(|m| m.sni_policy == "target") {
                     destination_host
@@ -3057,16 +3148,40 @@ impl Engine {
         }
         Ok(socket)
     }
+    fn upstream_tls_config(
+        &self,
+        settings: &Settings,
+        url: &url::Url,
+        use_profile: bool,
+    ) -> Result<Option<Arc<rustls::ClientConfig>>> {
+        if url.scheme() != "https" {
+            return Ok(None);
+        }
+        let origin = url.origin();
+        let profile = (use_profile && settings.upstream_tls_enabled)
+            .then(|| {
+                settings.upstream_tls_profiles.iter().find(|profile| {
+                    profile.enabled && profile.origin().ok().as_ref() == Some(&origin)
+                })
+            })
+            .flatten();
+        if let Some(profile) = profile {
+            upstream_client_config(&self.client_roots, Some(profile)).map(Some)
+        } else {
+            Ok(Some(self.client_tls.clone()))
+        }
+    }
+
     async fn transport(
         &self,
         host: &str,
         port: u16,
-        tls: bool,
+        tls: Option<Arc<rustls::ClientConfig>>,
         upstream: Option<&crate::settings::Upstream>,
         sni: &str,
         allow_h2: bool,
     ) -> Result<(BoxIo, bool, SocketAddr)> {
-        let socket = if tls {
+        let socket = if tls.is_some() {
             self.tunnel_transport(host, port, upstream).await?
         } else {
             let (host, port) = upstream
@@ -3075,14 +3190,17 @@ impl Engine {
             self.tunnel_transport(host, port, None).await?
         };
         let server_addr = socket.peer_addr()?;
-        if tls {
+        if let Some(tls) = tls {
             let name = ServerName::try_from(sni.trim_matches(['[', ']']).to_string())
                 .map_err(Error::bad)?;
-            let mut tls_config = (*self.client_tls).clone();
-            if !allow_h2 {
+            let tls = if allow_h2 {
+                tls
+            } else {
+                let mut tls_config = (*tls).clone();
                 tls_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-            }
-            let connector = TlsConnector::from(Arc::new(tls_config));
+                Arc::new(tls_config)
+            };
+            let connector = TlsConnector::from(tls);
             let secure = tokio::time::timeout(self.config.timeout, connector.connect(name, socket))
                 .await
                 .map_err(|_| Error::new(504, "Upstream TLS handshake timed out"))??;
@@ -3312,7 +3430,8 @@ impl Engine {
                 version,
                 &req,
                 bytes.unwrap_or_default(),
-                self.client_tls.clone(),
+                self.upstream_tls_config(&settings, &url, true)?
+                    .unwrap_or_else(|| self.client_tls.clone()),
                 self.config.request,
                 self.config.timeout,
                 route.as_ref().map(|_| (destination_host, destination_port)),
@@ -3367,7 +3486,7 @@ impl Engine {
                 self.transport(
                     destination_host,
                     destination_port,
-                    url.scheme() == "https",
+                    self.upstream_tls_config(&settings, &url, mirror.is_none())?,
                     upstream.as_ref(),
                     if mirror.as_ref().is_some_and(|m| m.sni_policy == "target") {
                         destination_host
@@ -3990,7 +4109,8 @@ async fn start(config: Config) -> Result<Running> {
         config.sessions,
     )?));
     let rules = Rules::open(&config.directory, config.breakpoint_ms, config.script_ms);
-    let client_tls = client_config(config.extra_ca.as_deref())?;
+    let client_roots = client_roots(config.extra_ca.as_deref())?;
+    let client_tls = upstream_client_config(&client_roots, None)?;
     rules.configure(&settings.snapshot());
     history
         .lock()
@@ -4011,6 +4131,7 @@ async fn start(config: Config) -> Result<Running> {
         authority,
         verified_tls_peers: Mutex::new(BTreeMap::new()),
         client_tls,
+        client_roots,
         composer_cookies: Mutex::new(Default::default()),
         history,
         rules,

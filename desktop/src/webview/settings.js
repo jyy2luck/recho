@@ -4,6 +4,7 @@ function initializeSettings({send, openCertificates}) {
   const address = element("settings-address");
   const portButton = element("settings-port");
   const copyAddress = element("settings-copy-address");
+  const copyHttpsAddress = element("settings-copy-https-address");
   const systemProxy = element("settings-system-proxy");
   const proxyState = element("settings-proxy-state");
   const preferenceFields = element("settings-proxy-preferences");
@@ -39,7 +40,7 @@ function initializeSettings({send, openCertificates}) {
     if (!status) return;
     const ready = status.port > 0;
     address.textContent = ready ? `代理地址  ${status.host}:${status.port}` : "正在启动引擎…";
-    portButton.disabled = copyAddress.disabled = !ready;
+    portButton.disabled = copyAddress.disabled = copyHttpsAddress.disabled = !ready;
     systemProxy.textContent = status.system_proxy || status.system_proxy_pending ? "恢复系统代理" : "启用系统代理";
     systemProxy.disabled = proxyPending || !ready || !(status.running || status.system_proxy_pending || status.system_proxy);
     proxyState.textContent = status.system_proxy ? "已启用" : status.system_proxy_pending ? "等待恢复" : "";
@@ -128,6 +129,10 @@ function initializeSettings({send, openCertificates}) {
   copyAddress.addEventListener("click", () => {
     copyPending = true;
     copyText(`${status.host}:${status.port}`);
+  });
+  copyHttpsAddress.addEventListener("click", () => {
+    copyPending = true;
+    copyText(`https://${status.host}:${status.port}`);
   });
   systemProxy.addEventListener("click", () => {
     error(connectionError);

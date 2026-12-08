@@ -44,12 +44,13 @@ export async function createCertificateAuthority(dataDir) {
   if (certificatePublicKey.stdout.trim() !== privatePublicKey.stdout.trim()) throw new Error('The local CA certificate and private key do not match.');
   const cache = new Map();
 
-  async function certificateForHost(hostname) {
+  async function certificateForHost(hostname, use = 'serverAuth') {
     const host = isIP(hostname) ? hostname : domainToASCII(hostname).toLowerCase();
     if (!host || (!isIP(host) && (host.length > 253 || host.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))))) {
       throw new Error('Invalid TLS hostname');
     }
-    if (cache.has(host)) return cache.get(host);
+    const cacheKey = `${use}:${host}`;
+    if (cache.has(cacheKey)) return cache.get(cacheKey);
     const pending = (async () => {
       const temporary = await mkdtemp(path.join(directory, '.leaf-'));
       try {
@@ -57,7 +58,7 @@ export async function createCertificateAuthority(dataDir) {
         const csr = path.join(temporary, 'request.pem');
         const cert = path.join(temporary, 'cert.pem');
         const extensions = path.join(temporary, 'extensions.cnf');
-        await writeFile(extensions, `basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=${isIP(host) ? 'IP' : 'DNS'}:${host}\n`, { mode: 0o600 });
+        await writeFile(extensions, `basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=${use}\nsubjectAltName=${isIP(host) ? 'IP' : 'DNS'}:${host}\n`, { mode: 0o600 });
         await openssl(['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-subj', `/CN=${host}`, '-keyout', key, '-out', csr]);
         await openssl(['x509', '-req', '-in', csr, '-CA', caPath, '-CAkey', keyPath, '-set_serial', `0x${randomBytes(16).toString('hex')}`, '-days', '30', '-sha256', '-extfile', extensions, '-out', cert]);
         return { key: await readFile(key), cert: await readFile(cert) };
@@ -65,12 +66,12 @@ export async function createCertificateAuthority(dataDir) {
         await rm(temporary, { recursive: true, force: true });
       }
     })();
-    cache.set(host, pending);
+    cache.set(cacheKey, pending);
     if (cache.size > 100) cache.delete(cache.keys().next().value);
     try {
       return await pending;
     } catch (error) {
-      cache.delete(host);
+      cache.delete(cacheKey);
       throw error;
     }
   }

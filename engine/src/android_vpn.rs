@@ -90,6 +90,66 @@ async fn handshake(stream: &mut TcpStream) -> io::Result<(u8, Destination)> {
     Ok((header[1], read_address(stream).await?))
 }
 
+async fn read_socks4_string(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+    let mut value = Vec::new();
+    for _ in 0..=255 {
+        let byte = stream.read_u8().await?;
+        if byte == 0 {
+            return Ok(value);
+        }
+        value.push(byte);
+    }
+    Err(io::ErrorKind::InvalidData.into())
+}
+
+async fn handshake4(stream: &mut TcpStream) -> io::Result<(Destination, &'static str)> {
+    let mut request = [0; 8];
+    stream.read_exact(&mut request).await?;
+    let port = u16::from_be_bytes([request[2], request[3]]);
+    if request[0..2] != [4, 1] || port == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    read_socks4_string(stream).await?;
+    if request[4..7] == [0, 0, 0] && request[7] != 0 {
+        let hostname = read_socks4_string(stream).await?;
+        if hostname.is_empty()
+            || hostname
+                .iter()
+                .any(|b| !b.is_ascii_alphanumeric() && !b".-_".contains(b))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let host = String::from_utf8(hostname).map_err(|_| io::ErrorKind::InvalidData)?;
+        Ok((Destination { host, port }, "SOCKS4a"))
+    } else {
+        let host =
+            std::net::Ipv4Addr::from(<[u8; 4]>::try_from(&request[4..8]).unwrap()).to_string();
+        Ok((Destination { host, port }, "SOCKS4"))
+    }
+}
+
+pub(crate) async fn serve_connection4(
+    mut stream: TcpStream,
+    engine: Arc<crate::server::Engine>,
+    cancel: CancellationToken,
+) {
+    let operation = async {
+        match tokio::time::timeout(Duration::from_secs(5), handshake4(&mut stream)).await {
+            Ok(Ok((destination, protocol))) => {
+                if stream.write_all(&[0, 90, 0, 0, 0, 0, 0, 0]).await.is_ok() {
+                    let _ = engine
+                        .vpn_tcp(stream, destination, cancel.clone(), protocol)
+                        .await;
+                }
+            }
+            _ => {
+                let _ = stream.write_all(&[0, 91, 0, 0, 0, 0, 0, 0]).await;
+            }
+        }
+    };
+    tokio::select! { _ = cancel.cancelled() => {}, _ = operation => {} }
+}
+
 async fn udp_association(mut stream: TcpStream, permits: Arc<Semaphore>) -> io::Result<()> {
     let socket = Arc::new(UdpSocket::bind(("127.0.0.1", 0)).await?);
     reply(&mut stream, socket.local_addr()?.port()).await?;
@@ -177,7 +237,10 @@ pub(crate) async fn serve_connection(
             if command == 3 {
                 let _ = udp_association(stream, udp_permits).await;
             } else if destination.port > 0 && reply(&mut stream, 0).await.is_ok() {
-                if let Err(error) = engine.vpn_tcp(stream, destination, cancel.clone()).await {
+                if let Err(error) = engine
+                    .vpn_tcp(stream, destination, cancel.clone(), "SOCKS5")
+                    .await
+                {
                     eprintln!("SOCKS TCP: {error}");
                 }
             }

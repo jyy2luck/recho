@@ -12,7 +12,7 @@ use futures_util::{
 };
 use recho_core::native::{
     ConditionSet, DesktopEngine, Detail, HistoryDeletePlan, HistoryDeletion, MAX_HAR_ENTRIES,
-    Phase, QuickFilters, Row, RuleChange, RuleSource,
+    Phase, QuickFilters, Row, RuleChange, RuleSource, ToolKind,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
@@ -296,38 +296,6 @@ pub(super) enum CatalogKind {
     Environments,
     Rules,
     Library,
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum ToolKind {
-    Ssl,
-    Access,
-    Upstream,
-    Gateway,
-    Mirror,
-    Reverse,
-    NetworkCondition,
-    Mcp,
-}
-
-impl ToolKind {
-    fn fields(self) -> &'static [&'static str] {
-        match self {
-            Self::Ssl => &["sslProfiles", "activeSSLProfile"],
-            Self::Access => &["accessProfiles", "activeAccessProfile", "accessEnabled"],
-            Self::Upstream => &[
-                "upstreamProfiles",
-                "activeUpstreamProfile",
-                "upstreamEnabled",
-            ],
-            Self::Gateway => &["gateways", "gatewayEnabled"],
-            Self::Mirror => &["mirrors", "mirrorEnabled"],
-            Self::Reverse => &["reverseProxies", "reverseEnabled"],
-            Self::NetworkCondition => &["networkCondition"],
-            Self::Mcp => &["mcpRemoteEnabled"],
-        }
-    }
 }
 
 fn deserialize_phase<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Phase, D::Error> {
@@ -944,9 +912,9 @@ async fn run(
                     continue;
                 }
                 Some(Command::SaveToolSettings { kind, settings, expected }) => {
-                    let result = match tool_patch(kind, settings, expected) {
+                    let result = match kind.patch(settings, expected) {
                         Ok(patch) => engine.request("PATCH", "/settings", patch).await,
-                        Err(error) => Err(error),
+                        Err(error) => Err(error.to_string()),
                     };
                     publish(tool_message(kind, result));
                     Ok(())
@@ -1496,36 +1464,12 @@ fn catalog_detail_message(
     }
 }
 
-fn tool_patch(
-    kind: ToolKind,
-    mut settings: Map<String, Value>,
-    expected: Map<String, Value>,
-) -> Result<Value, String> {
-    if settings.is_empty()
-        || settings.len() != expected.len()
-        || !settings
-            .keys()
-            .all(|key| expected.contains_key(key) && kind.fields().contains(&key.as_str()))
-    {
-        return Err("工具设置包含无效字段".into());
-    }
-    settings.insert("_expected".into(), Value::Object(expected));
-    Ok(Value::Object(settings))
-}
-
 fn tool_message(kind: ToolKind, result: Result<Value, String>) -> Message {
     let (settings, error) = match result {
-        Ok(value) => {
-            let settings = kind
-                .fields()
-                .iter()
-                .map(|&key| (key.to_owned(), value[key].clone()))
-                .collect();
-            (
-                Value::Object(settings),
-                value["error"].as_str().map(str::to_owned),
-            )
-        }
+        Ok(value) => (
+            kind.select(&value),
+            value["error"].as_str().map(str::to_owned),
+        ),
         Err(error) => (Value::Null, Some(error)),
     };
     Message::ToolSettings {
@@ -1812,8 +1756,7 @@ mod tests {
         assert!(!valid_group("webview-de305d5475b4431badb2eb6b9e546014"));
 
         let save = |settings, expected| {
-            tool_patch(
-                ToolKind::Mcp,
+            ToolKind::Mcp.patch(
                 serde_json::from_value(settings).unwrap(),
                 serde_json::from_value(expected).unwrap(),
             )

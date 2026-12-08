@@ -2,7 +2,7 @@ const byId = id => document.getElementById(id);
 const pageNames = { capture: '工作台', collections: '集合', environments: '环境变量', history: '历史', rules: '规则', tools: '调试工具' };
 const toolGroups = [
   ['调试', [['highlights', '自动高亮'], ['rules', '全部规则'], ['rewrite', '重写'], ['breakpoint', '断点'], ['script', '脚本']]],
-  ['代理', [['ssl', 'SSL 配置'], ['access', '访问控制'], ['upstream', '二级代理'], ['gateway', '网关'], ['mirror', '镜像'], ['reverse', '反向代理'], ['network_condition', '网络环境']]],
+  ['代理', [['ssl', 'SSL 配置'], ['upstream_tls', '上游 TLS 证书'], ['access', '访问控制'], ['upstream', '二级代理'], ['gateway', '网关'], ['mirror', '镜像'], ['reverse', '反向代理'], ['network_condition', '网络环境']]],
   ['本地工具', [['mcp', 'MCP'], ['tokens', '访问令牌'], ['certificate', '安装 CA 证书']]],
 ];
 const themeColors = [['monochrome', '黑白'], ['green', '绿'], ['blue', '蓝'], ['purple', '紫色'], ['berry', '莓红'], ['orange', '橙']];

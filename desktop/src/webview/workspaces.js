@@ -2,7 +2,7 @@ const workspaceCatalogNames = {
   collections: '集合', environments: '环境变量', rules: '规则', library: '流量库',
 };
 const workspaceToolNames = {
-  ssl: 'SSL 配置', access: '访问控制', upstream: '二级代理', gateway: '网关',
+  ssl: 'SSL 配置', upstream_tls: '上游 TLS 证书', access: '访问控制', upstream: '二级代理', gateway: '网关',
   mirror: '镜像', reverse: '反向代理', mcp: 'MCP', tokens: '访问令牌',
   network_condition: '网络环境',
   certificate: '安装 CA 证书', 'export-ca': '导出 CA 证书', highlights: '自动高亮',
@@ -20,6 +20,10 @@ const networkSections = {
   ssl: {
     list: 'sslProfiles', active: 'activeSSLProfile', defaults: {mode: 'intercept', patterns: ['*'], hideBypassed: false},
     fields: [['mode', '模式', {intercept: '拦截匹配流量', bypass: '绕行匹配流量'}], ['hideBypassed', '不显示绕行流量', 'checkbox'], ['patterns', '域名或域名:端口（每行一项）', 'lines']],
+  },
+  upstream_tls: {
+    list: 'upstreamTlsProfiles', enabled: 'upstreamTlsEnabled', defaults: {enabled: true},
+    fields: [['origin', 'HTTPS 源'], ['clientCertificate', '客户端证书链 PEM 路径'], ['privateKey', '客户端私钥 PEM 路径'], ['serverCa', '服务端 CA PEM 路径']],
   },
   access: {
     list: 'accessProfiles', active: 'activeAccessProfile', enabled: 'accessEnabled', defaults: {mode: 'allow', patterns: ['127.0.0.1']},
@@ -419,6 +423,11 @@ function editNetworkProfile(view, entry, capture) {
   const form = make('fieldset', '', 'workspace-editor');
   const fields = [['name', '名称'], ...schema.fields].map(([key, label, kind]) => [key, kind, networkInput(form, label, draft[key], kind)]);
   const field = key => fields.find(([name]) => name === key)[2];
+  if (view.kind === 'upstream_tls') {
+    field('origin').required = true;
+    field('origin').placeholder = 'https://example.com:8443';
+    form.append(make('p', '按 HTTPS 源的域名和端口匹配。客户端证书与未加密私钥须成对填写。服务端 CA 可单独配置，作为系统信任的补充。', 'muted'));
+  }
   if (view.kind === 'mirror') {
     field('host').required = field('target').required = true;
     field('host').placeholder = '*.example.com:8080';
@@ -540,6 +549,7 @@ function editNetworkProfile(view, entry, capture) {
 }
 
 function networkSummary(entry) {
+  if (entry.origin) return entry.origin;
   if (entry.target && entry.listenHost) return `${entry.listenHost}:${entry.port} → ${entry.target}`;
   if (entry.target) return `${entry.host} → ${entry.target}`;
   if (entry.host) return `${entry.host}:${entry.port}`;
@@ -587,7 +597,8 @@ function renderNetworkProfiles(view, target) {
     }
   }
   const columns = view.kind === 'mirror' ? ['原始地址', '镜像地址'] :
-    view.kind === 'gateway' ? ['匹配条件', '控制层 / 行为'] : ['地址或匹配条件', '模式'];
+    view.kind === 'gateway' ? ['匹配条件', '控制层 / 行为'] :
+    view.kind === 'upstream_tls' ? ['HTTPS 源', '证书用途'] : ['地址或匹配条件', '模式'];
   const [table, body] = workspaceTable([schema.active ? '当前' : '启用', '名称', ...(ruleList ? ['分组'] : []), ...columns]);
   const actions = make('footer', '', 'workspace-toolbar');
   const replace = (list, extra = {}) => patchNetworkTool(view, {[schema.list]: list, ...extra});
@@ -674,7 +685,9 @@ function renderNetworkProfiles(view, target) {
       row.insertCell().textContent = view.kind === 'mirror' ? profile.host : summary;
       row.insertCell().textContent = view.kind === 'mirror' ? profile.target : view.kind === 'gateway'
         ? `${profile.layer.toUpperCase()} · ${profile.layer === 'l4' && profile.mode === 'blockRequest' ? '屏蔽' : gatewayModes[profile.mode]}`
-        : networkModes[profile.mode] ?? '';
+        : view.kind === 'upstream_tls'
+          ? [profile.clientCertificate && '客户端身份', profile.serverCa && '服务端 CA'].filter(Boolean).join(' · ')
+          : networkModes[profile.mode] ?? '';
       row.addEventListener('dblclick', () => { if (!view.waiting) editNetworkProfile(view, profile); });
       row.addEventListener('contextmenu', event => {
         if (view.waiting) return;
