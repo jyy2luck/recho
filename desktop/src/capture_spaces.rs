@@ -13,9 +13,11 @@ pub(super) const CAPTURE_ARCHIVE_INTERVALS: [u64; 5] = [5, 10, 20, 30, 60];
 #[serde(default)]
 pub struct Space {
     pub name: String,
-    pub application: String,
-    #[serde(alias = "host", deserialize_with = "deserialize_hosts")]
+    #[serde(alias = "application", deserialize_with = "deserialize_selection")]
+    pub applications: BTreeSet<String>,
+    #[serde(alias = "host", deserialize_with = "deserialize_selection")]
     pub hosts: BTreeSet<String>,
+    pub devices: BTreeSet<String>,
     pub protocol: String,
     pub version: String,
     pub content_type: String,
@@ -30,7 +32,7 @@ pub struct Space {
     pub highlight_color: Option<String>,
 }
 
-fn deserialize_hosts<'de, D: serde::Deserializer<'de>>(
+fn deserialize_selection<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeSet<String>, D::Error> {
     #[derive(Deserialize)]
@@ -123,6 +125,13 @@ mod tests {
 
     #[test]
     fn capture_spaces_restore_legacy_and_multiple_hosts() {
+        let applications: Space = serde_json::from_str(r#"{"application":"curl"}"#).unwrap();
+        assert_eq!(applications.applications, BTreeSet::from(["curl".into()]));
+        let multiple: Space =
+            serde_json::from_str(r#"{"applications":["curl","Python"],"devices":["本机"]}"#)
+                .unwrap();
+        assert_eq!(multiple.applications.len(), 2);
+        assert_eq!(multiple.devices, BTreeSet::from(["本机".into()]));
         let legacy: Space = serde_json::from_str(r#"{"host":"old.test"}"#).unwrap();
         assert_eq!(legacy.hosts, BTreeSet::from(["old.test".into()]));
         let current: Space =

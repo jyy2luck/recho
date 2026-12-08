@@ -312,6 +312,7 @@ try:
     ui("press", "关闭详情面板")
     phase = "capture_explorer"
     address = "127.0.0.1"
+    authority = f"{address}:{origin.server_port}"
 
     def address_labels():
         return sum(address in labels(node) for node in window_nodes())
@@ -323,16 +324,15 @@ try:
     ui("key", 51)
     wait_for(lambda: address_labels() == initial_address_labels)
     ui("click-text", "路径树")
-    ui("click-text", f"路径 {address}")
-    ui("click-text", f"路径 {address}/gzip")
-    click_prefix("POST #")
+    ui("click-text", f"路径 {authority}")
+    ui("click-text", f"路径 {authority}/gzip")
     wait_for(lambda: within("抓包详情", gzip_url))
     ui("press", "关闭详情面板")
-    ui("press", f"筛选路径 {address}/gzip")
+    ui("press", f"筛选路径 {authority}/gzip")
     wait_for(lambda: "共 1 项" in tree())
-    ui("press", f"筛选路径 {address}/gzip")
+    ui("press", f"筛选路径 {authority}/gzip")
     wait_for(lambda: "共 2 项" in tree())
-    ui("right-click-text", f"路径 {address}")
+    ui("right-click-text", f"路径 {authority}")
     wait_for(lambda: window_contains("已选择 2", "导出所选 HAR"))
     ui("key", 53)
     ui("click-text", "路径树")
