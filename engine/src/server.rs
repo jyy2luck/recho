@@ -2000,6 +2000,13 @@ impl Engine {
                     Ok(json_reply(200, result))
                 }
                 ("GET", "/rule-files") => Ok(json_reply(200, self.rules.get_files())),
+                ("PATCH", "/rule-files") => {
+                    let input = self.read_json(&mut request).await?;
+                    let rules = self.rules.clone();
+                    let result = tokio::task::spawn_blocking(move || rules.set_rewrite_kind(input))
+                        .await.map_err(Error::bad)??;
+                    Ok(json_reply(200, result))
+                }
                 ("PUT", "/rule-files") => {
                     let input = self.read_json(&mut request).await?;
                     let rules = self.rules.clone();

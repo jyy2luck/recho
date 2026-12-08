@@ -49,12 +49,46 @@ fn enabled() -> bool {
 pub struct Workspace {
     pub enabled: bool,
     pub files: Vec<RuleFile>,
+    #[serde(rename = "disabledKinds", skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_kinds: BTreeSet<RewriteKind>,
 }
 impl Default for Workspace {
     fn default() -> Self {
         Self {
             enabled: true,
             files: vec![],
+            disabled_kinds: BTreeSet::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RewriteKind {
+    ReplaceRequest,
+    ReplaceResponse,
+    Redirect,
+    ModifyRequest,
+    ModifyResponse,
+}
+
+impl RewriteKind {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::ReplaceRequest,
+        Self::ReplaceResponse,
+        Self::Redirect,
+        Self::ModifyRequest,
+        Self::ModifyResponse,
+    ];
+
+    fn from_file(kind: Option<&str>) -> Option<Self> {
+        match kind? {
+            "replaceRequest" => Some(Self::ReplaceRequest),
+            "replaceResponse" => Some(Self::ReplaceResponse),
+            "redirect" => Some(Self::Redirect),
+            "modifyRequest" => Some(Self::ModifyRequest),
+            "modifyResponse" => Some(Self::ModifyResponse),
+            _ => None,
         }
     }
 }
@@ -101,6 +135,7 @@ pub struct RuleFileLine {
     pub include_methods: Vec<String>,
     pub exclude_methods: Vec<String>,
     pub actions: Vec<String>,
+    pub kinds: BTreeSet<RewriteKind>,
     pub enabled: bool,
     pub important: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -411,6 +446,20 @@ enum Action {
 }
 
 impl Action {
+    fn kind(&self) -> RewriteKind {
+        match self {
+            Self::RequestBody(_) => RewriteKind::ReplaceRequest,
+            Self::ResponseBody(_) | Self::File { .. } | Self::Status(_) => {
+                RewriteKind::ReplaceResponse
+            }
+            Self::Host(_) | Self::Redirect(_) => RewriteKind::Redirect,
+            Self::RequestHeaders(_) | Self::RequestEdit(..) => RewriteKind::ModifyRequest,
+            Self::ResponseHeaders(_) | Self::ResponseEdit(..) | Self::ReplaceStatus(_) => {
+                RewriteKind::ModifyResponse
+            }
+        }
+    }
+
     fn name(&self) -> &'static str {
         match self {
             Self::Host(_) => "host",
@@ -1072,7 +1121,7 @@ impl Compiled {
                     text: raw.to_owned(),
                 };
                 let mut keys = HashSet::new();
-                let (parsed, patterns, editable_status) =
+                let (mut parsed, patterns, editable_status) =
                     match Line::parse(source, &embedded, &values, &mut keys) {
                         Ok(parsed) => parsed,
                         Err(error) => {
@@ -1083,13 +1132,30 @@ impl Compiled {
                 if !keys.is_empty() {
                     references.push((parsed.source.clone(), keys));
                 }
-                let enabled = workspace.enabled && file.enabled;
+                let file_kind = RewriteKind::from_file(file.kind.as_deref());
+                let kinds = parsed
+                    .actions
+                    .iter()
+                    .map(|action| file_kind.unwrap_or_else(|| action.kind()))
+                    .collect();
+                let actions = parsed
+                    .actions
+                    .iter()
+                    .map(|action| action.name().to_owned())
+                    .collect();
+                parsed.actions.retain(|action| {
+                    !workspace
+                        .disabled_kinds
+                        .contains(&file_kind.unwrap_or_else(|| action.kind()))
+                });
+                let enabled = workspace.enabled && file.enabled && !parsed.actions.is_empty();
                 rule_lines.push(RuleFileLine {
                     source: parsed.source.clone(),
                     patterns,
                     include_methods: parsed.include.clone(),
                     exclude_methods: parsed.exclude.clone(),
-                    actions: parsed.actions.iter().map(|a| a.name().to_owned()).collect(),
+                    actions,
+                    kinds,
                     enabled,
                     important: parsed.important,
                     editable_status,
@@ -1705,6 +1771,40 @@ mod tests {
     }
     fn request(url: &str, method: &str) -> RequestData {
         serde_json::from_value(json!({"url":url,"method":method})).unwrap()
+    }
+
+    #[test]
+    fn rewrite_switches_migrate_and_filter_mixed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || crate::rules::Rules::open(dir.path(), 1_000, 1_000);
+        let rules = open();
+        rules.set_files(json!({"enabled":false, "expected":{"enabled":true,"files":[]}, "files":[
+            {"name":"Mixed","text":"example.test reqBody://(new-request-body) headerReplace://res.x-test:old=new resHeaders://x-response=1"},
+            {"name":"Disabled","enabled":false,"kind":"replaceRequest","text":"example.test reqHeaders://x-disabled=1"}
+        ]})).unwrap();
+        let request = request("http://example.test/", "GET");
+        assert!(rules.resolve_files(&request).request_body.is_none());
+        rules
+            .set_rewrite_kind(json!({"kind":"replaceRequest","enabled":true,"expected":false}))
+            .unwrap();
+        let resolved = open().resolve_files(&request);
+        assert_eq!(
+            resolved.request_body.unwrap().0.as_ref(),
+            "new-request-body"
+        );
+        assert!(resolved.response_headers.is_empty());
+        assert!(resolved.request_headers.is_empty());
+        rules
+            .set_rewrite_kind(json!({"kind":"modifyResponse","enabled":true,"expected":false}))
+            .unwrap();
+        rules
+            .set_rewrite_kind(json!({"kind":"replaceRequest","enabled":false,"expected":true}))
+            .unwrap();
+        let resolved = open().resolve_files(&request);
+        assert!(resolved.request_body.is_none());
+        assert_eq!(resolved.response_headers["x-response"], "1");
+        assert_eq!(resolved.response_edits.len(), 1);
+        assert_eq!(rules.get_files()["files"][1]["enabled"], false);
     }
 
     #[test]

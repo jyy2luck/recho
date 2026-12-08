@@ -666,14 +666,16 @@ function drawRuleTree(view) {
   if (isFile) for (const line of view.data?.lines ?? []) {
     const identity = ruleTextIdentity(part, {group: line.group, name: line.file});
     if (!lineActions.has(identity)) lineActions.set(identity, new Set());
-    for (const action of line.actions) lineActions.get(identity).add(action);
+    const kinds = line.kinds ?? Object.keys(rewriteOperations).filter(kind =>
+      line.actions.some(action => rewriteOperations[kind].includes(action)));
+    for (const kind of kinds) lineActions.get(identity).add(kind);
   }
   const top = document.createDocumentFragment();
   for (const [key, {entry, previous}] of entries) {
     if (isFile && key !== view.selected) {
       const available = lineActions.get(ruleTextIdentity(part, previous ?? entry));
       const matches = entry.kind ? entry.kind === view.rewriteKind : available?.size
-        ? rewriteOperations[view.rewriteKind].some(action => available.has(action))
+        ? available.has(view.rewriteKind)
         : view.rewriteKind === 'replaceRequest';
       if (!matches) continue;
     }

@@ -38,7 +38,7 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
     if (!view.toolbar.isConnected) return;
     view.error.textContent = error || data?.error || '';
     if (!error) {
-      if (!data?.error && ['save', 'move', 'regroup', 'files_enabled'].includes(action.type)) view.changed = true;
+      if (!data?.error && ['save', 'move', 'regroup', 'rewrite_kind'].includes(action.type)) view.changed = true;
       callback(data);
     }
   });
@@ -156,6 +156,18 @@ ruleModal.addEventListener('close', () => {
   showNextBreakpoint();
 });
 
+function ruleExecutionSwitch(view, parent, label, current, apply) {
+  view.items.classList.toggle('rule-workspace-paused', !current);
+  const toggle = networkInput(parent, label, current, 'checkbox');
+  toggle.setAttribute('role', 'switch');
+  toggle.classList.add('rule-kind-switch');
+  toggle.addEventListener('change', () => {
+    const enabled = toggle.checked;
+    toggle.checked = current;
+    if (!view.busy) apply(enabled);
+  });
+}
+
 function drawRules(view) {
   const {part, category, rewriteKind, toolbar, actions, items, search} = view;
   let controls = toolbar;
@@ -196,7 +208,12 @@ function drawRules(view) {
     }
     toolbar.append(tabs);
   }
-  if (category === 'script' || part === 'rules' && category) {
+  if (category === 'script' && (part === 'script_rules' || part === 'rules')) {
+    const current = view.data?.features?.script !== false;
+    ruleExecutionSwitch(view, toolbar, '启用脚本', current, enabled => {
+      ruleData(view, {type: 'feature', feature: 'script', enabled, expected: current}, () => loadRules(view));
+    });
+  } else if (part === 'rules' && category) {
     const current = view.data?.features?.[category] !== false;
     const toggle = networkInput(toolbar, '启用' + ruleFeatures[category], current, 'checkbox');
     toggle.addEventListener('change', () => {
@@ -207,13 +224,9 @@ function drawRules(view) {
     if (category === 'breakpoint') toolbar.append(workspaceButton('待处理断点 (' + pendingBreakpoints.length + ')', openBreakpointQueue));
   }
   if (part === 'files') {
-    const current = view.data?.enabled !== false;
-    const toggle = networkInput(controls, '启用手写规则', current, 'checkbox');
-    toggle.addEventListener('change', () => {
-      if (view.busy) { toggle.checked = current; return; }
-      const enabled = toggle.checked;
-      toggle.checked = current;
-      ruleData(view, {type: 'files_enabled', enabled, expected: current}, data => {
+    const current = view.data?.enabled !== false && !view.data?.disabledKinds?.includes(rewriteKind);
+    ruleExecutionSwitch(view, controls, '启用' + rewriteKinds[rewriteKind][0], current, enabled => {
+      ruleData(view, {type: 'rewrite_kind', kind: rewriteKind, enabled, expected: current}, data => {
         updateRuleTreeData(view, data);
         drawRules(view);
       });
@@ -1109,7 +1122,7 @@ function showRuleSource(view, source) {
     return;
   }
   const match = sourceLines.find(item => (item.group || '') === (entry.group || ''));
-  view.rewriteKind = entry.kind || Object.keys(rewriteOperations).find(kind =>
+  view.rewriteKind = entry.kind || match?.kinds?.[0] || Object.keys(rewriteOperations).find(kind =>
     match?.actions.some(action => rewriteOperations[kind].includes(action))) || view.rewriteKind;
   const key = ruleTextKey(view.part, entry);
   const control = selectRuleText(view, key);

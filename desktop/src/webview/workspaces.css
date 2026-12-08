@@ -65,6 +65,22 @@
 .rewrite-tabs { padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .rule-text-controls > .rule-workspace-tools { flex-basis: auto; margin: 0 0 0 auto; }
 .rule-text-controls > label { display: flex; align-items: center; gap: 4px; }
+input.rule-kind-switch[type="checkbox"] {
+  appearance: none;
+  width: 28px;
+  height: 16px;
+  border: 1px solid var(--muted);
+  border-radius: 10px;
+  background: radial-gradient(circle 4px at 7px center, var(--muted) 99%, transparent);
+  cursor: pointer;
+}
+input.rule-kind-switch[type="checkbox"]:checked {
+  border-color: var(--focus);
+  background: radial-gradient(circle 4px at 19px center, var(--focus) 99%, transparent), var(--selected);
+}
+input.rule-kind-switch[type="checkbox"]:checked::after { content: none; }
+input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.rule-workspace-paused > :is(details, .rule-workspace-row):not(:hover, :focus-within) { opacity: 0.65; }
 .script-workspace-toolbar {
   gap: 8px 14px;
   padding-bottom: 8px;

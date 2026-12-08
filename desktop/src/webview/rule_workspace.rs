@@ -148,7 +148,8 @@ pub(super) enum Action {
         from: String,
         to: Option<String>,
     },
-    FilesEnabled {
+    RewriteKind {
+        kind: String,
         enabled: bool,
         expected: bool,
     },
@@ -279,7 +280,7 @@ pub(super) async fn run(
                 return Err("脚本条目类型无效".into());
             }
             let selected = replace_entry(&mut entries, part, previous.as_ref(), entry)?;
-            let mut saved = write(engine, part, current, entries, None).await?;
+            let mut saved = write(engine, part, current, entries).await?;
             saved["selected"] = selected;
             Ok(part.editor_data(saved))
         }
@@ -299,7 +300,7 @@ pub(super) async fn run(
             if let Some(destination) = destination {
                 entries.swap(index, destination);
             }
-            Ok(part.editor_data(write(engine, part, current, entries, None).await?))
+            Ok(part.editor_data(write(engine, part, current, entries).await?))
         }
         Action::Regroup { part, from, to } => {
             if matches!(part, Part::Rules)
@@ -317,19 +318,24 @@ pub(super) async fn run(
                 &from,
                 to.as_deref(),
             ) {
-                write(engine, part, current, entries, None).await?
+                write(engine, part, current, entries).await?
             } else {
                 current
             };
             Ok(part.editor_data(saved))
         }
-        Action::FilesEnabled { enabled, expected } => {
-            let current = load(engine, Part::Files).await?;
-            if current["enabled"] != expected {
-                return Err("启用状态已变更，请刷新后重试".into());
-            }
-            let files = current["files"].as_array().ok_or("工作区数据无效")?.clone();
-            write(engine, Part::Files, current, files, Some(enabled)).await
+        Action::RewriteKind {
+            kind,
+            enabled,
+            expected,
+        } => {
+            engine
+                .request(
+                    "PATCH",
+                    FILES,
+                    json!({"kind": kind, "enabled": enabled, "expected": expected}),
+                )
+                .await
         }
         Action::Feature {
             feature,
@@ -715,7 +721,6 @@ async fn write(
     part: Part,
     current: Value,
     entries: Vec<Value>,
-    enabled: Option<bool>,
 ) -> Result<Value, String> {
     if let Some(error) = current["error"].as_str() {
         return Err(error.to_owned());
@@ -723,13 +728,8 @@ async fn write(
     let (endpoint, list) = part.endpoint();
     let mut payload = Map::from_iter([(list.into(), json!(entries))]);
     let expected = if matches!(part, Part::Files) {
-        payload.insert(
-            "enabled".into(),
-            enabled
-                .map(Value::Bool)
-                .unwrap_or_else(|| current["enabled"].clone()),
-        );
-        json!({"files":current["files"],"enabled":current["enabled"]})
+        payload.insert("enabled".into(), current["enabled"].clone());
+        json!({"files":current["files"],"enabled":current["enabled"],"disabledKinds":current["disabledKinds"].as_array().cloned().unwrap_or_default()})
     } else {
         current[list].clone()
     };

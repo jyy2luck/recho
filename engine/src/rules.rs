@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -23,7 +23,7 @@ pub use edits::preview as preview_edit;
 
 use crate::{
     storage::atomic_write,
-    whistle::{Compiled, Resolved, RuleFile, Workspace},
+    whistle::{Compiled, Resolved, RewriteKind, RuleFile, Workspace},
     wire::{
         Error, Headers, RequestData, ResponseData, Result, method, normalize_headers, parse_url,
     },
@@ -1115,12 +1115,16 @@ fn compile_files(files: &Workspace, values: &[RuleValue]) -> Result<Arc<Compiled
 
 impl Saved {
     fn files_reply(&self) -> Value {
-        self.compiled.add_source_details(json!({
+        let mut reply = json!({
             "files": self.files.files,
             "enabled": self.files.enabled,
             "error": self.error,
             "lines": self.compiled.rule_lines,
-        }))
+        });
+        if !self.files.disabled_kinds.is_empty() {
+            reply["disabledKinds"] = json!(self.files.disabled_kinds);
+        }
+        self.compiled.add_source_details(reply)
     }
 
     fn rules_reply(&self) -> Value {
@@ -1140,6 +1144,8 @@ struct RulesFile<'a> {
     files: &'a [RuleFile],
     #[serde(rename = "filesEnabled", skip_serializing_if = "Option::is_none")]
     files_enabled: Option<bool>,
+    #[serde(rename = "disabledKinds", skip_serializing_if = "BTreeSet::is_empty")]
+    disabled_kinds: &'a BTreeSet<RewriteKind>,
     #[serde(skip_serializing_if = "<[RuleValue]>::is_empty")]
     values: &'a [RuleValue],
 }
@@ -1171,10 +1177,12 @@ impl Rules {
             let object = data
                 .as_object()
                 .ok_or_else(|| Error::bad("Saved rules must be an object"))?;
-            if object
-                .keys()
-                .any(|key| !matches!(key.as_str(), "rules" | "values" | "files" | "filesEnabled"))
-            {
+            if object.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "rules" | "values" | "files" | "filesEnabled" | "disabledKinds"
+                )
+            }) {
                 return Err(Error::bad("Saved rules: unknown field"));
             }
             let values = data
@@ -1201,6 +1209,12 @@ impl Rules {
                     .map(serde_json::from_value)
                     .transpose()?
                     .unwrap_or(true),
+                disabled_kinds: data
+                    .get("disabledKinds")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?
+                    .unwrap_or_default(),
             };
             let compiled = compile_files(&files, &values)?;
             Ok(Saved {
@@ -1254,17 +1268,60 @@ impl Rules {
             enabled,
             expected,
         } = serde_json::from_value(input)?;
-        let files = Workspace { files, enabled };
         let mut saved = self.saved.lock().unwrap();
         if let Some(error) = &saved.error {
             return Err(Error::new(409, error));
         }
-        if expected != serde_json::to_value(&saved.files)? {
+        let mut snapshot = json!({"files": saved.files.files, "enabled": saved.files.enabled});
+        if expected.get("disabledKinds").is_some() {
+            snapshot["disabledKinds"] = json!(saved.files.disabled_kinds);
+        }
+        if expected != snapshot {
             return Err(Error::new(
                 409,
                 "规则文件已被其他编辑器修改，请重新加载后保存",
             ));
         }
+        let files = Workspace {
+            files,
+            enabled,
+            disabled_kinds: saved.files.disabled_kinds.clone(),
+        };
+        self.save_files(&mut saved, files)
+    }
+    pub fn set_rewrite_kind(&self, input: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Update {
+            kind: RewriteKind,
+            enabled: bool,
+            expected: bool,
+        }
+        let Update {
+            kind,
+            enabled,
+            expected,
+        } = serde_json::from_value(input)?;
+        let mut saved = self.saved.lock().unwrap();
+        if let Some(error) = &saved.error {
+            return Err(Error::new(409, error));
+        }
+        let mut files = saved.files.clone();
+        if expected != (files.enabled && !files.disabled_kinds.contains(&kind)) {
+            return Err(Error::new(409, "启用状态已变更，请刷新后重试"));
+        }
+        if !files.enabled {
+            files.disabled_kinds.extend(RewriteKind::ALL);
+            files.enabled = true;
+        }
+        if enabled {
+            files.disabled_kinds.remove(&kind);
+        } else {
+            files.disabled_kinds.insert(kind);
+        }
+        self.save_files(&mut saved, files)
+    }
+    fn save_files(&self, saved: &mut Saved, files: Workspace) -> Result<Value> {
         let compiled = compile_files(&files, &saved.values)?;
         self.store(&saved.rules, &saved.values, &files)?;
         saved.files = files;
@@ -1279,6 +1336,7 @@ impl Rules {
                 values,
                 files: &workspace.files,
                 files_enabled: (!workspace.enabled).then_some(false),
+                disabled_kinds: &workspace.disabled_kinds,
             })?,
         )
     }

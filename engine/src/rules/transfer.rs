@@ -49,6 +49,7 @@ struct Bundle {
     rules: Vec<Value>,
     files: Vec<RuleFile>,
     files_enabled: Option<bool>,
+    disabled_kinds: Option<BTreeSet<RewriteKind>>,
     values: Vec<RuleValue>,
     #[serde(skip)]
     whistle: bool,
@@ -93,7 +94,8 @@ fn parse_bundle(text: &str, values_only: bool) -> Result<Bundle> {
         if (values_only || values_format)
             && (!bundle.rules.is_empty()
                 || !bundle.files.is_empty()
-                || bundle.files_enabled.is_some())
+                || bundle.files_enabled.is_some()
+                || bundle.disabled_kinds.is_some())
         {
             return Err(Error::bad("请从规则页面导入含规则的 Recho 文件"));
         }
@@ -294,14 +296,18 @@ impl Rules {
                 "format": VALUES_FORMAT, "version": VERSION, "values": saved.values,
             }));
         }
-        Ok(json!({
+        let mut bundle = json!({
             "format": RULES_FORMAT,
             "version": VERSION,
             "rules": saved.rules,
             "files": saved.files.files,
             "filesEnabled": saved.files.enabled,
             "values": saved.values,
-        }))
+        });
+        if !saved.files.disabled_kinds.is_empty() {
+            bundle["disabledKinds"] = json!(saved.files.disabled_kinds);
+        }
+        Ok(bundle)
     }
 
     pub fn import_bundle(&self, input: Value, commit: bool) -> Result<Value> {
@@ -355,6 +361,7 @@ impl Rules {
             rules: &saved.rules,
             files: &saved.files.files,
             files_enabled: Some(saved.files.enabled),
+            disabled_kinds: &saved.files.disabled_kinds,
             values: &saved.values,
         })?
         .hash(&mut hash);
@@ -445,6 +452,9 @@ impl Rules {
         if files.files.is_empty() {
             if let Some(enabled) = bundle.files_enabled {
                 files.enabled = enabled;
+            }
+            if let Some(disabled) = bundle.disabled_kinds {
+                files.disabled_kinds = disabled;
             }
         } else if bundle.files_enabled == Some(false) && files.enabled {
             for file in &mut bundle.files {
