@@ -1,6 +1,6 @@
 # Reqable Python 脚本兼容性
 
-Recho 已支持两个 Python 回调和常用的请求、响应修改。迁移 Reqable 脚本时，把 `from reqable import *` 改成 `from recho import *`，并检查下表中的行为差异。有共用导入或辅助函数的脚本，可以将完整源码分别粘贴到需要运行的「请求前」和「响应后」，引擎会在相应阶段调用对应的函数。[Reqable 脚本说明](https://reqable.com/zh-CN/docs/capture/script) · [Python 运行入口](../engine/src/python_bridge.py)
+Recho 已支持两个 Python 回调和常用的请求、响应修改。迁移 Reqable 脚本时，把 `from reqable import *` 改成 `from recho import *`，并检查下表中的行为差异。在「脚本」子标签保存完整源码，在「规则」子标签用 `reqScript://` 或 `resScript://` 引用该条目。同一份源码可以定义两个回调，引擎会在相应阶段调用对应的函数。 [Recho 脚本规则帮助](../docs/script-rules.md) · [Reqable 脚本说明](https://reqable.com/zh-CN/docs/capture/script) · [Python 运行入口](../engine/src/python_bridge.py)
 
 | API | Recho 实现 | 与 Reqable 的差异 |
 |---|---|---|
