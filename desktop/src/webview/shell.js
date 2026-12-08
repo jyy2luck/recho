@@ -1176,7 +1176,6 @@ function updateActions() {
     'copy-url': hasSelection,
     'export-har': hasSelection && captures.getSelected().every(row => !row.incognito),
     capture: status,
-    turbo: status,
     port: status,
     'copy-proxy': status,
     'system-proxy': status && (status.running || status.system_proxy_pending || status.system_proxy),
@@ -1210,7 +1209,6 @@ function renderProxy() {
   const toggle = byId('capture');
   toggle.querySelector('i').textContent = status.running ? '\ue047' : '\ue037';
   toggle.querySelector('span').textContent = status.running ? '停止' : '调试';
-  document.querySelector('[data-action="turbo"]').setAttribute('aria-pressed', status.turbo);
   for (const proxy of document.querySelectorAll('[data-action="system-proxy"]')) {
     proxy.setAttribute('aria-pressed', status.system_proxy);
     proxy.title = status.system_proxy_pending || status.system_proxy ? '恢复系统代理' : '启用系统代理';
@@ -1421,7 +1419,6 @@ function action(name, value, target, event) {
     case 'copy-proxy': return copyText(status && `${status.host}:${status.port}`);
     case 'capture': if (status) send({ type: 'capture', running: !status.running }); return;
     case 'cancel-repeat': return send({type: 'cancel_repeat'});
-    case 'turbo': if (status) send({ type: 'turbo', enabled: !status.turbo }); return;
     case 'system-proxy': if (status) send({ type: 'system_proxy', enabled: !status.system_proxy && !status.system_proxy_pending }); return;
     case 'proxy-preference': return settings.togglePreference(value);
     case 'restore-proxy': return send({ type: 'system_proxy', enabled: false });

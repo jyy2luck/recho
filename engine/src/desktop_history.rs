@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(crate) struct CaptureUpdates {
-    paused: bool,
     reload: bool,
     rows: BTreeMap<String, Row>,
     removed: BTreeMap<String, String>,
@@ -129,9 +128,6 @@ impl History {
     ) {
         if let Some(updates) = &mut self.desktop_updates {
             self.live_details.publish(session, bodies);
-            if updates.paused {
-                return;
-            }
             let mut row = Row::from(session);
             row.live_id = self.live_ids.get(&session.id).map(|(_, number)| *number);
             updates.removed.remove(&session.id);
@@ -141,7 +137,6 @@ impl History {
 
     pub(super) fn remove_capture_update(&mut self, id: String, group: String) {
         if let Some(updates) = &mut self.desktop_updates
-            && !updates.paused
             && !updates.reload
         {
             updates.rows.remove(&id);
@@ -154,15 +149,6 @@ impl History {
             updates.rows.clear();
             updates.removed.clear();
             updates.reload = true;
-        }
-    }
-
-    pub(crate) fn pause_capture_updates(&mut self, paused: bool) {
-        if let Some(updates) = &mut self.desktop_updates {
-            updates.paused = paused;
-            if paused {
-                self.reset_capture_updates();
-            }
         }
     }
 

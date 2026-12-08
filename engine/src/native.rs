@@ -755,15 +755,6 @@ impl DesktopEngine {
             .discard_captures(Some(group), ids))
     }
 
-    pub fn pause_capture_updates(&self, paused: bool) {
-        self.running
-            .engine
-            .history
-            .lock()
-            .unwrap()
-            .pause_capture_updates(paused);
-    }
-
     pub fn capture_batch(
         &self,
         group: &str,

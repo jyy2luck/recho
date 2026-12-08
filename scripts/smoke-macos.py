@@ -199,24 +199,18 @@ try:
     ui("key", 122)  # F1 returns to the capture workbench.
     report["network_condition_settings"] = True
 
-    ui("press", "极速")
-    wait_for(lambda: any("极速" in labels(node) and node.get("AXValue") in ("1", 1, True) for node in window_nodes()))
-    proxy("/turbo", b"capture continues while the list is frozen")
-    wait_for(lambda: len(api("/state")["sessions"]) == 1)
-    assert "共 0 项" in tree() and "/turbo" not in tree()
-    ui("press", "极速")
-    wait_for(lambda: "/turbo" in tree() and "共 1 项" in tree())
-    turbo_url = f"http://127.0.0.1:{origin.server_port}/turbo"
-    ui("click-text", turbo_url)
+    proxy("/url-viewer", b"captured response")
+    wait_for(lambda: "/url-viewer" in tree() and "共 1 项" in tree())
+    captured_url = f"http://127.0.0.1:{origin.server_port}/url-viewer"
+    ui("click-text", captured_url)
     ui("key", 32, "cmd")  # Cmd+U opens the URL viewer.
-    wait_for(lambda: within("查看 URL", turbo_url))
+    wait_for(lambda: within("查看 URL", captured_url))
     ui("clear-clipboard")
     ui("press", "复制 URL", "查看 URL")
-    wait_for(lambda: subprocess.check_output(["pbpaste"], text=True) == turbo_url)
+    wait_for(lambda: subprocess.check_output(["pbpaste"], text=True) == captured_url)
     report["url_viewer"] = True
     ui("press", "清空捕获")
     wait_for(lambda: not api("/state")["sessions"] and "共 0 项" in tree())
-    report["turbo"] = True
 
     phase = "capture_controls"
     ui("press", "抓包保存")
