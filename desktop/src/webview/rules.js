@@ -559,14 +559,15 @@ function createRule(view, context = {}) {
 function defaultRuleFile(kind, {group = '', url: address, method: requestMethod} = {}) {
   const pattern = address ? '$' + address.replace(/\s/g, encodeURIComponent) : 'api.example.com/search';
   const method = /^[A-Z]+$/i.test(requestMethod ?? '') ? ' includeFilter://m:' + requestMethod : '';
-  const example = {
-    replaceRequest: `${pattern} reqBody://{request.json}`,
-    replaceResponse: `${pattern} resBody://{response.json}`,
-    redirect: `${pattern} https://test.example.com/v2/search`,
-    modifyRequest: `${pattern} reqHeaders://x-debug=1 urlParams://scene=test`,
-    modifyResponse: `${pattern} resHeaders://x-debug=1 replaceStatus://403`,
+  const action = {
+    replaceRequest: 'reqBody://(new-request-body)',
+    replaceResponse: 'resBody://(new-response-body)',
+    redirect: 'https://test.example.com/v2/search',
+    modifyRequest: 'reqHeaders://x-debug=1 urlParams://scene=test',
+    modifyResponse: 'resHeaders://x-debug=1 replaceStatus://403',
   }[kind];
-  return {name: '新建规则', group, kind, enabled: true, text: `# ${example}${method}\n`};
+  const hostExample = kind === 'redirect' ? '# 192.163.11.22 test.example.com\n' : '';
+  return {name: '新建规则', group, kind, enabled: true, text: `# ${pattern} ${action}${method}\n${hostExample}`};
 }
 
 function defaultLocalRule(category, capture) {

@@ -28,6 +28,7 @@ Windows 使用 WebView2，macOS 使用 WKWebView。应用直接启动系统 WebV
 ### 重写规则和 Values
 
 - 重写包含「替换请求」「替换响应」「重定向 URL」「修改请求」「修改响应」。各类型通过 Rules 和 Values 切换列表，五类规则共享 Values。已启用的文件参与重写。
+- 新建 Rules 文档时，注释示例展示当前类型的用法。「替换请求」和「替换响应」分别使用内联请求正文和响应正文。「重定向 URL」展示完整目标 URL，以及 `192.163.11.22 test.example.com` 的 IP 写法。「修改请求」展示修改请求头和查询参数，「修改响应」展示修改响应头和状态码。
 - Rules 支持多行规则、注释和方法过滤。用 `{A.a}` 和 `{B.a}` 分别引用两个目录中的同名 Value，嵌套目录可以写 `{A.测试.a}`。根目录的原有点号名称优先匹配，同名时用 `{/A/a}` 明确指定目录。
 - 正文替换使用 `reqBody` 和 `resBody`，自定义修改使用 `reqEdits` 和 `resEdits`。`urlParams` 按名称覆盖，`queryAdd` 追加同名参数。重定向支持完整目标 URL、`host://` 和 IP 优先写法。规则来源可定位到文件夹、文档和行号。 [规则速查](../docs/rewrite-rules.md) · [本机样例](../engine/fixtures/rewrite-rules.json)
 - 「管理旧规则」在存在旧版结构化重写时显示。可以继续管理旧条目，或从中创建文本草稿手工迁移。
