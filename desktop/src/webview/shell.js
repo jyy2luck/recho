@@ -18,7 +18,7 @@ const saveModeButton = byId('save-mode');
 const saveModeMenu = byId('capture-save-menu');
 const captureSave = saveModeButton.parentElement;
 const quick = {};
-const groups = new Map([['default', { name: '调试', rows: new Map() }]]);
+const groups = new Map([['default', { name: '调试', rows: new Map(), paths: new Map() }]]);
 const history = { request: 0, date: null, offset: 0, days: [], hasMore: false, loading: false, deleting: false, tabs: new Map(), selected: new Set(), anchor: null };
 let page = 'capture';
 let status;
@@ -724,8 +724,8 @@ function applyFilters(refreshConditions = true) {
     persistGroups();
   }
   const enabledFilters = status?.enabled_list_filters ?? [];
-  const { path } = ensureGroup(activeGroup);
-  if (page !== 'capture' || !Object.values(facetFilters).some(filters => filters.size) && !path && !conditionMatches && !enabledFilters.length && Object.values(quick).every(value => !value)) {
+  const { paths } = ensureGroup(activeGroup);
+  if (page !== 'capture' || !Object.values(facetFilters).some(filters => filters.size) && !paths.size && !conditionMatches && !enabledFilters.length && Object.values(quick).every(value => !value)) {
     captures.setPredicate(null);
     return;
   }
@@ -736,7 +736,7 @@ function applyFilters(refreshConditions = true) {
     }
     if (conditionMatches && !conditionMatches.has(row.id)) return false;
     if (!matchesCaptureFacets(row)) return false;
-    if (path && !inCapturePath(row, path)) return false;
+    if (paths.size && !pathChecked(paths, capturePathKey(row))) return false;
     if (quick.protocol === 'HTTP' && !row.url.startsWith('http:')) return false;
     if (quick.protocol === 'HTTPS' && !row.url.startsWith('https:')) return false;
     if (quick.protocol === 'WebSocket' && !row.websocket) return false;
@@ -808,7 +808,7 @@ function renameGroup(id) {
   name.select();
 }
 function ensureGroup(id) {
-  if (!groups.has(id)) groups.set(id, { name: `调试 ${groups.size + 1}`, rows: new Map() });
+  if (!groups.has(id)) groups.set(id, { name: `调试 ${groups.size + 1}`, rows: new Map(), paths: new Map() });
   return groups.get(id);
 }
 function newGroup() {
@@ -869,20 +869,6 @@ function sidebarSection(title, entries) {
   for (const [action, label, value] of entries) items.append(button(label, action, value));
   return section(title, items);
 }
-function renderLibrarySidebar() {
-  const container = byId('sidebar-library');
-  if (!container) return;
-  const model = library.model();
-  const collection = sidebarSection('收藏', [['compare', `对比池 (${model?.pool.length ?? 0})`]]);
-  const bookmarks = sidebarSection('书签', [
-    ['bookmarks', '我的书签'],
-    ...(model?.bookmarks ?? []).map(item => ['bookmarks', item.name, item.id]),
-  ]);
-  for (const item of bookmarks.querySelectorAll('button')) item.title = item.textContent;
-  const previous = [...container.children].map(child => child.open);
-  container.replaceChildren(collection, bookmarks);
-  for (const [index, child] of [...container.children].entries()) child.open = previous[index] ?? true;
-}
 function renderSidebar() {
   const sidebar = byId('sidebar');
   sidebar.replaceChildren(make('header', pageNames[page]));
@@ -894,28 +880,22 @@ function renderSidebar() {
     search.setAttribute('aria-label', search.placeholder);
     search.addEventListener('input', filterCaptureSidebar);
     sidebar.append(search);
-    const librarySidebar = make('div');
-    librarySidebar.id = 'sidebar-library';
-    sidebar.append(sidebarSection('规范文件', [['protobuf', 'Protobuf 规范']]), librarySidebar);
-    renderLibrarySidebar();
-    for (const [id, label] of [...captureFacets, ['paths', '路径树']]) {
+    for (const [id, label] of [...captureFacets, ['paths', '路径']]) {
       const items = make('div', '', 'side-items');
       items.id = id;
       const facet = section(label, items);
       if (id === 'paths') {
-        facet.open = Boolean(ensureGroup(activeGroup).path);
+        facet.open = Boolean(ensureGroup(activeGroup).paths.size);
         facet.addEventListener('toggle', () => {
           if (facet.open && facet.isConnected) renderFacets();
         });
       }
-      if (id !== 'paths') {
-        const wrapper = make('div', '', 'capture-facet');
-        const count = button('', 'clear-facet', id);
-        count.id = id + '-selection-count';
-        count.title = '清空' + label + '选择';
-        wrapper.append(count, facet);
-        sidebar.append(wrapper);
-      } else sidebar.append(facet);
+      const wrapper = make('div', '', 'capture-facet');
+      const count = button('', 'clear-facet', id);
+      count.id = id + '-selection-count';
+      count.title = '清空' + label + '选择';
+      wrapper.append(count, facet);
+      sidebar.append(wrapper);
     }
     renderFacets();
   } else if (page === 'history') {
@@ -997,9 +977,20 @@ function capturePathKey(row) {
   try { authority = new URL(row.url).host || authority; } catch { /* Use the captured host for tunnels. */ }
   return authority + capturePath(row.url).replace(/\/+$/, '');
 }
-function inCapturePath(row, path) {
-  const key = capturePathKey(row);
-  return key === path || key.startsWith(`${path}/`);
+function pathChecked(filters, path) {
+  while (true) {
+    if (filters.has(path)) return filters.get(path);
+    const slash = path.lastIndexOf('/');
+    if (slash < 0) return false;
+    path = path.slice(0, slash);
+  }
+}
+function selectCapturePath(filters, path, checked) {
+  // Keep only overrides so new requests inherit the nearest directory's choice.
+  for (const other of filters.keys()) {
+    if (other === path || other.startsWith(`${path}/`)) filters.delete(other);
+  }
+  if (pathChecked(filters, path) !== checked) filters.set(path, checked);
 }
 function captureDevice(row) {
   const ip = row.client_ip;
@@ -1012,8 +1003,8 @@ function matchesCaptureFacets(row) {
   return matchesFacet('devices', captureDevice(row)) && matchesFacet('apps', row.application) && matchesFacet('hosts', row.host);
 }
 function renderPathTree(root, group) {
-  const selected = group.path;
-  const paths = new Map(selected ? [[selected, []]] : []);
+  const filters = group.paths;
+  const paths = new Map([...filters.keys()].map(path => [path, []]));
   for (const row of group.rows.values()) {
     if (!row.host || !matchesCaptureFacets(row)) continue;
     const path = capturePathKey(row);
@@ -1021,9 +1012,9 @@ function renderPathTree(root, group) {
     paths.get(path).push(row);
   }
   const entries = [...paths.keys()].sort().map(path => [path, paths.get(path)]);
-  const signature = JSON.stringify(entries.map(([path, records]) => [path, records.map(row => row.id)]));
+  const signature = JSON.stringify([activeGroup, entries.map(([path, records]) => [path, records.map(row => row.id)])]);
   if (root.dataset.signature !== signature) {
-    const expanded = new Set([...root.querySelectorAll('details[open]')].map(node => node.dataset.path));
+    const expanded = new Map([...root.querySelectorAll('details')].map(node => [node.dataset.path, node.open]));
     const focus = root.contains(document.activeElement) && document.activeElement.dataset.path;
     function renderLevel(container, entries, start = 0) {
       const folders = new Map();
@@ -1056,13 +1047,18 @@ function renderPathTree(root, group) {
             showMenu(bounds.left, bounds.bottom);
           });
         }
-        function pathFilter(label) {
-          const choice = button(label, 'facet', path);
-          choice.dataset.filter = 'paths';
+        function pathFilter() {
+          const choice = make('input');
+          choice.type = 'checkbox';
           choice.dataset.path = path;
           choice.title = `筛选路径 ${title}`;
           choice.setAttribute('aria-label', choice.title);
-          choice.setAttribute('aria-pressed', group.path === path);
+          choice.addEventListener('change', () => {
+            selectCapturePath(filters, path, choice.checked);
+            renderFacets();
+            applyFilters(false);
+          });
+          updatePathCheck(choice, filters);
           return choice;
         }
         const records = paths.get(path) ?? [];
@@ -1070,7 +1066,7 @@ function renderPathTree(root, group) {
           const row = make('div', '', 'path-leaf');
           const request = button(label, 'path-request', records[0].id);
           pathControl(request);
-          row.append(request, pathFilter('筛选'));
+          row.append(request, pathFilter());
           container.append(row);
           continue;
         }
@@ -1079,10 +1075,9 @@ function renderPathTree(root, group) {
         const children = folder.lastElementChild;
         pathControl(summary);
         folder.dataset.path = path;
-        folder.open = expanded.has(path) || selected === path || Boolean(selected?.startsWith(`${path}/`));
+        folder.open = expanded.get(path) ?? [...filters.keys()].some(selected => selected === path || selected.startsWith(`${path}/`));
         function renderContents() {
           if (children.childElementCount) return;
-          children.append(pathFilter('筛选此路径'));
           renderLevel(children, entries.filter(([entry]) => entry !== path), path.length + 1);
           for (const row of records) {
             const request = button(`${row.method} #${row.live_id}`, 'path-request', row.id);
@@ -1093,7 +1088,9 @@ function renderPathTree(root, group) {
         }
         folder.addEventListener('toggle', () => { if (folder.open) renderContents(); });
         if (folder.open) renderContents();
-        container.append(folder);
+        const row = make('div', '', 'path-folder');
+        row.append(pathFilter(), folder);
+        container.append(row);
       }
     }
     const focusTag = document.activeElement.tagName;
@@ -1102,7 +1099,18 @@ function renderPathTree(root, group) {
     if (focus) [...root.querySelectorAll(`${focusTag}[data-path]`)].find(control => control.dataset.path === focus)?.focus({ preventScroll: true });
     root.dataset.signature = signature;
   }
-  for (const option of root.querySelectorAll('[data-action="facet"]')) option.setAttribute('aria-pressed', selected === option.dataset.value);
+  for (const choice of root.querySelectorAll('input[type="checkbox"]')) updatePathCheck(choice, filters);
+}
+function updatePathCheck(choice, filters) {
+  const { path } = choice.dataset;
+  choice.indeterminate = [...filters.keys()].some(other => other.startsWith(`${path}/`));
+  choice.checked = !choice.indeterminate && pathChecked(filters, path);
+}
+function renderFacetCount(id, label, total) {
+  const count = byId(id + '-selection-count');
+  count.hidden = !total;
+  count.textContent = total;
+  count.setAttribute('aria-label', `已选 ${total} 个${label}，清空选择`);
 }
 function filterCaptureSidebar() {
   const search = byId('capture-sidebar-search');
@@ -1110,10 +1118,10 @@ function filterCaptureSidebar() {
   const query = search.value.trim().toLowerCase();
   for (const id of ['devices', 'apps', 'hosts']) {
     const group = byId(id);
-    for (const item of group.querySelectorAll('[data-action="facet"]')) {
+    for (const item of group.querySelectorAll('.facet-option')) {
       item.hidden = !item.dataset.value.toLowerCase().includes(query);
     }
-    if (query && group.querySelector('[data-action="facet"]:not([hidden])')) group.parentElement.open = true;
+    if (query && group.querySelector('.facet-option:not([hidden])')) group.parentElement.open = true;
   }
 }
 function renderFacets() {
@@ -1134,36 +1142,41 @@ function renderFacets() {
     const target = byId(id);
     if (!target) continue;
     const selected = facetFilters[id];
-    const count = byId(id + '-selection-count');
-    count.hidden = !selected.size;
-    count.textContent = selected.size;
-    count.setAttribute('aria-label', `已选 ${selected.size} 个${label}，清空选择`);
+    renderFacetCount(id, label, selected.size);
     const values = [...options[id]].sort((left, right) => left.localeCompare(right, 'zh-CN'));
     const signature = JSON.stringify(values);
     const selection = JSON.stringify([...selected]);
     if (signature === target.dataset.signature && selection === target.dataset.selection) continue;
     target.dataset.selection = selection;
     if (signature !== target.dataset.signature) {
+      const focused = target.contains(document.activeElement) && document.activeElement.closest('.facet-option')?.dataset.value;
       target.dataset.signature = signature;
       target.replaceChildren();
-      if (id === 'devices') target.append(button('安装 CA 证书', 'certificate'));
       if (!values.length && id === 'apps') target.append(make('span', '暂无应用程序', 'muted'));
       for (const value of values) {
-        const option = button(value, 'facet', value);
-        option.dataset.filter = id;
+        const option = make('label', '', 'facet-option');
+        option.dataset.value = value;
         option.title = value;
-        const check = make('span', '✓', 'facet-check');
-        check.setAttribute('aria-hidden', 'true');
-        option.append(check);
+        const check = make('input');
+        check.type = 'checkbox';
+        check.addEventListener('change', () => {
+          const filters = facetFilters[id];
+          if (check.checked) filters.add(value);
+          else filters.delete(value);
+          renderFacets();
+          applyFilters();
+        });
+        option.append(make('span', value), check);
         target.append(option);
+        if (focused === value) check.focus({ preventScroll: true });
       }
     }
-    for (const option of target.querySelectorAll('[data-action="facet"]')) {
-      const value = option.dataset.value;
-      option.setAttribute('aria-pressed', selected.has(value));
+    for (const option of target.querySelectorAll('.facet-option')) {
+      option.lastElementChild.checked = selected.has(option.dataset.value);
     }
   }
   const paths = byId('paths');
+  if (paths) renderFacetCount('paths', '路径', [...group.paths.values()].filter(Boolean).length);
   if (paths?.parentElement.open) renderPathTree(paths, group);
   filterCaptureSidebar();
 }
@@ -1448,19 +1461,9 @@ function action(name, value, target, event) {
       updateConditionLimit();
       byId('condition-list').querySelector('[data-action="add-condition"]').focus();
       return applyFilters();
-    case 'facet': {
-      const group = ensureGroup(activeGroup);
-      if (target.dataset.filter === 'paths') group.path = group.path === value ? '' : value;
-      else {
-        const selected = facetFilters[target.dataset.filter];
-        if (!selected.delete(value)) selected.add(value);
-      }
-      renderFacets();
-      return applyFilters();
-    }
     case 'path-request': return captures.openRequest(value);
     case 'clear-facet':
-      facetFilters[value].clear();
+      (value === 'paths' ? ensureGroup(activeGroup).paths : facetFilters[value]).clear();
       target.parentElement.querySelector('summary').focus();
       renderFacets();
       return applyFilters();

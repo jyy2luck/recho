@@ -18,7 +18,6 @@ function initializeLibrary() {
 
   function setModel(data) {
     model = data;
-    renderLibrarySidebar();
     if (current()) render();
   }
 
@@ -169,5 +168,5 @@ function initializeLibrary() {
     callback(message.data);
   }
 
-  return { open, refresh, receive, model: () => model };
+  return { open, refresh, receive };
 }
