@@ -5,7 +5,7 @@ use super::{
     theme::{Appearance, Theme, ThemeColor},
 };
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSImage, NSMenu, NSMenuItem};
 use objc2_foundation::{MainThreadMarker, NSObject, NSString};
 use std::cell::RefCell;
 
@@ -147,6 +147,9 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     });
     // NSObject's init takes no parameters and initializes the allocated subclass.
     let target: Retained<RechoMenuTarget> = unsafe { msg_send![super(target), init] };
+    let checkbox_images = ["square", "checkmark.square"].map(|name| {
+        NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
+    });
     let add = |menu: &NSMenu, title: &str, key: &str, action| {
         let mut items = target.ivars().items.borrow_mut();
         // The target owns this selector and uses the provided menu item argument.
@@ -172,6 +175,23 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
         }
         if action == Action::Network(NetworkSection::Condition) {
             item.setKeyEquivalentModifierMask(NSEventModifierFlags::Option);
+        }
+        if matches!(
+            action,
+            Action::SystemProxy
+                | Action::ProxyProtocol(_)
+                | Action::ProxyAuto
+                | Action::Sidebar
+                | Action::ThemeColor(_)
+                | Action::Appearance(_)
+                | Action::CaptureSaveMode(_)
+                | Action::LiveCaptureLimit(_)
+                | Action::CaptureArchiveInterval(_)
+        ) && let [Some(unchecked), Some(checked)] = &checkbox_images
+        {
+            item.setOffStateImage(Some(unchecked));
+            // AppKit requires a non-nil image for the on state.
+            unsafe { item.setOnStateImage(Some(checked)) };
         }
         item.setTag(items.len() as isize);
         unsafe { item.setTarget(Some(&target)) };
