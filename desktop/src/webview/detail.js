@@ -285,7 +285,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     // Keep the physical scroll range below the browser's layout limit.
     const maxListHeight = 16_000_000;
     const source = {root: json};
-    const isBranch = value => value !== null && typeof value === 'object';
+    const isBranch = value => value !== null && typeof value === 'object' && !(value instanceof JsonNumber);
     const state = treeStates.get(result);
     const changed = new Map();
     let defaultOpen = state?.defaultOpen ?? false;
@@ -316,7 +316,9 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
 
     function label(row) {
       const prefix = row.parent ? `${row.key}: ` : '';
-      const value = !row.branch ? JSON.stringify(row.value) : row.array ? `[${row.size}]` : `{${row.size}}`;
+      const value = row.value instanceof JsonNumber ? row.value.source
+        : row.branch ? row.array ? `[${row.size}]` : `{${row.size}}`
+        : isBranch(row.value) ? row.array ? '[…]' : '{…}' : JSON.stringify(row.value);
       return prefix + value;
     }
 
@@ -613,7 +615,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     const raw = rawHead !== null;
     const binary = result.body_kind === 'hex';
     let json;
-    if (!binary && !raw && !result.limited) try { json = JSON.parse(body); } catch { /* Plain text and incomplete bodies are common. */ }
+    if (!binary && !raw && !result.limited) try { json = parseExactJson(body); } catch { /* Plain text and incomplete bodies are common. */ }
     const format = raw ? 'Raw' : binary ? 'Hex' : panel.bodyFormat ?? (panel.phase === 'response' && json !== undefined ? 'JSON' : 'Raw');
     const jsonFormat = format === 'JSON' && json !== undefined;
     const toolbar = text('div', '');
@@ -635,7 +637,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       tree = createTree(panel, content, json, result);
     } else {
       const output = raw ? [rawHead, body].filter(Boolean).join('\r\n\r\n')
-        : jsonFormat ? JSON.stringify(json, null, 2)
+        : jsonFormat ? formatExactJson(body)
         : format === 'Hex' && !binary ? hexDump(body) : body;
       const pre = text('pre', jsonFormat ? '' : output);
       if (binary || format === 'Hex') pre.className = 'detail-hex';

@@ -139,6 +139,7 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>) -> String {
         detail_html = include_str!("webview/detail.html"),
         settings_html = include_str!("webview/settings.html"),
         captures_js = include_str!("webview/captures.js"),
+        json_js = include_str!("webview/json.js"),
         detail_js = include_str!("webview/detail.js"),
         library_js = include_str!("webview/library.js"),
         collections_js = include_str!("webview/collections.js"),

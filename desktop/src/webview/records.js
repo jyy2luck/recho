@@ -620,8 +620,8 @@ function initializeRecords({send, dialog}) {
       function showJson(format) {
         let output;
         try {
-          const json = JSON.parse(value);
-          output = format ? JSON.stringify(json, null, 2) : value;
+          if (!format) JSON.parse(value);
+          output = format ? formatExactJson(value) : value;
         } catch {
           if (format) report('响应不是有效 JSON', true);
           return;

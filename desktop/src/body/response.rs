@@ -38,14 +38,54 @@ pub(crate) fn clipboard_text(content: &Content) -> String {
 }
 
 pub(crate) fn prepare_json(bytes: &[u8]) -> Result<String, String> {
+    use std::io::Write;
     if bytes.len() > 8 * 1024 * 1024 {
         return Err("结构化视图支持最多 8 MiB，完整正文可在 Raw / Hex 查看".into());
     }
-    let value: serde_json::Value =
+    let value: &serde_json::value::RawValue =
         serde_json::from_slice(bytes).map_err(|error| format!("正文不是有效 JSON：{error}"))?;
     let mut buffer = CappedJson(Vec::new());
-    serde_json::to_writer_pretty(&mut buffer, &value)
-        .map_err(|_| "格式化视图超过 1 MiB，请切换到树或原始正文。".to_owned())?;
+    let mut depth = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut previous = 0;
+    let limit = |_| "格式化视图超过 1 MiB，请切换到树或原始正文。".to_owned();
+    for byte in value.get().bytes() {
+        if quoted {
+            buffer.write_all(&[byte]).map_err(limit)?;
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+                previous = byte;
+            }
+            continue;
+        }
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        let closing = matches!(byte, b']' | b'}');
+        let opening = matches!(previous, b'[' | b'{');
+        if closing {
+            depth -= 1;
+        }
+        if (closing && !opening) || (!closing && opening) || previous == b',' {
+            buffer.write_all(b"\n").map_err(limit)?;
+            for _ in 0..depth {
+                buffer.write_all(b"  ").map_err(limit)?;
+            }
+        }
+        buffer.write_all(&[byte]).map_err(limit)?;
+        if byte == b':' {
+            buffer.write_all(b" ").map_err(limit)?;
+        } else if matches!(byte, b'[' | b'{') {
+            depth += 1;
+        }
+        quoted = byte == b'"';
+        previous = byte;
+    }
     Ok(String::from_utf8(buffer.0).expect("serialized JSON is UTF-8"))
 }
 
@@ -118,6 +158,10 @@ mod tests {
             "{\n  \"field\": [\n    1,\n    2\n  ]\n}"
         );
         assert!(prepare_json(b"{").is_err());
+        assert_eq!(
+            prepare_json(br#"{"orderId":9007199254740993,"max":18446744073709551615,"exp":1e999,"text":"[{}]","empty":[]}"#).unwrap(),
+            "{\n  \"orderId\": 9007199254740993,\n  \"max\": 18446744073709551615,\n  \"exp\": 1e999,\n  \"text\": \"[{}]\",\n  \"empty\": []\n}"
+        );
     }
 
     #[test]
