@@ -278,6 +278,9 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 #shell-dialog form > footer { justify-content: flex-end; gap: 6px; }
 #shell-dialog h2 { margin: 0; font-size: 16px; }
 #shell-dialog-content { padding: 13px; max-height: 65vh; overflow: auto; }
+.about-app { text-align: center; }
+.about-app img { display: block; margin-inline: auto; }
+.font-license { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .preference-list { display: grid; gap: 8px; }
 .preference-list label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .certificate-value { margin: 4px 0; overflow-wrap: anywhere; }

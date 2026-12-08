@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
   <title>recho</title>
   <style>{fonts}{shell_css}{captures_css}{detail_css}{settings_css}{workspaces_css}</style>
 </head>
@@ -100,7 +100,17 @@
     <span class="spacer"></span><span class="muted">0.1.0 · 本地</span>
   </footer>
   {settings_html}
-  <dialog id="shell-dialog">
+  <template id="about-content">
+    <div class="about-app">
+      <img src="data:image/png;base64,{app_icon}" width="144" height="144" alt="">
+      <p>recho 0.1.0 · 本地抓包与调试工具</p>
+    </div>
+    <details>
+      <summary>Geist 字体许可证</summary>
+      <pre class="font-license">{geist_license}</pre>
+    </details>
+  </template>
+  <dialog id="shell-dialog" aria-labelledby="shell-dialog-title">
     <form method="dialog">
       <header><h2 id="shell-dialog-title"></h2><button type="button" data-dialog-close aria-label="关闭"><i>&#xe5cd;</i></button></header>
       <div id="shell-dialog-content"></div>

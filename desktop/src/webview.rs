@@ -108,6 +108,10 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>) -> String {
     format!(
         include_str!("webview.html"),
         fonts = fonts,
+        app_icon = STANDARD.encode(include_bytes!("../assets/icons/recho.png")),
+        geist_license = include_str!("../assets/fonts/Geist-OFL.txt")
+            .replace('&', "&amp;")
+            .replace('<', "&lt;"),
         capture_modes = serde_json::to_string(
             &CaptureSaveMode::ALL.map(|mode| (mode.label(), mode.description()))
         )

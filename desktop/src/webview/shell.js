@@ -1451,7 +1451,7 @@ function action(name, value, target, event) {
     case 'certificate-device': return certificates.open(value);
     case 'export-ca': return certificates.open('exports');
     case 'certificate-action': return certificates.export(value);
-    case 'about': return dialog('关于 recho', make('p', 'recho 0.1.0 · 本地抓包与调试工具'));
+    case 'about': return dialog('关于 recho', byId('about-content').content.cloneNode(true));
     case 'compare': return selectedAction(name, []);
     case 'bookmarks': case 'library': return library.open(false, value);
     case 'copy-url': case 'export-har': return selectedAction(name);
