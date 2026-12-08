@@ -208,6 +208,26 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     add(&file, "保存", "s", Action::Save);
     add(&file, "关闭标签", "w", Action::CloseTab);
     let edit = top(mtm, &menu, "编辑");
+    for (title, key, selector) in [
+        ("剪切", "x", sel!(cut:)),
+        ("复制", "c", sel!(copy:)),
+        ("粘贴", "v", sel!(paste:)),
+        ("全选", "a", sel!(selectAll:)),
+    ] {
+        // A nil target sends the action to the focused AppKit responder.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                mtm.alloc(),
+                &NSString::from_str(title),
+                Some(selector),
+                &NSString::from_str(key),
+            )
+        };
+        item.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
+        item.setEnabled(true);
+        edit.addItem(&item);
+    }
+    sep(&edit);
     add(&edit, "复制所选 URL", "", Action::CopyUrl);
     let tools = top(mtm, &menu, "工具");
     add(&tools, "调试工具", "", Action::Tools);
