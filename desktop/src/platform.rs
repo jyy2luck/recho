@@ -22,6 +22,76 @@ const HTTPS: &[&str] = &["HTTPSEnable", "HTTPSProxy", "HTTPSPort"];
 const SOCKS: &[&str] = &["SOCKSEnable", "SOCKSProxy", "SOCKSPort"];
 const AUTO: &[&str] = &["ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"];
 
+pub(crate) fn open_proxy_terminal(port: u16, ca: &Path) -> Result<(), String> {
+    if port == 0 || !ca.is_file() {
+        return Err("代理或 CA 证书尚未就绪".into());
+    }
+    let proxy = format!("http://127.0.0.1:{port}");
+    let ca = ca.to_str().ok_or("CA 路径不是有效文本")?;
+    let variables = [
+        ("http_proxy", proxy.as_str()),
+        ("https_proxy", proxy.as_str()),
+        ("CURL_CA_BUNDLE", ca),
+        ("REQUESTS_CA_BUNDLE", ca),
+        ("NODE_EXTRA_CA_CERTS", ca),
+    ];
+    #[cfg(target_os = "macos")]
+    {
+        use std::{io::Write, os::unix::fs::PermissionsExt};
+        let mut script = tempfile::Builder::new()
+            .prefix("recho-proxy-")
+            .suffix(".command")
+            .tempfile()
+            .map_err(|error| error.to_string())?;
+        let mut text = "#!/bin/zsh\n/bin/rm -f -- \"$0\"\n".to_owned();
+        for (key, value) in variables {
+            text.push_str(&format!(
+                "export {key}='{}'\n",
+                value.replace('\'', "'\"'\"'")
+            ));
+        }
+        text.push_str("exec /bin/zsh -i\n");
+        script
+            .write_all(text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        script
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+        let (file, path) = script.keep().map_err(|error| error.to_string())?;
+        drop(file);
+        let result = std::process::Command::new("/usr/bin/open")
+            .args(["-a", "Terminal"])
+            .arg(&path)
+            .status();
+        if !result.is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_file(path);
+            return Err("无法打开 Terminal".into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use std::os::windows::process::CommandExt;
+        let command = variables
+            .into_iter()
+            .map(|(key, value)| format!("$env:{key} = '{}'\n", value.replace('\'', "''")))
+            .collect::<String>();
+        let encoded = STANDARD.encode(
+            command
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NoExit", "-EncodedCommand", &encoded])
+            .creation_flags(0x00000010)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ProxyPreferences {
     pub http: bool,

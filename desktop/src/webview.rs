@@ -40,6 +40,9 @@ enum HostCommand {
         state: crate::native_menu::WebState,
     },
     ClipboardRead,
+    ProxyTerminal {
+        port: u16,
+    },
     ClipboardWrite {
         text: String,
     },
@@ -393,6 +396,18 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                     &webview,
                     &serde_json::json!({"type": "clipboard_written", "error": error}),
                 );
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::ProxyTerminal { port })) => {
+                if let Err(message) = crate::platform::open_proxy_terminal(port, &certificate_path)
+                {
+                    deliver(
+                        &webview,
+                        &Message::Error {
+                            message,
+                            request: None,
+                        },
+                    );
+                }
             }
             Event::UserEvent(UiEvent::Engine(Message::CloseFailed { message })) => {
                 closing = false;

@@ -904,6 +904,8 @@ function openTool(kind, title, capture) {
   title ||= workspaceToolNames[kind] ?? workspaceCatalogNames[kind] ?? '调试工具';
   if (kind === 'tokens') return openAccessTokens();
   if (kind === 'mcp') return mcp.open();
+  if (kind === 'proxy_terminal') return openProxyTerminal();
+  if (kind === 'codec') return openCodec();
   if (['network_condition', 'report_server'].includes(kind) || networkSections[kind]) {
     const root = make('div', '', 'workspace-network');
     const view = {kind, root, capture};
@@ -929,6 +931,64 @@ function openTool(kind, title, capture) {
     return;
   }
   dialog(title, make('p', '请在完整工作台中打开此功能。', 'muted'));
+}
+
+function openProxyTerminal() {
+  if (!status?.port) return report('代理尚未启动', true);
+  const view = make('div', '', 'workspace-editor');
+  const shell = networkInput(view, 'Shell', 'posix', {posix: 'Bash / Zsh', powershell: 'PowerShell'});
+  const command = networkInput(view, '命令', [], 'lines');
+  command.readOnly = true;
+  function render() {
+    const proxy = 'http://127.0.0.1:' + status.port;
+    const entries = [['http_proxy', proxy], ['https_proxy', proxy],
+      ['CURL_CA_BUNDLE', status.ca_path], ['REQUESTS_CA_BUNDLE', status.ca_path], ['NODE_EXTRA_CA_CERTS', status.ca_path]];
+    const windows = shell.value === 'powershell';
+    command.value = entries.map(([name, value]) => windows
+      ? "$env:" + name + " = '" + String(value).replaceAll("'", "''") + "'"
+      : "export " + name + "='" + String(value).replaceAll("'", "'\"'\"'") + "'").join('\n');
+  }
+  shell.addEventListener('change', render);
+  render();
+  view.append(make('p', '在专用终端运行。关闭该终端即可清除这些环境变量。', 'muted'),
+    workspaceButton('打开代理终端', () => send({type: 'proxy_terminal', port: status.port})),
+    workspaceButton('复制命令', () => copyText(command.value)));
+  dialog('代理终端', view);
+}
+
+function openCodec() {
+  const view = make('div', '', 'workspace-editor');
+  const mode = networkInput(view, '操作', 'json', {
+    json: 'JSON 格式化', urlEncode: 'URL 编码', urlDecode: 'URL 解码',
+    base64Encode: 'Base64 编码', base64Decode: 'Base64 解码',
+    hexEncode: 'Hex 编码', hexDecode: 'Hex 解码',
+  });
+  const input = networkInput(view, '输入', [], 'lines');
+  const output = networkInput(view, '结果', [], 'lines');
+  output.readOnly = true;
+  const error = make('p', '', 'workspace-error');
+  error.setAttribute('role', 'alert');
+  const encode = value => new TextEncoder().encode(value);
+  const decode = value => new TextDecoder('utf-8', {fatal: true}).decode(value);
+  function decodeHex(value) {
+    const hex = value.replace(/\s/g, '');
+    if (!/^(?:[a-f0-9]{2})*$/i.test(hex)) throw new Error('Hex 需要成对的十六进制数字');
+    return decode(Uint8Array.from(hex.match(/../g) ?? [], pair => Number.parseInt(pair, 16)));
+  }
+  const operations = {
+    json: formatExactJson, urlEncode: encodeURIComponent, urlDecode: decodeURIComponent,
+    base64Encode: value => btoa(Array.from(encode(value), byte => String.fromCharCode(byte)).join('')),
+    base64Decode: value => decode(Uint8Array.from(atob(value), char => char.charCodeAt(0))),
+    hexEncode: value => Array.from(encode(value), byte => byte.toString(16).padStart(2, '0')).join(' '),
+    hexDecode: decodeHex,
+  };
+  view.append(error, workspaceButton('运行', () => {
+    output.value = '';
+    error.textContent = '';
+    try { output.value = operations[mode.value](input.value); }
+    catch (reason) { error.textContent = reason.message; }
+  }), workspaceButton('复制结果', () => copyText(output.value)));
+  dialog('编码与格式化', view);
 }
 
 function receiveWorkspace(message) {
