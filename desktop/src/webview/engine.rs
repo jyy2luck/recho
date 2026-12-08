@@ -5,13 +5,18 @@ use super::{
 };
 use crate::body::{Content, response};
 use crate::platform::{ProxyOwner, ProxyPreferences};
+use futures_util::{
+    StreamExt as _,
+    future::{AbortHandle, Abortable},
+    stream::FuturesUnordered,
+};
 use recho_core::native::{
     ConditionSet, DesktopEngine, Detail, HistoryDeletePlan, HistoryDeletion, MAX_HAR_ENTRIES,
     Phase, QuickFilters, Row, RuleChange, RuleSource,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::{future::Future, pin::Pin};
 use std::{net::Ipv4Addr, path::PathBuf, thread, time::Duration};
 use tokio::sync::mpsc;
@@ -172,7 +177,6 @@ pub(super) enum Command {
     },
     CancelRequest {
         request: u64,
-        raw_id: Option<String>,
     },
     ComposerSocket {
         id: String,
@@ -455,6 +459,10 @@ pub(super) enum Message {
         response: Option<records::RequestResponse>,
         error: Option<String>,
     },
+    RequestProgress {
+        request: u64,
+        progress: recho_core::native::ComposerProgress,
+    },
     ComposerSocket {
         id: String,
         event: &'static str,
@@ -613,10 +621,9 @@ async fn run(
     let mut file_picker = JoinSet::<(HarAction, Result<Option<PathBuf>, String>)>::new();
     let mut body_save: Option<response::SaveHandle> = None;
     let mut history_delete: Option<(String, HistoryDeletePlan)> = None;
-    type PendingRequest<'a> =
-        Pin<Box<dyn Future<Output = Result<records::RequestResponse, String>> + 'a>>;
-    let mut request_id = 0;
-    let mut pending_request: Option<PendingRequest<'_>> = None;
+    let mut pending_requests = FuturesUnordered::new();
+    let mut request_handles = BTreeMap::new();
+    let (progress_out, mut progress_in) = mpsc::channel(8);
     let mut composer_sockets = records::Sockets::default();
     let mut previous_breakpoints = Value::Null;
     let mut transfer = Some(rule_workspace::Transfer::default());
@@ -653,18 +660,21 @@ async fn run(
                     if saved { publish(Message::Notice { message: "已保存正文".into() }); }
                 })
             }
-            result = async {
-                match pending_request.as_mut() {
-                    Some(request) => request.await,
-                    None => std::future::pending().await,
+            Some((request, result)) = pending_requests.next(), if !pending_requests.is_empty() => {
+                if let Ok(result) = result {
+                    request_handles.remove(&request);
+                    let (response, error) = match result {
+                        Ok(response) => (Some(response), None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    publish(Message::RequestResult { request, response, error });
                 }
-            }, if pending_request.is_some() => {
-                pending_request = None;
-                let (response, error) = match result {
-                    Ok(response) => (Some(response), None),
-                    Err(error) => (None, Some(error)),
-                };
-                publish(Message::RequestResult { request: request_id, response, error });
+                Ok(())
+            }
+            Some((request, progress)) = progress_in.recv() => {
+                if request_handles.contains_key(&request) {
+                    publish(Message::RequestProgress { request, progress });
+                }
                 Ok(())
             }
             selected = file_picker.join_next(), if !file_picker.is_empty() => {
@@ -1040,19 +1050,22 @@ async fn run(
                     Ok(())
                 }
                 Some(Command::SendRequest { request, draft }) => {
-                    if pending_request.is_some() {
-                        publish(Message::RequestResult { request, response: None, error: Some("已有请求正在发送".into()) });
+                    if request_handles.len() >= 100 {
+                        publish(Message::RequestResult { request, response: None, error: Some("最多同时发送 100 个请求".into()) });
                     } else {
-                        request_id = request;
-                        pending_request = Some(Box::pin(records::send(&engine, draft)));
+                        let (handle, registration) = AbortHandle::new_pair();
+                        request_handles.insert(request, handle);
+                        let engine = &engine;
+                        let progress = progress_out.clone();
+                        pending_requests.push(Box::pin(async move {
+                            (request, Abortable::new(records::send(engine, draft, Some((request, progress))), registration).await)
+                        }));
                     }
                     Ok(())
                 }
-                Some(Command::CancelRequest { request, raw_id }) => {
-                    if request == request_id && pending_request.take().is_some() {
-                        if let Some(id) = raw_id {
-                            let _ = engine.request("POST", "/request/raw/cancel", json!({"requestID":id})).await;
-                        }
+                Some(Command::CancelRequest { request }) => {
+                    if let Some(handle) = request_handles.remove(&request) {
+                        handle.abort();
                         publish(Message::RequestResult { request, response: None, error: Some("已取消请求".into()) });
                     }
                     Ok(())
@@ -1231,7 +1244,7 @@ async fn run(
     {
         eprintln!("Could not restore the system proxy before exit: {error}");
     }
-    drop(pending_request);
+    drop(pending_requests);
     drop(pending_rule);
     engine.stop().await;
     publish(Message::Closed);
@@ -1618,6 +1631,89 @@ fn body_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn composer_sends_in_parallel_and_cancels_only_the_selected_request() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let directory = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (slow_started, slow) = tokio::sync::oneshot::channel();
+        let fixture = tokio::spawn(async move {
+            let (mut slow_socket, _) = listener.accept().await.unwrap();
+            assert_ne!(slow_socket.read_u8().await.unwrap(), 0);
+            slow_started.send(()).unwrap();
+            let (mut fast_socket, _) = listener.accept().await.unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(fast_socket.read_u8().await.unwrap());
+            }
+            fast_socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+            let mut unread = Vec::new();
+            slow_socket.read_to_end(&mut unread).await.unwrap();
+        });
+        let (commands, inbox) = mpsc::channel(8);
+        let (publish, mut events) = mpsc::unbounded_channel();
+        let worker = start(
+            directory.path().to_owned(),
+            Some(0),
+            inbox,
+            move |message| {
+                let _ = publish.send(message);
+            },
+        )
+        .unwrap();
+        let test = tokio::time::timeout(Duration::from_secs(5), async {
+            commands.send(Command::Ready).await.unwrap();
+            let mut draft = crate::composer::draft("http");
+            draft["url"] = json!(format!("http://{address}/slow"));
+            commands
+                .send(Command::SendRequest { request: 1, draft })
+                .await
+                .unwrap();
+            slow.await.unwrap();
+            let mut draft = crate::composer::draft("http");
+            draft["url"] = json!(format!("http://{address}/fast"));
+            commands
+                .send(Command::SendRequest { request: 2, draft })
+                .await
+                .unwrap();
+            loop {
+                if let Message::RequestResult {
+                    request,
+                    response,
+                    error,
+                } = events.recv().await.unwrap()
+                {
+                    assert_eq!(request, 2);
+                    assert!(response.is_some());
+                    assert!(error.is_none());
+                    break;
+                }
+            }
+            commands
+                .send(Command::CancelRequest { request: 1 })
+                .await
+                .unwrap();
+            loop {
+                if let Message::RequestResult { request, error, .. } = events.recv().await.unwrap()
+                {
+                    assert_eq!(request, 1);
+                    assert_eq!(error.as_deref(), Some("已取消请求"));
+                    break;
+                }
+            }
+            fixture.await.unwrap();
+        })
+        .await;
+        let _ = commands.send(Command::Close).await;
+        worker.join().unwrap();
+        test.unwrap();
+    }
 
     #[test]
     fn ipc_accepts_detail_phase_and_rejects_native_close() {

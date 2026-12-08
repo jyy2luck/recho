@@ -10,7 +10,7 @@ pub(crate) mod script_share;
 use payload::curl;
 
 pub(super) const DEFAULT_FOLDER: &str = "我的集合";
-const VERSIONS: [&str; 3] = ["HTTP/1.1", "HTTP/2", "HTTP/3"];
+const VERSIONS: [&str; 4] = ["AUTO", "HTTP/1.1", "HTTP/2", "HTTP/3"];
 const RAW_BODY: &str = "GET / HTTP/1.1\r\nUser-Agent: recho/0.1.0\r\n\r\n";
 const PYTHON_SCRIPT: &str = "def onRequest(context, request):\n    return request\n\ndef onResponse(context, response):\n    return response\n";
 
@@ -172,6 +172,8 @@ pub(crate) fn apply_curl(request: &mut Value, mut imported: Value) {
         "authorizationSecret",
         "authorizationLocation",
         "protocolVersion",
+        "followRedirects",
+        "requestTimeout",
     ] {
         request[key] = imported[key].take();
     }

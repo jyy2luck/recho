@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use std::{fs::File, io::Read, path::Path};
 use url::{Url, form_urlencoded};
 
-const LIMIT: usize = 16 * 1024 * 1024;
+pub(super) const LIMIT: usize = 16 * 1024 * 1024;
 
 pub(crate) fn render(source: &str, variables: &Map<String, Value>) -> Result<String, String> {
     let mut remaining = source;
@@ -59,6 +59,10 @@ fn header(headers: &mut String, name: &str, value: &str) -> Result<(), String> {
     headers.push_str(value);
     Ok(())
 }
+fn is_header(line: &str, name: &str) -> bool {
+    line.split_once(':')
+        .is_some_and(|(key, _)| key.eq_ignore_ascii_case(name))
+}
 pub(super) fn file_bytes(path: &str, remaining: usize) -> Result<Vec<u8>, String> {
     if !Path::new(path).is_absolute() {
         return Err("请填写绝对文件路径".into());
@@ -81,12 +85,81 @@ pub(super) fn file_bytes(path: &str, remaining: usize) -> Result<Vec<u8>, String
     Ok(bytes)
 }
 
+fn request_url(request: &Value, variables: &Map<String, Value>) -> Result<String, String> {
+    let source = text(request, "url").trim();
+    let (address, fragment) = source
+        .split_once('#')
+        .map_or((source, None), |(address, fragment)| {
+            (address, Some(fragment))
+        });
+    let Some((base, original)) = address.split_once('?') else {
+        return render(source, variables);
+    };
+    let encoded = |name: &str, value: &str| {
+        let mut serializer = form_urlencoded::Serializer::new(String::new());
+        serializer.append_pair(name, value);
+        serializer.finish()
+    };
+    let fields = rows(request, "queryFields")
+        .iter()
+        .filter(|entry| entry["enabled"] != false)
+        .filter_map(|entry| {
+            let name = text(entry, "name");
+            let value = text(entry, "value");
+            let raw = text(entry, "raw");
+            if name.is_empty() && value.is_empty() && raw.is_empty() {
+                return None;
+            }
+            let preserved = !raw.is_empty()
+                && name == text(entry, "originalName")
+                && value == text(entry, "originalValue");
+            let encoded_value = if preserved {
+                raw.to_owned()
+            } else {
+                encoded(name, value)
+            };
+            Some((name, value, encoded_value, preserved))
+        })
+        .collect::<Vec<_>>();
+    let stored = fields
+        .iter()
+        .map(|(_, _, entry, _)| entry.as_str())
+        .collect::<Vec<_>>()
+        .join("&");
+    if fields.is_empty() || stored != original {
+        return render(source, variables);
+    }
+    let mut url = render(base, variables)?;
+    let mut separator = '?';
+    for (name, value, entry, preserved) in fields {
+        let pair = if preserved && !entry.contains("{{") {
+            entry
+        } else {
+            encoded(&render(name, variables)?, &render(value, variables)?)
+        };
+        if url.len().saturating_add(pair.len()).saturating_add(1) > LIMIT {
+            return Err("URL 超过 16 MiB".into());
+        }
+        url.push(separator);
+        url.push_str(&pair);
+        separator = '&';
+    }
+    if let Some(fragment) = fragment {
+        url.push('#');
+        url.push_str(&render(fragment, variables)?);
+    }
+    if url.len() > LIMIT {
+        return Err("URL 超过 16 MiB".into());
+    }
+    Ok(url)
+}
+
 pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result<Value, String> {
     if request["bodyIncomplete"] == true {
         return Err("请补全捕获的请求正文".into());
     }
     let field = |key| render(text(request, key), variables);
-    let url = field("url")?;
+    let url = request_url(request, variables)?;
     let url = url.trim();
     let mut parsed = Url::parse(url).map_err(|_| "请输入有效的 HTTP/HTTPS URL")?;
     if !["http", "https"].contains(&parsed.scheme())
@@ -122,6 +195,13 @@ pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result
                 "Authorization",
                 &format!("Bearer {}", field("authorizationSecret")?),
             )?,
+            "Digest" => {
+                headers = headers
+                    .lines()
+                    .filter(|line| !is_header(line, "Authorization"))
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+            }
             "API Key" => {
                 let name = field("authorizationUser")?;
                 let value = field("authorizationSecret")?;
@@ -149,7 +229,8 @@ pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result
                     && (!text(field, "name").is_empty() || !text(field, "value").is_empty())
             })
         };
-        match text(request, "bodyMode") {
+        let body_mode = text(request, "bodyMode");
+        match body_mode {
             "表单 URL 编码" => {
                 let mut form = form_urlencoded::Serializer::new(String::new());
                 for entry in body_fields() {
@@ -247,7 +328,31 @@ pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result
                 result["bodyBase64"] = json!(encoded);
             }
             _ => {
-                result["body"] = json!(field("body")?);
+                let body = field("body")?;
+                match body_mode {
+                    "JSON" => {
+                        serde_json::from_str::<&serde_json::value::RawValue>(&body)
+                            .map_err(|error| format!("请求正文 JSON 无效：{error}"))?;
+                    }
+                    "XML" => {
+                        roxmltree::Document::parse(&body)
+                            .map_err(|error| format!("请求正文 XML 无效：{error}"))?;
+                    }
+                    _ => {}
+                }
+                result["body"] = json!(body);
+            }
+        }
+        if !matches!(body_mode, "文件" | "表单 URL 编码" | "Multipart") {
+            let mime = field("bodyMIME")?;
+            if !mime.is_empty() {
+                header(&mut headers, "Content-Type", &mime)?;
+            } else if !headers.lines().any(|line| is_header(line, "Content-Type")) {
+                match body_mode {
+                    "JSON" => header(&mut headers, "Content-Type", "application/json")?,
+                    "XML" => header(&mut headers, "Content-Type", "application/xml")?,
+                    _ => {}
+                }
             }
         }
         result["headers"] = json!(headers);
@@ -262,6 +367,50 @@ pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result
         }
     }
     Ok(result)
+}
+
+pub(crate) fn digest_headers(
+    request: &Value,
+    url: &Url,
+    response_headers: &str,
+    credentials: &(String, String),
+) -> Result<Option<String>, String> {
+    let Some(mut challenge) = response_headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        let (scheme, parameters) = value.trim().split_once(char::is_whitespace)?;
+        if !name.eq_ignore_ascii_case("www-authenticate")
+            || !scheme.eq_ignore_ascii_case("digest")
+            || !parameters.is_ascii()
+        {
+            return None;
+        }
+        digest_auth::parse(parameters).ok()
+    }) else {
+        return Ok(None);
+    };
+    let bytes = request["bodyBase64"]
+        .as_str()
+        .map(|encoded| STANDARD.decode(encoded).map_err(|_| "Base64 正文编码无效"))
+        .transpose()?;
+    let body = bytes
+        .as_deref()
+        .unwrap_or_else(|| text(request, "body").as_bytes());
+    let uri = &url[url::Position::BeforePath..url::Position::AfterQuery];
+    let context = digest_auth::AuthContext::new_with_method(
+        credentials.0.as_str(),
+        credentials.1.as_str(),
+        uri,
+        Some(body),
+        digest_auth::HttpMethod(text(request, "method").into()),
+    );
+    let value = challenge
+        .respond(&context)
+        .map_err(|_| "无法生成 Digest 授权")?
+        .to_string();
+    let mut headers = text(request, "headers").to_owned();
+    http::header::HeaderValue::from_str(&value).map_err(|_| "Digest 授权字段无效")?;
+    header(&mut headers, "Authorization", &value)?;
+    Ok(Some(headers))
 }
 
 // Import the subset exported by this editor. Parse arguments as data, never run curl or a shell.
@@ -313,10 +462,14 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
         return Err("请输入以 curl 开头的命令".into());
     }
     let mut request = draft("http");
+    request["followRedirects"] = json!(false);
+    request["protocolVersion"] = json!("AUTO");
     let mut method = None;
     let mut url = None;
     let mut body: Option<String> = None;
     let mut headers = Vec::new();
+    let mut json_body = false;
+    let mut authorization = "Basic";
     while let Some(arg) = words.next() {
         let (option, value) = if arg.starts_with("--") {
             arg.split_once('=')
@@ -342,19 +495,18 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
                 }
                 headers.push(line);
             }
-            "-d" | "--data" | "--data-raw" | "--data-binary" | "--json" => {
+            "-d" | "--data" | "--data-ascii" | "--data-raw" | "--data-binary" | "--json" => {
                 let value = next()?;
                 if option != "--data-raw" && value.starts_with('@') {
                     return Err("cURL 文件引用需在编辑器中手动选择".into());
                 }
-                if option == "--json" {
-                    headers.push("Content-Type: application/json".into());
-                }
-                let bytes = body.get_or_insert_with(String::new);
-                if !bytes.is_empty() {
+                if let Some(bytes) = body.as_mut()
+                    && option != "--json"
+                {
                     bytes.push('&');
                 }
-                bytes.push_str(&value);
+                body.get_or_insert_with(String::new).push_str(&value);
+                json_body |= option == "--json";
             }
             "--url" => {
                 if url.is_some() {
@@ -365,14 +517,24 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
             "--http1.1" => request["protocolVersion"] = json!("HTTP/1.1"),
             "--http2" => request["protocolVersion"] = json!("HTTP/2"),
             "--http3" | "--http3-only" => request["protocolVersion"] = json!("HTTP/3"),
+            "--digest" => authorization = "Digest",
+            "--basic" => authorization = "Basic",
+            "-L" | "--location" => request["followRedirects"] = json!(true),
+            "-m" | "--max-time" => {
+                let seconds: f64 = next()?.parse().map_err(|_| "cURL 超时无效")?;
+                if !seconds.is_finite() || !(0.0..=3600.0).contains(&seconds) {
+                    return Err("cURL 超时必须在 0 到 3600 秒之间".into());
+                }
+                request["requestTimeout"] = json!(seconds);
+            }
             "-u" | "--user" => {
                 let credentials = next()?;
                 let (user, secret) = credentials
                     .split_once(':')
                     .ok_or("Basic 授权需要 username:password")?;
-                request["authorizationType"] = json!("Basic");
                 request["authorizationUser"] = json!(user);
                 request["authorizationSecret"] = json!(secret);
+                request["authorizationType"] = json!(authorization);
             }
             "-s" | "--silent" | "-S" | "--show-error" | "-v" | "--verbose" | "--compressed" => {}
             value if !value.starts_with('-') => {
@@ -384,6 +546,30 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
             _ => return Err(format!("暂不支持 cURL 参数 {option}")),
         }
     }
+    if request["authorizationType"] != "无" {
+        request["authorizationType"] = json!(authorization);
+    }
+    if body.is_some() {
+        for (name, default) in [
+            (
+                "Content-Type",
+                if json_body {
+                    "application/json"
+                } else {
+                    "application/x-www-form-urlencoded"
+                },
+            ),
+            ("Accept", if json_body { "application/json" } else { "*/*" }),
+        ] {
+            if !headers.iter().any(|line| is_header(line, name)) {
+                headers.push(format!("{name}: {default}"));
+            }
+        }
+    }
+    headers.retain(|line| {
+        line.split_once(':')
+            .is_some_and(|(_, value)| !value.trim().is_empty())
+    });
     let url = url.ok_or("cURL 命令缺少 URL")?;
     let parsed = Url::parse(&url).map_err(|_| "请输入完整的 HTTP/HTTPS URL")?;
     let method = method.unwrap_or_else(|| if body.is_some() { "POST" } else { "GET" }.into());
@@ -395,8 +581,8 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
     Ok(request)
 }
 
-pub(crate) fn curl(request: &Value, variables: &Map<String, Value>) -> Result<String, String> {
-    let request = payload(request, variables)?;
+pub(crate) fn curl(draft: &Value, variables: &Map<String, Value>) -> Result<String, String> {
+    let request = payload(draft, variables)?;
     if request.get("bodyBase64").is_some() {
         return Err("二进制正文请导出请求 JSON 后使用 API 编辑器发送".into());
     }
@@ -412,13 +598,38 @@ pub(crate) fn curl(request: &Value, variables: &Map<String, Value>) -> Result<St
     {
         result.push_str(&format!(" -H {}", quote(line)));
     }
+    if draft["authorizationType"] == "Digest" {
+        let username = render(text(draft, "authorizationUser"), variables)?;
+        let password = render(text(draft, "authorizationSecret"), variables)?;
+        result.push_str(&format!(
+            " --digest -u {}",
+            quote(&format!("{username}:{password}"))
+        ));
+    }
     match text(&request, "protocol") {
         "HTTP/1.1" => result.push_str(" --http1.1"),
         "HTTP/2" => result.push_str(" --http2"),
         "HTTP/3" => result.push_str(" --http3-only"),
         _ => {}
     }
+    if draft["followRedirects"] == true {
+        result.push_str(" --location");
+    }
+    if let Some(seconds) = draft["requestTimeout"]
+        .as_f64()
+        .filter(|seconds| *seconds > 0.0)
+    {
+        result.push_str(&format!(" --max-time {seconds}"));
+    }
     if !text(&request, "body").is_empty() {
+        for name in ["Content-Type", "Accept"] {
+            if !text(&request, "headers")
+                .lines()
+                .any(|line| is_header(line, name))
+            {
+                result.push_str(&format!(" -H '{}:'", name));
+            }
+        }
         result.push_str(&format!(" --data-raw {}", quote(text(&request, "body"))));
     }
     Ok(result)
@@ -427,6 +638,92 @@ pub(crate) fn curl(request: &Value, variables: &Map<String, Value>) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expands_query_variables_before_encoding_and_honors_text_mime() {
+        let mut request = draft("http");
+        request["url"] = json!("{{base}}/echo?keep=%2f&q=%7B%7Bvalue%7D%7D#fragment");
+        request["queryFields"] = json!([
+            {"name":"keep","value":"/","raw":"keep=%2f","originalName":"keep","originalValue":"/","enabled":true},
+            {"name":"q","value":"{{value}}","enabled":true},
+            {"name":"off","value":"{{undefined}}","enabled":false}
+        ]);
+        request["body"] = json!("{\"ok\":true}");
+        request["bodyMIME"] = json!("application/json");
+        let variables = Map::from_iter([
+            ("base".into(), json!("https://example.test")),
+            ("value".into(), json!("中文 + /&")),
+        ]);
+        let result = payload(&request, &variables).unwrap();
+        assert_eq!(
+            result["url"],
+            "https://example.test/echo?keep=%2f&q=%E4%B8%AD%E6%96%87+%2B+%2F%26#fragment"
+        );
+        assert_eq!(result["headers"], "Content-Type: application/json");
+
+        request["url"] = json!("https://example.test/echo?updated=1");
+        assert_eq!(
+            payload(&request, &variables).unwrap()["url"],
+            request["url"]
+        );
+    }
+
+    #[test]
+    fn curl_import_keeps_wire_defaults_and_explicit_overrides() {
+        let json = request_from_curl(r#"curl -L --max-time 4.5 --json '{"a":' --json '1}' -H 'accept: text/plain' https://example.test/"#).unwrap();
+        assert_eq!(json["body"], "{\"a\":1}");
+        assert_eq!(
+            json["headers"],
+            "accept: text/plain\r\nContent-Type: application/json"
+        );
+        assert_eq!(json["followRedirects"], true);
+        assert_eq!(json["requestTimeout"], 4.5);
+        let output = curl(&json, &Map::new()).unwrap();
+        assert!(output.contains("--location --max-time 4.5"));
+
+        let form = request_from_curl("curl -d a=1 -d b=2 -H 'Content-Type:' https://example.test/")
+            .unwrap();
+        assert_eq!(form["method"], "POST");
+        assert_eq!(form["body"], "a=1&b=2");
+        assert_eq!(form["headers"], "Accept: */*");
+
+        let digest = request_from_curl("curl -u user:pass --digest https://example.test/").unwrap();
+        assert_eq!(digest["authorizationType"], "Digest");
+        assert!(
+            curl(&digest, &Map::new())
+                .unwrap()
+                .contains("--digest -u 'user:pass'")
+        );
+    }
+
+    #[test]
+    fn json_and_xml_modes_validate_expanded_body_and_set_default_media_type() {
+        let mut request = draft("http");
+        request["url"] = json!("http://127.0.0.1/");
+        let variables = Map::from_iter([("value".into(), json!("42"))]);
+        for (body_mode, source, expanded, mime) in [
+            (
+                "JSON",
+                r#"{"value":{{value}},"number":9007199254740993}"#,
+                r#"{"value":42,"number":9007199254740993}"#,
+                "application/json",
+            ),
+            (
+                "XML",
+                "<value>{{value}}</value>",
+                "<value>42</value>",
+                "application/xml",
+            ),
+        ] {
+            request["bodyMode"] = json!(body_mode);
+            request["body"] = json!(source);
+            let result = payload(&request, &variables).unwrap();
+            assert_eq!(result["body"], expanded);
+            assert_eq!(result["headers"], format!("Content-Type: {mime}"));
+            request["body"] = json!("incomplete");
+            assert!(payload(&request, &variables).is_err());
+        }
+    }
 
     #[test]
     fn api_key_authorization_supports_headers_and_encoded_query_parameters() {
@@ -456,7 +753,10 @@ mod tests {
     fn preserves_duplicate_headers_query_encoding_and_binary_data() {
         let mut request = request_from_curl("curl -X POST 'https://example.test/?a=%2f&a=2#frag' -H 'X-Test: one' -H 'x-test: two' --data-raw 'we'\\''re'").unwrap();
         assert_eq!(text(&request, "body"), "we're");
-        assert_eq!(text(&request, "headers"), "X-Test: one\r\nx-test: two");
+        assert_eq!(
+            text(&request, "headers"),
+            "X-Test: one\r\nx-test: two\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept: */*"
+        );
         assert_eq!(
             text(&request, "url"),
             "https://example.test/?a=%2f&a=2#frag"
@@ -475,7 +775,7 @@ mod tests {
         assert_eq!(result["bodyBase64"], "AAEC/w==");
         assert_eq!(
             result["headers"],
-            "X-Test: one\r\nx-test: two\r\nAuthorization: Bearer local-token"
+            "X-Test: one\r\nx-test: two\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept: */*\r\nAuthorization: Bearer local-token"
         );
         assert!(request_from_curl("curl -d @password.txt https://example.test/").is_err());
         request["authorizationSecret"] = json!("foo\r\nbar");

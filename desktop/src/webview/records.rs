@@ -1,12 +1,12 @@
 use crate::composer::{
     self,
-    payload::{curl, payload, render, request_from_curl},
+    payload::{curl, digest_headers, payload, render, request_from_curl},
     protocol::{
         self,
         socket::{Event as SocketEvent, Socket},
     },
 };
-use recho_core::native::{DesktopEngine, Phase};
+use recho_core::native::{ComposerProgress, DesktopEngine, Phase};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -31,6 +31,11 @@ pub(super) enum LibrarySave {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum WorkspaceAction {
     ComposerState,
+    CookieJar {
+        url: String,
+        #[serde(default)]
+        clear: bool,
+    },
     PutDraft {
         draft: Value,
     },
@@ -222,6 +227,18 @@ pub(super) async fn workspace(
 ) -> Result<Value, String> {
     match action {
         WorkspaceAction::ComposerState => Ok(composer_state(&composer_archive(engine).await?)),
+        WorkspaceAction::CookieJar { url, clear } => {
+            let address = url.split(['?', '#']).next().unwrap_or_default().trim();
+            let address = if clear {
+                address.to_owned()
+            } else {
+                render(
+                    address,
+                    &composer::environments(&composer_archive(engine).await?),
+                )?
+            };
+            engine.composer_cookie_jar(&address, clear)
+        }
         WorkspaceAction::PutDraft { draft } => {
             update_archive(engine, |document| {
                 let draft = validated_draft(&draft)?;
@@ -750,6 +767,188 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_composer_reports_transport_errors_and_controls_redirects() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(data.path().join("profile"), Some(0))
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let end_stream = std::sync::Arc::new(tokio::sync::Notify::new());
+        let fixture_signal = end_stream.clone();
+        let origin = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let fixture_signal = fixture_signal.clone();
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    while !bytes.ends_with(b"\r\n\r\n") {
+                        let Ok(byte) = socket.read_u8().await else {
+                            return;
+                        };
+                        bytes.push(byte);
+                    }
+                    let request = String::from_utf8(bytes).unwrap();
+                    let response = if request.starts_with("GET /digest?q=1 ") {
+                        let valid = request
+                            .lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(header, _)| header.eq_ignore_ascii_case("authorization"))
+                            .and_then(|(_, value)| {
+                                digest_auth::AuthorizationHeader::parse(value).ok()
+                            })
+                            .is_some_and(|mut value| {
+                                let expected = value.response.clone();
+                                value.digest(&digest_auth::AuthContext::new(
+                                    "tester",
+                                    "fixture-password",
+                                    "/digest?q=1",
+                                ));
+                                value.response == expected
+                                    && value.username == "tester"
+                                    && value.uri == "/digest?q=1"
+                            });
+                        if valid {
+                            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        } else {
+                            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"test\", nonce=\"nonce\", algorithm=SHA-256, qop=\"auth\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        }
+                    } else if request.starts_with("GET /moved ") {
+                        "HTTP/1.1 302 Found\r\nLocation: /final\r\nSet-Cookie: fixture=one; Path=/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else if request.starts_with("GET /sse ") {
+                        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 23\r\nConnection: close\r\n\r\ndata: one\n\n").await;
+                        fixture_signal.notified().await;
+                        "data: last\n\n"
+                    } else if request.starts_with("GET /final ")
+                        && request
+                            .lines()
+                            .any(|line| line.eq_ignore_ascii_case("cookie: fixture=one"))
+                    {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nwith"
+                    } else if request.starts_with("GET /slow ") {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        return;
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone"
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        let mut draft = composer::draft("http");
+        draft["protocolVersion"] = json!("AUTO");
+        draft["url"] = json!(format!("http://{address}/moved"));
+        let response = send(&engine, draft.clone(), None).await.unwrap();
+        assert_eq!(response.status, 302);
+
+        draft["followRedirects"] = json!(true);
+        draft["useCookies"] = json!(true);
+        let response = send(&engine, draft.clone(), None).await.unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.protocol, "HTTP/1.1");
+        assert_eq!(response.body, "with");
+        draft["url"] = json!(format!("http://{address}/final"));
+        let response = send(&engine, draft.clone(), None).await.unwrap();
+        assert_eq!(response.body, "with");
+        let jar = Box::pin(workspace(
+            &engine,
+            WorkspaceAction::CookieJar {
+                url: format!("http://{address}/ignored?query={{{{unset}}}}"),
+                clear: false,
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(jar["origin"], format!("http://{address}"));
+        assert_eq!(jar["cookies"][0]["name"], "fixture");
+        assert_eq!(jar["cookies"][0]["value"], "one");
+        assert_eq!(jar["cookies"][0]["path"], "/final");
+        let empty = Box::pin(workspace(
+            &engine,
+            WorkspaceAction::CookieJar {
+                url: "http://localhost".into(),
+                clear: true,
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(empty["cookies"], json!([]));
+        assert_eq!(
+            send(&engine, draft.clone(), None).await.unwrap().body,
+            "with"
+        );
+        draft["useCookies"] = json!(false);
+        let response = send(&engine, draft.clone(), None).await.unwrap();
+        assert_eq!(response.body, "done");
+        let empty = Box::pin(workspace(
+            &engine,
+            WorkspaceAction::CookieJar {
+                url: jar["origin"].as_str().unwrap().to_owned(),
+                clear: true,
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(empty["cookies"], json!([]));
+        draft["useCookies"] = json!(true);
+        assert_eq!(
+            send(&engine, draft.clone(), None).await.unwrap().body,
+            "done"
+        );
+        draft["useCookies"] = json!(false);
+
+        draft["url"] = json!(format!("http://{address}/sse"));
+        let (sender, mut progress) = tokio::sync::mpsc::channel(2);
+        let (response, first_event) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                tokio::join!(send(&engine, draft.clone(), Some((9, sender))), async {
+                    let preview = progress.recv().await.unwrap();
+                    end_stream.notify_one();
+                    preview
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(first_event.0, 9);
+        assert_eq!(first_event.1.body, "data: one\n\n");
+        assert_eq!(response.unwrap().body, "data: one\n\ndata: last\n\n");
+
+        let mut authenticated = draft.clone();
+        authenticated["url"] = json!(format!("http://{address}/digest?q=1"));
+        authenticated["authorizationType"] = json!("Digest");
+        authenticated["authorizationUser"] = json!("tester");
+        authenticated["authorizationSecret"] = json!("fixture-password");
+        let response = send(&engine, authenticated.clone(), None).await.unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, "ok");
+        authenticated["authorizationSecret"] = json!("wrong");
+        assert_eq!(
+            send(&engine, authenticated, None).await.unwrap().status,
+            401
+        );
+
+        draft["url"] = json!(format!("http://{address}/slow"));
+        draft["requestTimeout"] = json!(0.05);
+        assert!(
+            send(&engine, draft.clone(), None)
+                .await
+                .err()
+                .unwrap()
+                .contains("超时")
+        );
+
+        origin.abort();
+        let _ = origin.await;
+        draft["requestTimeout"] = json!(0);
+        let response = send(&engine, draft, None).await.unwrap();
+        assert_eq!(response.status, 0);
+        assert!(response.error.is_some());
+        engine.stop().await;
+    }
+
+    #[tokio::test]
     async fn imported_har_can_be_exported_and_saved_as_a_bookmark() {
         let data = tempfile::tempdir().unwrap();
         let engine = DesktopEngine::start(data.path().join("profile"), Some(0))
@@ -874,9 +1073,11 @@ pub(super) struct RequestResponse {
     status: u64,
     protocol: String,
     duration: u64,
+    timestamps: [Option<String>; 4],
     headers: String,
     body: String,
     truncated: bool,
+    error: Option<String>,
     tests: Value,
     logs: Value,
 }
@@ -885,17 +1086,178 @@ fn truncate(value: &str) -> &str {
     &value[..value.floor_char_boundary(MAX_RESPONSE_BYTES.min(value.len()))]
 }
 
-pub(super) async fn send(engine: &DesktopEngine, draft: Value) -> Result<RequestResponse, String> {
+type Progress = (u64, tokio::sync::mpsc::Sender<(u64, ComposerProgress)>);
+
+async fn send_http(
+    engine: &DesktopEngine,
+    mut body: Value,
+    follow: bool,
+    progress: Option<Progress>,
+    mut digest: Option<(String, String)>,
+) -> Result<Value, String> {
+    let send = |request: Value| {
+        let progress = progress.clone();
+        Box::pin(async move {
+            if let Some(progress) = progress {
+                engine.compose(request, progress).await
+            } else {
+                engine.request("POST", "/request", request).await
+            }
+        })
+    };
+    for redirect_count in 0..=10 {
+        let previous = url::Url::parse(body["url"].as_str().unwrap_or_default())
+            .map_err(|error| error.to_string())?;
+        let mut response = send(body.clone()).await?;
+        let same_challenge_target = response["url"]
+            .as_str()
+            .and_then(|url| url::Url::parse(url).ok())
+            .is_some_and(|url| url == previous)
+            && response["method"] == body["method"];
+        if response["status"] == 401
+            && response["error"].is_null()
+            && same_challenge_target
+            && let Some(credentials) = &digest
+            && let Some(headers) = digest_headers(
+                &body,
+                &previous,
+                response["responseHeaders"].as_str().unwrap_or_default(),
+                credentials,
+            )?
+        {
+            let mut retry = body.clone();
+            retry["headers"] = json!(headers);
+            response = send(retry).await?;
+        }
+        let current = response["url"]
+            .as_str()
+            .and_then(|url| url::Url::parse(url).ok())
+            .unwrap_or_else(|| previous.clone());
+        let response_headers = response["responseHeaders"].as_str().unwrap_or_default();
+        let status = response["status"].as_u64().unwrap_or_default();
+        if !follow || !response["error"].is_null() || !matches!(status, 301 | 302 | 303 | 307 | 308)
+        {
+            return Ok(response);
+        }
+        let Some(location) = response_headers.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case("location").then(|| value.trim())
+        }) else {
+            return Ok(response);
+        };
+        if redirect_count == 10 {
+            return Err("HTTP 重定向超过 10 次".into());
+        }
+        let target = current
+            .join(location)
+            .map_err(|error| format!("重定向地址无效：{error}"))?;
+        if !matches!(target.scheme(), "http" | "https")
+            || !target.username().is_empty()
+            || target.password().is_some()
+        {
+            return Err("重定向地址必须是无内嵌凭据的 HTTP/HTTPS URL".into());
+        }
+        let method = body["method"].as_str().unwrap_or_default();
+        let drop_body = (status == 303 && method != "HEAD")
+            || (matches!(status, 301 | 302) && method == "POST");
+        let same_origin =
+            previous.origin() == target.origin() && current.origin() == target.origin();
+        if !same_origin {
+            digest = None;
+        }
+        let request_headers = body["headers"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| {
+                let Some((name, _)) = line.split_once(':') else {
+                    return false;
+                };
+                let name = name.trim().to_ascii_lowercase();
+                name != "host"
+                    && !(drop_body
+                        && matches!(
+                            name.as_str(),
+                            "content-length"
+                                | "content-type"
+                                | "content-encoding"
+                                | "transfer-encoding"
+                        ))
+                    && (same_origin
+                        || matches!(
+                            name.as_str(),
+                            "accept"
+                                | "accept-language"
+                                | "content-type"
+                                | "content-encoding"
+                                | "user-agent"
+                                | "mime-version"
+                        ))
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        body["headers"] = json!(request_headers);
+        body["url"] = json!(target.as_str());
+        let body_fields = body.as_object_mut().ok_or("请求格式无效")?;
+        if drop_body {
+            body_fields.insert("method".into(), json!("GET"));
+            body_fields.remove("body");
+            body_fields.remove("bodyBase64");
+        }
+        body_fields.remove("beforeScript");
+        body_fields.remove("pythonScript");
+        if response["variables"].is_object() {
+            body_fields.insert("variables".into(), response["variables"].clone());
+        }
+    }
+    unreachable!()
+}
+
+pub(super) async fn send(
+    engine: &DesktopEngine,
+    mut draft: Value,
+    progress: Option<Progress>,
+) -> Result<RequestResponse, String> {
     let archive = composer_archive(engine).await?;
     let variables = composer::environments(&archive);
     let mut body = payload(&draft, &variables)?;
+    body["useCookies"] = json!(draft["useCookies"] == true);
+    body["direct"] = json!(draft["proxyMode"] == "direct");
     let raw = draft["kind"] == "rawHTTP";
     if raw {
         body["requestID"] = json!(document_id(&draft["id"])?);
     }
-    let mut response = engine
-        .request("POST", if raw { "/request/raw" } else { "/request" }, body)
-        .await?;
+    let mut response = if raw {
+        engine.request("POST", "/request/raw", body).await?
+    } else {
+        let timeout = draft["requestTimeout"].as_f64().unwrap_or_default();
+        if !(0.0..=3600.0).contains(&timeout) {
+            return Err("HTTP 请求超时必须在 0 到 3600 秒之间".into());
+        }
+        let follow = draft["followRedirects"] == true;
+        let digest = if draft["authorizationType"] == "Digest" {
+            Some((
+                render(
+                    draft["authorizationUser"].as_str().unwrap_or_default(),
+                    &variables,
+                )?,
+                render(
+                    draft["authorizationSecret"].as_str().unwrap_or_default(),
+                    &variables,
+                )?,
+            ))
+        } else {
+            None
+        };
+        let request = send_http(engine, body, follow, progress, digest);
+        if timeout > 0.0 {
+            tokio::time::timeout(std::time::Duration::from_secs_f64(timeout), request)
+                .await
+                .map_err(|_| format!("HTTP 请求在 {timeout} 秒后超时"))??
+        } else {
+            request.await?
+        }
+    };
     if let Some(next) = response["variables"]
         .as_object()
         .filter(|next| *next != &variables)
@@ -917,6 +1279,13 @@ pub(super) async fn send(engine: &DesktopEngine, draft: Value) -> Result<Request
     Ok(RequestResponse {
         status: response["status"].as_u64().unwrap_or_default(),
         duration: response["duration"].as_u64().unwrap_or_default(),
+        timestamps: [
+            "startedAt",
+            "requestFinishedAt",
+            "responseStartedAt",
+            "responseFinishedAt",
+        ]
+        .map(|key| response[key].as_str().map(str::to_owned)),
         protocol: text("protocol").into(),
         headers: truncate(headers).into(),
         body: if binary {
@@ -927,6 +1296,7 @@ pub(super) async fn send(engine: &DesktopEngine, draft: Value) -> Result<Request
         truncated: headers.len() > MAX_RESPONSE_BYTES
             || body.len() > MAX_RESPONSE_BYTES
             || response["responseBodyComplete"] == false,
+        error: response["error"].as_str().map(str::to_owned),
         tests: response["tests"].clone(),
         logs: response["scriptLogs"].clone(),
     })

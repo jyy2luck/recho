@@ -19,7 +19,7 @@ use std::{
 };
 
 use base64::Engine as _;
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf as _, Bytes, BytesMut};
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
     Request, Response,
@@ -800,6 +800,9 @@ struct ApiExecution {
     variables: Value,
     logs: Vec<String>,
     tests: Vec<Value>,
+    use_cookies: bool,
+    direct: bool,
+    observer: Option<native::ComposerObserver>,
 }
 
 pub(crate) struct Engine {
@@ -808,6 +811,7 @@ pub(crate) struct Engine {
     authority: Authority,
     verified_tls_peers: Mutex<BTreeMap<std::net::IpAddr, Instant>>,
     client_tls: Arc<rustls::ClientConfig>,
+    composer_cookies: Mutex<std::collections::HashMap<url::Origin, cookie_store::CookieStore>>,
     history: Arc<Mutex<History>>,
     rules: Arc<Rules>,
     settings: SettingsStore,
@@ -1983,6 +1987,7 @@ impl Engine {
                     Ok(json_reply(200, json!({"cancelled": crate::raw_client::cancel(id)})))
                 }
                 ("POST", "/request") => {
+                    let observer = request.extensions_mut().remove::<native::ComposerObserver>();
                     let input = self.read_json(&mut request).await?;
                     let body = input
                         .get("body")
@@ -2044,7 +2049,7 @@ impl Engine {
                         })
                         .transpose()?
                         .unwrap_or("HTTP/1.1");
-                    if !["HTTP/1.1", "HTTP/2", "HTTP/3"].contains(&version) {
+                    if !["AUTO", "HTTP/1.1", "HTTP/2", "HTTP/3"].contains(&version) {
                         return Err(Error::bad("Unsupported HTTP protocol"));
                     }
                     let before = input
@@ -2088,6 +2093,9 @@ impl Engine {
                         variables,
                         logs: vec![],
                         tests: vec![],
+                        use_cookies: input["useCookies"] == true,
+                        direct: input["direct"] == true,
+                        observer,
                     };
                     if !before.trim().is_empty() {
                         if binary.is_some() {
@@ -2654,10 +2662,6 @@ impl Engine {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::new(503, "At most 100 requests may run concurrently"))?;
-        let version = options
-            .as_ref()
-            .map(|o| o.version.as_str())
-            .unwrap_or("AUTO");
         let policy = self
             .gateway_policy(
                 &self.settings.snapshot(),
@@ -2700,9 +2704,16 @@ impl Engine {
             tokio::time::sleep(self.config.timeout).await;
             return Err(Error::new(504, "Suspended by gateway request rule"));
         }
-        let response = self
-            .dispatch(req, incoming, bytes, record.clone(), permit, version)
-            .await;
+        // SOCKS requests reach this path through the nested HTTP connection.
+        let response = Box::pin(self.dispatch(
+            req,
+            incoming,
+            bytes,
+            record.clone(),
+            permit,
+            options.as_ref(),
+        ))
+        .await;
         guard.armed = false;
         if policy.block_response {
             record
@@ -2721,10 +2732,74 @@ impl Engine {
         }
         match response {
             Ok(mut response) if source == "composer" => {
+                let events = response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|header| header.to_str().ok())
+                    .is_some_and(|value| {
+                        value.split(';').next().is_some_and(|mime| {
+                            mime.trim().eq_ignore_ascii_case("text/event-stream")
+                        })
+                    });
+                let plain = response
+                    .headers()
+                    .get("content-encoding")
+                    .is_none_or(|value| value == "identity");
+                let observer = options
+                    .as_ref()
+                    .and_then(|options| options.observer.as_ref())
+                    .filter(|_| events && plain);
+                let status = response.status().as_u16();
+                let mut preview = BytesMut::new();
+                let mut truncated = false;
+                if options.as_ref().is_some_and(|options| options.use_cookies) {
+                    let recording = record.lock().unwrap();
+                    if let Ok(url) = parse_url(&recording.session.url)
+                        && let Some(values) = recording.response_headers.get("set-cookie")
+                        && let Ok(headers) = wire::header_values(values)
+                    {
+                        let mut stores = self.composer_cookies.lock().unwrap();
+                        let origin = url.origin();
+                        if stores.contains_key(&origin) || stores.len() < 256 {
+                            let store = stores.entry(origin).or_default();
+                            for header in headers.into_iter().filter(|header| header.len() <= 4096)
+                            {
+                                if store.iter_any().count() >= 64 {
+                                    store.clear();
+                                }
+                                let _ = store.parse(header, &url);
+                            }
+                        }
+                    }
+                }
                 while let Some(frame) = response.body_mut().frame().await {
-                    if let Err(error) = frame {
-                        record.lock().unwrap().finish(Some(error.message));
-                        break;
+                    match frame {
+                        Ok(frame) => {
+                            if let Some(observer) = observer
+                                && let Ok(bytes) = frame.into_data()
+                            {
+                                const LIMIT: usize = 64 * 1024;
+                                let tail = &bytes[bytes.len().saturating_sub(LIMIT)..];
+                                let remove = (preview.len() + tail.len()).saturating_sub(LIMIT);
+                                truncated |= remove != 0 || bytes.len() != tail.len();
+                                preview.advance(remove);
+                                preview.extend_from_slice(tail);
+                                if let Ok(permit) = observer.sender.try_reserve() {
+                                    permit.send((
+                                        observer.id,
+                                        native::ComposerProgress {
+                                            status,
+                                            body: String::from_utf8_lossy(&preview).into_owned(),
+                                            truncated,
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            record.lock().unwrap().finish(Some(error.message));
+                            break;
+                        }
                     }
                 }
                 if let Some(mut options) = options {
@@ -2816,7 +2891,9 @@ impl Engine {
                         }
                     }
                     let mut recording = record.lock().unwrap();
-                    recording.session.protocol = options.version;
+                    if options.version != "AUTO" {
+                        recording.session.protocol = options.version;
+                    }
                     if !options.after_script.trim().is_empty() && recording.session.error.is_none()
                     {
                         let result = (|| {
@@ -3022,8 +3099,9 @@ impl Engine {
         mut bytes: Option<Bytes>,
         record: Record,
         permit: OwnedSemaphorePermit,
-        version: &str,
+        options: Option<&ApiExecution>,
     ) -> Result<Reply> {
+        let version = options.map_or("AUTO", |options| options.version.as_str());
         if req
             .headers
             .get("content-length")
@@ -3140,6 +3218,19 @@ impl Engine {
             || (!prior_body.is_empty() && encoding_changed);
         let compare_headers = before_rules.headers != req.headers || body_changed;
         let url = parse_url(&req.url)?;
+        if options.is_some_and(|options| options.use_cookies)
+            && !req.headers.contains_key("cookie")
+            && let Some(store) = self.composer_cookies.lock().unwrap().get(&url.origin())
+        {
+            let cookie = store
+                .get_request_values(&url)
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if !cookie.is_empty() {
+                req.headers.insert("cookie".into(), json!(cookie));
+            }
+        }
         req.headers.entry("host".into()).or_insert(json!(
             &url[url::Position::BeforeHost..url::Position::AfterPort]
         ));
@@ -3196,7 +3287,9 @@ impl Engine {
             .flatten();
         simulate_network(preset, &record).await?;
         let destination = Destination::for_url(&settings, &url, route.as_ref())?;
-        let upstream = settings.upstream(host.trim_matches(['[', ']']), port);
+        let upstream = (!options.is_some_and(|options| options.direct))
+            .then(|| settings.upstream(host.trim_matches(['[', ']']), port))
+            .flatten();
         if version == "HTTP/3" && (upstream.is_some() || destination.mirror.is_some()) {
             return Err(Error::bad(
                 "HTTP/3 API requests require direct QUIC routing",
@@ -3918,6 +4011,7 @@ async fn start(config: Config) -> Result<Running> {
         authority,
         verified_tls_peers: Mutex::new(BTreeMap::new()),
         client_tls,
+        composer_cookies: Mutex::new(Default::default()),
         history,
         rules,
         settings,

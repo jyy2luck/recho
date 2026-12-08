@@ -1692,7 +1692,7 @@ window.rechoReceive = message => {
     case 'clipboard_written':
       report(message.error ? `无法访问剪贴板：${message.error}` : '已复制', Boolean(message.error));
       break;
-    case 'request_draft': case 'request_result': case 'record_workspace': case 'composer_changed': case 'composer_socket': records.receive(message); break;
+    case 'request_draft': case 'request_result': case 'request_progress': case 'record_workspace': case 'composer_changed': case 'composer_socket': records.receive(message); break;
     case 'collection': collections.receive(message); break;
     case 'library': case 'library_changed': library.receive(message); break;
     case 'history': receiveHistory(message); break;

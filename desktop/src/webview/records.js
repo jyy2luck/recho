@@ -51,6 +51,7 @@ function initializeRecords({send, dialog}) {
       bodyFields: [], bodyMIME: '', bodyFile: '', scriptEnabled: false, scriptLanguage: 'python',
       pythonScript: 'def onRequest(context, request):\n    return request\n\ndef onResponse(context, response):\n    return response\n',
       beforeScript: '', afterScript: '', timeout: 30, verifyTLS: true, autoSaveHistory: true,
+      followRedirects: !row && !saved, useCookies: !row && !saved,
       ...saved,
     };
     if (saved) draft.id = networkId();
@@ -341,7 +342,7 @@ function initializeRecords({send, dialog}) {
   function drawHttp(state, root) {
     const urlbar = make('div', '', 'workspace-toolbar composer-urlbar');
     const raw = state.draft.kind === 'rawHTTP';
-    if (!raw) { bound(state, urlbar, '方法', 'method'); bound(state, urlbar, '协议', 'protocolVersion', {'HTTP/1.1': 'HTTP/1.1', 'HTTP/2': 'HTTP/2', 'HTTP/3': 'HTTP/3'}); }
+    if (!raw) { bound(state, urlbar, '方法', 'method'); bound(state, urlbar, '协议', 'protocolVersion', {AUTO: '自动', 'HTTP/1.1': 'HTTP/1.1', 'HTTP/2': 'HTTP/2', 'HTTP/3': 'HTTP/3'}); }
     const url = state.controls.url = bound(state, urlbar, raw ? '服务器 URL' : '请求 URL', 'url');
     url.placeholder = 'https://example.com/';
     const sendButton = state.controls.send = workspaceButton('发送', () => transmit(state));
@@ -353,6 +354,7 @@ function initializeRecords({send, dialog}) {
       });
       url.addEventListener('input', () => {
         state.curlImport = null;
+        delete state.draft.queryFields;
         refreshComposerStatus(state);
       });
     }
@@ -415,14 +417,20 @@ function initializeRecords({send, dialog}) {
         return {name, value, raw, originalName: name, originalValue: value, enabled: true};
       });
     };
-    let entries = parse();
+    const serialize = entries => entries
+      .filter(entry => entry.enabled && (entry.name || entry.value || entry.raw))
+      .map(entry => entry.raw && entry.originalName === entry.name && entry.originalValue === entry.value
+        ? entry.raw : new URLSearchParams([[entry.name, entry.value]]).toString()).join('&');
+    const [base] = state.draft.url.split('#');
+    const queryStart = base.indexOf('?');
+    const savedQuery = queryStart < 0 ? '' : base.slice(queryStart + 1);
+    let entries = Array.isArray(state.draft.queryFields) && serialize(state.draft.queryFields) === savedQuery
+      ? state.draft.queryFields : parse();
     function update() {
       const address = state.draft.url;
       const hash = address.indexOf('#');
       const suffix = hash < 0 ? '' : address.slice(hash);
-      const each = entries.filter(entry => entry.enabled && (entry.name || entry.value || entry.raw));
-      const query = each.map(entry => entry.raw && entry.originalName === entry.name && entry.originalValue === entry.value
-        ? entry.raw : new URLSearchParams([[entry.name, entry.value]]).toString()).join('&');
+      const query = serialize(entries);
       state.draft.url = address.split('#')[0].split('?')[0] + (query ? '?' + query : '') + suffix;
       url.value = state.draft.url;
       state.draft.queryFields = entries;
@@ -445,18 +453,16 @@ function initializeRecords({send, dialog}) {
       }
       list.append(workspaceButton('添加参数', () => { entries.push({name: '', value: '', enabled: true}); draw(); }));
     }
-    if (state.draft.queryFields && state.queryUrl === state.draft.url) entries = state.draft.queryFields;
     draw();
     url.oninput = () => {
       if (!list.isConnected) return;
       entries = parse();
       draw();
     };
-    list.addEventListener('input', () => { state.queryUrl = state.draft.url; });
   }
 
   function drawBody(state, panel) {
-    const type = bound(state, panel, '正文类型', 'bodyMode', {'文本': '文本', Base64: 'Base64', '表单 URL 编码': '表单 URL 编码', Multipart: 'Multipart', '文件': '文件'});
+    const type = bound(state, panel, '正文类型', 'bodyMode', {'文本': '文本', JSON: 'JSON', XML: 'XML', Base64: 'Base64', '表单 URL 编码': '表单 URL 编码', Multipart: 'Multipart', '文件': '文件'});
     const body = make('div', '', 'workspace-editor');
     panel.append(body);
     function show() {
@@ -487,7 +493,8 @@ function initializeRecords({send, dialog}) {
         bound(state, body, 'MIME 类型', 'bodyMIME');
       } else {
         bound(state, body, '请求正文', 'body', 'lines');
-        bound(state, body, 'MIME 类型', 'bodyMIME');
+        const mime = bound(state, body, 'MIME 类型', 'bodyMIME');
+        mime.placeholder = {JSON: 'application/json', XML: 'application/xml'}[type.value] ?? '';
       }
     }
     type.addEventListener('change', show);
@@ -495,15 +502,15 @@ function initializeRecords({send, dialog}) {
   }
 
   function drawAuthorization(state, panel) {
-    const type = bound(state, panel, '授权类型', 'authorizationType', {'无': '无', Basic: 'Basic', Bearer: 'Bearer', 'API Key': 'API Key'});
+    const type = bound(state, panel, '授权类型', 'authorizationType', {'无': '无', Inherit: '继承集合授权', Basic: 'Basic', Digest: 'Digest', Bearer: 'Bearer', 'API Key': 'API Key'});
     const user = bound(state, panel, '用户名', 'authorizationUser');
     const password = bound(state, panel, '密码或令牌', 'authorizationSecret', 'password');
     const location = bound(state, panel, '添加到', 'authorizationLocation', {header: '请求头', query: '查询参数'});
     function show() {
       const apiKey = type.value === 'API Key';
-      user.parentElement.hidden = type.value !== 'Basic' && !apiKey;
+      user.parentElement.hidden = !['Basic', 'Digest', 'API Key'].includes(type.value);
       user.parentElement.firstChild.textContent = apiKey ? 'API Key 名称' : '用户名';
-      password.parentElement.hidden = type.value === '无';
+      password.parentElement.hidden = ['无', 'Inherit'].includes(type.value);
       location.parentElement.hidden = !apiKey;
     }
     type.addEventListener('change', show);
@@ -572,24 +579,89 @@ function initializeRecords({send, dialog}) {
       timeout.min = .05;
       timeout.max = 3600;
       timeout.step = .05;
-    } else panel.append(make('p', 'HTTP 请求超时由本地代理配置。', 'muted'));
+    } else {
+      bound(state, panel, '跟随重定向', 'followRedirects', 'checkbox');
+      bound(state, panel, '在本次运行中保存和发送 Cookie', 'useCookies', 'checkbox');
+      panel.append(workspaceButton('管理当前源 Cookie', () => openCookieJar(state)));
+      bound(state, panel, '上游代理', 'proxyMode', {inherit: '跟随 Recho', direct: '直连'});
+      const timeout = bound(state, panel, '总超时（秒，0 使用代理默认值）', 'requestTimeout', 'number');
+      timeout.min = 0;
+      timeout.max = 3600;
+      timeout.step = 'any';
+    }
+  }
+
+  function openCookieJar(state) {
+    const panel = make('section', '', 'workspace-editor');
+    const status = make('p', '', 'muted');
+    status.setAttribute('role', 'status');
+    const content = make('div');
+    const controls = make('div', '', 'workspace-toolbar');
+    const refresh = workspaceButton('刷新', () => load());
+    const clear = workspaceButton('清空此源 Cookie', () => load(true));
+    let origin;
+    clear.disabled = true;
+    controls.append(refresh, clear);
+    panel.append(status, content, controls);
+
+    function load(remove = false) {
+      refresh.disabled = clear.disabled = true;
+      status.textContent = remove ? '正在清空此源 Cookie…' : '正在读取 Cookie…';
+      requestWorkspace(panel, {type: 'cookie_jar', url: remove ? origin : state.draft.url, clear: remove}, (data, error) => {
+        if (!panel.closest('dialog')?.open) return;
+        refresh.disabled = false;
+        content.replaceChildren();
+        if (error) {
+          status.textContent = error;
+          return;
+        }
+        origin = data.origin;
+        const cookies = data.cookies ?? [];
+        status.textContent = origin + (cookies.length ? '' : ' · 暂无 Cookie');
+        clear.disabled = !cookies.length;
+        if (!cookies.length) return;
+        const [table, rows] = workspaceTable(['名称', '值', '域名', '路径', '属性']);
+        for (const cookie of cookies) {
+          const row = rows.insertRow();
+          row.insertCell().textContent = cookie.name;
+          const value = make('details');
+          value.append(make('summary', '查看值'), make('pre', cookie.value, 'composer-response-text'));
+          row.insertCell().append(value);
+          row.insertCell().textContent = cookie.domain ?? '';
+          row.insertCell().textContent = cookie.path;
+          row.insertCell().textContent = [cookie.secure && 'Secure', cookie.httpOnly && 'HttpOnly'].filter(Boolean).join(' · ');
+        }
+        content.append(table);
+      });
+    }
+    dialog('当前源 Cookie', panel);
+    panel.closest('dialog').addEventListener('close', () => content.replaceChildren(), {once: true});
+    load();
   }
 
   function transmit(state) {
     if (state.sending || state.loading || state.curlImport || state.volatile || !state.draft.url.trim()) return;
     if (state.draft.kind === 'http' && importUrlCurl(state, state.draft.url)) return;
-    state.sending = ++nextRequest;
+    const message = {type: 'send_request', request: ++nextRequest, draft: state.draft};
+    if (!fitsWebview(message)) {
+      state.notice = '请求超过 512 KiB 传输上限。HTTP 编辑器可使用文件正文。';
+      state.failed = true;
+      refreshComposerStatus(state);
+      return;
+    }
+    state.sending = message.request;
     requests.set(state.sending, state);
     state.notice = '正在发送请求';
     state.response = null;
+    state.progress = null;
     state.failed = false;
     refreshComposerStatus(state);
     drawResponse(state);
-    send({type: 'send_request', request: state.sending, draft: state.draft});
+    send(message);
   }
 
   function cancelRequest(state) {
-    send({type: 'cancel_request', request: state.sending, raw_id: state.draft.kind === 'rawHTTP' ? state.draft.id : null});
+    send({type: 'cancel_request', request: state.sending});
   }
 
   function drawResponse(state) {
@@ -597,13 +669,23 @@ function initializeRecords({send, dialog}) {
     if (!root) return;
     root.replaceChildren();
     const response = state.response;
-    if (!response && !state.events.length) return;
+    if (!response && !state.progress && !state.events.length) return;
     const nav = make('nav', '', 'workspace-toolbar');
     const body = make('pre', '', 'composer-response-text');
+    const cookies = (response?.headers || '').split(/\r?\n/)
+      .filter(line => /^set-cookie:/i.test(line)).map(line => line.slice(line.indexOf(':') + 1).trim());
+    const times = response?.timestamps ?? [];
+    const performance = response && [
+      ...['请求阶段', '等待响应', '接收响应'].map((label, i) => label + '　' + detailElapsed(times[i], times[i + 1])),
+      '总耗时　' + response.duration + ' ms',
+    ].join('\n');
     const choices = response ? {
       '响应体': response.body, '响应头': response.headers, '测试': (response.tests ?? []).map(test => typeof test === 'string' ? test : JSON.stringify(test)).join('\n'),
+      '性能': performance,
+      ...(cookies.length ? {'Set-Cookie': cookies.join('\n')} : {}),
       '控制台': (response.logs ?? []).join('\n'),
-    } : {'消息': state.events.join('\n\n')};
+      ...(state.progress ? {'事件流': state.progress.body} : {}),
+    } : state.progress ? {'事件流': state.progress.body} : {'消息': state.events.join('\n\n')};
     let tab = state.draft.responseTab;
     if (!(tab in choices)) tab = Object.keys(choices)[0];
     for (const key of Object.keys(choices)) {
@@ -764,8 +846,10 @@ function initializeRecords({send, dialog}) {
       if (!drafts.has(state.draft.id)) return;
       if (error || data.completed) {
         state.grpc = null;
-        state.notice = error || '调用已结束';
-        state.failed = Boolean(error);
+        const failedCode = (data?.code ?? 0) !== 0;
+        const status = data?.events?.findLast(event => event.kind === 'status')?.value;
+        state.notice = error || (failedCode ? ['gRPC ' + data.code, status?.message].filter(Boolean).join(' · ') : '调用已结束');
+        state.failed = Boolean(error || failedCode);
       }
       for (const event of data?.events ?? []) appendEvent(state, event.kind, JSON.stringify(event.value, null, 2));
       rpc.after = data?.sequence ?? rpc.after;
@@ -802,12 +886,15 @@ function initializeRecords({send, dialog}) {
   function requestWorkspace(panel, action, callback) {
     const request = ++nextRequest;
     const command = {type: 'record_workspace', request, action};
-    if (new TextEncoder().encode(JSON.stringify(command)).length > 512 * 1024) {
+    if (!fitsWebview(command)) {
       callback(null, '请求编辑内容超过 WebView 单次传输上限');
       return;
     }
     workspaces.set(request, {panel, callback});
     send(command);
+  }
+  function fitsWebview(message) {
+    return new TextEncoder().encode(JSON.stringify(message)).length <= 512 * 1024;
   }
   function field(panel, labelText, input) {
     const label = element("label");
@@ -997,6 +1084,15 @@ function initializeRecords({send, dialog}) {
       refreshComposerStatus(state);
       return;
     }
+    if (message.type === 'request_progress') {
+      const state = requests.get(message.request);
+      if (state?.sending !== message.request) return;
+      state.progress = message.progress;
+      state.notice = [state.progress.status, '正在接收事件流', state.progress.truncated && '仅显示近期内容'].filter(Boolean).join(' · ');
+      drawResponse(state);
+      refreshComposerStatus(state);
+      return;
+    }
     const state = requests.get(message.request);
     requests.delete(message.request);
     if (!state || !drafts.has(state.draft.id)) return;
@@ -1014,10 +1110,11 @@ function initializeRecords({send, dialog}) {
     } else if (message.type === "request_result") {
       state.sending = null;
       state.response = message.response;
-      state.failed = Boolean(message.error);
       const response = state.response;
-      state.notice = message.error || [response.protocol, response.status + ' · ' + response.duration + ' ms',
-        response.truncated ? '· 预览已截断' : ''].join(' ').trim();
+      const failure = message.error || response?.error;
+      state.failed = Boolean(failure);
+      state.notice = [response?.protocol, response?.status ? response.status : '', response && response.duration + ' ms',
+        response?.truncated ? '预览已截断' : '', failure].filter(Boolean).join(' · ');
       drawResponse(state);
     }
     refreshComposerStatus(state);

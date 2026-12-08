@@ -88,7 +88,7 @@ impl Client {
 /// JSON control routes, called only after the host control server authenticates.
 /// schema: {sources:[{name,source}]} or {reflection:true,url,metadata,verifyTLS}.
 /// start: {sources|descriptorSet,method,url,metadata,messages:[JSON],finish,timeout,verifyTLS}.
-pub async fn control(method: &str, path: &str, input: Value) -> Result<Value> {
+pub async fn control(method: &str, path: &str, mut input: Value) -> Result<Value> {
     let path = path.trim_start_matches("/grpc-client/");
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     match (method, path) {
@@ -96,7 +96,7 @@ pub async fn control(method: &str, path: &str, input: Value) -> Result<Value> {
             let pool = if boolean(&input, "reflection", false) {
                 reflect(&input).await?
             } else {
-                compile(&input)?
+                compile_in_background(&mut input).await?
             };
             Ok(schema(&pool))
         }
@@ -112,7 +112,7 @@ pub async fn control(method: &str, path: &str, input: Value) -> Result<Value> {
             } else if boolean(&input, "reflection", false) {
                 reflect(&input).await?
             } else {
-                compile(&input)?
+                compile_in_background(&mut input).await?
             };
             let selected = find_method(&pool, text(&input, "method"))?;
             let messages = input["messages"].as_array().cloned().unwrap_or_default();
@@ -243,6 +243,18 @@ impl Drop for SchemaTemp {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+async fn compile_in_background(input: &mut Value) -> Result<DescriptorPool> {
+    let settings = input
+        .as_object_mut()
+        .map(|input| json!({"sources":input.remove("sources"),"root":input.remove("root")}))
+        .unwrap_or(Value::Null);
+    // Proto compilation handles files and initializes large built-in descriptors.
+    tokio::task::spawn_blocking(move || compile(&settings))
+        .await
+        .map_err(fail)?
+}
+
 fn compile(input: &Value) -> Result<DescriptorPool> {
     let sources = input["sources"]
         .as_array()

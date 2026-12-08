@@ -479,7 +479,51 @@ impl OriginalDetail {
 pub struct DesktopEngine {
     running: Running,
 }
+
+#[derive(serde::Serialize)]
+pub struct ComposerProgress {
+    pub status: u16,
+    pub body: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct ComposerObserver {
+    pub id: u64,
+    pub sender: tokio::sync::mpsc::Sender<(u64, ComposerProgress)>,
+}
+
 impl DesktopEngine {
+    pub fn composer_cookie_jar(
+        &self,
+        url: &str,
+        clear: bool,
+    ) -> std::result::Result<Value, String> {
+        let origin = parse_url(url)
+            .map_err(|_| "请输入有效的 HTTP/HTTPS URL")?
+            .origin();
+        let mut jars = self.running.engine.composer_cookies.lock().unwrap();
+        if clear {
+            jars.remove(&origin);
+        }
+        let cookies = jars
+            .get(&origin)
+            .into_iter()
+            .flat_map(cookie_store::CookieStore::iter_unexpired)
+            .map(|cookie| {
+                json!({
+                    "name": cookie.name(),
+                    "value": cookie.value(),
+                    "path": cookie.path.as_ref(),
+                    "domain": cookie.domain.as_cow(),
+                    "secure": cookie.secure().unwrap_or(false),
+                    "httpOnly": cookie.http_only().unwrap_or(false),
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({"origin": origin.ascii_serialization(), "cookies": cookies}))
+    }
+
     pub fn live_details(&self) -> LiveDetails {
         self.running
             .engine
@@ -530,13 +574,43 @@ impl DesktopEngine {
         path: &str,
         body: Value,
     ) -> std::result::Result<Value, String> {
+        self.request_inner(method, path, body, None).await
+    }
+
+    pub async fn compose(
+        &self,
+        body: Value,
+        progress: (u64, tokio::sync::mpsc::Sender<(u64, ComposerProgress)>),
+    ) -> std::result::Result<Value, String> {
+        self.request_inner(
+            "POST",
+            "/request",
+            body,
+            Some(ComposerObserver {
+                id: progress.0,
+                sender: progress.1,
+            }),
+        )
+        .await
+    }
+
+    async fn request_inner(
+        &self,
+        method: &str,
+        path: &str,
+        body: Value,
+        observer: Option<ComposerObserver>,
+    ) -> std::result::Result<Value, String> {
         let result = async {
-            let request = Request::builder()
+            let mut request = Request::builder()
                 .method(method)
                 .uri(path)
                 .header("content-type", "application/json")
                 .body(full(Bytes::from(serde_json::to_vec(&body)?)))
                 .map_err(Error::bad)?;
+            if let Some(observer) = observer {
+                request.extensions_mut().insert(observer);
+            }
             let response = self.running.engine.clone().control_local(request).await;
             let status = response.status();
             let bytes = response.into_body().collect().await?.to_bytes();
