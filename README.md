@@ -1,73 +1,49 @@
-# recho
+# Recho
 
-Windows/macOS 抓包工具。桌面工作台使用系统 **WebView**，直接链接 Rust 引擎。
+Recho 是面向 Windows 和 macOS 的桌面抓包、流量调试和 API 测试工具。工作台通过系统 WebView 运行，Rust 代理引擎在应用内处理流量。
 
-## 工作台
+## 功能
 
-macOS 使用 WKWebView，Windows 需要 WebView2 Runtime。
-窗口顶部显示代理地址和端口。将测试客户端的 HTTP 代理指向该地址，再在列表中选一条记录查看请求或响应。
+- **抓包与筛选**。多个调试标签独立管理实时记录。支持域名多选、条件筛选和自动高亮，点击域名计数可清空选择。请求和响应正文可按 Raw、JSON、Tree 或 Hex 查看。
+- **保存与回看**。可选择手动归档、自动归档或无痕抓包。归档记录可按日期查询，支持 HAR 导入导出、书签和流量对比。
+- **API 测试**。可从抓包记录重发请求或复制 cURL。编辑器支持 HTTP、原始 HTTP、WebSocket 和 gRPC，可管理请求草稿、集合、环境变量和 Protobuf 规范。
+- **流量调试**。重写支持替换请求、替换响应、重定向 URL、修改请求和修改响应。提供请求与响应断点、脚本编辑及实时控制台，也可用镜像、L4 和 L7 网关、访问控制、上游代理和反向代理控制流量。
+- **MCP**。打开「调试工具 → MCP」可查看客户端连接配置并管理访问令牌。
 
-界面与操作以 [Respable](https://github.com/jyy2luck/Respable) 的 `a24b1c9` 为参照。引擎以 `762a5902c84f91ec250640c6123c1a5286cd658d` 的独立副本为基础，可单独构建。
+## 开始抓包
 
-- 抓包工作台支持多个独立调试会话、历史分页、HAR 导入导出、无痕模式、条件筛选和高亮。九列表格支持上下键、范围选择和双击详情，正文支持 Raw、JSON、Tree 和 Hex。
-- API 编辑器支持 HTTP、原始 HTTP、WebSocket、gRPC 和 Protobuf，保存草稿、集合、环境变量和规范。抓包记录可复制 cURL、加入书签或对比池，也可转到编辑器重发。
-- 调试工具支持重写、脚本、请求和响应断点、SSL、访问控制、上游代理、网关、镜像、反向代理和 MCP 配置。
-- macOS 使用原生系统菜单，Windows 使用窗口菜单。两个平台均提供代理、证书入口和六种配色。每种配色都有深浅两版，默认使用黑白配色并跟随系统外观。
+1. 启动 Recho，在窗口顶部查看代理地址。首次运行优先使用 `9090`，端口被占用时会选用并保存一个可用端口。
+2. 在 Recho 中启用系统代理，或将测试客户端的 HTTP 代理设为该地址和端口。使用手机时，将手机和电脑连到同一局域网，再配置手机的 Wi-Fi 代理。
+3. 在调试列表打开一条记录，查看请求、响应和命中的规则。
 
-抓包列表只同步摘要，打开详情时读取正文。列表与长文本使用虚拟滚动，空闲时按事件更新。
+### HTTPS 解密
 
-![recho 工作台](research/workbench.png)
+本机信任 Recho 的 CA 后，Recho 会按 SSL 配置自动解密 HTTPS。未解密的连接会透传，抓包列表显示闭锁图标。
 
-[查看请求与响应详情](research/details.png)
+在 Android 或 iOS 的证书引导中，先扫安装码下载证书，按系统步骤安装并信任。再显示验证二维码并扫码。验证成功后，Recho 会自动解密该设备后续建立且符合 SSL 配置的连接，验证有效一小时。引导默认只显示安装码，两个二维码可分别隐藏，切换时会收起另一个。
 
-## 构建和运行
+## 从源码构建
 
-需要 Rust 1.95+ 和平台 C/C++ 编译工具。检查还需要 Node.js、Python 3 和 OpenSSL。
+需要 Rust 1.95 或更新版本以及平台 C/C++ 编译工具。Windows 运行时需要 WebView2 Runtime，macOS 使用系统 WKWebView。
+
+在 macOS 上运行以下命令。
 
 ```sh
 ./scripts/build.sh
 open app/build/release/recho.app
 ```
 
-Windows 在 Visual Studio Developer PowerShell 中执行：
+在 Windows 的 Visual Studio Developer PowerShell 中运行以下命令。
 
 ```powershell
 ./scripts/build.ps1
 ./app/build/release/recho.exe
 ```
 
-也可直接 `cargo run --release --locked -p recho`。构建缓存及产物统一在 `app/build/`，
-macOS app 使用本地 ad-hoc 签名，尚未公证；Windows 尚未签名。
+也可用 `cargo run --locked -p recho` 启动调试版。构建产物位于 `app/build/`。
 
-默认数据目录为 macOS `~/Library/Application Support/recho-webview`、Windows `%LOCALAPPDATA%\recho-webview`。
-首次运行默认分配随机代理端口，应用固定端口后会记住该选择。窗口顶部显示实际监听地址。
-系统代理可在连接设置中手动启用，也可选择以后启动调试时自动启用。
-开启 HTTPS 解密后，客户端需单独信任本地 CA，证书信任需要用户确认。
+默认数据目录在 Windows 上是 `%LOCALAPPDATA%\recho`，在 macOS 上是 `~/Library/Application Support/recho`。可用 `RECHO_DATA_DIR` 指定其他绝对路径，例如此前的 `recho-webview` 工作区。`RECHO_PROXY_PORT` 可指定端口，设置为 `0` 时由系统分配。
 
-隔离运行示例（macOS）：
+## 验证
 
-```sh
-RECHO_DATA_DIR="$(mktemp -d)" RECHO_PROXY_PORT=0 app/build/release/recho
-```
-
-`RECHO_DATA_DIR` 必须是绝对路径；`RECHO_PROXY_PORT` 可指定 0–65535。
-请为 recho 使用独立目录，不要指向正在运行的 Respable 数据目录。
-实时抓包默认手动保存。普通记录较大的正文暂存于本次运行的私有临时文件，归档后可从历史中查看。归档按钮将当前标签中的普通记录写入历史，已保存的记录会跳过。清空按钮或 Ctrl+X 只清理当前实时列表。保存方式菜单还提供自动保存和无痕抓包。无痕记录仅保存在内存，归档按钮在无痕模式下禁用。
-
-每个调试标签默认保留 1,500 条实时记录。超出上限后，手动和无痕模式的记录通常等待 10 秒再清理。抓包缓存达到容量上限时会提前清理超量记录。自动模式的记录按自动归档间隔处理，默认 10 秒。处理优先选择最早的已完成记录。实时上限可在「调试」菜单调整，自动归档间隔仅在自动归档模式下可调整。重启后，已保存的记录仍可在 F4 历史页按日期查询。
-打开调试工具中的 MCP 可查看连接配置和管理访问令牌。
-
-## 验证和范围
-
-```sh
-./scripts/check.sh
-# Windows: ./scripts/check.ps1
-```
-
-详见 [桌面端规格](specs/001-rust-desktop.md) 和 [对齐、验证记录](research/VALIDATION.md)。
-内存以实际 Release 测量为准，不设固定的 50 MB 门槛。
-
-## 项目设计技能（可选）
-
-当前工作区的花叔 Design 位于 `.agents/skills/huashu-design/`。这套素材和脚本仅用于开发环境。
-需要在另一份工作区使用时，可将 [huashu-design](https://github.com/alchaincyf/huashu-design) 安装到同一路径。
+macOS 运行 `./scripts/check.sh`，Windows 运行 `./scripts/check.ps1`。完整检查还需要 Node.js、Python 3 和 OpenSSL。
