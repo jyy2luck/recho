@@ -7,9 +7,13 @@ use std::{
     env,
     future::Future,
     hash::{DefaultHasher, Hash, Hasher},
+    net::SocketAddr,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -586,6 +590,7 @@ impl ObservedBody {
         } else if error.is_none() {
             let mut record = self.record.lock().unwrap();
             record.receiving_request = false;
+            record.finish_request();
             if record.match_list_filters() {
                 record.publish();
             }
@@ -595,6 +600,42 @@ impl ObservedBody {
         }
         self.driver.take();
         self.permit.take();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CaptureConnection {
+    id: u64,
+    first_stream_id: u64,
+    client: SocketAddr,
+    proxy: &'static str,
+}
+
+impl CaptureConnection {
+    fn new(client: SocketAddr, proxy: &'static str) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            first_stream_id: 1,
+            client,
+            proxy,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CaptureStream {
+    connection: CaptureConnection,
+    id: Option<u64>,
+}
+
+impl CaptureStream {
+    fn record(self, recording: &mut Recording) {
+        recording.session.client_ip = Some(self.connection.client.ip().to_string());
+        recording.session.client_port = Some(self.connection.client.port());
+        recording.session.connection_id = Some(self.connection.id);
+        recording.session.stream_id = self.id;
+        recording.session.proxy = Some(self.connection.proxy.to_owned());
     }
 }
 impl HttpBody for ObservedBody {
@@ -871,13 +912,16 @@ impl Engine {
                 .any(|method| prefix[..length].starts_with(method))
             {
                 let target = parse_url(&format!("http://{authority}"))?;
-                let client_ip = socket.peer_addr().ok().map(|a| a.ip());
+                let connection = socket
+                    .peer_addr()
+                    .ok()
+                    .map(|peer| CaptureConnection::new(peer, "SOCKS5"));
                 self.clone()
                     .serve(
                         Box::new(socket),
                         false,
                         None,
-                        client_ip,
+                        connection,
                         Some(target),
                         None,
                         traffic.clone(),
@@ -1163,7 +1207,7 @@ impl Engine {
                             let preserve_host=rule.preserve_host;
                             let target=match parse_url(&rule.target){Ok(url)=>url,Err(_)=>{drop(socket);continue}};
                             let engine=engine.clone();let cancel=cancel.clone();
-                            engine.tasks.clone().spawn(async move {let application = match socket.local_addr() { Ok(local) => crate::application::identify(peer, local).await, Err(_) => None };engine.serve(Box::new(socket),false,None,Some(peer.ip()),Some(target),Some(preserve_host),cancel,application).await;});
+                            engine.tasks.clone().spawn(async move {let application = match socket.local_addr() { Ok(local) => crate::application::identify(peer, local).await, Err(_) => None };engine.serve(Box::new(socket),false,None,Some(CaptureConnection::new(peer, "HTTP")),Some(target),Some(preserve_host),cancel,application).await;});
                         },Err(_)=>break
                     }
                 }}
@@ -1274,7 +1318,7 @@ impl Engine {
                                 _ => None,
                             };
                             let local_peer = peer.ip().is_loopback() || local.is_some_and(|local| peer.ip() == local.ip()) || application.is_some();
-                            engine.serve(Box::new(socket), control, (!control).then_some((peer.ip(), local_peer)), (!control).then_some(peer.ip()), None, None, cancel, application).await;
+                            engine.serve(Box::new(socket), control, (!control).then_some((peer.ip(), local_peer)), (!control).then(|| CaptureConnection::new(peer, "HTTP")), None, None, cancel, application).await;
                         });
                     }
                     Err(error) => { eprintln!("Local listener failed: {error}"); break; }
@@ -1287,7 +1331,7 @@ impl Engine {
         socket: BoxIo,
         control: bool,
         proxy_peer: Option<(std::net::IpAddr, bool)>,
-        client_ip: Option<std::net::IpAddr>,
+        connection: Option<CaptureConnection>,
         target: Option<url::Url>,
         reverse: Option<bool>,
         cancel: CancellationToken,
@@ -1299,9 +1343,17 @@ impl Engine {
             let (traffic_sender, traffic_receiver) =
                 tokio::sync::oneshot::channel::<CancellationToken>();
             let traffic_sender = Arc::new(Mutex::new(Some(traffic_sender)));
+            let stream_id =
+                AtomicU64::new(connection.map_or(1, |connection| connection.first_stream_id));
             let service = service_fn(move |mut request: Request<Incoming>| {
-                if let Some(ip) = client_ip {
-                    request.extensions_mut().insert(ip);
+                if let Some(connection) = connection {
+                    // Hyper does not expose the HTTP/2 stream ID on server requests.
+                    let id = (request.version() < hyper::Version::HTTP_2)
+                        .then(|| stream_id.fetch_add(1, Ordering::Relaxed));
+                    request.extensions_mut().insert(connection.client.ip());
+                    request
+                        .extensions_mut()
+                        .insert(CaptureStream { connection, id });
                 }
                 if proxy_peer.is_some_and(|(_, local)| local) {
                     request.extensions_mut().insert(LocalTlsClient);
@@ -2185,7 +2237,7 @@ impl Engine {
                 binary_body: None,
             }
             .validate()?;
-            let client_ip = request.extensions().get::<std::net::IpAddr>().copied();
+            let stream = request.extensions().get::<CaptureStream>().copied();
             self.execute(
                 "proxy",
                 req,
@@ -2193,7 +2245,7 @@ impl Engine {
                 None,
                 None,
                 application,
-                client_ip,
+                stream,
             )
             .await
         }
@@ -2307,10 +2359,10 @@ impl Engine {
         )));
         {
             let mut recording = record.lock().unwrap();
-            recording.session.client_ip = request
-                .extensions()
-                .get::<std::net::IpAddr>()
-                .map(ToString::to_string);
+            if let Some(stream) = request.extensions().get::<CaptureStream>() {
+                stream.record(&mut recording);
+            }
+            recording.finish_request();
             if policy.matched {
                 recording.intercepted_by("网关");
             }
@@ -2392,7 +2444,7 @@ impl Engine {
         }
         let upstream = settings.upstream(host, port);
         let absolute = upstream.is_some() && url.scheme() == "http";
-        let (transport, _, server_ip) = self
+        let (transport, _, server_addr) = self
             .transport(
                 destination_host,
                 destination_port,
@@ -2406,7 +2458,7 @@ impl Engine {
                 false,
             )
             .await?;
-        record.lock().unwrap().session.server_ip = Some(server_ip);
+        record.lock().unwrap().set_server_address(server_addr);
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
             IdleIo::new(transport, self.config.timeout),
         ))
@@ -2467,6 +2519,7 @@ impl Engine {
             .send_request(outgoing)
             .await
             .map_err(Error::upstream)?;
+        record.lock().unwrap().start_response();
         if response.status() != hyper::StatusCode::SWITCHING_PROTOCOLS {
             let status = response.status();
             let headers = from_headers(response.headers());
@@ -2564,7 +2617,7 @@ impl Engine {
         bytes: Option<Bytes>,
         options: Option<ApiExecution>,
         application: Option<crate::application::Application>,
-        client_ip: Option<std::net::IpAddr>,
+        stream: Option<CaptureStream>,
     ) -> Result<Reply> {
         let permit = self
             .requests
@@ -2597,7 +2650,12 @@ impl Engine {
         )));
         {
             let mut recording = record.lock().unwrap();
-            recording.session.client_ip = client_ip.map(|ip| ip.to_string());
+            if let Some(stream) = stream {
+                stream.record(&mut recording);
+            }
+            if incoming.as_ref().is_none_or(HttpBody::is_end_stream) {
+                recording.finish_request();
+            }
             if policy.matched {
                 recording.intercepted_by("网关");
             }
@@ -2900,7 +2958,7 @@ impl Engine {
         upstream: Option<&crate::settings::Upstream>,
         sni: &str,
         allow_h2: bool,
-    ) -> Result<(BoxIo, bool, String)> {
+    ) -> Result<(BoxIo, bool, SocketAddr)> {
         let socket = if tls {
             self.tunnel_transport(host, port, upstream).await?
         } else {
@@ -2909,7 +2967,7 @@ impl Engine {
                 .unwrap_or((host, port));
             self.tunnel_transport(host, port, None).await?
         };
-        let server_ip = socket.peer_addr()?.ip().to_string();
+        let server_addr = socket.peer_addr()?;
         if tls {
             let name = ServerName::try_from(sni.trim_matches(['[', ']']).to_string())
                 .map_err(Error::bad)?;
@@ -2922,9 +2980,9 @@ impl Engine {
                 .await
                 .map_err(|_| Error::new(504, "Upstream TLS handshake timed out"))??;
             let h2 = secure.get_ref().1.alpn_protocol() == Some(b"h2");
-            Ok((Box::new(secure), h2, server_ip))
+            Ok((Box::new(secure), h2, server_addr))
         } else {
-            Ok((Box::new(socket), false, server_ip))
+            Ok((Box::new(socket), false, server_addr))
         }
     }
     async fn dispatch(
@@ -2976,7 +3034,9 @@ impl Engine {
                 let (data, trailers) =
                     read_body_with_trailers(&mut body, self.config.request, self.config.timeout)
                         .await?;
-                record.lock().unwrap().session.request_trailers = header_text(&trailers);
+                let mut recording = record.lock().unwrap();
+                recording.session.request_trailers = header_text(&trailers);
+                recording.finish_request();
                 bytes = Some(data);
             }
         }
@@ -3169,29 +3229,29 @@ impl Engine {
                 json!(format_authority(host, port, url.scheme())),
             );
         }
-        let (transport, negotiated_h2, server_ip) = if version == "HTTP/2" && url.scheme() == "http"
-        {
-            let socket = self
-                .tunnel_transport(destination_host, destination_port, upstream.as_ref())
-                .await?;
-            let server_ip = socket.peer_addr()?.ip().to_string();
-            (Box::new(socket) as BoxIo, true, server_ip)
-        } else {
-            self.transport(
-                destination_host,
-                destination_port,
-                url.scheme() == "https",
-                upstream.as_ref(),
-                if mirror.as_ref().is_some_and(|m| m.sni_policy == "target") {
-                    destination_host
-                } else {
-                    host
-                },
-                version != "HTTP/1.1",
-            )
-            .await?
-        };
-        record.lock().unwrap().session.server_ip = Some(server_ip);
+        let (transport, negotiated_h2, server_addr) =
+            if version == "HTTP/2" && url.scheme() == "http" {
+                let socket = self
+                    .tunnel_transport(destination_host, destination_port, upstream.as_ref())
+                    .await?;
+                let server_addr = socket.peer_addr()?;
+                (Box::new(socket) as BoxIo, true, server_addr)
+            } else {
+                self.transport(
+                    destination_host,
+                    destination_port,
+                    url.scheme() == "https",
+                    upstream.as_ref(),
+                    if mirror.as_ref().is_some_and(|m| m.sni_policy == "target") {
+                        destination_host
+                    } else {
+                        host
+                    },
+                    version != "HTTP/1.1",
+                )
+                .await?
+            };
+        record.lock().unwrap().set_server_address(server_addr);
         if version == "HTTP/2" && !negotiated_h2 {
             return Err(Error::upstream("Origin did not negotiate HTTP/2"));
         }
@@ -3295,6 +3355,7 @@ impl Engine {
                 wire::network_error(error)
             }
         })?;
+        record.lock().unwrap().start_response();
         let (parts, mut incoming) = response.into_parts();
         let original = ResponseData {
             status: parts.status.as_u16(),
@@ -3338,6 +3399,8 @@ impl Engine {
                 recording.response_headers = changed.headers.clone();
                 if incoming.is_end_stream() {
                     recording.finish(None);
+                } else {
+                    recording.publish_stream();
                 }
             }
             let finish = Some(FinishGuard::new(record.clone()));
@@ -3480,7 +3543,12 @@ impl Engine {
         let settings = self.settings.snapshot();
         let host = target.host_str().unwrap();
         let port = target.port_or_known_default().unwrap();
-        let client_ip = request.extensions().get::<std::net::IpAddr>().copied();
+        let stream = request.extensions().get::<CaptureStream>().copied();
+        let connection = stream.map(|stream| CaptureConnection {
+            first_stream_id: stream.id.map_or(1, |id| id + 1),
+            ..stream.connection
+        });
+        let client_ip = connection.map(|connection| connection.client.ip());
         let local_client = request.extensions().get::<LocalTlsClient>().is_some();
         if host == crate::identity::CA_HOST && port == 443 {
             let certificate = self.authority.certificate(host).await?;
@@ -3501,7 +3569,7 @@ impl Engine {
                             Box::new(secure),
                             false,
                             None,
-                            client_ip,
+                            connection,
                             Some(target),
                             None,
                             cancel.clone(),
@@ -3554,7 +3622,10 @@ impl Engine {
                 || (!intercept && settings.hide_bypassed_ssl(host, port)),
             application.clone(),
         );
-        recording.session.client_ip = client_ip.map(|ip| ip.to_string());
+        if let Some(stream) = stream {
+            stream.record(&mut recording);
+        }
+        recording.finish_request();
         if policy.matched {
             recording.intercepted_by("网关");
         }
@@ -3609,9 +3680,10 @@ impl Engine {
                 return Err(error);
             }
         };
-        if let Some(socket) = &upstream {
-            recording.session.server_ip = socket.peer_addr().ok().map(|a| a.ip().to_string());
+        if let Some(address) = upstream.as_ref().and_then(|socket| socket.peer_addr().ok()) {
+            recording.set_server_address(address);
         }
+        recording.start_response();
         let upgraded = hyper::upgrade::on(&mut request);
         let engine = self.clone();
         self.tasks.spawn(async move {
@@ -3631,7 +3703,7 @@ impl Engine {
                     recording.session.tls_decrypted = Some(true);
                     recording.session.response_body = "[TLS interception established; decrypted requests appear as separate sessions]".into();
                     recording.publish();
-                    engine.clone().serve(Box::new(secure), false, None, client_ip, Some(target), None, cancel.clone(), application).await;
+                    engine.clone().serve(Box::new(secure), false, None, connection, Some(target), None, cancel.clone(), application).await;
                 } else {
                     recording.session.status = 200;
                     recording.session.response_body = tunnel_notice.into();

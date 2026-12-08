@@ -1,11 +1,26 @@
 // Read-only socket ownership lookup. No privileges, proxy settings or process
 // arguments are requested; inaccessible / vanished processes remain unknown.
+#include <CoreFoundation/CoreFoundation.h>
 #include <libproc.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+int recho_bundle_identifier(const char *path, char *buffer, uint32_t capacity) {
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+        NULL, (const UInt8 *)path, (CFIndex)strlen(path), true);
+    if (!url) return 0;
+    CFBundleRef bundle = CFBundleCreate(NULL, url);
+    CFRelease(url);
+    if (!bundle) return 0;
+    CFStringRef identifier = CFBundleGetIdentifier(bundle);
+    int found = identifier && CFStringGetCString(
+        identifier, buffer, capacity, kCFStringEncodingUTF8);
+    CFRelease(bundle);
+    return found;
+}
 
 static double monotonic_seconds(void) {
     struct timespec time;

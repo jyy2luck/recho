@@ -1,11 +1,29 @@
 <section class="capture-table" aria-label="实时抓包">
-  <div id="capture-grid" role="grid" aria-label="抓包记录" aria-colcount="9" aria-rowcount="1" aria-multiselectable="true" tabindex="0">
+  <div id="capture-grid" role="grid" aria-label="抓包记录" aria-rowcount="1" aria-multiselectable="true" tabindex="0">
     <div id="capture-columns" class="capture-columns" role="row" aria-rowindex="1"></div>
     <div id="capture-row-window" role="presentation">
       <div id="capture-rows" role="rowgroup"></div>
     </div>
   </div>
   <div id="capture-empty"><strong id="capture-empty-message" role="status">暂无抓包记录</strong><button type="button" data-action="connection">连接设置</button></div>
+  <div id="capture-column-options" role="dialog" aria-label="列选项" hidden>
+    <div class="capture-column-menu-bar">
+      <strong>列选项</strong>
+      <button type="button" id="capture-column-reset">恢复默认</button>
+      <button type="button" id="capture-column-close" aria-label="关闭列选项">×</button>
+    </div>
+    <div id="capture-column-picker"></div>
+    <details>
+      <summary>头部信息</summary>
+      <form id="capture-add-header">
+        <select name="side" aria-label="头部方向" data-native-select><option value="request">请求头</option><option value="response">响应头</option></select>
+        <input name="name" aria-label="头部名称" placeholder="Content-Type" required>
+        <button type="submit">添加</button>
+      </form>
+      <p id="capture-header-error" role="status" hidden></p>
+      <div id="capture-header-picker"></div>
+    </details>
+  </div>
   <div id="capture-context-menu" role="menu" aria-label="抓包操作" hidden>
     <button type="button" role="menuitem" tabindex="-1" data-capture-action="edit_resend">编辑并重发</button>
     <button type="button" role="menuitem" tabindex="-1" data-capture-action="copy_url">复制 URL</button>

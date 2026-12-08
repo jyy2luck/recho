@@ -58,9 +58,13 @@ pub struct Row {
     pub status: u16,
     pub duration_ms: u64,
     pub response_bytes: usize,
+    pub response_wire_bytes: Option<usize>,
+    pub request_bytes: Option<usize>,
+    pub total_bytes: Option<usize>,
     pub host: String,
     pub application: String,
     pub application_path: Option<String>,
+    pub application_id: Option<String>,
     pub server_ip: String,
     pub protocol: String,
     pub content_type: String,
@@ -73,6 +77,21 @@ pub struct Row {
     pub incognito: bool,
     pub list_matches: BTreeMap<String, bool>,
     pub rule_hit: bool,
+    pub pending: bool,
+    pub client_ip: Option<String>,
+    pub client_port: Option<u16>,
+    pub server_port: Option<u16>,
+    pub connection_id: Option<u64>,
+    pub stream_id: Option<u64>,
+    pub source: String,
+    pub proxy: Option<String>,
+    pub interceptors: Vec<String>,
+    pub notes: String,
+    pub request_finished_at: Option<String>,
+    pub response_started_at: Option<String>,
+    pub response_finished_at: Option<String>,
+    pub request_headers: String,
+    pub response_headers: String,
 }
 
 #[derive(Clone, Default)]
@@ -149,6 +168,7 @@ fn quick_content_matches(row: &Row, filter: &str) -> bool {
 
 impl From<&crate::storage::Session> for Row {
     fn from(session: &crate::storage::Session) -> Self {
+        let parsed_url = url::Url::parse(&session.url).ok();
         Self {
             id: session.id.clone(),
             live_id: None,
@@ -159,8 +179,15 @@ impl From<&crate::storage::Session> for Row {
             status: session.status,
             duration_ms: session.duration,
             response_bytes: session.response_bytes,
-            host: url::Url::parse(&session.url)
-                .ok()
+            response_wire_bytes: session
+                .har_sizes
+                .map_or(Some(session.response_bytes), |sizes| sizes[1]),
+            request_bytes: session
+                .har_sizes
+                .map_or(Some(session.request_bytes), |sizes| sizes[0]),
+            total_bytes: capture_total_bytes(session, parsed_url.as_ref()),
+            host: parsed_url
+                .as_ref()
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .unwrap_or_default(),
             application: session
@@ -169,6 +196,10 @@ impl From<&crate::storage::Session> for Row {
                 .map(|app| app.name.clone())
                 .unwrap_or_else(|| "未知来源".into()),
             application_path: session.application.as_ref().map(|app| app.path.clone()),
+            application_id: session
+                .application
+                .as_ref()
+                .and_then(|app| app.bundle_id.clone()),
             server_ip: session.server_ip.clone().unwrap_or_default(),
             protocol: session.protocol.clone(),
             content_type: session
@@ -205,6 +236,28 @@ impl From<&crate::storage::Session> for Row {
             started_at: session.started_at.clone(),
             incognito: session.incognito,
             list_matches: session.capture_list_matches.clone(),
+            pending: session.pending,
+            client_ip: session.client_ip.clone(),
+            client_port: session.client_port,
+            server_port: session.server_port.or_else(|| {
+                parsed_url
+                    .as_ref()
+                    .and_then(url::Url::port_or_known_default)
+            }),
+            connection_id: session.connection_id,
+            stream_id: session.stream_id,
+            source: session
+                .har_creator
+                .clone()
+                .unwrap_or_else(|| session.source.clone()),
+            proxy: session.proxy.clone(),
+            interceptors: session.interceptors.clone(),
+            notes: session.notes.clone(),
+            request_finished_at: session.request_finished_at.clone(),
+            response_started_at: session.response_started_at.clone(),
+            response_finished_at: session.response_finished_at.clone(),
+            request_headers: session.request_headers.clone(),
+            response_headers: session.response_headers.clone(),
             rule_hit: session.interceptors.iter().any(|name| {
                 matches!(
                     name.as_str(),
@@ -213,6 +266,43 @@ impl From<&crate::storage::Session> for Row {
             }),
         }
     }
+}
+
+fn capture_total_bytes(session: &crate::storage::Session, url: Option<&url::Url>) -> Option<usize> {
+    if let Some([request, response, headers]) = session.har_sizes {
+        return Some(request?.saturating_add(response?).saturating_add(headers?));
+    }
+    if session.status == 0 || session.method == "CONNECT" {
+        return None;
+    }
+    let target = url.map(|url| &url[url::Position::BeforePath..url::Position::AfterQuery])?;
+    let protocol = match session.protocol.as_str() {
+        "HTTP/2" | "HTTP/3" | "WebSocket" => "HTTP/1.1",
+        value if value.starts_with("HTTP/") => value,
+        _ => return None,
+    };
+    let status = hyper::StatusCode::from_u16(session.status).ok()?;
+    let header_bytes = [
+        &session.request_headers,
+        &session.response_headers,
+        &session.request_trailers,
+        &session.response_trailers,
+    ]
+    .into_iter()
+    .flat_map(|headers| headers.lines())
+    .map(|line| line.len() + 2)
+    .sum::<usize>();
+    let reason = status.canonical_reason().unwrap_or_default();
+    let request_line = session.method.len() + target.len() + protocol.len() + 4;
+    let response_line = protocol.len() + 3 + reason.len() + 4;
+    Some(
+        session.request_bytes
+            + session.response_bytes
+            + header_bytes
+            + request_line
+            + response_line
+            + 4,
+    )
 }
 
 pub struct Snapshot {
@@ -866,6 +956,7 @@ mod tests {
         let mut client = TcpStream::connect(("127.0.0.1", initial.port))
             .await
             .unwrap();
+        let client_port = client.local_addr().unwrap().port();
         client.write_all(format!("GET http://127.0.0.1:{origin_port}/native HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
         let mut response = Vec::new();
         tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut response))
@@ -878,6 +969,21 @@ mod tests {
         let rows = snapshot.rows.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].status, 200);
+        let row = &rows[0];
+        assert_eq!(row.server_port, Some(origin_port));
+        assert_eq!(row.client_port, Some(client_port));
+        assert_eq!(row.stream_id, Some(1));
+        assert!(row.connection_id.is_some());
+        assert_eq!(row.proxy.as_deref(), Some("HTTP"));
+        assert_eq!(row.request_bytes, Some(0));
+        assert_eq!(row.response_wire_bytes, Some(expected.len()));
+        assert!(row.total_bytes.is_some_and(|size| size > expected.len()));
+        assert!(row.request_headers.contains("host: 127.0.0.1:"));
+        assert!(row.response_headers.contains("content-length:"));
+        assert!(row.request_finished_at <= row.response_started_at);
+        assert!(row.response_started_at <= row.response_finished_at);
+        assert!(row.response_finished_at.is_some());
+        assert!(!row.pending);
         let detail = engine.detail(&rows[0].id, Phase::Response).unwrap();
         assert!(detail.notice.is_none());
         assert_eq!(detail.bytes, expected.as_bytes());
@@ -939,6 +1045,9 @@ mod tests {
             reopened.detail(&rows[0].id, Phase::Response).unwrap().bytes,
             expected.as_bytes()
         );
+        let history = reopened.history_rows(0, 100, "", None).unwrap();
+        assert_eq!(history[0].client_port, row.client_port);
+        assert_eq!(history[0].response_finished_at, row.response_finished_at);
         reopened.stop().await;
     }
 }

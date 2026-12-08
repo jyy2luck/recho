@@ -13,7 +13,7 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use engine::{Command, Message};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 use tao::{
     dpi::LogicalSize,
@@ -49,6 +49,9 @@ enum HostCommand {
     CaptureSpaces {
         spaces: BTreeMap<String, Space>,
     },
+    CaptureColumns {
+        preferences: CaptureColumns,
+    },
     SearchPresets {
         action: WebPresetAction,
         #[serde(default)]
@@ -66,6 +69,20 @@ enum HostCommand {
     },
 }
 
+#[derive(Deserialize, Serialize)]
+struct CaptureColumns {
+    visible: Vec<String>,
+    headers: Vec<CaptureHeaderColumn>,
+    #[serde(default)]
+    widths: BTreeMap<String, u16>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CaptureHeaderColumn {
+    side: String,
+    name: String,
+}
+
 enum UiEvent {
     PageReady,
     #[cfg(target_os = "macos")]
@@ -75,7 +92,7 @@ enum UiEvent {
     Certificate(serde_json::Value),
 }
 
-fn page(theme: Theme) -> String {
+fn page(theme: Theme, columns: Option<&CaptureColumns>) -> String {
     let fonts = format!(
         "@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{})}}\
          @font-face{{font-family:Geist;src:url(data:font/ttf;base64,{});font-weight:600}}\
@@ -100,6 +117,9 @@ fn page(theme: Theme) -> String {
         capture_intervals =
             serde_json::to_string(&CAPTURE_ARCHIVE_INTERVALS).expect("capture intervals serialize"),
         theme = serde_json::to_string(&theme).expect("theme contains only enum values"),
+        capture_columns = serde_json::to_string(&columns)
+            .expect("capture columns serialize")
+            .replace('<', "\\u003c"),
         native_menu = if cfg!(target_os = "macos") {
             "hidden"
         } else {
@@ -134,6 +154,10 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
         Err(error) => (Theme::default(), Some(error)),
     };
     let certificate_path = directory.join("certificates").join("ca.pem");
+    let columns_path = directory.join("desktop-capture-columns.json");
+    let saved_columns = std::fs::read(&columns_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<CaptureColumns>(&bytes).ok());
     let mut spaces = Spaces::new(directory.join("desktop-captures.json"));
     let mut presets = SearchPresets::new(directory.join("desktop-search-presets.json"));
     let mut event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
@@ -164,7 +188,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     let builder = WebViewBuilder::new_with_web_context(&mut context);
     #[cfg(target_os = "macos")]
     let builder = WebViewBuilder::new();
-    let html = page(theme);
+    let html = page(theme, saved_columns.as_ref());
     // WebView2 reports NavigateToString's data URL before committing about:blank.
     #[cfg(windows)]
     let page_url = format!(
@@ -400,6 +424,20 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                             },
                         );
                     }
+                }
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::CaptureColumns { preferences })) => {
+                let result = serde_json::to_vec(&preferences)
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| recho_core::native::write_local_file(&columns_path, &bytes));
+                if let Err(error) = result {
+                    deliver(
+                        &webview,
+                        &Message::Error {
+                            message: format!("无法保存列选项：{error}"),
+                            request: None,
+                        },
+                    );
                 }
             }
             Event::UserEvent(UiEvent::Host(HostCommand::SearchPresets {

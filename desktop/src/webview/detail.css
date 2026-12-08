@@ -18,8 +18,8 @@
   grid-template-rows: auto minmax(0, var(--request-height, 48fr)) 8px minmax(0, var(--response-height, 52fr));
 }
 
-.detail-url-bar { padding: 3px 8px; border-bottom: 1px solid var(--line); }
-.detail-url-area { position: relative; }
+.detail-url-bar { display: flex; align-items: flex-start; gap: 5px; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+.detail-url-area { position: relative; flex: 1; min-width: 0; }
 .detail-url {
   min-height: 25px;
   padding: 3px 0;

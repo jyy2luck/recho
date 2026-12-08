@@ -28,7 +28,6 @@ let appFilter = '';
 let hostFilters = new Set();
 let sidebarVisible = true;
 let inspectorVisible = false;
-let inspectorCollapsed = false;
 let historyTimer;
 let conditionTimer;
 let conditionRequest = 0;
@@ -58,6 +57,43 @@ function button(label, action, value) {
   if (value !== undefined) element.dataset.value = value;
   return element;
 }
+const captureTabMenu = make('div', '', 'menu-items capture-tab-menu');
+captureTabMenu.hidden = true;
+captureTabMenu.setAttribute('role', 'menu');
+captureTabMenu.setAttribute('aria-label', '调试标签操作');
+document.body.append(captureTabMenu);
+let captureTabMenuAnchor;
+
+function closeCaptureTabMenu(restoreFocus = false) {
+  captureTabMenu.hidden = true;
+  if (restoreFocus && captureTabMenuAnchor?.isConnected) captureTabMenuAnchor.focus();
+  captureTabMenuAnchor = null;
+}
+
+function openCaptureTabMenu(tab, x, y) {
+  const id = tab.dataset.value;
+  const rename = button('重命名标签', 'rename-group', id);
+  const clear = button('清空捕获', 'clear-group', id);
+  clear.disabled = !status;
+  for (const item of [rename, clear]) item.setAttribute('role', 'menuitem');
+  captureTabMenuAnchor = tab;
+  captureTabMenu.replaceChildren(clear, rename);
+  captureTabMenu.hidden = false;
+  captureTabMenu.style.left = `${Math.max(4, Math.min(x, innerWidth - captureTabMenu.offsetWidth - 4))}px`;
+  captureTabMenu.style.top = `${Math.max(4, Math.min(y, innerHeight - captureTabMenu.offsetHeight - 4))}px`;
+  captureTabMenu.querySelector('button:enabled').focus({ preventScroll: true });
+}
+captureTabMenu.addEventListener('keydown', event => {
+  if (event.key === 'Escape' || event.key === 'Tab') {
+    closeCaptureTabMenu(true);
+    if (event.key === 'Escape') event.preventDefault();
+  } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    event.preventDefault();
+    const choices = [...captureTabMenu.querySelectorAll('button:enabled')];
+    choices.find(choice => choice !== document.activeElement)?.focus();
+  }
+});
+window.addEventListener('resize', () => closeCaptureTabMenu());
 function selectOptions(options, value) {
   const select = make('select');
   for (const [id, label] of options) {
@@ -69,7 +105,7 @@ function selectOptions(options, value) {
   return select;
 }
 
-const dropdownSelect = 'select:not([multiple]):is(:not([size]), [size="1"])';
+const dropdownSelect = 'select:not([multiple], [data-native-select]):is(:not([size]), [size="1"])';
 const selectMenu = make('div', '', 'menu-items select-menu');
 selectMenu.id = 'select-menu';
 selectMenu.setAttribute('role', 'listbox');
@@ -259,11 +295,12 @@ for (const modal of document.querySelectorAll('dialog')) {
 }
 
 const captures = initializeCaptures({
+  preferences: savedCaptureColumns,
+  savePreferences: preferences => send({type: 'capture_columns', preferences}),
   copyText,
   onSelect(id, reset) {
     if (reset) detail.select(id);
     else detail.refresh();
-    if (id && reset && !inspectorCollapsed) setInspector(true);
     updateActions();
   },
   onCount(visible, total, selection = captures.getSelected().length) {
@@ -271,7 +308,8 @@ const captures = initializeCaptures({
     byId('status-count').textContent = `共 ${visible} 项 · 已选择 ${selection}`;
     updateActions();
   },
-  onActivate() { inspectorCollapsed = false; setInspector(true); },
+  onActivate(_id, toggle) { setInspector(!toggle || !inspectorVisible); },
+  onDeactivate: closeInspector,
   onAction(action, rows) { selectedAction(action, rows); },
 });
 const detail = initializeDetail({ send, getRow: id => captures.getRow(id), copyText, onRuleSource: source => openRuleSource(source) });
@@ -294,6 +332,7 @@ function syncNativeMenu() {
     ready: Boolean(status), running: Boolean(status?.running), proxy: Boolean(status?.system_proxy),
     proxy_pending: Boolean(status?.system_proxy_pending), preferences: status?.proxy_preferences ?? null,
     archive: !document.querySelector('[data-action="archive"]').disabled, selected: selectedCount > 0,
+    clear: Boolean(status && page === 'capture' && !modal),
     save: Boolean(rules?.ruleSave || composer),
     close: Boolean(modal || composer || page === 'history' || page === 'capture' && activeGroup !== 'default'),
     sidebar: sidebarVisible, mode: captureMode(), limit: status?.live_capture_limit ?? 1500,
@@ -331,6 +370,7 @@ function updatePaneToggle(id, label, expanded) {
 }
 
 function setInspector(visible) {
+  const restoreFocus = !visible && (byId('detail').contains(document.activeElement) || document.activeElement === detailResize);
   if (!visible) detail.setVisible(false);
   inspectorVisible = visible;
   byId('capture-split').classList.toggle('with-detail', visible);
@@ -340,6 +380,12 @@ function setInspector(visible) {
   toggle.setAttribute('aria-pressed', visible);
   toggle.title = visible ? '隐藏详情面板' : '显示详情面板';
   if (visible) detail.setVisible(true);
+  if (restoreFocus) byId('capture-grid').focus({ preventScroll: true });
+}
+function closeInspector() {
+  if (!inspectorVisible) return false;
+  setInspector(false);
+  return true;
 }
 function resizeWith(separator, current, apply, direction) {
   separator.addEventListener('pointerdown', event => {
@@ -361,6 +407,11 @@ resizeWith(byId('sidebar-divider').querySelector('.pane-resize'), () => byId('si
   width => document.documentElement.style.setProperty('--sidebar-width', `${Math.max(180, Math.min(400, width))}px`), 1);
 const detailResize = byId('detail-divider').querySelector('.pane-resize');
 resizeWith(detailResize, () => byId('detail').clientWidth, width => {
+  if (!inspectorVisible) return;
+  if (width <= 72) {
+    closeInspector();
+    return;
+  }
   const split = byId('capture-split').clientWidth;
   document.documentElement.style.setProperty('--detail-width', `${Math.min(70, Math.max(28, width / split * 100))}%`);
 }, -1);
@@ -693,6 +744,7 @@ function applyFilters(refreshConditions = true) {
 }
 
 function renderTabs() {
+  closeCaptureTabMenu();
   const root = byId('capture-tabs');
   root.replaceChildren();
   for (const [id, group] of groups) {
@@ -701,10 +753,18 @@ function renderTabs() {
     const tab = button(id === activeGroup ? `◉  ${group.name} (${group.rows.size})` : group.name, 'group', id);
     tab.setAttribute('role', 'tab');
     tab.setAttribute('aria-selected', selected);
+    tab.setAttribute('aria-haspopup', 'menu');
     tab.addEventListener('dblclick', () => renameGroup(id));
     tab.addEventListener('contextmenu', event => {
       event.preventDefault();
-      renameGroup(id);
+      const bounds = tab.getBoundingClientRect();
+      openCaptureTabMenu(tab, event.clientX || bounds.left, event.clientY || bounds.bottom);
+    });
+    tab.addEventListener('keydown', event => {
+      if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+      event.preventDefault();
+      const bounds = tab.getBoundingClientRect();
+      openCaptureTabMenu(tab, bounds.left, bounds.bottom);
     });
     box.append(tab);
     if (id !== 'default') {
@@ -1175,7 +1235,8 @@ function action(name, value, target, event) {
     case 'dismiss-error': return report('', true);
     case 'dismiss-notice': return report('');
     case 'sidebar': sidebarVisible = !sidebarVisible; return updateSidebarVisibility();
-    case 'inspector': inspectorCollapsed = inspectorVisible; return setInspector(!inspectorVisible);
+    case 'inspector': return setInspector(!inspectorVisible);
+    case 'close-inspector': return closeInspector();
     case 'connection': return settings.open();
     case 'port': return settings.openPort();
     case 'copy-proxy': return copyText(status && `${status.host}:${status.port}`);
@@ -1184,7 +1245,13 @@ function action(name, value, target, event) {
     case 'proxy-preference': return settings.togglePreference(value);
     case 'restore-proxy': return send({ type: 'system_proxy', enabled: false });
     case 'archive': return send({ type: 'archive' });
-    case 'clear': return send({ type: 'clear' });
+    case 'clear':
+      if (status && page === 'capture' && !document.querySelector('dialog[open]')) {
+        send({ type: 'clear', group: activeGroup });
+      }
+      return;
+    case 'clear-group': return send({ type: 'clear', group: value });
+    case 'rename-group': return renameGroup(value);
     case 'archive-mode': case 'capture-settings': return captureSettings();
     case 'quick':
       if (value) quick[target.dataset.filter] = quick[target.dataset.filter] === value ? '' : value;
@@ -1310,11 +1377,13 @@ function importClipboard(message) {
 document.addEventListener('pointerdown', event => {
   if (!event.target.closest('#window-drag')) closeMenus(event.target);
   if (!saveModeMenu.hidden && !captureSave.contains(event.target)) closeCaptureSaveMenu();
+  if (!captureTabMenu.contains(event.target)) closeCaptureTabMenu();
 }, true);
 document.addEventListener('click', event => {
   const detailsMenu = event.target.closest('details[open] > .menu-items');
   if (detailsMenu && event.target.closest('button')) detailsMenu.parentElement.open = false;
   const control = event.target.closest('[data-action],[data-page]');
+  if (captureTabMenu.contains(control)) closeCaptureTabMenu(true);
   if (control?.dataset.page) navigate(control.dataset.page, control.dataset.page === 'capture');
   else if (control?.dataset.action) action(control.dataset.action, control.dataset.value, control, event);
   closeMenus(event.target);
@@ -1331,8 +1400,12 @@ byId('window-drag').addEventListener('mousedown', event => {
 byId('window-drag').addEventListener('dblclick', () => action('window-maximize'));
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
+    const menuOpen = document.querySelector(openDetailsMenus) || !saveModeMenu.hidden;
     closeMenus();
     if (!saveModeMenu.hidden) closeCaptureSaveMenu(true);
+    if (!event.defaultPrevented && !menuOpen && !document.querySelector('dialog[open]') && closeInspector()) {
+      event.preventDefault();
+    }
   }
   if (event.key === 'Delete' && page === 'history' && event.target.closest('#capture-grid') && selectedCount > 0) {
     event.preventDefault();
@@ -1350,7 +1423,8 @@ document.addEventListener('keydown', event => {
   const key = event.key.toLowerCase();
   const editing = event.target.closest('input,textarea,select,[contenteditable="true"]');
   const shortcut = { n: 'new-request', t: 'new-request', o: 'import-har', g: 'capture', s: 'save-tab', w: 'close-tab', q: 'exit' }[key];
-  if (key === 'x' && event.ctrlKey && !editing && page === 'capture' && status) { event.preventDefault(); action('clear'); }
+  const clearShortcut = key === 'r' && event.shiftKey || key === 'x' && event.ctrlKey && !editing;
+  if (clearShortcut && page === 'capture' && status && !document.querySelector('dialog[open]')) { event.preventDefault(); action('clear'); }
   else if (shortcut && (status || key === 'q') && (!event.metaKey || key === 'n')) {
     event.preventDefault();
     action(shortcut);

@@ -48,14 +48,15 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
     }
     usleep(100_000)
 }
-func click(_ point: CGPoint, twice: Bool = false) {
+func click(_ point: CGPoint, twice: Bool = false, right: Bool = false) {
     CGWarpMouseCursorPosition(point)
     let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)!
     move.flags = []
     move.post(tap: .cghidEventTap)
     for count in 1...(twice ? 2 : 1) {
-        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)!
+        let types: [CGEventType] = right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+        for type in types {
+            let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: right ? .right : .left)!
             event.flags = []
             event.setIntegerValueField(.mouseEventClickState, value: Int64(count))
             event.post(tap: .cghidEventTap)
@@ -82,7 +83,7 @@ case "click":
           let bounds = window[kCGWindowBounds as String] as? [String: CGFloat] else { exit(4) }
     let point = CGPoint(x: bounds["X"]! + Double(CommandLine.arguments[3])!, y: bounds["Y"]! + Double(CommandLine.arguments[4])!)
     click(point)
-case "click-text", "double-click-text", "hover-text":
+case "click-text", "double-click-text", "hover-text", "right-click-text":
     guard let element = findInWindows(CommandLine.arguments[3]),
           let position = attribute(element, "AXPosition"), let size = attribute(element, "AXSize") else { exit(5) }
     var point = CGPoint.zero
@@ -97,7 +98,7 @@ case "click-text", "double-click-text", "hover-text":
         move.post(tap: .cghidEventTap)
         usleep(100_000)
     } else {
-        click(center, twice: action == "double-click-text")
+        click(center, twice: action == "double-click-text", right: action == "right-click-text")
     }
 case "key":
     let modifier = CommandLine.arguments.count > 4 ? CommandLine.arguments[4] : ""

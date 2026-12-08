@@ -206,7 +206,7 @@ mod tests {
             started_at: String::new(),
             incognito: false,
             list_matches: Default::default(),
-            rule_hit: false,
+            ..Row::default()
         };
         let headers = "Content-Type: text/plain\r\nX-Test: one\r\nX-Test: two";
         let bytes = "it's a body\nwith two lines".as_bytes();

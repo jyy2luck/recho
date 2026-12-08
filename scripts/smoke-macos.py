@@ -86,6 +86,13 @@ def labels(node):
     return [node.get(name, "") for name in ("AXTitle", "AXDescription", "AXValue", "AXHelp")]
 
 
+def menu_choices():
+    return {
+        label.removeprefix("✓ ") for node in window_nodes() if node.get("AXRole") == "AXCheckBox"
+        for label in labels(node)
+    }
+
+
 def click_prefix(prefix):
     title = None
 
@@ -185,18 +192,18 @@ try:
     phase = "capture_controls"
     ui("press", "抓包保存")
     click_prefix("实时列表上限")
-    row_options = [f'"{count} 条"' for count in (500, 1000, 1500, 2000, 2500, 3000)]
-    wait_for(lambda: window_contains(*row_options))
+    row_options = {f"{count} 条" for count in (500, 1000, 1500, 2000, 2500, 3000)}
+    wait_for(lambda: row_options <= menu_choices())
     ui("click-text", "500 条")
     wait_for(lambda: api("/settings")["liveCaptureLimit"] == 500)
-    interval_options = [f'"{seconds} 秒"' for seconds in (5, 10, 20, 30, 60)]
+    interval_options = {f"{seconds} 秒" for seconds in (5, 10, 20, 30, 60)}
     ui("press", "抓包保存")
-    assert not any(window_contains(option) for option in interval_options)
+    assert interval_options.isdisjoint(menu_choices())
     ui("click-text", "自动归档")
     wait_for(lambda: api("/settings")["autoSaveCaptures"])
     ui("press", "抓包保存")
     click_prefix("自动归档间隔")
-    wait_for(lambda: window_contains(*interval_options))
+    wait_for(lambda: interval_options <= menu_choices())
     ui("click-text", "5 秒")
     wait_for(lambda: api("/settings")["captureArchiveIntervalSecs"] == 5)
     ui("press", "抓包保存")
@@ -206,7 +213,7 @@ try:
     proxy("/private", b"incognito")
     wait_for(lambda: "/private" in tree())
     ui("press", "抓包保存")
-    assert not any(window_contains(option) for option in interval_options)
+    assert interval_options.isdisjoint(menu_choices())
     ui("key", 53)
     assert any("归档捕获" in labels(node) and node.get("AXEnabled") in ("0", "false") for node in window_nodes())
     assert history_count() == 0 and api("/state")["sessions"]
@@ -228,7 +235,12 @@ try:
     phase = "webview_interaction"
     proxy("/plain", text)
     url = f"http://127.0.0.1:{origin.server_port}/plain"
-    open_capture(url)
+    wait_for(lambda: url in tree())
+    ui("click-text", url)
+    wait_for(lambda: "已选择 1" in tree())
+    assert not within("抓包详情", url)
+    ui("key", 36)  # Enter opens the selected capture's details.
+    wait_for(lambda: within("抓包详情", url))
     copy_body(text)
     screenshot("plain-detail")
     ui("click-text", "请求体")
@@ -256,7 +268,19 @@ try:
     open_capture(gzip_url)
     copy_body(text)
     screenshot("gzip-detail")
-    ui("press", "关闭详情")
+    ui("press", "关闭详情面板")
+    phase = "capture_columns"
+    ui("right-click-text", "图标")
+    wait_for(lambda: window_contains("恢复默认", "路径", "协议", "头部信息"))
+    ui("click-text", "路径")
+    ui("click-text", "头部信息")
+    ui("click-text", "请求头 · Content-Type")
+    ui("key", 53)  # Escape closes the column options.
+    wait_for(lambda: window_contains('"/gzip"', '"文本"', '"text/plain"'))
+    column_preferences = data / "desktop-capture-columns.json"
+    wait_for(lambda: column_preferences.exists() and "request:content-type" in column_preferences.read_text())
+    assert "path" in json.loads(column_preferences.read_text())["visible"]
+    phase = "webview_interaction"
     ui("click-text", "JSON")
     wait_for(lambda: "共 0 项" in tree())
     ui("click-text", "All")
@@ -265,6 +289,7 @@ try:
     proxy("/binary", binary)
     binary_url = f"http://127.0.0.1:{origin.server_port}/binary"
     open_capture(binary_url)
+    wait_for(lambda: window_contains('"二进制数据"'))
     wait_for(lambda: "00000000  00 01 02" in tree())
     ui("press", "加载更多正文")
     binary_tail = f"{(len(binary) - 1) // 16 * 16:08x}  "
@@ -322,7 +347,7 @@ try:
     ui("click-text", "新建临时捕获")
     wait_for(lambda: api("/settings")["captureGroup"] != "default")
     group = api("/settings")["captureGroup"]
-    wait_for(lambda: window_contains("◉  调试 2 (0)"))
+    wait_for(lambda: window_contains("调试 2 (0)"))
     proxy("/second-space", b"independent capture")
     second = f"http://127.0.0.1:{origin.server_port}/second-space"
     wait_for(lambda: second in tree() and target not in tree())
@@ -336,6 +361,8 @@ try:
     wait_for(lambda: api("/settings")["captureGroup"] == "default" and "调试 2" not in tree())
     ui("key", 118)  # F4 opens persisted history, including the previously cleared rows.
     wait_for(lambda: "第 1 页" in tree())
+    wait_for(lambda: window_contains('"/plain"', '"text/plain"'))
+    report["webview"]["capture_column_options_and_type_icons"] = True
     assert any(row["url"] == url for row in api(f"/history?query=127.0.0.1:{origin.server_port}/plain"))
     assert not any(row["url"] == second for row in api(f"/history?query=127.0.0.1:{origin.server_port}/second-space"))
     report["webview"]["independent_capture_tabs_and_history"] = True

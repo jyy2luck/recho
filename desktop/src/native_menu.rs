@@ -164,6 +164,11 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
         {
             item.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
         }
+        if action == Action::Clear {
+            item.setKeyEquivalentModifierMask(
+                NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
+            );
+        }
         item.setTag(items.len() as isize);
         unsafe { item.setTarget(Some(&target)) };
         menu.addItem(&item);
@@ -228,7 +233,7 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     let debug = top(mtm, &menu, "调试");
     add(&debug, "启动调试", "g", Action::ToggleCapture);
     add(&debug, "归档捕获", "", Action::ArchiveCaptures);
-    add(&debug, "清空捕获", "", Action::Clear);
+    add(&debug, "清空捕获", "r", Action::Clear);
     let capture = top(mtm, &debug, "抓包保存");
     for mode in CaptureSaveMode::ALL {
         add(&capture, mode.label(), "", Action::CaptureSaveMode(mode));
@@ -326,6 +331,7 @@ pub(super) struct WebState {
     proxy_pending: bool,
     preferences: Option<crate::platform::ProxyPreferences>,
     archive: bool,
+    clear: bool,
     selected: bool,
     save: bool,
     close: bool,
@@ -348,6 +354,7 @@ pub(super) fn update_webview(state: WebState) {
             let enabled = match action {
                 Action::ArchiveCaptures => state.archive,
                 Action::CopyUrl | Action::ExportHar => state.selected,
+                Action::Clear => state.clear,
                 Action::Save => state.save,
                 Action::CloseTab => state.close,
                 Action::SystemProxy => state.ready && (state.running || state.proxy_pending),
@@ -364,7 +371,6 @@ pub(super) fn update_webview(state: WebState) {
                 | Action::CaptureSpace
                 | Action::ImportHar
                 | Action::ToggleCapture
-                | Action::Clear
                 | Action::Certificates(_)
                 | Action::ExportCertificate(_)
                 | Action::Highlights

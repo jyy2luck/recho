@@ -5,7 +5,53 @@ function formatCaptureSize(bytes) {
   return `${bytes} B`;
 }
 
-function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}, onAction, copyText}) {
+function captureIcon(record) {
+  if (record.tls_decrypted === false) return {glyph: '\ue897', label: 'SSL 流量未解密'};
+  if (record.error) return {glyph: '\ue000', label: '请求失败'};
+  if (record.pending && !record.status && !record.content_type) return {glyph: '\ue8b5', label: '请求进行中'};
+  if (record.websocket) return {glyph: '\ue8d4', label: 'WebSocket'};
+
+  const mime = record.content_type ?? '';
+  if (mime === 'text/event-stream') return {glyph: '\ue0e5', label: 'SSE'};
+  if (/^application\/(?:x-x509-[\w-]+|pkix-cert|pkcs7-mime|x-pem-file)$/.test(mime)) {
+    return {glyph: '\ue8e8', label: '证书'};
+  }
+  if (mime.startsWith('application/grpc') || /[/+.](?:x-)?protobuf$/.test(mime)) {
+    return {glyph: '\ue30d', label: 'Protobuf / gRPC'};
+  }
+  if (mime.endsWith('mpegurl') || mime === 'application/dash+xml') return {glyph: '\ue639', label: '流媒体'};
+  if (mime.startsWith('image/')) return {glyph: '\ue3f4', label: '图片'};
+  if (mime.startsWith('audio/')) return {glyph: '\ue405', label: '音频'};
+  if (mime.startsWith('video/')) return {glyph: '\ue038', label: '视频'};
+  if (/[/+]json$/.test(mime)) return {glyph: '\uead3', label: 'JSON'};
+  if (mime === 'text/html' || mime === 'application/xhtml+xml') return {glyph: '\ueb7e', label: 'HTML'};
+  if (/[/+]xml$/.test(mime)) return {glyph: '\ue86f', label: 'XML'};
+  if (mime.includes('javascript') || mime.includes('ecmascript')) return {glyph: '\ueb7c', label: 'JavaScript'};
+  if (mime === 'text/css') return {glyph: '\ueb93', label: 'CSS'};
+  if (mime.startsWith('text/')) return {glyph: '\ue873', label: '文本'};
+  if (/^application\/(?:zip|gzip|zstd|vnd\.rar|java-archive|x-(?:zip-compressed|gzip|rar-compressed|7z-compressed|tar|bzip2|xz))$/.test(mime)) {
+    return {glyph: '\ue149', label: '压缩包'};
+  }
+  if (mime === 'application/octet-stream') return {glyph: '\ue322', label: '二进制数据'};
+  return record.response_bytes > 0 || record.binary
+    ? {glyph: '\ue24d', label: '普通响应'}
+    : {glyph: '\ue835', label: '空响应'};
+}
+
+function decodeCaptureUrl(value) {
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
+function capturePath(value) {
+  try { return new URL(value).pathname; } catch { return ''; }
+}
+
+function captureRowState(record) {
+  if (record.error || record.status >= 400) return 'failed';
+  return record.pending ? 'pending' : 'completed';
+}
+
+function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}, onDeactivate = () => false, onAction, copyText, preferences, savePreferences = () => {}}) {
   const grid = document.getElementById("capture-grid");
   const table = grid.parentElement;
   const header = document.getElementById("capture-columns");
@@ -14,29 +60,72 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   const empty = document.getElementById("capture-empty");
   const emptyMessage = document.getElementById("capture-empty-message");
   const menu = document.getElementById("capture-context-menu");
+  const columnMenu = document.getElementById('capture-column-options');
+  const columnToggle = document.getElementById('capture-column-toggle');
+  const columnPicker = document.getElementById('capture-column-picker');
+  const headerPicker = document.getElementById('capture-header-picker');
+  const headerForm = document.getElementById('capture-add-header');
+  const headerError = document.getElementById('capture-header-error');
   const rowHeight = Number.parseFloat(getComputedStyle(table).getPropertyValue("--capture-row-height"));
   const columns = [
-    {title: "ID", field: "live_id", width: 60, min: 44},
-    {title: "图标", field: "protocol", width: 60, min: 48},
+    {title: "ID", field: "live_id", width: 60, min: 44, align: 'center'},
+    {title: "图标", field: "icon", width: 60, min: 48, align: 'center', value: record => captureIcon(record).label},
     {title: "方法", field: "method", width: 80, min: 52},
     {title: "URL", field: "url", width: 64, min: 64},
     {title: "应用程序", field: "application", width: 108, min: 74},
-    {title: "状态码", field: "status", width: 65, min: 64},
+    {title: "状态码", field: "status", width: 65, min: 64, align: 'center'},
     {title: "服务器 IP", field: "server_ip", width: 112, min: 78},
-    {title: "时长", field: "duration_ms", width: 75, min: 54},
-    {title: "大小", field: "response_bytes", width: 75, min: 54},
+    {title: "时长", field: "duration_ms", width: 75, min: 54, align: 'right'},
+    {title: "大小", field: "total_bytes", width: 75, min: 54, align: 'right'},
+    {title: "名称", field: "name", width: 140, value: record => decodeCaptureUrl(capturePath(record.url).split('/').at(-1))},
+    {title: "路径", field: "path", width: 220, value: record => decodeCaptureUrl(capturePath(record.url))},
+    {title: "协议", field: "protocol", width: 86},
+    {title: "域名", field: "host", width: 150},
+    {title: "流 ID", field: "stream_id", width: 72, align: 'right'},
+    {title: "连接 ID", field: "connection_id", width: 84, align: 'right'},
+    {title: "来源", field: "source", width: 98},
+    {title: "代理", field: "proxy", width: 78},
+    {title: "拦截器", field: "interceptors", width: 120, value: record => record.interceptors?.join('、')},
+    {title: "设备", field: "device", width: 110, value: record => record.device || record.client_ip},
+    {title: "应用 ID", field: "application_id", width: 152},
+    {title: "备注", field: "notes", width: 170},
+    {title: "服务器端口", field: "server_port", width: 92, align: 'right', group: '地址'},
+    {title: "本机 IP", field: "client_ip", width: 112, group: '地址'},
+    {title: "本机端口", field: "client_port", width: 92, align: 'right', group: '地址'},
+    {title: "请求开始", field: "started_at", width: 190, group: '时间'},
+    {title: "请求结束", field: "request_finished_at", width: 190, group: '时间'},
+    {title: "响应开始", field: "response_started_at", width: 190, group: '时间'},
+    {title: "响应结束", field: "response_finished_at", width: 190, group: '时间'},
+    {title: "请求体大小", field: "request_bytes", width: 92, align: 'right', group: '大小'},
+    {title: "响应体大小", field: "response_wire_bytes", width: 92, align: 'right', group: '大小'},
   ];
+  const defaultColumns = columns.slice(0, 9);
+  const idColumn = columns[0];
+  const headerName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+  const commonHeaders = {
+    request: ['Content-Type', 'Accept', 'User-Agent', 'Referer'],
+    response: ['Content-Type', 'Content-Length', 'Content-Encoding', 'Location'],
+  };
+  const interceptorGlyphs = {
+    '镜像': '\ue1e0', '重写': '\ue3c9', '断点': '\ue047', '脚本': '\ue86f',
+    '规则文件': '\ue873', '网关': '\ue8d4',
+  };
+  const parsedHeaders = new WeakMap();
+  const headerColumns = Object.entries(commonHeaders).flatMap(([side, names]) => names.map(name => makeHeaderColumn(side, name)));
+  let customHeaders = [];
+  let visibleColumns;
+  let widths;
   const rows = new Map();
   const selection = new Set();
-  const headings = [];
   let ids = [];
   let predicate = null;
   let current = null;
   let anchor = null;
+  let doubleClickOnCurrent = null;
   let contextId = null;
-  let sortColumn = 0;
+  let sortColumn = idColumn;
   let ascending = true;
-  let flexibleUrl = true;
+  let sortHistory = false;
   let paintPending = false;
   let paintedRows = new Map();
   let marked = new Set();
@@ -44,12 +133,72 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   let history = false;
   let allDates = false;
   let running = false;
+  let draggedColumn;
+  let columnMenuReturn;
+
+  function makeHeaderColumn(side, name) {
+    const label = side === 'request' ? '请求头' : '响应头';
+    const lowerName = name.toLowerCase();
+    return {
+      field: `${side}:${lowerName}`, title: `${label} · ${name}`, side, name, width: 160,
+      value: record => headerValues(record, side).get(lowerName),
+    };
+  }
+
+  function headerValues(record, side) {
+    if (!parsedHeaders.has(record)) parsedHeaders.set(record, {});
+    const entry = parsedHeaders.get(record);
+    if (entry[side]) return entry[side];
+    const values = new Map();
+    for (const line of (record[`${side}_headers`] ?? '').split('\n')) {
+      const separator = line.indexOf(':');
+      if (separator < 1) continue;
+      const name = line.slice(0, separator).trim().toLowerCase();
+      const value = line.slice(separator + 1).trim();
+      values.set(name, values.has(name) ? `${values.get(name)}, ${value}` : value);
+    }
+    return entry[side] = values;
+  }
+
+  function columnFromField(field) {
+    return [...columns, ...headerColumns, ...customHeaders].find(column => column.field === field);
+  }
+
+  function loadPreferences() {
+    for (const header of preferences?.headers ?? []) {
+      if (!Object.hasOwn(commonHeaders, header.side) || !headerName.test(header.name)) continue;
+      const column = makeHeaderColumn(header.side, header.name);
+      if (!columnFromField(column.field)) customHeaders.push(column);
+    }
+    visibleColumns = [...new Set((preferences?.visible ?? []).map(columnFromField).filter(Boolean))];
+    if (!visibleColumns.length) visibleColumns = [...defaultColumns];
+    widths = new Map(Object.entries(preferences?.widths ?? {}).filter(([field, width]) =>
+      (columnFromField(field) || field === 'date_id') && Number.isInteger(width) && width >= 40 && width <= 1600));
+  }
+
+  function persistColumns() {
+    savePreferences({
+      visible: visibleColumns.map(column => column.field),
+      headers: customHeaders.map(({side, name}) => ({side, name})),
+      widths: Object.fromEntries(widths),
+    });
+  }
+
+  function widthKey(column) {
+    return column === idColumn && allDates ? 'date_id' : column.field;
+  }
+
+  function columnWidth(column) {
+    return widths.get(widthKey(column)) ?? (widthKey(column) === 'date_id' ? 132 : column.width);
+  }
 
   function layoutColumns() {
-    const widths = columns.map(({width}, index) => index === 0 && allDates ? columns[0].dateWidth ?? 132 : width);
-    const tracks = widths.map((width, index) => flexibleUrl && columns[index].field === "url" ? `minmax(${width}px, 1fr)` : `${width}px`);
+    const tracks = visibleColumns.map(column => {
+      const width = columnWidth(column);
+      return column.field === 'url' && !widths.has('url') ? `minmax(${width}px, 1fr)` : `${width}px`;
+    });
     table.style.setProperty("--capture-columns", tracks.join(" "));
-    table.style.setProperty("--capture-min-width", `${widths.reduce((sum, width) => sum + width, 0)}px`);
+    table.style.setProperty("--capture-min-width", `${visibleColumns.reduce((sum, column) => sum + columnWidth(column), 0)}px`);
   }
 
   function selectionChanged(id) {
@@ -107,13 +256,17 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   function updateResults() {
     let records = getRows();
     if (predicate) records = records.filter(record => predicate(record));
-    const field = columns[sortColumn].field;
-    if (!history) records.sort((first, second) => {
-      const a = first[field];
-      const b = second[field];
-      const order = a < b ? -1 : a > b ? 1 : (first.live_id ?? 0) - (second.live_id ?? 0);
-      return ascending ? order : -order;
-    });
+    if (!history || sortHistory) {
+      const values = new Map(records.map(record => [record, columnValue(record, sortColumn)]));
+      records.sort((first, second) => {
+        const a = values.get(first);
+        const b = values.get(second);
+        if (a == null || a === '') return b == null || b === '' ? 0 : 1;
+        if (b == null || b === '') return -1;
+        const order = a < b ? -1 : a > b ? 1 : (first.live_id ?? 0) - (second.live_id ?? 0);
+        return ascending ? order : -order;
+      });
+    }
     ids = records.map(record => record.id);
     rowWindow.style.height = `${ids.length * rowHeight}px`;
     grid.setAttribute("aria-rowcount", ids.length + 1);
@@ -134,38 +287,73 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     empty.querySelector('button').hidden = !noCaptures;
   }
 
-  function setSort(index) {
-    if (history) return;
-    headings[sortColumn].removeAttribute("aria-sort");
-    ascending = sortColumn === index ? !ascending : true;
-    sortColumn = index;
-    headings[index].setAttribute("aria-sort", ascending ? "ascending" : "descending");
+  function setSort(column) {
+    ascending = sortColumn !== column || (history && !sortHistory) || !ascending;
+    sortColumn = column;
+    sortHistory = history;
+    for (const heading of header.children) updateSortHeading(heading);
     grid.scrollTop = 0;
     updateResults();
   }
 
-  function addHeading(column, index) {
+  function updateSortHeading(heading) {
+    if (heading.dataset.field === sortColumn.field && (!history || sortHistory)) {
+      heading.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+    } else {
+      heading.removeAttribute('aria-sort');
+    }
+  }
+
+  function columnTitle(column) {
+    return column === idColumn && allDates ? '日期 / ID' : column.title;
+  }
+
+  function addHeading(column) {
     const heading = document.createElement("div");
     heading.className = "capture-heading";
+    heading.dataset.field = column.field;
+    if (column.align) heading.dataset.align = column.align;
     heading.setAttribute("role", "columnheader");
     const button = document.createElement("button");
     button.className = "capture-sort";
     button.type = "button";
-    button.textContent = column.title;
-    button.addEventListener("click", () => setSort(index));
+    button.textContent = columnTitle(column);
+    button.draggable = true;
+    button.addEventListener("click", () => setSort(column));
+    button.addEventListener('dragstart', event => {
+      draggedColumn = column;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', column.field);
+    });
+    button.addEventListener('dragend', () => { draggedColumn = undefined; });
+    heading.addEventListener('dragover', event => {
+      if (!draggedColumn || draggedColumn === column) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+    });
+    heading.addEventListener('drop', event => {
+      if (!draggedColumn || draggedColumn === column) return;
+      event.preventDefault();
+      moveColumn(draggedColumn, visibleColumns.indexOf(column));
+      draggedColumn = undefined;
+    });
+    button.addEventListener('keydown', event => {
+      if (!event.altKey || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      event.preventDefault();
+      const target = visibleColumns.indexOf(column) + (event.key === 'ArrowLeft' ? -1 : 1);
+      if (moveColumn(column, target)) header.children[target].firstElementChild.focus();
+    });
     const resize = document.createElement("div");
     resize.className = "capture-resize";
     resize.tabIndex = 0;
     resize.setAttribute("role", "separator");
     resize.setAttribute("aria-orientation", "vertical");
-    resize.setAttribute("aria-label", `调整${column.title}列宽`);
-    resize.setAttribute("aria-valuemin", column.min);
+    resize.setAttribute("aria-label", `调整${columnTitle(column)}列宽`);
+    resize.setAttribute("aria-valuemin", column.min ?? 50);
     resize.setAttribute("aria-valuemax", 1600);
-    resize.setAttribute("aria-valuenow", column.width);
+    resize.setAttribute("aria-valuenow", columnWidth(column));
     const resizeTo = width => {
-      if (column.field === "url") flexibleUrl = false;
-      setColumnWidth(index, Math.round(Math.min(1600, Math.max(column.min, width))));
-      layoutColumns();
+      setColumnWidth(column, width);
     };
     let originX;
     let originWidth;
@@ -178,79 +366,238 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     resize.addEventListener("pointermove", event => {
       if (resize.hasPointerCapture(event.pointerId)) resizeTo(originWidth + event.clientX - originX);
     });
-    resize.addEventListener('dblclick', () => fitColumn(index));
+    resize.addEventListener('lostpointercapture', persistColumns);
+    resize.addEventListener('dblclick', () => {
+      fitColumn(column);
+      persistColumns();
+    });
     resize.addEventListener("keydown", event => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();
       resizeTo(heading.offsetWidth + (event.key === "ArrowLeft" ? -12 : 12));
+      persistColumns();
     });
     heading.append(button, resize);
-    header.append(heading);
-    headings.push(heading);
+    updateSortHeading(heading);
+    return heading;
   }
 
-  function setColumnWidth(index, width) {
-    if (index === 0 && allDates) columns[index].dateWidth = width;
-    else columns[index].width = width;
-    headings[index].lastElementChild.setAttribute('aria-valuenow', width);
+  function setColumnWidth(column, width) {
+    width = Math.round(Math.min(1600, Math.max(column.min ?? 50, width)));
+    widths.set(widthKey(column), width);
+    header.children[visibleColumns.indexOf(column)].lastElementChild.setAttribute('aria-valuenow', width);
+    layoutColumns();
   }
 
-  function cellValues(record) {
-    const id = history ? (allDates && record.history_date && record.history_id != null
-      ? `${record.history_date} / ${record.history_id}` : record.history_id) : record.live_id;
-    return [id ?? '—', record.tls_decrypted === false ? '\ue897' : record.url.startsWith('https:') ? '♢' : '↔', record.method, record.url, record.application,
-      record.status || '…', record.server_ip, `${record.duration_ms} ms`, formatCaptureSize(record.response_bytes)];
+  function columnValue(record, column) {
+    if (column === idColumn) {
+      if (!history) return record.live_id;
+      return allDates && record.history_date && record.history_id != null
+        ? `${record.history_date} / ${String(record.history_id).padStart(12, '0')}` : record.history_id;
+    }
+    if (column.field === 'status') return record.status || null;
+    return column.value ? column.value(record) : record[column.field];
   }
 
-  function fitColumn(index) {
-    const column = columns[index];
-    const heading = headings[index];
+  function cellText(record, column) {
+    if (column === idColumn && history && allDates && record.history_date && record.history_id != null) {
+      return `${record.history_date} / ${record.history_id}`;
+    }
+    const value = columnValue(record, column);
+    if (column.field === 'status' && !value) return record.pending ? '…' : '—';
+    if (value == null || value === '') return '—';
+    if (column.field === 'url') return decodeCaptureUrl(value);
+    if (column.field === 'duration_ms') return `${value} ms`;
+    if (column.field.endsWith('_bytes')) return formatCaptureSize(value);
+    return String(value);
+  }
+
+  function fitColumn(column) {
     const context = document.createElement('canvas').getContext('2d');
     context.font = getComputedStyle(grid).font;
-    let width = context.measureText(heading.firstElementChild.textContent).width + 28;
-    for (const id of ids) width = Math.max(width, context.measureText(String(cellValues(rows.get(id))[index])).width + (index === 4 ? 37 : 18));
-    setColumnWidth(index, Math.ceil(Math.min(1600, Math.max(column.min, width))));
-    if (column.field === 'url') flexibleUrl = false;
-    layoutColumns();
+    let width = context.measureText(columnTitle(column)).width + 28;
+    if (column.field === 'interceptors') {
+      for (const id of ids) width = Math.max(width, (rows.get(id).interceptors?.length ?? 0) * 20 + 14);
+    } else if (column.field !== 'icon') {
+      const padding = column.field === 'application' ? 37 : 18;
+      for (const id of ids) width = Math.max(width, context.measureText(cellText(rows.get(id), column)).width + padding);
+    }
+    setColumnWidth(column, Math.ceil(width));
   }
 
   function renderRow(record) {
     const row = document.createElement("div");
     row.className = "capture-row";
     row.dataset.id = record.id;
+    row.dataset.state = captureRowState(record);
     row.setAttribute("role", "row");
-    const values = cellValues(record);
-    for (const [column, value] of values.entries()) {
+    row.setAttribute('aria-description', {pending: '进行中', failed: '失败', completed: '已完成'}[row.dataset.state]);
+    for (const column of visibleColumns) {
       const cell = document.createElement("div");
       cell.setAttribute("role", "gridcell");
-      cell.textContent = value;
-      if (column === 0 && record.rule_hit) {
+      if (column.align) cell.dataset.align = column.align;
+      const field = column.field;
+      if (field === 'icon') {
+        const {glyph, label} = captureIcon(record);
+        const icon = document.createElement('i');
+        icon.className = 'capture-type-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.textContent = glyph;
+        cell.append(icon);
+        cell.title = label;
+        cell.setAttribute('aria-label', label);
+      } else if (field === 'interceptors' && record.interceptors?.length) {
+        for (const name of record.interceptors) {
+          const icon = document.createElement('i');
+          icon.className = 'capture-interceptor-icon';
+          icon.setAttribute('aria-hidden', 'true');
+          icon.textContent = interceptorGlyphs[name] ?? '\ue869';
+          cell.append(icon);
+        }
+        const label = columnValue(record, column);
+        cell.title = label;
+        cell.setAttribute('aria-label', label);
+      } else {
+        const value = cellText(record, column);
+        cell.textContent = value;
+        if (value !== '—') cell.title = value;
+      }
+      if (column === idColumn && record.rule_hit) {
         const mark = document.createElement("span");
         mark.className = "capture-rule-hit";
         mark.textContent = "•";
         mark.title = "命中本地规则";
         cell.prepend(mark);
       }
-      if (column === 1) {
-        if (record.tls_decrypted === false) cell.className = 'capture-locked';
-        const label = record.tls_decrypted === false ? 'SSL 流量未解密' : record.protocol;
-        if (label) {
-          cell.title = label;
-          cell.setAttribute("aria-label", label);
-        }
-      }
-      if (column === 4) {
+      if (field === 'application') {
         const icon = document.createElement('i');
         icon.className = 'capture-app-icon';
         icon.setAttribute('aria-hidden', 'true');
         icon.textContent = '\ue069';
         cell.prepend(icon);
       }
-      if (column === 3 || column === 4 || column === 6) cell.title = value;
-      if (column === 5) cell.className = record.error || record.status >= 400 ? "capture-status-error" : "capture-status-ok";
+      if (field === 'status' && record.status) {
+        cell.className = record.error || record.status >= 400 ? "capture-status-error" : "capture-status-ok";
+      }
       row.append(cell);
     }
     return row;
+  }
+
+  function refreshColumns() {
+    header.replaceChildren(...visibleColumns.map(addHeading));
+    grid.setAttribute('aria-colcount', visibleColumns.length);
+    layoutColumns();
+    paintedRows.clear();
+    schedulePaint();
+  }
+
+  function moveColumn(column, target) {
+    const index = visibleColumns.indexOf(column);
+    if (index === target || target < 0 || target >= visibleColumns.length) return false;
+    visibleColumns.splice(index, 1);
+    visibleColumns.splice(target, 0, column);
+    refreshColumns();
+    persistColumns();
+    return true;
+  }
+
+  function toggleColumn(column, visible) {
+    if (visible) visibleColumns.push(column);
+    else visibleColumns = visibleColumns.filter(item => item !== column);
+    if (!visible && sortColumn === column) {
+      sortColumn = idColumn;
+      ascending = true;
+      sortHistory = false;
+      updateResults();
+    }
+    refreshColumns();
+    persistColumns();
+  }
+
+  function columnChoice(column) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = visibleColumns.includes(column);
+    input.addEventListener('change', () => {
+      toggleColumn(column, input.checked);
+      updateColumnChoices();
+    });
+    label.append(input, column.title);
+    return label;
+  }
+
+  function updateColumnChoices() {
+    for (const input of columnMenu.querySelectorAll('input[type="checkbox"]')) {
+      input.disabled = input.checked && visibleColumns.length === 1;
+    }
+    for (const button of headerPicker.querySelectorAll('button')) {
+      button.disabled = visibleColumns.length === 1 && visibleColumns[0].field === button.dataset.field;
+    }
+  }
+
+  function renderHeaderChoices() {
+    headerPicker.replaceChildren();
+    for (const column of [...headerColumns, ...customHeaders]) {
+      const line = document.createElement('div');
+      line.append(columnChoice(column));
+      if (customHeaders.includes(column)) {
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.dataset.field = column.field;
+        remove.textContent = '×';
+        remove.setAttribute('aria-label', `移除${column.title}`);
+        remove.addEventListener('click', () => {
+          customHeaders = customHeaders.filter(item => item !== column);
+          widths.delete(column.field);
+          toggleColumn(column, false);
+          renderHeaderChoices();
+          headerForm.elements.name.focus();
+        });
+        line.append(remove);
+      }
+      headerPicker.append(line);
+    }
+    updateColumnChoices();
+  }
+
+  function renderColumnChoices() {
+    const general = document.createElement('div');
+    general.className = 'capture-column-choices';
+    columnPicker.replaceChildren(general);
+    for (const column of columns.filter(column => !column.group)) general.append(columnChoice(column));
+    for (const group of new Set(columns.map(column => column.group).filter(Boolean))) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      const choices = document.createElement('div');
+      summary.textContent = group;
+      choices.className = general.className;
+      for (const column of columns.filter(column => column.group === group)) choices.append(columnChoice(column));
+      details.append(summary, choices);
+      columnPicker.append(details);
+    }
+    renderHeaderChoices();
+  }
+
+  function closeColumnMenu(restoreFocus = false) {
+    if (columnMenu.hidden) return;
+    columnMenu.hidden = true;
+    columnToggle.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) (columnMenuReturn?.isConnected ? columnMenuReturn : columnToggle).focus({preventScroll: true});
+  }
+
+  function openColumnMenu(x, y, returnFocus) {
+    closeMenu();
+    columnMenuReturn = returnFocus;
+    columnMenu.hidden = false;
+    columnToggle.setAttribute('aria-expanded', 'true');
+    columnMenu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - columnMenu.offsetWidth - 4))}px`;
+    columnMenu.style.removeProperty('--capture-menu-room');
+    const top = Math.max(4, Math.min(y, window.innerHeight - columnMenu.offsetHeight - 4));
+    columnMenu.style.top = `${top}px`;
+    columnMenu.style.setProperty('--capture-menu-room', `${window.innerHeight - top - 4}px`);
+    columnMenu.querySelector('input:enabled').focus({preventScroll: true});
   }
 
   function schedulePaint() {
@@ -359,10 +706,64 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     }
     event.preventDefault();
   });
+  header.addEventListener('contextmenu', event => {
+    event.preventDefault();
+    openColumnMenu(event.clientX, event.clientY, event.target.closest('button') || columnToggle);
+  });
+  header.addEventListener('keydown', event => {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    event.preventDefault();
+    const rect = event.target.getBoundingClientRect();
+    openColumnMenu(rect.left, rect.bottom, event.target);
+  });
+  columnToggle.addEventListener('click', () => {
+    if (!columnMenu.hidden) return closeColumnMenu(true);
+    const rect = columnToggle.getBoundingClientRect();
+    openColumnMenu(rect.right - 330, rect.bottom + 4, columnToggle);
+  });
+  columnMenu.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeColumnMenu(true);
+  });
+  document.getElementById('capture-column-close').addEventListener('click', () => closeColumnMenu(true));
+  document.getElementById('capture-column-reset').addEventListener('click', () => {
+    widths.clear();
+    visibleColumns = [...defaultColumns];
+    sortColumn = idColumn;
+    ascending = true;
+    sortHistory = false;
+    refreshColumns();
+    updateResults();
+    renderColumnChoices();
+    persistColumns();
+  });
+  headerForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const name = headerForm.elements.name.value.trim();
+    const side = headerForm.elements.side.value;
+    const proposed = makeHeaderColumn(side, name);
+    const existing = columnFromField(proposed.field);
+    const message = headerName.test(name) ? '' : '请输入有效的 HTTP 头部名称';
+    headerError.textContent = message;
+    headerError.hidden = !message;
+    if (message) return;
+    if (!existing) customHeaders.push(proposed);
+    const column = existing ?? proposed;
+    if (!visibleColumns.includes(column)) toggleColumn(column, true);
+    headerForm.elements.name.value = '';
+    renderHeaderChoices();
+    headerForm.elements.name.focus();
+  });
   document.addEventListener("pointerdown", event => {
     if (!menu.contains(event.target)) closeMenu();
+    if (!columnMenu.contains(event.target) && !columnToggle.contains(event.target)) closeColumnMenu();
   });
-  window.addEventListener("resize", () => closeMenu());
+  window.addEventListener("resize", () => {
+    closeMenu();
+    closeColumnMenu();
+  });
 
   grid.addEventListener("scroll", () => {
     closeMenu();
@@ -375,12 +776,14 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   rowGroup.addEventListener("click", event => {
     const row = event.target.closest("[data-id]");
     if (!row || !rows.has(row.dataset.id)) return;
+    if (event.detail <= 1) doubleClickOnCurrent = current === row.dataset.id ? current : null;
     grid.focus({preventScroll: true});
     choose(row.dataset.id, event);
   });
   rowGroup.addEventListener("dblclick", event => {
     const row = event.target.closest("[data-id]");
-    if (row && current === row.dataset.id) onActivate(current);
+    if (row && current === row.dataset.id) onActivate(current, current === doubleClickOnCurrent);
+    doubleClickOnCurrent = null;
   });
   rowGroup.addEventListener("contextmenu", event => {
     const row = event.target.closest("[data-id]");
@@ -389,9 +792,9 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     openMenu(row.dataset.id, event.clientX, event.clientY);
   });
   grid.addEventListener("keydown", event => {
-    if (event.target !== grid || event.altKey) return;
+    if (event.target !== grid) return;
     const command = event.ctrlKey || event.metaKey;
-    if (history && command && event.key.toLowerCase() === "a" && ids.length > 0) {
+    if (command && event.key.toLowerCase() === "a" && ids.length > 0) {
       event.preventDefault();
       selection.clear();
       for (const id of ids) selection.add(id);
@@ -407,7 +810,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     if (command) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      clearSelection();
+      if (!onDeactivate()) clearSelection();
       return;
     }
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
@@ -428,8 +831,8 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     const page = Math.max(1, Math.floor((grid.clientHeight - headerHeight) / rowHeight));
     let index = ids.indexOf(current);
     switch (event.key) {
-      case "ArrowDown": index++; break;
-      case "ArrowUp": index = index === -1 ? ids.length - 1 : index - 1; break;
+      case "ArrowDown": index = event.altKey ? ids.length - 1 : index + 1; break;
+      case "ArrowUp": index = event.altKey ? 0 : index === -1 ? ids.length - 1 : index - 1; break;
       case "PageDown": index += page; break;
       case "PageUp": index = index === -1 ? ids.length - page : index - page; break;
       case "Home": index = 0; break;
@@ -446,19 +849,19 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     }
   });
 
-  columns.forEach(addHeading);
-  headings[sortColumn].setAttribute("aria-sort", "ascending");
-  layoutColumns();
+  loadPreferences();
+  refreshColumns();
+  renderColumnChoices();
   return {
     receive(message) {
       if (message.replace) rows.clear();
-      const field = columns[sortColumn].field;
       const previousCurrent = current;
       let orderChanged = message.replace || predicate !== null;
       let selectedChanged = false;
       for (const record of message.rows) {
         const previous = rows.get(record.id);
-        orderChanged ||= !previous || previous[field] !== record[field] || previous.live_id !== record.live_id;
+        orderChanged ||= !previous || previous.live_id !== record.live_id ||
+          ((!history || sortHistory) && columnValue(previous, sortColumn) !== columnValue(record, sortColumn));
         selectedChanged ||= record.id === current;
         rows.set(record.id, record);
       }
@@ -480,19 +883,19 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       selectionChanged(selection.has(state?.current) ? state.current : selection.values().next().value ?? null);
     },
     setMode(archived, showDates = false) {
-      if (history !== archived || allDates !== showDates) paintedRows.clear();
-      history = archived;
-      allDates = showDates;
-      headings[0].firstElementChild.textContent = allDates ? '日期 / ID' : 'ID';
-      headings[0].lastElementChild.setAttribute('aria-valuenow', allDates ? columns[0].dateWidth ?? 132 : columns[0].width);
-      headings[sortColumn].toggleAttribute('aria-sort', !history);
-      if (!history) headings[sortColumn].setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
-      for (const heading of headings) heading.firstElementChild.disabled = history;
-      layoutColumns();
+      if (history !== archived || allDates !== showDates) {
+        if (history !== archived) sortHistory = false;
+        history = archived;
+        allDates = showDates;
+        refreshColumns();
+      }
       updateResults();
     },
     setRunning(next) { running = next; renderEmpty(); },
-    fitColumns() { columns.forEach((_, index) => fitColumn(index)); },
+    fitColumns() {
+      visibleColumns.forEach(fitColumn);
+      persistColumns();
+    },
     setHighlights(ids, color = '') {
       marked = new Set(ids);
       highlight = color;

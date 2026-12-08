@@ -28,7 +28,9 @@ pub(super) enum Command {
     Capture {
         running: bool,
     },
-    Clear,
+    Clear {
+        group: Option<String>,
+    },
     Archive,
     CaptureGroup {
         group: String,
@@ -755,11 +757,19 @@ async fn run(
                         },
                     })).await.map(|_| ())
                 }
-                Some(Command::Clear) => {
-                    let group = engine.status().await.group;
-                    engine.discard_captures(&group, None).map(|_| {
-                        publish(Message::Notice { message: "当前捕获已清空".into() });
-                    })
+                Some(Command::Clear { group: target }) => {
+                    let active = engine.status().await.group;
+                    let target = target.unwrap_or_else(|| active.clone());
+                    if !valid_group(&target) {
+                        Err("无效的调试标签".into())
+                    } else {
+                        engine.discard_captures(&target, None).map(|_| {
+                            if target != active {
+                                publish(Message::Rows { group: target, replace: true, rows: Vec::new(), removed: BTreeSet::new() });
+                            }
+                            publish(Message::Notice { message: "捕获已清空".into() });
+                        })
+                    }
                 }
                 Some(Command::HideCaptures { group, ids }) => {
                     if !valid_group(&group) || ids.is_empty() {

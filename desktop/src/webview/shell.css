@@ -238,6 +238,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 #workbench-new summary { list-style: none; padding: 4px 8px; border-radius: 4px; background: var(--chrome); }
 #workbench-new summary::-webkit-details-marker { display: none; }
 #workbench-new .menu-items { z-index: 3; }
+.capture-tab-menu { position: fixed; z-index: 12; }
 .capture-tab { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 5px; }
 .capture-tab.active { color: var(--focus); background: var(--selected); border-color: transparent; }
 .capture-tabs :is(.capture-tab, .composer-tab):hover { border-color: var(--focus); background: var(--hover); }

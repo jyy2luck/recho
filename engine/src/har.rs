@@ -25,11 +25,12 @@ impl DesktopEngine {
                 return Err(Error::bad("HAR must contain 1 to 200 entries"));
             }
             let group = uuid::Uuid::new_v4().to_string();
+            let creator = document["log"]["creator"]["name"].as_str();
             let limit = self.running.engine.config.request;
             let mut rows = Vec::with_capacity(entries.len());
             for (i, entry) in entries.iter().enumerate() {
                 rows.push(
-                    parse_entry(entry, &group, limit)
+                    parse_entry(entry, &group, limit, creator)
                         .map_err(|error| Error::bad(format!("HAR entry {}: {error}", i + 1)))?,
                 );
             }
@@ -120,6 +121,7 @@ fn parse_entry(
     entry: &Value,
     group: &str,
     limit: usize,
+    creator: Option<&str>,
 ) -> Result<(Session, Option<Vec<u8>>, Option<Vec<u8>>)> {
     let request = &entry["request"];
     let response = &entry["response"];
@@ -198,9 +200,46 @@ fn parse_entry(
             .unwrap_or_default()
     };
     let duration = entry["time"].as_f64().unwrap_or_default().max(0.0) as u64;
+    let body_size = |message: &Value| {
+        message["bodySize"]
+            .as_u64()
+            .and_then(|size| usize::try_from(size).ok())
+    };
+    let headers_size = |message: &Value| {
+        message["headersSize"]
+            .as_u64()
+            .and_then(|size| usize::try_from(size).ok())
+    };
+    let start = chrono::DateTime::parse_from_rfc3339(&started_at).ok();
+    let timings = &entry["timings"];
+    let phase = |name: &str| timings[name].as_f64().filter(|ms| *ms >= 0.0);
+    let timestamp = |offset: Option<f64>| {
+        let offset = chrono::TimeDelta::try_milliseconds(offset? as i64)?;
+        start?
+            .checked_add_signed(offset)
+            .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    };
+    let send = phase("send").map(|send| {
+        send + ["blocked", "dns", "connect"]
+            .into_iter()
+            .filter_map(phase)
+            .sum::<f64>()
+    });
+    let wait = send.zip(phase("wait")).map(|(send, wait)| send + wait);
+    let receive = wait
+        .zip(phase("receive"))
+        .map(|(wait, receive)| wait + receive);
     let session = Session {
         id: uuid::Uuid::new_v4().to_string(),
         source: "import".into(),
+        har_creator: creator.map(str::to_owned),
+        har_sizes: Some([
+            body_size(request),
+            body_size(response),
+            headers_size(request)
+                .zip(headers_size(response))
+                .map(|(request, response)| request.saturating_add(response)),
+        ]),
         method: method.into(),
         url: url.into(),
         status,
@@ -209,6 +248,9 @@ fn parse_entry(
         request_body: preview(&request_body),
         response_body: preview(&response_body),
         started_at,
+        request_finished_at: timestamp(send),
+        response_started_at: timestamp(wait),
+        response_finished_at: timestamp(receive),
         duration,
         request_bytes: request_body.as_ref().map_or(0, Vec::len),
         response_bytes: response_body.as_ref().map_or(0, Vec::len),
@@ -243,15 +285,19 @@ mod tests {
         let exported_path = directory.path().join("exported.har");
         let entry = json!({
             "startedDateTime": "2026-11-20T10:00:00.123+00:00", "time": 7, "comment": "inspect this",
-            "request": {"method":"POST","url":"http://127.0.0.1/test","httpVersion":"HTTP/1.1","bodySize":4,
+            "timings": {"blocked":-1,"send":1,"wait":4,"receive":2},
+            "request": {"method":"POST","url":"http://127.0.0.1/test","httpVersion":"HTTP/1.1","bodySize":4,"headersSize":84,
                 "headers":[{"name":"content-type","value":"application/octet-stream"}],
                 "postData":{"text":"AAH/wQ==","encoding":"base64"}},
-            "response":{"status":200,"bodySize":3,"headers":[],"content":{"text":"abc"}},
+            "response":{"status":200,"bodySize":3,"headersSize":47,"headers":[],"content":{"text":"abc"}},
         });
         let save = |entries| {
             std::fs::write(
                 &input_path,
-                serde_json::to_vec(&json!({"log":{"entries":entries}})).unwrap(),
+                serde_json::to_vec(
+                    &json!({"log":{"creator":{"name":"Example HAR"},"entries":entries}}),
+                )
+                .unwrap(),
             )
             .unwrap()
         };
@@ -267,6 +313,29 @@ mod tests {
         let rows = engine.history_rows(0, 20, "", Some(&group)).unwrap();
         assert_eq!(rows[0].status, 200);
         assert_eq!(rows[0].started_at, "2026-11-20T10:00:00.123Z");
+        assert_eq!(
+            rows[0].request_finished_at.as_deref(),
+            Some("2026-11-20T10:00:00.124Z")
+        );
+        assert_eq!(
+            rows[0].response_started_at.as_deref(),
+            Some("2026-11-20T10:00:00.128Z")
+        );
+        assert_eq!(
+            rows[0].response_finished_at.as_deref(),
+            Some("2026-11-20T10:00:00.130Z")
+        );
+        assert_eq!(rows[0].source, "Example HAR");
+        assert!(
+            rows[0]
+                .request_headers
+                .contains("content-type: application/octet-stream")
+        );
+        assert_eq!(rows[0].request_bytes, Some(4));
+        assert_eq!(rows[0].response_wire_bytes, Some(3));
+        assert_eq!(rows[0].total_bytes, Some(138));
+        assert_eq!(rows[0].server_port, Some(80));
+        assert!(!rows[0].pending);
         assert_eq!(
             engine.detail(&rows[0].id, Phase::Request).unwrap().bytes,
             [0, 1, 255, 193]

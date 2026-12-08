@@ -6,6 +6,32 @@ pub struct Application {
     pub pid: i32,
     pub name: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+fn bundle_id(path: &std::path::Path) -> Option<String> {
+    use std::ffi::{CStr, CString, c_char};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn recho_bundle_identifier(path: *const c_char, buffer: *mut c_char, capacity: u32) -> i32;
+    }
+    let bundle = path
+        .ancestors()
+        .find(|part| part.extension().is_some_and(|ext| ext == "app"))?;
+    let bundle = CString::new(bundle.as_os_str().as_bytes()).ok()?;
+    let mut buffer = [0 as c_char; 1024];
+    // The helper writes a bounded, null-terminated UTF-8 result on success.
+    if unsafe { recho_bundle_identifier(bundle.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) }
+        == 0
+    {
+        return None;
+    }
+    unsafe { CStr::from_ptr(buffer.as_ptr()) }
+        .to_str()
+        .ok()
+        .map(str::to_owned)
 }
 
 pub async fn identify(peer: SocketAddr, local: SocketAddr) -> Option<Application> {
@@ -72,14 +98,16 @@ fn lookup(peer: SocketAddr, local: SocketAddr) -> Option<Application> {
     if pid <= 0 {
         return None;
     }
+    let path = unsafe { CStr::from_ptr(path.as_ptr()) }
+        .to_string_lossy()
+        .into_owned();
     Some(Application {
         pid,
         name: unsafe { CStr::from_ptr(name.as_ptr()) }
             .to_string_lossy()
             .into_owned(),
-        path: unsafe { CStr::from_ptr(path.as_ptr()) }
-            .to_string_lossy()
-            .into_owned(),
+        bundle_id: bundle_id(std::path::Path::new(&path)),
+        path,
     })
 }
 
@@ -171,6 +199,7 @@ fn lookup(peer: SocketAddr, local: SocketAddr) -> Option<Application> {
             pid: row.dwOwningPid as i32,
             name,
             path,
+            bundle_id: None,
         });
     }
     None
@@ -259,6 +288,7 @@ fn lookup(peer: SocketAddr, local: SocketAddr) -> Option<Application> {
                 pid: i32::try_from(pid).ok()?,
                 name: path.file_stem()?.to_string_lossy().into_owned(),
                 path: path.to_string_lossy().into_owned(),
+                bundle_id: None,
             });
         }
     }
@@ -270,6 +300,27 @@ fn lookup(peer: SocketAddr, local: SocketAddr) -> Option<Application> {
     any(target_os = "macos", target_os = "windows", target_os = "linux")
 ))]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_the_bundle_identifier_of_an_app_executable() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = directory.path().join("Example.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0"><dict>
+              <key>CFBundleIdentifier</key><string>org.example.recho-fixture</string>
+            </dict></plist>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::bundle_id(&app.join("Contents/MacOS/Example")).as_deref(),
+            Some("org.example.recho-fixture"),
+        );
+        assert!(super::bundle_id(&directory.path().join("plain-executable")).is_none());
+    }
+
     #[tokio::test]
     async fn identifies_the_client_socket_not_the_proxy_socket() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

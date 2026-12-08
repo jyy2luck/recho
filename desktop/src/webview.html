@@ -49,7 +49,7 @@
           <div id="capture-save-menu" class="menu-items" hidden></div>
         </div>
         <button data-action="archive" title="归档捕获" disabled><i>&#xe149;</i></button>
-        <button data-action="clear" title="清空捕获 (Ctrl+X)" disabled><i>&#xe92e;</i></button>
+        <button data-action="clear" title="清空捕获 (⇧⌘R / Ctrl+Shift+R)" aria-label="清空捕获" disabled><i aria-hidden="true">&#xe92e;</i></button>
       </div>
       <div id="workbench-tab-row">
         <div id="capture-tabs" class="capture-tabs" role="tablist" aria-label="调试会话"></div>
@@ -63,6 +63,7 @@
         <div class="filter-toolbar">
           <div id="quick-filters" aria-label="快捷筛选"></div>
           <div class="filter-actions">
+            <button id="capture-column-toggle" type="button" aria-label="列选项" title="列选项" aria-controls="capture-column-options" aria-expanded="false"><i aria-hidden="true">&#xe8ec;</i></button>
             <button data-action="inspector" aria-pressed="false" title="显示详情面板"><i>&#xe8f3;</i></button>
             <button data-action="conditions" aria-pressed="true" aria-controls="conditions">条件筛选</button>
           </div>
@@ -107,6 +108,7 @@
   </dialog>
   <script>"use strict";
 const savedTheme = {theme};
+const savedCaptureColumns = {capture_columns};
 const captureModeLabels = {capture_modes};
 const captureLimits = {capture_limits};
 const captureIntervals = {capture_intervals};

@@ -223,6 +223,12 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "OriginalMessage::is_empty")]
     pub(crate) original_response: OriginalMessage,
     pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_finished_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_finished_at: Option<String>,
     pub duration: u64,
     pub request_bytes: usize,
     pub response_bytes: usize,
@@ -236,6 +242,22 @@ pub struct Session {
     pub server_ip: Option<String>,
     #[serde(default, rename = "clientIP", skip_serializing_if = "Option::is_none")]
     pub client_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub har_creator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub har_sizes: Option<[Option<usize>; 3]>,
+    #[serde(skip)]
+    pub(crate) pending: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interceptors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1059,6 +1081,9 @@ impl Recording {
             original_request: OriginalMessage::default(),
             original_response: OriginalMessage::default(),
             started_at: now(),
+            request_finished_at: None,
+            response_started_at: None,
+            response_finished_at: None,
             duration: 0,
             request_bytes: 0,
             response_bytes: 0,
@@ -1068,6 +1093,14 @@ impl Recording {
             application,
             server_ip: None,
             client_ip: None,
+            client_port: None,
+            server_port: None,
+            connection_id: None,
+            stream_id: None,
+            proxy: None,
+            har_creator: None,
+            har_sizes: None,
+            pending: true,
             interceptors: vec![],
             rule_sources: vec![],
             rule_changes: vec![],
@@ -1210,6 +1243,19 @@ impl Recording {
         self.publish_update(false);
     }
 
+    pub fn finish_request(&mut self) {
+        self.session.request_finished_at.get_or_insert_with(now);
+    }
+
+    pub fn start_response(&mut self) {
+        self.session.response_started_at.get_or_insert_with(now);
+    }
+
+    pub fn set_server_address(&mut self, address: std::net::SocketAddr) {
+        self.session.server_ip = Some(address.ip().to_string());
+        self.session.server_port = Some(address.port());
+    }
+
     pub fn publish_stream(&mut self) {
         self.publish_update(true);
     }
@@ -1231,6 +1277,11 @@ impl Recording {
                 self.match_list_filters();
             }
             self.finished = true;
+            self.session.pending = false;
+            if error.is_none() && self.session.status != 0 {
+                self.start_response();
+                self.session.response_finished_at = Some(now());
+            }
             self.session.duration = self.began.elapsed().as_millis() as u64;
             self.session.request_bytes = self.request.length;
             self.session.response_bytes = self.response.length;

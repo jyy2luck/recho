@@ -47,13 +47,18 @@ impl HistoryDeletePlan {
 }
 
 const HISTORY_DATE: &str = "COALESCE(history_ids.day, date(sessions.started_at, 'localtime'))";
-const ROW_DOCUMENT: &str = "COALESCE(capture_details.summary, sessions.document)";
+const MISSING_COLUMN_DATA: &str = "json_type(capture_details.summary, '$.request_headers') IS NULL";
 
-fn stored_row(document: &str, has_summary: bool) -> Result<Row> {
-    if has_summary {
-        Ok(serde_json::from_str(document)?)
+fn stored_row(summary: Option<&str>, session: Option<&Session>) -> Result<Row> {
+    if let Some(document) = session {
+        let mut row = Row::from(document);
+        // The original summary read the body previews before they were moved to a separate table.
+        if let Some(summary) = summary {
+            row.binary = serde_json::from_str::<Row>(summary)?.binary;
+        }
+        Ok(row)
     } else {
-        Ok(Row::from(&serde_json::from_str::<Session>(document)?))
+        Ok(serde_json::from_str(summary.unwrap())?)
     }
 }
 
@@ -162,14 +167,23 @@ impl History {
                 .map(|(id, _)| id)
                 .collect();
             let mut statement = self.db.prepare(&format!(
-                "SELECT {ROW_DOCUMENT}, capture_details.summary IS NOT NULL
+                "SELECT capture_details.summary, CASE WHEN {MISSING_COLUMN_DATA} THEN sessions.document END
                  FROM json_each(?1) JOIN sessions ON sessions.id = json_each.value {CAPTURE_DETAIL_JOIN}"
             ))?;
             let mut result = statement.query([serde_json::to_string(&ids)?])?;
             let mut rows = BTreeMap::new();
             while let Some(row) = result.next()? {
-                let document = row.get_ref(0)?.as_str().map_err(crate::wire::Error::bad)?;
-                let mut row = stored_row(document, row.get(1)?)?;
+                let summary = row
+                    .get_ref(0)?
+                    .as_str_or_null()
+                    .map_err(crate::wire::Error::bad)?;
+                let document = row
+                    .get_ref(1)?
+                    .as_str_or_null()
+                    .map_err(crate::wire::Error::bad)?
+                    .map(serde_json::from_str::<Session>)
+                    .transpose()?;
+                let mut row = stored_row(summary, document.as_ref())?;
                 row.live_id = self.live_ids.get(&row.id).map(|(_, number)| *number);
                 rows.insert(row.id.clone(), row);
             }
@@ -419,7 +433,7 @@ impl History {
         };
         let mut statement = self.db.prepare(&format!(
             "SELECT capture_details.summary,
-                    CASE WHEN capture_details.summary IS NULL THEN sessions.document ELSE {filter_document} END,
+                    CASE WHEN {MISSING_COLUMN_DATA} THEN sessions.document ELSE {filter_document} END,
                     {HISTORY_DATE}, history_ids.number FROM sessions
              LEFT JOIN history_ids ON sessions.id = history_ids.session_id
              {CAPTURE_DETAIL_JOIN}
@@ -439,23 +453,16 @@ impl History {
                 .get_ref(0)?
                 .as_str_or_null()
                 .map_err(crate::wire::Error::bad)?;
-            let session = if summary.is_none() || active_conditions {
-                let document = record
-                    .get_ref(1)?
-                    .as_str()
-                    .map_err(crate::wire::Error::bad)?;
-                Some(serde_json::from_str::<Session>(document)?)
-            } else {
-                None
-            };
+            let session = record
+                .get_ref(1)?
+                .as_str_or_null()
+                .map_err(crate::wire::Error::bad)?
+                .map(serde_json::from_str::<Session>)
+                .transpose()?;
             if session.as_ref().is_some_and(|session| !matches(session)) {
                 continue;
             }
-            let mut row = if let Some(summary) = summary {
-                serde_json::from_str(summary)?
-            } else {
-                Row::from(session.as_ref().unwrap())
-            };
+            let mut row = stored_row(summary, session.as_ref())?;
             if !quick.matches(&row) {
                 continue;
             }
