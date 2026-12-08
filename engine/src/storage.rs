@@ -1229,17 +1229,19 @@ impl Recording {
         }
         Ok(())
     }
-    pub fn publish_preview(&mut self) {
+    pub fn publish_preview(&mut self, first_protocol_response: bool) {
         if !self.desktop
             || self.suppressed
             || self.finished
-            || self.last_preview.elapsed() < std::time::Duration::from_millis(500)
+            || (!first_protocol_response
+                && self.last_preview.elapsed() < std::time::Duration::from_millis(500))
         {
             return;
         }
         self.last_preview = Instant::now();
         self.session.request_body = self.request.preview(&self.request_headers);
         self.session.response_body = self.response.preview(&self.response_headers);
+        self.update_grpc_messages();
         self.publish_stream();
     }
 
@@ -1275,6 +1277,21 @@ impl Recording {
                 .save_update(&self.session, preview_only);
         }
     }
+
+    fn update_grpc_messages(&mut self) {
+        self.session.grpc_messages = crate::grpc::messages(
+            self.request.archive(),
+            &self.request_headers,
+            "request",
+            self.request.archive().len().max(1024),
+        );
+        self.session.grpc_messages.extend(crate::grpc::messages(
+            self.response.archive(),
+            &self.response_headers,
+            "response",
+            self.response.archive().len().max(1024),
+        ));
+    }
     pub fn finish(&mut self, error: Option<String>) -> Session {
         if !self.finished {
             if error.is_none() {
@@ -1293,18 +1310,7 @@ impl Recording {
                 self.session.request_body = self.request.preview(&self.request_headers);
                 self.session.response_body = self.response.preview(&self.response_headers);
             }
-            self.session.grpc_messages = crate::grpc::messages(
-                self.request.archive(),
-                &self.request_headers,
-                "request",
-                self.request.archive().len().max(1024),
-            );
-            self.session.grpc_messages.extend(crate::grpc::messages(
-                self.response.archive(),
-                &self.response_headers,
-                "response",
-                self.response.archive().len().max(1024),
-            ));
+            self.update_grpc_messages();
             self.session.error = error;
             let mut history = self.history.lock().unwrap();
             if self.suppressed {

@@ -1688,7 +1688,7 @@ window.rechoReceive = message => {
       break;
     case 'search_presets': presets.receive(message); break;
     case 'rows': receiveRows(message); break;
-    case 'detail': detail.receive(message); break;
+    case 'detail': case 'protocol_messages': detail.receive(message); break;
     case 'clipboard_written':
       report(message.error ? `无法访问剪贴板：${message.error}` : '已复制', Boolean(message.error));
       break;

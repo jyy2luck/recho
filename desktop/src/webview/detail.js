@@ -100,6 +100,9 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
   let reloadOnShow = false;
   let requestNumber = 0;
   let displayedUrl = '';
+  let messageRequest;
+  let protocolResult;
+  let messageOffset = 0;
   const treeStates = new WeakMap();
 
   const panels = Array.from(detail.querySelectorAll("[data-phase]"), (section) => ({
@@ -692,6 +695,44 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     panel.content.replaceChildren();
   }
 
+  function refreshMessages() {
+    if (messageRequest || !selected) return;
+    messageRequest = ++requestNumber;
+    send({type: 'protocol_messages', request: messageRequest, id: selected, offset: messageOffset});
+  }
+
+  function renderProtocolMessages(target, row) {
+    if (!protocolResult) { target.append(text('p', '正在读取消息…')); return; }
+    if (protocolResult.error) { target.append(text('p', protocolResult.error)); return; }
+    const {offset, total, items} = protocolResult.data;
+    if (!items.length) {
+      target.append(text('p', row.pending ? '等待消息…' : '没有已捕获的消息'));
+      return;
+    }
+    const toolbar = text('div', '');
+    toolbar.className = 'detail-formats';
+    const go = next => {
+      messageOffset = next;
+      messageRequest = null;
+      refreshMessages();
+    };
+    const previous = action('上一页消息', () => go(Math.max(0, offset - items.length)));
+    const next = action('下一页消息', () => go(offset + items.length));
+    previous.disabled = offset === 0;
+    next.disabled = offset + items.length >= total;
+    toolbar.append(previous, next, text('span', `${offset + 1}–${offset + items.length} / ${total}`));
+    target.append(toolbar);
+    for (const item of items) {
+      const entry = text('details', '');
+      const direction = item.direction === 'request' ? '请求' : '响应';
+      const label = [direction, item.label, item.timestamp, item.size == null ? '' : formatCaptureSize(item.size)]
+        .filter(Boolean).join(' · ');
+      entry.append(text('summary', label), text('pre', item.body));
+      if (item.truncated) entry.append(text('p', '载荷预览已截断'));
+      target.append(entry);
+    }
+  }
+
   function render(panel) {
     const row = getRow(selected);
     const target = panel.content;
@@ -713,6 +754,10 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     }
     if (tab === 'cookies') {
       cookieFields(panel, original?.headers ?? currentHeaders(panel, row), target);
+      return;
+    }
+    if (tab === 'messages') {
+      renderProtocolMessages(target, row);
       return;
     }
     if (!result || (['raw', 'raw2', 'body'].includes(tab) && (tab === 'raw2') !== panel.resultEncoded)) {
@@ -747,7 +792,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
   }
 
   const rawParts = ['startLine', 'headers', 'body'];
-  const tabParts = {overview: ['startLine'], raw: rawParts, raw2: rawParts, query: ['startLine'], headers: ['headers'], body: ['body'], cookies: ['headers'], trailers: []};
+  const tabParts = {overview: ['startLine'], raw: rawParts, raw2: rawParts, query: ['startLine'], headers: ['headers'], body: ['body'], cookies: ['headers'], trailers: [], messages: []};
   const responseBox = detail.querySelector('#detail-response-actions');
   const copyHeaders = detail.querySelector('#detail-copy-headers');
   const copyResponse = detail.querySelector('#detail-copy-response');
@@ -777,6 +822,11 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       } else {
         if (kind === 'cookies') tab.hidden = !(cookies || originalCookies);
         if (kind === 'trailers') tab.hidden = !panel.result?.trailers;
+        if (kind === 'messages') {
+          const mime = row?.content_type ?? '';
+          tab.hidden = !row?.websocket && !mime.startsWith('application/grpc') && mime !== 'text/event-stream';
+          tab.dataset.label = row?.websocket ? 'WebSocket 帧' : mime === 'text/event-stream' ? 'SSE 事件' : 'gRPC 消息';
+        }
         const names = [...new Set(changes.filter(change => change.parts.some(part => tabParts[kind].includes(part))).map(change => change.name))];
         tab.title = names.join('\n') || (available[kind] ? '规则处理后的报文' : '');
         tab.textContent = tab.dataset.label + (tab.title ? '*' : '');
@@ -806,6 +856,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     panel.active = active;
     panel.searchOpen = false;
     panel.query = '';
+    if (active.dataset.tab === 'messages') refreshMessages();
     if (panel.offsets.length > 1 || encodingChanged) {
       panel.offsets = [0];
       load(panel);
@@ -818,7 +869,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
   for (const panel of panels) {
     for (const tab of panel.tabs.slice()) {
       tab.dataset.label = tab.textContent;
-      if (tab.dataset.tab === 'trailers') continue;
+      if (['trailers', 'messages'].includes(tab.dataset.tab)) continue;
       const original = tab.cloneNode(true);
       original.id += '-original';
       original.dataset.original = 'true';
@@ -876,6 +927,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     responseTime.textContent = `${row.duration_ms} ms`;
     responseSize.textContent = `${row.response_bytes} bytes`;
     for (const panel of panels) {
+      if (panel.active.dataset.tab === 'messages' && !panel.active.hidden) refreshMessages();
       if (panel.pending === null && (!onlyMissing || !panel.result)) load(panel);
       if (!panel.result) {
         updateTabs(panel);
@@ -948,6 +1000,9 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     select(id) {
       if (selected === id) return;
       selected = id;
+      messageRequest = null;
+      protocolResult = null;
+      messageOffset = 0;
       for (const panel of panels) {
         clearContent(panel);
         panel.pending = null;
@@ -963,6 +1018,14 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     },
     refresh,
     receive(message) {
+      if (message.type === 'protocol_messages') {
+        if (message.request !== messageRequest) return;
+        messageRequest = null;
+        if (JSON.stringify(protocolResult?.data) === JSON.stringify(message.data) && protocolResult?.error === message.error) return;
+        protocolResult = message;
+        if (visible && panels[1].active.dataset.tab === 'messages') render(panels[1]);
+        return;
+      }
       if (message.request == null) return;
       const panel = panels.find((panel) => panel.pending === message.request);
       if (!panel) return;
@@ -971,7 +1034,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       panel.resultEncoded = panel.pendingEncoded;
       if (!visible) return;
       updateTabs(panel);
-      render(panel);
+      if (panel.active.dataset.tab !== 'messages' || !panel.content.firstChild) render(panel);
     },
   };
 }

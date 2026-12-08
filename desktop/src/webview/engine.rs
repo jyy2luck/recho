@@ -190,6 +190,11 @@ pub(super) enum Command {
         #[serde(default)]
         offset: usize,
     },
+    ProtocolMessages {
+        request: u64,
+        id: String,
+        offset: usize,
+    },
     CopyCurl {
         row: Row,
     },
@@ -505,6 +510,11 @@ pub(super) enum Message {
         original: OriginalMessage,
         rule_changes: Vec<RuleChange>,
         rule_sources: Vec<RuleSource>,
+    },
+    ProtocolMessages {
+        request: u64,
+        data: Option<recho_core::native::ProtocolMessages>,
+        error: Option<String>,
     },
     Clipboard {
         text: String,
@@ -1065,6 +1075,14 @@ async fn run(
                         Ok(detail) => detail_message(request, &row, detail, expanded, offset, encoded),
                         Err(message) => Message::Error { message, request: Some(request) },
                     });
+                    continue;
+                }
+                Some(Command::ProtocolMessages { request, id, offset }) => {
+                    let (data, error) = match engine.protocol_messages(&id, offset) {
+                        Ok(data) => (Some(data), None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    publish(Message::ProtocolMessages { request, data, error });
                     continue;
                 }
                 Some(Command::CopyCurl { row }) => {

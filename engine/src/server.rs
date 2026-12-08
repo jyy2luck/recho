@@ -677,7 +677,17 @@ impl HttpBody for ObservedBody {
                             ))));
                         }
                     }
-                    record.publish_preview();
+                    let first_protocol_response = self.response
+                        && record.response.length == bytes.len()
+                        && record
+                            .response_headers
+                            .get("content-type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|mime| {
+                                mime.starts_with("text/event-stream")
+                                    || mime.starts_with("application/grpc")
+                            });
+                    record.publish_preview(first_protocol_response);
                 }
                 if let Some(trailers) = frame.trailers_ref() {
                     let mut record = self.record.lock().unwrap();

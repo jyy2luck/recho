@@ -340,6 +340,91 @@ pub struct Detail {
     pub original: OriginalDetail,
 }
 
+#[derive(serde::Serialize)]
+pub struct ProtocolMessages {
+    offset: usize,
+    total: usize,
+    items: Vec<ProtocolMessage>,
+}
+
+#[derive(serde::Serialize)]
+struct ProtocolMessage {
+    direction: String,
+    label: String,
+    timestamp: Option<String>,
+    size: Option<usize>,
+    body: String,
+    truncated: bool,
+}
+
+impl ProtocolMessage {
+    fn new(
+        direction: &str,
+        label: String,
+        timestamp: Option<String>,
+        size: Option<usize>,
+        body: &str,
+        truncated: bool,
+    ) -> Self {
+        let end = body.floor_char_boundary(body.len().min(4096));
+        Self {
+            direction: direction.into(),
+            label,
+            timestamp,
+            size,
+            body: body[..end].into(),
+            truncated: truncated || end < body.len(),
+        }
+    }
+}
+
+fn sse_events(body: &str, offset: usize, page: usize) -> (usize, Vec<ProtocolMessage>) {
+    let body = body
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let mut items = Vec::new();
+    let mut total = 0;
+    let mut event = "";
+    let mut id = "";
+    let mut data = Vec::new();
+    for line in body.split_terminator('\n') {
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "" if line.is_empty() => {
+                if !data.is_empty() {
+                    if total >= offset && items.len() < page {
+                        let kind = if event.is_empty() { "message" } else { event };
+                        let label = if id.is_empty() {
+                            kind.into()
+                        } else {
+                            format!("{kind} · {id}")
+                        };
+                        let payload = data.join("\n");
+                        items.push(ProtocolMessage::new(
+                            "response",
+                            label,
+                            None,
+                            Some(payload.len()),
+                            &payload,
+                            false,
+                        ));
+                    }
+                    total += 1;
+                }
+                data.clear();
+                event = "";
+            }
+            "event" => event = value,
+            "id" if !value.contains('\0') => id = value,
+            "data" => data.push(value),
+            _ => {}
+        }
+    }
+    (total, items)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OriginalDetail {
     pub start_line: Option<String>,
@@ -729,6 +814,99 @@ impl DesktopEngine {
         self.detail_with_encoded_body(id, phase, false)
     }
 
+    pub fn protocol_messages(
+        &self,
+        id: &str,
+        offset: usize,
+    ) -> std::result::Result<ProtocolMessages, String> {
+        const PAGE: usize = 25;
+        let result = || -> Result<_> {
+            let history = self.running.engine.history.lock().unwrap();
+            let session = history
+                .get(id)?
+                .ok_or_else(|| Error::new(404, "Capture no longer available"))?;
+            let row = Row::from(&session);
+            drop(history);
+            let (total, items) = if row.websocket {
+                let frames = session.websocket_frames;
+                let total = frames.len();
+                (
+                    total,
+                    frames
+                        .into_iter()
+                        .skip(offset)
+                        .take(PAGE)
+                        .map(|frame| {
+                            let label = match frame.opcode {
+                                0 => "Continuation",
+                                1 => "Text",
+                                2 => "Binary",
+                                8 => "Close",
+                                9 => "Ping",
+                                10 => "Pong",
+                                _ => "Frame",
+                            };
+                            let body = frame
+                                .message_text
+                                .as_deref()
+                                .or(frame.text.as_deref())
+                                .or(frame.message_base64.as_deref())
+                                .unwrap_or(&frame.payload_base64);
+                            ProtocolMessage::new(
+                                &frame.direction,
+                                label.into(),
+                                Some(frame.timestamp),
+                                Some(frame.length),
+                                body,
+                                frame.truncated || frame.message_truncated.unwrap_or(false),
+                            )
+                        })
+                        .collect(),
+                )
+            } else if row.content_type == "text/event-stream" {
+                let detail = self.detail(id, Phase::Response).map_err(Error::bad)?;
+                sse_events(&String::from_utf8_lossy(&detail.bytes), offset, PAGE)
+            } else {
+                let messages = session.grpc_messages;
+                let total = messages.len();
+                (
+                    total,
+                    messages
+                        .iter()
+                        .skip(offset)
+                        .take(PAGE)
+                        .map(|message| {
+                            let direction = message["direction"].as_str().unwrap_or("");
+                            let fields = message
+                                .get("fields")
+                                .and_then(|fields| serde_json::to_string_pretty(fields).ok());
+                            let body = message["error"]
+                                .as_str()
+                                .or(fields.as_deref())
+                                .or(message["text"].as_str())
+                                .or(message["payloadBase64"].as_str())
+                                .unwrap_or_default();
+                            ProtocolMessage::new(
+                                direction,
+                                "gRPC".into(),
+                                None,
+                                message["length"].as_u64().map(|length| length as usize),
+                                body,
+                                false,
+                            )
+                        })
+                        .collect(),
+                )
+            };
+            Ok(ProtocolMessages {
+                offset,
+                total,
+                items,
+            })
+        };
+        result().map_err(|error| error.to_string())
+    }
+
     pub fn detail_with_encoded_body(
         &self,
         id: &str,
@@ -824,6 +1002,73 @@ impl DesktopEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sse_events_preserve_data_lines_and_ids_without_dispatching_partial_events() {
+        let (total, page) = sse_events(
+            "\u{feff}: comment\r\nid: one\r\nevent: update\r\ndata: first\r\ndata: next\r\n\r\ndata: second\r\rdata: unfinished\n",
+            0,
+            1,
+        );
+        assert_eq!(total, 2);
+        assert_eq!(page[0].label, "update · one");
+        assert_eq!(page[0].body, "first\nnext");
+        let (_, page) = sse_events("id: one\ndata: first\n\ndata: second\n\n", 1, 25);
+        assert_eq!(page[0].label, "message · one");
+        assert_eq!(page[0].body, "second");
+    }
+
+    #[tokio::test]
+    async fn first_sse_event_is_visible_while_the_stream_remains_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(directory.path().into(), 0)
+            .await
+            .unwrap();
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = origin.local_addr().unwrap();
+        let (stop, waiting) = tokio::sync::oneshot::channel::<()>();
+        let fixture = tokio::spawn(async move {
+            let (mut stream, _) = origin.accept().await.unwrap();
+            let mut request = [0; 1024];
+            stream.read(&mut request).await.unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\nd\r\ndata: first\n\n\r\n").await.unwrap();
+            let _ = waiting.await;
+        });
+        let status = engine.status().await;
+        let mut client = TcpStream::connect(("127.0.0.1", status.port))
+            .await
+            .unwrap();
+        client
+            .write_all(
+                format!("GET http://{address}/sse HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let (row, messages) = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(batch) = engine.capture_batch("default", false).unwrap() {
+                    for row in batch.rows.into_values() {
+                        if row.content_type == "text/event-stream" {
+                            let messages = engine.protocol_messages(&row.id, 0).unwrap();
+                            if !messages.items.is_empty() {
+                                return (row, messages);
+                            }
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(row.pending);
+        assert_eq!(messages.items[0].body, "first");
+        let _ = stop.send(());
+        fixture.await.unwrap();
+        drop(client);
+        engine.stop().await;
+    }
+
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]

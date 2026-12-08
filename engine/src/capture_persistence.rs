@@ -1155,7 +1155,7 @@ mod tests {
         );
         stream.response.add(b"data: first\n\n");
         stream.last_preview = Instant::now() - Duration::from_secs(1);
-        stream.publish_preview();
+        stream.publish_preview(false);
 
         let id = stream.session.id.clone();
         let batch = {
@@ -1182,7 +1182,7 @@ mod tests {
 
         stream.response.add(b"data: second\n\n");
         stream.last_preview = Instant::now() - Duration::from_secs(1);
-        stream.publish_preview();
+        stream.publish_preview(false);
         {
             let mut db = writer.db.lock().unwrap();
             let transaction = db.0.transaction().unwrap();
