@@ -229,6 +229,8 @@ pub struct Session {
     pub error: Option<String>,
     pub tls: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_decrypted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application: Option<crate::application::Application>,
     #[serde(default, rename = "serverIP", skip_serializing_if = "Option::is_none")]
     pub server_ip: Option<String>,
@@ -1062,6 +1064,7 @@ impl Recording {
             response_bytes: 0,
             error: None,
             tls: url.starts_with("https:"),
+            tls_decrypted: (source == "proxy" && method == "CONNECT").then_some(false),
             application,
             server_ip: None,
             client_ip: None,

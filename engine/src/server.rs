@@ -718,10 +718,14 @@ struct ReverseListener {
 struct Proxy {
     port: u16,
     running: bool,
-    intercept: bool,
     cancel: CancellationToken,
     listener: Option<JoinHandle<()>>,
 }
+
+#[derive(Clone, Copy)]
+struct LocalTlsClient;
+
+const TLS_PEER_TRUST_DURATION: Duration = Duration::from_secs(3600);
 struct ApiExecution {
     python_script: String,
     shared: Value,
@@ -736,6 +740,7 @@ pub(crate) struct Engine {
     config: Config,
     mcp_tokens: Mutex<crate::mcp::AccessTokens>,
     authority: Authority,
+    verified_tls_peers: Mutex<BTreeMap<std::net::IpAddr, Instant>>,
     client_tls: Arc<rustls::ClientConfig>,
     history: Arc<Mutex<History>>,
     rules: Arc<Rules>,
@@ -762,7 +767,7 @@ impl Engine {
             let port = input["port"].as_u64().map(|port| port as u16);
             let selected_port = port.unwrap_or(proxy.port);
             let running = input["running"].as_bool().unwrap_or(proxy.running);
-            let intercept = input["interceptTLS"].as_bool().unwrap_or(proxy.intercept);
+            let intercept = input["interceptTLS"].as_bool();
             let prepared = if selected_port != proxy.port {
                 Some(Self::bind_proxy(selected_port, self.config.proxy_host).await?)
             } else {
@@ -776,12 +781,12 @@ impl Engine {
                 .unwrap_or(proxy.port);
             // Commit disk before any visible state or old listener
             // changes. Dropping a candidate on failure rolls it back.
-            if port.is_some() || input.get("interceptTLS").is_some() {
+            if port.is_some() || intercept.is_some() {
                 let mut patch = json!({});
                 if let Some(port) = port {
                     patch["proxyPort"] = json!(port);
                 }
-                if input.get("interceptTLS").is_some() {
+                if let Some(intercept) = intercept {
                     patch["interceptTLS"] = json!(intercept);
                     patch["interceptTLSConfigured"] = json!(true);
                 }
@@ -806,7 +811,6 @@ impl Engine {
                 // Rebinding keeps in-flight traffic until capture is paused.
                 self.activate_proxy(&mut proxy, listener, actual_port);
             }
-            proxy.intercept = intercept;
             // Publish the complete transaction before yielding, even
             // if a control client disconnects during listener cleanup.
             if let Some(listener) = previous {
@@ -1188,7 +1192,8 @@ impl Engine {
             Some(cursor) => history.cursor_revision(cursor),
             None => since.filter(|value| *value <= history.revision),
         };
-        let mut state = json!({"running": proxy.running, "proxyHost": proxy_host, "proxyHosts": proxy_hosts, "proxyPort": proxy.port, "interceptTLS": proxy.intercept, "caPath": self.authority.ca_path, "sessionsRevision": history.revision, "sessionCursor": history.cursor(), "captureListFilters": history.capture_list_filters.items, "limits": {"maxSessions": self.config.sessions, "maxPreviewBytes": self.config.preview, "maxRequestBytes": self.config.request, "maxConcurrentRequests": 100, "idleTimeoutMs": self.config.timeout.as_millis()}, "historyPersistent": !self.settings.snapshot().incognito, "historyError": history.error, "settings": self.settings.get()});
+        let settings = self.settings.snapshot();
+        let mut state = json!({"running": proxy.running, "proxyHost": proxy_host, "proxyHosts": proxy_hosts, "proxyPort": proxy.port, "interceptTLS": settings.ssl_enabled(), "caPath": self.authority.ca_path, "sessionsRevision": history.revision, "sessionCursor": history.cursor(), "captureListFilters": history.capture_list_filters.items, "limits": {"maxSessions": self.config.sessions, "maxPreviewBytes": self.config.preview, "maxRequestBytes": self.config.request, "maxConcurrentRequests": 100, "idleTimeoutMs": self.config.timeout.as_millis()}, "historyPersistent": !settings.incognito, "historyError": history.error, "settings": self.settings.get()});
         let mut hash = DefaultHasher::new();
         serde_json::to_vec(&state).unwrap().hash(&mut hash);
         let tag = format!("W/\"{:x}\"", hash.finish());
@@ -1263,8 +1268,13 @@ impl Engine {
                                     }
                                 } else { return; }
                             }
-                            let application = if control { None } else { match socket.local_addr() { Ok(local) => crate::application::identify(peer, local).await, Err(_) => None } };
-                            engine.serve(Box::new(socket), control, (!control).then_some(peer.ip()), (!control).then_some(peer.ip()), None, None, cancel, application).await;
+                            let local = socket.local_addr().ok();
+                            let application = match local {
+                                Some(local) if !control => crate::application::identify(peer, local).await,
+                                _ => None,
+                            };
+                            let local_peer = peer.ip().is_loopback() || local.is_some_and(|local| peer.ip() == local.ip()) || application.is_some();
+                            engine.serve(Box::new(socket), control, (!control).then_some((peer.ip(), local_peer)), (!control).then_some(peer.ip()), None, None, cancel, application).await;
                         });
                     }
                     Err(error) => { eprintln!("Local listener failed: {error}"); break; }
@@ -1276,7 +1286,7 @@ impl Engine {
         self: Arc<Self>,
         socket: BoxIo,
         control: bool,
-        mcp_peer: Option<std::net::IpAddr>,
+        proxy_peer: Option<(std::net::IpAddr, bool)>,
         client_ip: Option<std::net::IpAddr>,
         target: Option<url::Url>,
         reverse: Option<bool>,
@@ -1293,6 +1303,9 @@ impl Engine {
                 if let Some(ip) = client_ip {
                     request.extensions_mut().insert(ip);
                 }
+                if proxy_peer.is_some_and(|(_, local)| local) {
+                    request.extensions_mut().insert(LocalTlsClient);
+                }
                 let engine = self.clone();
                 let target = target.clone();
                 let cancel = service_cancel.clone();
@@ -1301,7 +1314,7 @@ impl Engine {
                 async move {
                     let response = if control {
                         engine.control(request).await
-                    } else if let Some(peer) = mcp_peer {
+                    } else if let Some((peer, _)) = proxy_peer {
                         let local_uri =
                             request.uri().scheme().is_none()
                                 || (request.uri().host().is_some_and(|host| {
@@ -2100,8 +2113,17 @@ impl Engine {
         cancel: CancellationToken,
         application: Option<crate::application::Application>,
     ) -> Reply {
+        if target.as_ref().is_some_and(|target| {
+            target.scheme() == "https"
+                && target.host_str() == Some(crate::identity::CA_HOST)
+                && target.port_or_known_default() == Some(443)
+        }) && reverse.is_none()
+        {
+            return self.verify_ca(&request).unwrap_or_else(error_reply);
+        }
         if target.is_none()
             && reverse.is_none()
+            && request.method() != hyper::Method::CONNECT
             && request
                 .uri()
                 .host()
@@ -2211,6 +2233,36 @@ impl Engine {
             } else {
                 Bytes::from(certificate.der)
             }))
+            .unwrap())
+    }
+    fn verify_ca(&self, request: &Request<Incoming>) -> Result<Reply> {
+        if request.method() != hyper::Method::GET
+            || request.uri().path_and_query().map(|value| value.as_str())
+                != Some(crate::identity::CA_VERIFY_PATH)
+        {
+            return Err(Error::new(404, "Certificate verification page not found"));
+        }
+        let peer = request
+            .extensions()
+            .get::<std::net::IpAddr>()
+            .copied()
+            .ok_or_else(|| Error::new(400, "Cannot identify certificate verification client"))?;
+        let mut peers = self.verified_tls_peers.lock().unwrap();
+        // shortcut: valid for this peer address for one hour, use a device agent when client identity is available.
+        peers.retain(|_, checked| checked.elapsed() < TLS_PEER_TRUST_DURATION);
+        if peers.len() >= 256 && !peers.contains_key(&peer) {
+            return Err(Error::new(503, "Too many verified TLS clients"));
+        }
+        peers.insert(peer, Instant::now());
+        let message = if self.settings.snapshot().ssl_enabled() {
+            "CA 验证成功。此验证有效一小时，期间 Recho 将按 SSL 配置分析此设备的流量。"
+        } else {
+            "CA 验证成功。请在 Recho 的 SSL 配置中开启 SSL 代理。"
+        };
+        Ok(Response::builder()
+            .header("content-type", "text/plain; charset=utf-8")
+            .header("cache-control", "no-store")
+            .body(full(Bytes::from_static(message.as_bytes())))
             .unwrap())
     }
     async fn websocket_proxy(
@@ -3428,17 +3480,67 @@ impl Engine {
         let settings = self.settings.snapshot();
         let host = target.host_str().unwrap();
         let port = target.port_or_known_default().unwrap();
+        let client_ip = request.extensions().get::<std::net::IpAddr>().copied();
+        let local_client = request.extensions().get::<LocalTlsClient>().is_some();
+        if host == crate::identity::CA_HOST && port == 443 {
+            let certificate = self.authority.certificate(host).await?;
+            let upgraded = hyper::upgrade::on(&mut request);
+            let engine = self.clone();
+            self.tasks.spawn(async move {
+                let _permit = permit;
+                let operation = async {
+                    let socket = TokioIo::new(upgraded.await.map_err(Error::upstream)?);
+                    let secure = tokio::time::timeout(
+                        engine.config.timeout,
+                        TlsAcceptor::from(certificate).accept(socket),
+                    )
+                    .await
+                    .map_err(|_| Error::new(504, "Client TLS handshake timed out"))??;
+                    engine
+                        .serve(
+                            Box::new(secure),
+                            false,
+                            None,
+                            client_ip,
+                            Some(target),
+                            None,
+                            cancel.clone(),
+                            application,
+                        )
+                        .await;
+                    Ok::<_, Error>(())
+                };
+                tokio::select! { _ = cancel.cancelled() => {}, _ = operation => {} }
+            });
+            return Ok(Response::new(full(Bytes::new())));
+        }
         let policy = self
             .gateway_policy(&settings, &target, true, "CONNECT", false)
             .await;
-        let tls_enabled = self.proxy.lock().await.intercept;
-        let intercept = tls_enabled && settings.intercept(host, port) && !policy.bypass;
+        let tls_enabled = settings.ssl_enabled();
+        let ssl_matches = settings.intercept(host, port);
+        let mut intercept = false;
+        if tls_enabled && ssl_matches && !policy.bypass && !policy.block_request {
+            if let Some(peer) = client_ip {
+                intercept = self
+                    .verified_tls_peers
+                    .lock()
+                    .unwrap()
+                    .get(&peer)
+                    .is_some_and(|checked| checked.elapsed() < TLS_PEER_TRUST_DURATION);
+                if !intercept && local_client {
+                    intercept = self.authority.locally_trusted().await;
+                }
+            }
+        }
         let tunnel_notice = if !tls_enabled {
-            "[Encrypted tunnel; HTTPS decryption is disabled. Enable SSL proxying in Debug > SSL Configuration and trust the Recho CA on this device. CONNECT 200 only confirms tunnel establishment.]"
+            "[Encrypted tunnel; HTTPS decryption is disabled. Enable SSL proxying in Debug > SSL Configuration. CONNECT 200 only confirms tunnel establishment.]"
         } else if policy.bypass {
             "[Encrypted tunnel; bypassed by gateway policy. CONNECT 200 only confirms tunnel establishment.]"
-        } else {
+        } else if !ssl_matches {
             "[Encrypted tunnel; bypassed by the active SSL policy. Review Debug > SSL Proxy. CONNECT 200 only confirms tunnel establishment.]"
+        } else {
+            "[Encrypted tunnel; this device has not verified trust in the Recho CA. Open the certificate setup to verify trust. CONNECT 200 only confirms tunnel establishment.]"
         };
         let mut recording = Recording::new_hidden_for_application(
             self.history.clone(),
@@ -3452,7 +3554,6 @@ impl Engine {
                 || (!intercept && settings.hide_bypassed_ssl(host, port)),
             application.clone(),
         );
-        let client_ip = request.extensions().get::<std::net::IpAddr>().copied();
         recording.session.client_ip = client_ip.map(|ip| ip.to_string());
         if policy.matched {
             recording.intercepted_by("网关");
@@ -3519,13 +3620,22 @@ impl Engine {
                 let upgraded = upgraded.await.map_err(Error::upstream)?;
                 let socket = TokioIo::new(upgraded);
                 if let Some(certificate) = certificate {
-                    let secure = tokio::time::timeout(engine.config.timeout, TlsAcceptor::from(certificate).accept(socket)).await.map_err(|_| Error::new(504, "Client TLS handshake timed out"))??;
+                    let handshake = tokio::time::timeout(engine.config.timeout, TlsAcceptor::from(certificate).accept(socket)).await.map_err(|_| Error::new(504, "Client TLS handshake timed out"))?;
+                    if let (Err(error), Some(peer)) = (&handshake, client_ip) {
+                        if matches!(error.get_ref().and_then(|source| source.downcast_ref::<rustls::Error>()), Some(rustls::Error::AlertReceived(rustls::AlertDescription::UnknownCA))) {
+                            engine.verified_tls_peers.lock().unwrap().remove(&peer);
+                        }
+                    }
+                    let secure = handshake?;
                     recording.session.status = 200;
+                    recording.session.tls_decrypted = Some(true);
                     recording.session.response_body = "[TLS interception established; decrypted requests appear as separate sessions]".into();
+                    recording.publish();
                     engine.clone().serve(Box::new(secure), false, None, client_ip, Some(target), None, cancel.clone(), application).await;
                 } else {
                     recording.session.status = 200;
                     recording.session.response_body = tunnel_notice.into();
+                    recording.publish();
                     let mut socket = IdleIo::new(socket, engine.config.timeout);
                     let mut upstream = IdleIo::new(upstream.unwrap(), engine.config.timeout);
                     let (sent, received) = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await?;
@@ -3685,12 +3795,12 @@ async fn start(config: Config) -> Result<Running> {
         proxy: tokio::sync::Mutex::new(Proxy {
             port: proxy_port,
             running: false,
-            intercept: settings.snapshot().intercept_tls,
             cancel: CancellationToken::new(),
             listener: None,
         }),
         config,
         authority,
+        verified_tls_peers: Mutex::new(BTreeMap::new()),
         client_tls,
         history,
         rules,

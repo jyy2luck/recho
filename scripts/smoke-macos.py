@@ -158,8 +158,8 @@ try:
     report["proxy_port"] = port
     wait_for(lambda: bool(json.loads(ui("windows"))))
     ui("activate")
-    wait_for(lambda: "暂不解密" in tree())
-    ui("click-text", "暂不解密")
+    wait_for(lambda: "稍后安装" in tree())
+    ui("click-text", "稍后安装")
     wait_for(lambda: api("/settings")["interceptTLSConfigured"])
     wait_for(lambda: "抓包保存" in tree())
     phase = "empty"

@@ -249,16 +249,16 @@ function initializeCertificates({send, copyText}) {
     manual = usb = false;
     confirmation = message = null;
     if (page === 'local' || page === 'details' || page === 'magisk') request('check');
-    else if (page === 'android' || page === 'ios') request('network');
+    else if (['android', 'ios', 'firefox', 'java'].includes(page)) request('network');
     render();
   }
-  function dismiss(trust = false) {
+  function dismiss() {
     if (pending) return;
-    if (setup && !status?.intercept_tls_configured) send({type: 'tls', enabled: trust});
+    if (setup && !status?.intercept_tls_configured) send({type: 'tls', enabled: true});
     setup = false;
     modal.close();
   }
-  function finish(trust = false) {
+  function finish() {
     if (pending) return;
     if (confirmation) {
       confirmation = null;
@@ -266,7 +266,7 @@ function initializeCertificates({send, copyText}) {
     } else if (previous) {
       open(previous);
     } else {
-      dismiss(trust);
+      dismiss();
     }
   }
   function step(label, description, ...items) {
@@ -323,18 +323,30 @@ function initializeCertificates({send, copyText}) {
       section.append(make('p', '连接到局域网并启动调试后即可扫码下载。', 'settings-note'));
       return;
     }
+    step('下载 CA 证书', '保存代理设置后，在手机浏览器扫码或打开下载地址。', value('下载地址', network.download.url), qrCode(network.download, 'CA 证书下载二维码'));
+  }
+  function qrCode(code, label) {
     const qr = make('canvas');
-    qr.width = qr.height = (network.qr_size + 8) * 4;
+    qr.width = qr.height = (code.size + 8) * 4;
     qr.setAttribute('role', 'img');
-    qr.setAttribute('aria-label', 'CA 证书下载二维码');
+    qr.setAttribute('aria-label', label);
     const context = qr.getContext('2d');
     context.fillStyle = '#fff';
     context.fillRect(0, 0, qr.width, qr.height);
     context.fillStyle = '#000';
-    network.qr.forEach((module, index) => {
-      if (module) context.fillRect((4 + index % network.qr_size) * 4, (4 + Math.floor(index / network.qr_size)) * 4, 4, 4);
+    code.modules.forEach((module, index) => {
+      if (module) context.fillRect((4 + index % code.size) * 4, (4 + Math.floor(index / code.size)) * 4, 4, 4);
     });
-    step('下载 CA 证书', '保存代理设置后，在手机浏览器扫码或打开下载地址。', value('下载地址', network.url), qr);
+    return qr;
+  }
+  function verify(mobile = true) {
+    if (!network?.verify || !status?.running || (mobile && !network.lan)) return;
+    if (!mobile) {
+      step('验证 CA 信任', '安装并信任 CA 后，从使用该信任库的应用通过 Recho 代理访问此地址。验证有效一小时。', value('验证地址', network.verify.url));
+      return;
+    }
+    step('验证 CA 信任', '安装并信任 CA 后，用已配置代理的手机浏览器打开此地址。验证有效一小时，期间 Recho 会按 SSL 配置分析此设备的流量。',
+      value('验证地址', network.verify.url), qrCode(network.verify, 'CA 信任验证二维码'));
   }
   function androidUsb() {
     const section = step('通过 USB 发送证书', '用 USB 连接手机，开启 USB 调试，并在手机上批准调试授权。',
@@ -396,17 +408,20 @@ function initializeCertificates({send, copyText}) {
           ));
           if (usb) androidUsb(); else wifi(true);
           step('在手机上安装', '在 Android 设置中打开「安全 → 加密与凭据 → 安装证书 → CA 证书」，选择下载或发送到手机的证书。');
+          verify();
           break;
         case 'ios':
           wifi(false);
           step('安装描述文件', '打开「设置 → 通用 → VPN 与设备管理」，选中下载的描述文件并安装。', controls(formats[0]));
           step('启用完全信任', '打开「设置 → 通用 → 关于本机 → 证书信任设置」，为 Recho CA 启用完全信任。');
+          verify();
           break;
         case 'firefox':
           step('导出 CA 证书', '将 Recho CA 导入 Firefox 的证书颁发机构列表。', controls(formats[0]));
           step('在 Firefox 中导入', '打开「设置 → 隐私与安全 → 证书 → 查看证书 → 证书颁发机构 → 导入」，选择导出的 .crt。',
             value('设置地址', 'about:preferences#privacy'));
           step('信任网站证书', '勾选「信任此 CA 来标识网站」，然后保存。');
+          verify(false);
           break;
         case 'magisk':
           step('下载模块', '模块包含此 Recho 实例的公开 CA，适用于 Android 7–13 Magisk 设备。',
@@ -414,10 +429,10 @@ function initializeCertificates({send, copyText}) {
           if (certificate?.android_name) content.append(value('证书文件', certificate.android_name));
           step('在 Magisk 中安装', '在设备上打开「模块 → 从本地安装」，选择导出的 ZIP，安装完成后重启设备。');
           break;
-        case 'java': java(); break;
+        case 'java': java(); verify(false); break;
       }
       const trusted = certificate?.trusted === true;
-      footer.append(controls([previous ? '返回' : setup && !trusted ? '暂不解密' : '完成', () => finish(trusted)]));
+      footer.append(controls([previous ? '返回' : setup && !trusted ? '稍后安装' : '完成', () => finish()]));
     }
     feedback.textContent = pending ? '正在处理…' : message?.error || message?.notice || '';
     feedback.className = message?.error ? 'settings-error' : 'settings-note';
@@ -444,7 +459,7 @@ function initializeCertificates({send, copyText}) {
         message = reply;
         if (reply.subject) certificate = reply;
         else if (reply.error && ['check', 'trust', 'untrust'].includes(action)) certificate = null;
-        if (reply.qr) network = reply;
+        if (reply.download) network = reply;
         if (reply.devices || reply.error && ['android_devices', 'android_pick'].includes(action)) devices = reply.devices ?? [];
         if (reply.adb !== undefined) adb = reply.adb;
         if (reply.jdk !== undefined && reply.jdk !== jdk) javaTrusted = undefined;

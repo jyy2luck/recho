@@ -374,6 +374,10 @@ impl Settings {
             !matched
         }
     }
+    pub fn ssl_enabled(&self) -> bool {
+        !self.intercept_tls_configured || self.intercept_tls
+    }
+
     pub fn hide_bypassed_ssl(&self, host: &str, port: u16) -> bool {
         self.ssl_profiles
             .iter()

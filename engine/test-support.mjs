@@ -50,6 +50,10 @@ export async function startEngine(options) {
   // Explicit null exercises saved/default ports without inheriting a test
   // runner's environment override. Existing tests keep isolated ephemeral ports.
   if (options.proxyPort === null) delete environment.RECHO_PROXY_PORT;
+  if (options.nativeCA) {
+    environment.SSL_CERT_FILE = options.nativeCA;
+    delete environment.SSL_CERT_DIR;
+  }
   for (const [key, name] of Object.entries({ maxPreviewBytes: 'MAX_PREVIEW_BYTES', maxRequestBytes: 'MAX_REQUEST_BYTES', maxSessions: 'MAX_SESSIONS', requestTimeoutMs: 'REQUEST_TIMEOUT_MS', breakpointTimeoutMs: 'BREAKPOINT_TIMEOUT_MS', scriptTimeoutMs: 'SCRIPT_TIMEOUT_MS' })) {
     if (options[key] !== undefined) environment[`RECHO_${name}`] = String(options[key]);
   }

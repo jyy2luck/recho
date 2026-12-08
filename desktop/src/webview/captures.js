@@ -198,7 +198,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   function cellValues(record) {
     const id = history ? (allDates && record.history_date && record.history_id != null
       ? `${record.history_date} / ${record.history_id}` : record.history_id) : record.live_id;
-    return [id ?? '—', record.url.startsWith('https:') ? '♢' : '↔', record.method, record.url, record.application,
+    return [id ?? '—', record.tls_decrypted === false ? '\ue897' : record.url.startsWith('https:') ? '♢' : '↔', record.method, record.url, record.application,
       record.status || '…', record.server_ip, `${record.duration_ms} ms`, formatCaptureSize(record.response_bytes)];
   }
 
@@ -231,9 +231,13 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
         mark.title = "命中本地规则";
         cell.prepend(mark);
       }
-      if (column === 1 && record.protocol) {
-        cell.title = record.protocol;
-        cell.setAttribute("aria-label", record.protocol);
+      if (column === 1) {
+        if (record.tls_decrypted === false) cell.className = 'capture-locked';
+        const label = record.tls_decrypted === false ? 'SSL 流量未解密' : record.protocol;
+        if (label) {
+          cell.title = label;
+          cell.setAttribute("aria-label", label);
+        }
       }
       if (column === 4) {
         const icon = document.createElement('i');

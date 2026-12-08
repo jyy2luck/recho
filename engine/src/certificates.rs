@@ -7,7 +7,10 @@ use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa,
     KeyPair, KeyUsagePurpose, SerialNumber,
 };
-use rustls::{ClientConfig, RootCertStore, ServerConfig, pki_types::PrivatePkcs8KeyDer};
+use rustls::{
+    ClientConfig, RootCertStore, ServerConfig,
+    pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -15,6 +18,7 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -33,6 +37,8 @@ pub struct Authority {
     pub ca_path: PathBuf,
     issuer: Certificate,
     key: KeyPair,
+    local_trust: Mutex<Option<(Instant, bool)>>,
+    root: CertificateDer<'static>,
     cache: Mutex<BTreeMap<String, Arc<ServerConfig>>>,
 }
 
@@ -149,8 +155,29 @@ impl Authority {
             ca_path,
             issuer,
             key,
+            local_trust: Mutex::new(None),
+            root: ca_der,
             cache: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    pub async fn locally_trusted(&self) -> bool {
+        let mut trust = self.local_trust.lock().await;
+        if let Some((checked, trusted)) = *trust {
+            if checked.elapsed() < Duration::from_secs(3) {
+                return trusted;
+            }
+        }
+        let root = self.root.clone();
+        let trusted = tokio::task::spawn_blocking(move || {
+            rustls_native_certs::load_native_certs()
+                .certs
+                .contains(&root)
+        })
+        .await
+        .unwrap_or(false);
+        *trust = Some((Instant::now(), trusted));
+        trusted
     }
     pub async fn certificate(&self, host: &str) -> Result<Arc<ServerConfig>> {
         let host = host.trim_matches(['[', ']']);

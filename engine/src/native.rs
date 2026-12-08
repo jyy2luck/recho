@@ -8,7 +8,7 @@ mod har;
 #[path = "live_details.rs"]
 mod live_details;
 pub use crate::certificates::PublicCertificate;
-pub use crate::identity::CERTIFICATE_DOWNLOAD_URL;
+pub use crate::identity::{CERTIFICATE_DOWNLOAD_URL, CERTIFICATE_VERIFY_URL};
 pub use crate::local_network::proxy_addresses;
 pub use crate::rules::{MAX_RULE_TRANSFER_BYTES, RuleChange, RulePart};
 pub use crate::storage::desktop_history::{
@@ -67,6 +67,7 @@ pub struct Row {
     pub websocket: bool,
     pub binary: bool,
     pub error: Option<String>,
+    pub tls_decrypted: Option<bool>,
     pub group: String,
     pub started_at: String,
     pub incognito: bool,
@@ -191,6 +192,11 @@ impl From<&crate::storage::Session> for Row {
                 || session.response_body.starts_with("[Binary body:")
                 || session.response_body.contains('\0'),
             error: session.error.clone(),
+            tls_decrypted: session.tls_decrypted.or_else(|| {
+                (session.method == "CONNECT"
+                    && session.response_body.starts_with("[Encrypted tunnel;"))
+                .then_some(false)
+            }),
             group: if session.capture_group.is_empty() {
                 "default".into()
             } else {
@@ -398,8 +404,8 @@ impl DesktopEngine {
             }),
             running: proxy.running,
             port: proxy.port,
-            intercept_tls: proxy.intercept,
-            intercept_tls_configured: settings.intercept_tls_configured || proxy.intercept,
+            intercept_tls: settings.ssl_enabled(),
+            intercept_tls_configured: settings.intercept_tls_configured,
             history_error: history.error.clone(),
             capture_evictions: history
                 .capture_evictions

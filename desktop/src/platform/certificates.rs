@@ -13,7 +13,7 @@ use std::{
 
 use devices::AndroidDevice;
 pub(crate) use exports::CertificateFormat;
-use recho_core::native::CERTIFICATE_DOWNLOAD_URL;
+use recho_core::native::{CERTIFICATE_DOWNLOAD_URL, CERTIFICATE_VERIFY_URL};
 
 enum CertificateAction {
     Check,
@@ -73,16 +73,22 @@ impl WebState {
             let action = match action {
                 WebAction::Network => {
                     let lan = recho_core::native::proxy_addresses().0;
-                    let qr = qrcode::QrCode::new(CERTIFICATE_DOWNLOAD_URL)
-                        .map_err(|error| error.to_string())?;
-                    let modules: Vec<bool> = qr
-                        .to_colors()
-                        .into_iter()
-                        .map(|color| color == qrcode::Color::Dark)
-                        .collect();
-                    return Ok(
-                        json!({"lan": (!lan.is_loopback()).then(|| lan.to_string()), "url": CERTIFICATE_DOWNLOAD_URL, "qr_size": qr.width(), "qr": modules}),
-                    );
+                    let qr = |url: &str| {
+                        let code = qrcode::QrCode::new(url).map_err(|error| error.to_string())?;
+                        let modules: Vec<bool> = code
+                            .to_colors()
+                            .into_iter()
+                            .map(|color| color == qrcode::Color::Dark)
+                            .collect();
+                        Ok::<_, String>(
+                            json!({"url": url, "size": code.width(), "modules": modules}),
+                        )
+                    };
+                    return Ok(json!({
+                        "lan": (!lan.is_loopback()).then(|| lan.to_string()),
+                        "download": qr(CERTIFICATE_DOWNLOAD_URL)?,
+                        "verify": qr(CERTIFICATE_VERIFY_URL)?,
+                    }));
                 }
                 WebAction::Check => CertificateAction::Check,
                 WebAction::Trust => CertificateAction::Trust,

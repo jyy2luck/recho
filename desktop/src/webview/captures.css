@@ -122,6 +122,7 @@
 .capture-row > :first-child { position: relative; }
 .capture-rule-hit { position: absolute; inset: 0 auto 0 2px; width: 7px; color: var(--focus); }
 .capture-app-icon { margin-right: 5px; color: var(--muted); font-size: 14px; }
+.capture-row > .capture-locked { font: 14px/calc(var(--capture-row-height) - 1px) "Material Icons"; }
 .capture-status-ok { color: var(--success, #18783d); }
 .capture-status-error { color: var(--danger, #b42318); }
 

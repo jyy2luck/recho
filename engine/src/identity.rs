@@ -9,5 +9,7 @@ pub const DATA_DIRECTORY: &str = ".local/share/Recho";
 pub const CA_HOST: &str = "cert.recho.local";
 pub const CA_PATH: &str = "/ca";
 pub const CERTIFICATE_DOWNLOAD_URL: &str = "http://cert.recho.local/ca";
+pub const CA_VERIFY_PATH: &str = "/verify";
+pub const CERTIFICATE_VERIFY_URL: &str = "https://cert.recho.local/verify";
 pub const CA_NAME: &str = "Recho Local CA";
 pub const CA_FILENAME: &str = "recho-ca.crt";
