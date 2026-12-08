@@ -59,6 +59,11 @@ pub(super) enum Action {
         key: String,
         down: bool,
     },
+    Regroup {
+        part: Part,
+        from: String,
+        to: Option<String>,
+    },
     FilesEnabled {
         enabled: bool,
         expected: bool,
@@ -145,7 +150,18 @@ pub(super) async fn run(
     action: Action,
 ) -> Result<Value, String> {
     match action {
-        Action::Load { part } => load(engine, part).await,
+        Action::Load { part } => {
+            let mut data = load(engine, part).await?;
+            if !matches!(part, Part::Rules) {
+                let rules = engine.request("GET", RULES, Value::Null).await?;
+                data["hasLegacyRewrites"] = json!(
+                    rules["rules"]
+                        .as_array()
+                        .is_some_and(|rules| rules.iter().any(is_legacy_rewrite))
+                );
+            }
+            Ok(data)
+        }
         Action::RewriteHelp => Ok(json!({"text": include_str!("../../../docs/rewrite-rules.md")})),
         Action::Save {
             part,
@@ -177,6 +193,22 @@ pub(super) async fn run(
                 entries.swap(index, destination);
             }
             write(engine, part, current, entries, None).await
+        }
+        Action::Regroup { part, from, to } => {
+            if matches!(part, Part::Rules)
+                || from.trim().is_empty()
+                || to.as_ref().is_some_and(|to| to.trim().is_empty())
+            {
+                return Err("文件夹路径无效".into());
+            }
+            let current = load(engine, part).await?;
+            let (_, list, _) = part.endpoint();
+            let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
+            if regroup(&mut entries, &from, to.as_deref()) {
+                write(engine, part, current, entries, None).await
+            } else {
+                Ok(current)
+            }
         }
         Action::FilesEnabled { enabled, expected } => {
             let current = load(engine, Part::Files).await?;
@@ -462,6 +494,47 @@ fn add_rule_behaviors(data: &mut Value) {
     );
 }
 
+fn is_legacy_rewrite(rule: &Value) -> bool {
+    !rule["mock"].is_null()
+        || !rule["mockBody"].is_null()
+        || ["request", "response"].into_iter().any(|phase| {
+            rule[phase].as_object().is_some_and(|action| {
+                action.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "breakpoint"
+                            | "python"
+                            | "script"
+                            | "pythonValue"
+                            | "scriptValue"
+                            | "pythonReuse"
+                    )
+                })
+            })
+        })
+}
+
+fn regroup(entries: &mut [Value], from: &str, to: Option<&str>) -> bool {
+    let mut changed = false;
+    for entry in entries {
+        let Some(group) = entry["group"].as_str() else {
+            continue;
+        };
+        let Some(suffix) = group.strip_prefix(from) else {
+            continue;
+        };
+        if !suffix.is_empty() && !suffix.starts_with('/') {
+            continue;
+        }
+        let next = to.map_or_else(String::new, |to| format!("{to}{suffix}"));
+        if next != group {
+            entry["group"] = json!(next);
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn replace_entry(
     entries: &mut Vec<Value>,
     identity: &str,
@@ -544,6 +617,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn regroup_rewrites_only_matching_folder_paths() {
+        let mut entries = [
+            json!({"name":"Outer","group":"Folder"}),
+            json!({"name":"Child","group":"Folder/Nested"}),
+            json!({"name":"Sibling","group":"Folder2"}),
+        ];
+        assert!(regroup(&mut entries, "Folder", Some("Renamed")));
+        assert_eq!(entries[0]["group"], "Renamed");
+        assert_eq!(entries[1]["group"], "Renamed/Nested");
+        assert_eq!(entries[2]["group"], "Folder2");
+        assert!(!regroup(&mut entries, "Folder", None));
+        assert!(regroup(&mut entries, "Renamed", None));
+        assert_eq!(entries[0]["group"], "");
+        assert_eq!(entries[1]["group"], "");
+        assert_eq!(entries[2]["group"], "Folder2");
+    }
+
+    #[test]
+    fn legacy_rewrite_detection_keeps_script_and_breakpoint_only_rules_separate() {
+        assert!(!is_legacy_rewrite(&json!({"request":{"breakpoint":true},
+            "response":{"pythonValue":"only-script","pythonReuse":true}})));
+        assert!(is_legacy_rewrite(&json!({"request":{"script":"script"},
+            "response":{"mode":"replace","body":"ok"}})));
+        assert!(is_legacy_rewrite(&json!({"mock":{"status":200}})));
+    }
+
+    #[test]
     fn stale_entries_do_not_overwrite_rules() {
         let mut entries = vec![json!({"name":"现有","text":"new"})];
         let previous = json!({"name":"现有","text":"old"});
@@ -610,19 +710,39 @@ mod tests {
             Action::Save {
                 part: Part::Files,
                 previous: None,
-                entry: Some(entry.clone()),
+                entry: Some(entry),
             },
         ))
         .await
         .unwrap();
         assert_eq!(saved["selected"], "Test");
         assert_eq!(saved["lines"][0]["editableStatus"]["code"], 202);
+        let loaded = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::Load { part: Part::Files },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(loaded["hasLegacyRewrites"], true);
+        let regrouped = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::Regroup {
+                part: Part::Files,
+                from: "Local".into(),
+                to: Some("Parent/Moved".into()),
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(regrouped["files"][0]["group"], "Parent/Moved");
         let deleted = Box::pin(run(
             &engine,
             &mut transfer,
             Action::Save {
                 part: Part::Files,
-                previous: Some(entry),
+                previous: Some(regrouped["files"][0].clone()),
                 entry: None,
             },
         ))

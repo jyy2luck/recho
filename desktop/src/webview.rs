@@ -14,7 +14,11 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use engine::{Command, Message};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -63,6 +67,14 @@ enum HostCommand {
     CaptureColumns {
         preferences: CaptureColumns,
     },
+    RuleDraft {
+        key: String,
+        draft: Option<RuleDraft>,
+    },
+    RuleFolders {
+        part: RuleFolderPart,
+        folders: Vec<String>,
+    },
     SearchPresets {
         action: WebPresetAction,
         #[serde(default)]
@@ -92,6 +104,50 @@ struct CaptureColumns {
 struct CaptureHeaderColumn {
     side: String,
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RuleFolderPart {
+    Files,
+    Values,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RuleDraft {
+    previous: Option<serde_json::Map<String, serde_json::Value>>,
+    entry: serde_json::Map<String, serde_json::Value>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct RuleFolders {
+    files: Vec<String>,
+    values: Vec<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct RuleWorkspace {
+    drafts: BTreeMap<String, RuleDraft>,
+    folders: RuleFolders,
+}
+
+impl RuleWorkspace {
+    fn load(path: &Path) -> Result<Self, String> {
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn save(&self, path: &Path) -> Result<(), String> {
+        let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
+        recho_core::native::write_local_file(path, &bytes)
+    }
 }
 
 enum UiEvent {
@@ -158,6 +214,7 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>) -> String {
         workspaces_js = include_str!("webview/workspaces.js"),
         script_templates_js = include_str!("webview/script_templates.js"),
         rules_js = include_str!("webview/rules.js"),
+        rule_tree_js = include_str!("webview/rule_tree.js"),
         records_js = include_str!("webview/records.js"),
         presets_js = include_str!("webview/presets.js"),
         shell_js = include_str!("webview/shell.js"),
@@ -175,6 +232,12 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     let saved_columns = std::fs::read(&columns_path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<CaptureColumns>(&bytes).ok());
+    let rule_workspace_path = directory.join("desktop-rule-workspace.json");
+    let (mut rule_workspace, rule_workspace_error) = match RuleWorkspace::load(&rule_workspace_path)
+    {
+        Ok(workspace) => (workspace, None),
+        Err(error) => (RuleWorkspace::default(), Some(error)),
+    };
     let mut spaces = Spaces::new(directory.join("desktop-captures.json"));
     let mut presets = SearchPresets::new(directory.join("desktop-search-presets.json"));
     let mut event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
@@ -206,6 +269,11 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     #[cfg(target_os = "macos")]
     let builder = WebViewBuilder::new();
     let html = page(theme, saved_columns.as_ref());
+    // The initialization script keeps cached drafts outside WebView2's HTML size limit.
+    let rule_workspace_script = format!(
+        "window.rechoRuleWorkspace = JSON.parse({});",
+        serde_json::to_string(&serde_json::to_string(&rule_workspace)?)?
+    );
     // WebView2 reports NavigateToString's data URL before committing about:blank.
     #[cfg(windows)]
     let page_url = format!(
@@ -214,6 +282,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     );
     let webview = builder
         .with_html(html)
+        .with_initialization_script(&rule_workspace_script)
         .with_incognito(true)
         .with_navigation_handler(move |url| {
             #[cfg(windows)]
@@ -320,10 +389,36 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     let mut certificate_pending = false;
     let mut theme_error = theme_error;
     let mut spaces_pending = true;
+    let save_rule_workspace = |workspace: &RuleWorkspace| {
+        let result = match &rule_workspace_error {
+            Some(error) => Err(error.clone()),
+            None => workspace.save(&rule_workspace_path),
+        };
+        if let Err(error) = result {
+            deliver(
+                &webview,
+                &Message::Error {
+                    message: format!("无法保存规则工作区（{error}）"),
+                    request: None,
+                },
+            );
+        }
+    };
     event_loop.run_return(|event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(UiEvent::PageReady) => page_ready = true,
+            Event::UserEvent(UiEvent::PageReady) => {
+                page_ready = true;
+                if let Some(error) = &rule_workspace_error {
+                    deliver(
+                        &webview,
+                        &Message::Error {
+                            message: format!("无法读取规则工作区（{error}）"),
+                            request: None,
+                        },
+                    );
+                }
+            }
             #[cfg(windows)]
             Event::UserEvent(UiEvent::Host(HostCommand::WindowMinimize)) => {
                 window.set_minimized(true)
@@ -486,6 +581,21 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                     );
                 }
             }
+            Event::UserEvent(UiEvent::Host(HostCommand::RuleDraft { key, draft })) => {
+                if let Some(draft) = draft {
+                    rule_workspace.drafts.insert(key, draft);
+                } else {
+                    rule_workspace.drafts.remove(&key);
+                }
+                save_rule_workspace(&rule_workspace);
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::RuleFolders { part, folders })) => {
+                match part {
+                    RuleFolderPart::Files => rule_workspace.folders.files = folders,
+                    RuleFolderPart::Values => rule_workspace.folders.values = folders,
+                }
+                save_rule_workspace(&rule_workspace);
+            }
             Event::UserEvent(UiEvent::Host(HostCommand::SearchPresets {
                 action,
                 name,
@@ -586,6 +696,29 @@ fn deliver(webview: &WebView, message: &impl serde::Serialize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_workspace_restores_drafts_and_folders() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("desktop-rule-workspace.json");
+        let mut workspace = RuleWorkspace::load(&path).unwrap();
+        let message = r#"{"type":"rule_draft","key":"files:Test","draft":{"previous":null,"entry":{"name":"Test","text":"</script> 草稿"},"fixture":true}}"#;
+        let HostCommand::RuleDraft { key, draft } = serde_json::from_str(message).unwrap() else {
+            panic!("draft command expected");
+        };
+        workspace.drafts.insert(key, draft.unwrap());
+        workspace.folders.values = vec!["调试/空文件夹".into()];
+        workspace.save(&path).unwrap();
+
+        let mut restored = RuleWorkspace::load(&path).unwrap();
+        let draft = restored.drafts.remove("files:Test").unwrap();
+        assert!(draft.previous.is_none());
+        assert_eq!(draft.entry["text"], "</script> 草稿");
+        assert_eq!(draft.extra["fixture"], true);
+        assert_eq!(restored.folders.values, ["调试/空文件夹"]);
+        restored.save(&path).unwrap();
+        assert!(RuleWorkspace::load(&path).unwrap().drafts.is_empty());
+    }
 
     #[test]
     fn certificate_ipc_accepts_actions_with_and_without_device_serial() {
