@@ -1,4 +1,7 @@
-use recho_core::native::{DesktopEngine, MAX_RULE_TRANSFER_BYTES, parse_header_lines};
+use recho_core::native::{
+    DesktopEngine, MAX_RULE_TRANSFER_BYTES, ScriptTemplateContent, capture_script_template,
+    parse_header_lines, template_rule_line,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -152,6 +155,16 @@ pub(super) enum Action {
         kind: String,
         enabled: bool,
         expected: bool,
+    },
+    CaptureScriptTemplate {
+        id: String,
+        line: String,
+    },
+    UseScriptTemplate {
+        name: String,
+        content: ScriptTemplateContent,
+        #[serde(default)]
+        reserved: Vec<String>,
     },
     Feature {
         feature: Feature,
@@ -337,6 +350,27 @@ pub(super) async fn run(
                 )
                 .await
         }
+        Action::CaptureScriptTemplate { id, line } => {
+            let rules = engine.request("GET", RULES, Value::Null).await?;
+            let values = engine.request("GET", VALUES, Value::Null).await?;
+            let bindings = rules["rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|rule| rule["id"] == id)
+                .and_then(|rule| rule.get("scriptBindings"))
+                .cloned();
+            Ok(json!(capture_script_template(
+                line,
+                bindings,
+                values["values"].clone()
+            )?))
+        }
+        Action::UseScriptTemplate {
+            name,
+            content,
+            reserved,
+        } => use_script_template(engine, &name, content, &reserved).await,
         Action::Feature {
             feature,
             enabled,
@@ -518,6 +552,63 @@ pub(super) async fn run(
             Ok(json!({"name":path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()}))
         }
     }
+}
+
+async fn use_script_template(
+    engine: &DesktopEngine,
+    name: &str,
+    content: ScriptTemplateContent,
+    reserved: &[String],
+) -> Result<Value, String> {
+    let values = engine.request("GET", VALUES, Value::Null).await?;
+    let rules = engine.request("GET", RULES, Value::Null).await?;
+    let names = values["values"]
+        .as_array()
+        .ok_or("无法读取脚本列表")?
+        .iter()
+        .filter(|entry| entry["group"].as_str().unwrap_or_default().is_empty())
+        .chain(
+            rules["rules"]
+                .as_array()
+                .ok_or("无法读取规则列表")?
+                .iter()
+                .filter(|entry| entry["folder"].as_str().unwrap_or_default().is_empty()),
+        )
+        .filter_map(|entry| entry["name"].as_str())
+        .chain(reserved.iter().map(String::as_str))
+        .collect::<std::collections::HashSet<_>>();
+    let base = name.replace(['{', '}', '\r', '\n'], "-");
+    let mut name = base.trim().to_owned();
+    if name.is_empty() || !matches!(content.kind.as_str(), "python" | "javascript") {
+        return Err("模板名称或脚本语言无效".into());
+    }
+    let mut suffix = 2;
+    while names.contains(name.as_str()) {
+        name = format!("{} {suffix}", base.trim());
+        suffix += 1;
+    }
+    let rule_id = uuid::Uuid::new_v4().to_string();
+    let script_id = uuid::Uuid::new_v4().to_string();
+    let bundle = json!({
+        "format":"recho-rules", "version":1,
+        "rules":[{"id":rule_id, "name":name, "enabled":false, "match":{"url":"*"},
+            "scriptText":format!("{}\n", template_rule_line(&content.line, &name)),
+            "scriptBindings":{name.clone():script_id}}],
+        "values":[{"id":script_id, "name":name, "kind":content.kind, "text":content.text}],
+    });
+    let mut input = json!({"rulesText":bundle.to_string()});
+    let preview = engine
+        .request("POST", "/rules/import/preview", input.clone())
+        .await?;
+    if preview["canImport"] != true
+        || preview["counts"]["rules"] != 1
+        || preview["counts"]["values"] != 1
+    {
+        return Err("工作区已变更，请重新使用模板".into());
+    }
+    input["expected"] = preview["expected"].clone();
+    engine.request("POST", "/rules/import", input).await?;
+    Ok(json!({"id":rule_id}))
 }
 
 async fn transfer_network_rules(
@@ -854,6 +945,51 @@ mod tests {
         assert_eq!(saved["selected"], "text-rule");
         assert_eq!(saved["script_rules"][0]["enabled"], true);
         assert!(saved["script_rules"][0].get("group").is_none());
+
+        let template = Box::pin(run(&engine, &mut transfer, Action::CaptureScriptTemplate {
+            id: "text-rule".into(),
+            line: "example.test reqScript://{A.check} includeFilter://m:GET # reqScript://{A.check}".into(),
+        })).await.unwrap();
+        let content: ScriptTemplateContent = serde_json::from_value(template).unwrap();
+        assert_eq!(content.script_name, "check");
+        assert_eq!(content.text, "request.method = 'POST';");
+        for name in ["Local 模板", "Local 模板 2"] {
+            let result = Box::pin(run(
+                &engine,
+                &mut transfer,
+                Action::UseScriptTemplate {
+                    name: "Local 模板".into(),
+                    content: content.clone(),
+                    reserved: vec![],
+                },
+            ))
+            .await
+            .unwrap();
+            let rules = engine.request("GET", RULES, Value::Null).await.unwrap();
+            let rule = rules["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|rule| rule["id"] == result["id"])
+                .unwrap();
+            assert_eq!(rule["name"], name);
+            assert_eq!(rule["enabled"], false);
+            assert_eq!(
+                rule["scriptText"],
+                format!(
+                    "example.test reqScript://{{{name}}} includeFilter://m:GET # reqScript://{{A.check}}\n"
+                )
+            );
+            let values = engine.request("GET", VALUES, Value::Null).await.unwrap();
+            let script = values["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|script| script["id"] == rule["scriptBindings"][name])
+                .unwrap();
+            assert_eq!(script["name"], name);
+            assert_eq!(script["text"], content.text);
+        }
         engine.stop().await;
     }
 

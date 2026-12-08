@@ -24,7 +24,8 @@ const ruleViews = new Set();
 function ruleRequest(action, callback) {
   const request = ++ruleSequence;
   ruleCallbacks.set(request, callback);
-  send({type: 'rule_workspace', request, action});
+  if (action.type === 'save_script_templates') send({...action, request});
+  else send({type: 'rule_workspace', request, action});
 }
 
 function ruleData(view, action, callback = () => {}, finished = () => {}) {
@@ -38,13 +39,13 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
     if (!view.toolbar.isConnected) return;
     view.error.textContent = error || data?.error || '';
     if (!error) {
-      if (!data?.error && ['save', 'move', 'regroup', 'rewrite_kind'].includes(action.type)) view.changed = true;
+      if (!data?.error && ['save', 'move', 'regroup', 'rewrite_kind', 'use_script_template'].includes(action.type)) view.changed = true;
       callback(data);
     }
   });
 }
 
-function renderRules(target, {category = 'rewrite', part = category === 'rewrite' ? 'files' : category === 'script' ? 'script_rules' : 'rules', rewriteKind = 'replaceRequest', capture, source, selections = new Map()} = {}) {
+function renderRules(target, {category = 'rewrite', part = category === 'rewrite' ? 'files' : category === 'script' ? 'script_rules' : 'rules', rewriteKind = 'replaceRequest', capture, source, selections = new Map(), changed = false} = {}) {
   const toolbar = make('header', '', category === 'script' ? 'workspace-toolbar script-workspace-toolbar' : 'workspace-toolbar');
   const error = make('p', '', 'workspace-error');
   error.setAttribute('role', 'alert');
@@ -55,7 +56,7 @@ function renderRules(target, {category = 'rewrite', part = category === 'rewrite
   const editor = make('section', '', 'rule-workspace-editor');
   const search = make('input');
   search.type = 'search';
-  search.placeholder = part === 'values' ? '搜索 Values' : part === 'scripts' ? '搜索脚本' : '搜索规则';
+  search.placeholder = {values: '搜索 Values', scripts: '搜索脚本', templates: '搜索模板'}[part] || '搜索规则';
   search.setAttribute('aria-label', search.placeholder);
   sidebar.append(search, actions, items);
   if (part === 'rules') area.append(sidebar, editor);
@@ -65,7 +66,8 @@ function renderRules(target, {category = 'rewrite', part = category === 'rewrite
     area.append(sidebar, ruleTreeDivider(area, sidebar), editor);
   }
   target.replaceChildren(toolbar, error, area);
-  const view = {target, toolbar, error, actions, items, editor, search, part, category, rewriteKind, selections, closedGroups: new Set(), capture};
+  const view = {target, toolbar, error, actions, items, editor, search, part, category, rewriteKind, selections, closedGroups: new Set(), capture, changed};
+  if (part === 'templates') view.selected = selections.get(`${rewriteKind}:${part}`);
   for (const other of ruleViews) if (!other.target.isConnected || other.target === target) ruleViews.delete(other);
   ruleViews.add(view);
   search.addEventListener('input', () => drawRules(view));
@@ -77,13 +79,13 @@ function renderRules(target, {category = 'rewrite', part = category === 'rewrite
       if (part === 'rules') {
         const entry = view.data?.rules?.find(entry => entry.id === selection);
         if (entry) editRule(view, entry);
-      } else if (ruleTreeEntries(view).has(selection)) selectRuleText(view, selection);
+      } else if (part !== 'templates' && ruleTreeEntries(view).has(selection)) selectRuleText(view, selection);
     }
   });
 }
 
 function loadRules(view, after) {
-  ruleData(view, {type: 'load', part: view.part}, data => {
+  ruleData(view, {type: 'load', part: view.part === 'templates' ? 'script_rules' : view.part}, data => {
     view.data = data;
     if (view.part !== 'rules') reconcileRuleDrafts(view);
     drawRules(view);
@@ -177,7 +179,7 @@ function drawRules(view) {
     withRuleConfirmation(view, () => {
       view.selections.set(`${rewriteKind}:${part}`, view.selected);
       const capture = nextPart === 'files' && !view.selected ? view.capture : undefined;
-      renderRules(view.target, {part: nextPart, category, rewriteKind: nextKind, selections: view.selections, capture});
+      renderRules(view.target, {part: nextPart, category, rewriteKind: nextKind, selections: view.selections, capture, changed: view.changed});
     });
   };
   if (category === 'rewrite' && part !== 'rules') {
@@ -201,7 +203,7 @@ function drawRules(view) {
   if (category === 'script') {
     const tabs = make('div', '', 'workspace-toolbar script-workspace-tabs');
     tabs.setAttribute('aria-label', '脚本工作区');
-    for (const [key, label] of [['script_rules', '规则'], ['scripts', '脚本']]) {
+    for (const [key, label] of [['script_rules', '规则'], ['scripts', '脚本'], ['templates', '模板管理']]) {
       const tab = workspaceButton(label, () => switchTab(key));
       tab.setAttribute('aria-pressed', String(part === key));
       tabs.append(tab);
@@ -236,6 +238,11 @@ function drawRules(view) {
   if (category === 'script') {
     if (part === 'rules') tools.append(workspaceButton('返回规则', () => switchTab('script_rules')));
     else if (view.data?.hasLegacyScripts) tools.append(workspaceButton('管理旧脚本', () => switchTab('rules')));
+    if (part !== 'rules') {
+      const templates = workspaceButton('模板 ▾', event => openScriptTemplateMenu(view, event));
+      templates.setAttribute('aria-haspopup', 'menu');
+      tools.append(templates);
+    }
     tools.append(
       workspaceButton('脚本控制台', () => withRuleConfirmation(view, openRuleLogs)),
       workspaceButton('Python 环境', () => withRuleConfirmation(view, openScriptRuntime)),
@@ -247,6 +254,10 @@ function drawRules(view) {
       tools.append(workspaceButton(part === 'rules' ? '返回 Rules' : '管理旧规则', () => switchTab(part === 'rules' ? 'files' : 'rules')));
     }
     tools.append(workspaceButton('语法帮助', () => withRuleConfirmation(view, openRewriteHelp)));
+  }
+  if (part === 'templates') {
+    controls.append(tools);
+    return drawScriptTemplates(view);
   }
   tools.append(workspaceButton('导入', () => withRuleConfirmation(view, openRuleTransfer)),
     workspaceButton(part === 'values' ? '导出 Values' : '导出规则', () => exportRules(part === 'values')),
@@ -375,17 +386,17 @@ function ruleArea(parent, label, value, rows = 10) {
   return control;
 }
 
-function highlightRuleLine(line, style, content) {
+function highlightRuleLine(line, style, content, operations) {
   if (style) {
     content.append(make('span', line, style));
     return;
   }
   let first = true;
-  for (const token of line.match(/\s+|#[\s\S]*|\S+/g) ?? []) {
+  for (const token of line.match(/\s+|#[\s\S]*|[A-Za-z]+:\/\/\{[^}]*\}(?=\s|$)|\S+/g) ?? []) {
     const operation = token.indexOf('://');
     if (token.startsWith('#')) {
       content.append(make('span', token, 'rule-comment'));
-    } else if (operation > 0 && ruleOperations.includes(token.slice(0, operation))) {
+    } else if (operation > 0 && operations.includes(token.slice(0, operation))) {
       content.append(make('span', token.slice(0, operation + 3), 'rule-operation'),
         make('span', token.slice(operation + 3), 'rule-operand'));
       first = false;
@@ -464,7 +475,7 @@ function highlightScriptLine(line, syntax, delimiter, content) {
   return delimiter;
 }
 
-function decorateRuleSource(source, language) {
+function decorateRuleSource(source, language, operations = ruleOperations) {
   const syntax = scriptSyntax[language];
   const field = source.parentElement;
   const editor = make('span', '', 'rule-source-editor');
@@ -498,7 +509,7 @@ function decorateRuleSource(source, language) {
       for (let index = first; index < last; index++) {
         lineNumbers.push(index + 1);
         if (syntax) highlightScriptLine(lines[index], syntax, styles[index], rows);
-        else highlightRuleLine(lines[index], styles[index], rows);
+        else highlightRuleLine(lines[index], styles[index], rows, operations);
         rows.append('\n');
       }
       numbers.textContent = lineNumbers.join('\n');

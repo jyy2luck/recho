@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use url::Url;
 
 use super::{Action, ValueKind, ValueSources, method};
@@ -9,6 +11,72 @@ use crate::{
 };
 
 type Bindings = BTreeMap<String, String>;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ScriptTemplateContent {
+    pub line: String,
+    pub script_name: String,
+    pub kind: String,
+    pub text: String,
+}
+
+pub fn capture_script_template(
+    line: String,
+    bindings: Option<Value>,
+    values: Value,
+) -> std::result::Result<ScriptTemplateContent, String> {
+    (|| -> Result<_> {
+        if line.lines().count() != 1 {
+            return Err(Error::bad("请选择一条脚本规则"));
+        }
+        let values: Vec<super::RuleValue> = serde_json::from_value(values)?;
+        let saved = bindings
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        let (_, references) = compile(&line, &saved, &ValueSources::new(&values, &[]))?;
+        let id = references
+            .values()
+            .next()
+            .ok_or_else(|| Error::bad("请选择一条脚本规则"))?;
+        if references.values().any(|other| other != id) {
+            return Err(Error::bad("模板中的请求和响应动作需要引用同一个脚本"));
+        }
+        let script = values
+            .into_iter()
+            .find(|value| value.id == *id)
+            .ok_or_else(|| Error::bad("找不到引用的脚本"))?;
+        Ok(ScriptTemplateContent {
+            line,
+            script_name: script.name,
+            kind: serde_json::to_value(script.kind)?
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            text: script.text,
+        })
+    })()
+    .map_err(|error| error.to_string())
+}
+
+pub fn template_rule_line(line: &str, name: &str) -> String {
+    let mut result = String::new();
+    let mut remaining = line;
+    for (index, token) in rule_tokens(line).enumerate() {
+        let (space, rest) = remaining.split_once(token).unwrap();
+        result.push_str(space);
+        if index != 0
+            && let Some((operation @ ("reqScript" | "resScript"), _)) = token.split_once("://")
+        {
+            result.push_str(&format!("{operation}://{{{name}}}"));
+        } else {
+            result.push_str(token);
+        }
+        remaining = rest;
+    }
+    result.push_str(remaining);
+    result
+}
 
 pub(super) struct ScriptLine {
     pattern: Pattern,

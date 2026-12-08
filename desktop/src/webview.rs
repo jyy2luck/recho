@@ -75,6 +75,10 @@ enum HostCommand {
         part: RuleFolderPart,
         folders: Vec<String>,
     },
+    SaveScriptTemplates {
+        request: u64,
+        library: script_templates::Library,
+    },
     SearchPresets {
         action: WebPresetAction,
         #[serde(default)]
@@ -137,6 +141,26 @@ struct RuleFolders {
 struct RuleWorkspace {
     drafts: BTreeMap<String, RuleDraft>,
     folders: RuleFolders,
+    templates: script_templates::Library,
+}
+
+mod script_templates {
+    use recho_core::native::ScriptTemplateContent;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Default, Deserialize, Serialize)]
+    pub(super) struct Library {
+        groups: Vec<String>,
+        entries: Vec<Template>,
+    }
+
+    #[derive(Deserialize, Serialize)]
+    struct Template {
+        id: String,
+        name: String,
+        group: String,
+        content: ScriptTemplateContent,
+    }
 }
 
 impl RuleWorkspace {
@@ -601,6 +625,20 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                     RuleFolderPart::Scripts => rule_workspace.folders.scripts = folders,
                 }
                 save_rule_workspace(&rule_workspace);
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::SaveScriptTemplates { request, library })) => {
+                let previous = std::mem::replace(&mut rule_workspace.templates, library);
+                let result = match &rule_workspace_error {
+                    Some(error) => Err(error.clone()),
+                    None => rule_workspace.save(&rule_workspace_path),
+                };
+                if result.is_err() {
+                    rule_workspace.templates = previous;
+                }
+                deliver(&webview, &Message::RuleWorkspace {
+                    request, data: None,
+                    error: result.err().map(|error| format!("无法保存模板：{error}")),
+                });
             }
             Event::UserEvent(UiEvent::Host(HostCommand::SearchPresets {
                 action,

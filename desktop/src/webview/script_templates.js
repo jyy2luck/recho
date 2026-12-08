@@ -36,3 +36,176 @@ def onResponse(context, response):
     return response
 `,
 };
+
+const builtInScriptTemplates = [
+  ['request', 'Python 请求示例', 'reqScript'],
+  ['response', 'Python 响应示例', 'resScript'],
+].map(([phase, name, operation]) => ({
+  id: 'builtin-' + phase, name,
+  content: {
+    line: `api.example.com/search ${operation}://{${name}}`,
+    script_name: name, kind: 'python', text: pythonScriptStarter[phase],
+  },
+}));
+let scriptTemplates = startupRuleWorkspace.templates ?? {groups: [], entries: []};
+
+function useScriptTemplate(view, {name, content}) {
+  const reserved = [...ruleDrafts.values()].filter(draft =>
+    ['script_rules', 'scripts', 'values'].includes(draft.part) && !draft.entry.group).map(draft => draft.entry.name);
+  ruleData(view, {type: 'use_script_template', name, content, reserved}, ({id}) => {
+    view.selections.set(`${view.rewriteKind}:${view.part}`, view.selected);
+    view.selections.set(`${view.rewriteKind}:script_rules`, ruleTextKey('script_rules', {id}));
+    renderRules(view.target, {category: view.category, part: 'script_rules', selections: view.selections, changed: true});
+    report('已加载模板');
+  });
+}
+
+function saveScriptTemplates(view, library, selected = view.selected) {
+  ruleData(view, {type: 'save_script_templates', library}, () => {
+    scriptTemplates = library;
+    view.selected = selected;
+    if (view.part === 'templates') drawRules(view);
+    report('已更新模板');
+  });
+}
+
+function openScriptTemplateMenu(view, event) {
+  const options = [['内置模板', () => {}, true]];
+  for (const entry of builtInScriptTemplates) options.push([entry.name, () => useScriptTemplate(view, entry)]);
+  if (scriptTemplates.entries.length) options.push(['本地模板', () => {}, true]);
+  for (const entry of scriptTemplates.entries) {
+    const label = entry.group ? entry.group + ' / ' + entry.name : entry.name;
+    options.push([label, () => useScriptTemplate(view, entry)]);
+  }
+  if (view.part === 'script_rules') {
+    options.push(['将当前规则保存为模板…', () => saveCurrentScriptTemplate(view), !view.selected]);
+  }
+  ruleTreeMenu(view, event, options);
+}
+
+function saveCurrentScriptTemplate(view) {
+  const source = view.editor.querySelector('[data-rule-source]');
+  const item = ruleTreeEntries(view).get(view.selected);
+  if (!source || !item) return;
+  const start = source.value.slice(0, source.selectionStart).lastIndexOf('\n') + 1;
+  const end = source.value.indexOf('\n', source.selectionStart);
+  const line = source.value.slice(start, end < 0 ? undefined : end).trim();
+  ruleData(view, {type: 'capture_script_template', id: item.entry.id, line}, content => {
+    ruleTreePrompt(view, '模板名称', item.entry.name, name => {
+      if (!name) return '请输入名称';
+      if (scriptTemplates.entries.some(entry => !entry.group && entry.name === name)) return '顶层已有同名模板';
+      const entry = {id: ruleId(), name, group: '', content};
+      saveScriptTemplates(view, {...scriptTemplates, entries: [...scriptTemplates.entries, entry]});
+    }, undefined, '保存', undefined, [content.line, content.script_name + ' (' + scriptFileKinds[content.kind] + ')']);
+  });
+}
+
+function nameTemplateGroup(view, previous = '') {
+  ruleTreePrompt(view, '分组名称', previous, name => {
+    if (!name) return '请输入分组名称';
+    if (name === previous) return;
+    if (scriptTemplates.groups.includes(name)) return '已有同名分组';
+    const {groups, entries} = scriptTemplates;
+    saveScriptTemplates(view, previous ? {
+      groups: groups.map(group => group === previous ? name : group),
+      entries: entries.map(entry => entry.group === previous ? {...entry, group: name} : entry),
+    } : {groups: [...groups, name], entries});
+  });
+}
+
+function changeLocalTemplate(view, entry, changes) {
+  const next = {...entry, ...changes};
+  if (!next.name) return '请输入名称';
+  if (scriptTemplates.entries.some(item => item.id !== entry.id && item.group === next.group && item.name === next.name)) {
+    return '该位置已有同名模板';
+  }
+  const entries = scriptTemplates.entries.map(item => item.id === entry.id ? next : item);
+  if (changes.group) view.closedGroups.delete(changes.group);
+  saveScriptTemplates(view, {...scriptTemplates, entries});
+}
+
+function drawScriptTemplates(view) {
+  const {actions, items, editor, search} = view;
+  const {groups, entries} = scriptTemplates;
+  const selected = [...builtInScriptTemplates, ...entries].find(entry => entry.id === view.selected);
+  const query = search.value.trim().toLowerCase();
+  const scroll = items.scrollTop;
+  actions.replaceChildren(workspaceButton('新建分组', () => nameTemplateGroup(view)));
+  items.replaceChildren();
+  editor.replaceChildren();
+  function rows(container, entries) {
+    for (const entry of entries) {
+      if (query && !entry.name.toLowerCase().includes(query) && !entry.group?.toLowerCase().includes(query)) continue;
+      const row = make('div', '', 'rule-workspace-row');
+      const button = workspaceButton('', () => {
+        view.selected = entry.id;
+        drawScriptTemplates(view);
+        [...items.querySelectorAll('button')].find(control => control.dataset.template === entry.id)?.focus();
+      });
+      button.dataset.template = entry.id;
+      button.setAttribute('aria-pressed', String(entry.id === view.selected));
+      button.append(make('span', entry.name, 'rule-row-title'));
+      row.append(button);
+      container.append(row);
+    }
+  }
+  items.append(make('div', '内置模板', 'script-template-heading muted'));
+  rows(items, builtInScriptTemplates);
+  items.append(make('div', '本地模板', 'script-template-heading muted'));
+  rows(items, entries.filter(entry => !entry.group));
+  for (const group of groups) {
+    const members = entries.filter(entry => entry.group === group);
+    if (query && !group.toLowerCase().includes(query) && !members.some(entry => entry.name.toLowerCase().includes(query))) continue;
+    const folder = make('details', '', 'rule-tree-folder script-template-group');
+    folder.open = Boolean(query) || !view.closedGroups.has(group);
+    const summary = make('summary', '');
+    summary.append(make('span', group));
+    const menu = workspaceButton('…', event => ruleTreeMenu(view, event, [
+      ['重命名分组…', () => nameTemplateGroup(view, group)],
+      ['删除分组…', () => ruleTreePrompt(view, '删除「' + group + '」？组内模板会移到顶层。', null, () => {
+        const names = new Set(entries.filter(entry => !entry.group).map(entry => entry.name));
+        if (members.some(entry => names.has(entry.name))) {
+          view.error.textContent = '顶层已有同名模板，请先重命名';
+          return;
+        }
+        saveScriptTemplates(view, {groups: groups.filter(name => name !== group),
+          entries: entries.map(entry => entry.group === group ? {...entry, group: ''} : entry)});
+      }, undefined, '删除分组')],
+    ]));
+    menu.setAttribute('aria-label', '分组操作 ' + group);
+    summary.append(menu);
+    folder.append(summary);
+    folder.addEventListener('toggle', () => {
+      if (query) return;
+      if (folder.open) view.closedGroups.delete(group);
+      else view.closedGroups.add(group);
+    });
+    rows(folder, members);
+    items.append(folder);
+  }
+  items.scrollTop = scroll;
+  if (!selected) {
+    editor.append(make('p', '选择模板以预览', 'muted'));
+    return;
+  }
+  const toolbar = make('div', '', 'workspace-toolbar script-template-preview-tools');
+  toolbar.append(make('strong', selected.name), workspaceButton('使用模板', () => useScriptTemplate(view, selected)));
+  if (selected.group !== undefined) {
+    toolbar.append(
+      workspaceButton('重命名', () => ruleTreePrompt(view, '模板名称', selected.name,
+        name => changeLocalTemplate(view, selected, {name}))),
+      workspaceButton('移动到…', () => ruleTreePrompt(view, '移动到', selected.group,
+        group => changeLocalTemplate(view, selected, {group}), [['', '顶层'], ...groups.map(group => [group, group])])),
+      workspaceButton('删除', () => ruleTreePrompt(view, '删除模板「' + selected.name + '」？', null, () =>
+        saveScriptTemplates(view, {groups, entries: entries.filter(entry => entry !== selected)}, null), undefined, '删除')),
+    );
+  }
+  const {content} = selected;
+  const preview = make('div', '', 'workspace-editor rule-text-editor script-template-preview');
+  const rule = ruleArea(preview, '规则', content.line, 1);
+  const script = ruleArea(preview, '脚本 (' + scriptFileKinds[content.kind] + ')', content.text);
+  rule.readOnly = script.readOnly = true;
+  decorateRuleSource(rule, undefined, scriptRuleOperations);
+  decorateRuleSource(script, content.kind);
+  editor.append(toolbar, preview);
+}

@@ -20,6 +20,7 @@ mod transfer;
 pub const MAX_RULE_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) use edits::Modification;
 pub use edits::preview as preview_edit;
+pub use script_files::{ScriptTemplateContent, capture_script_template, template_rule_line};
 
 use crate::{
     storage::atomic_write,

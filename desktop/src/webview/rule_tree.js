@@ -166,8 +166,8 @@ function selectRuleText(view, key) {
   const diagnostics = make('div', '', 'rule-text-diagnostics');
   if (part === 'scripts') decorateRuleSource(source, entry.kind);
   if (part === 'files' || part === 'script_rules') {
-    decorateRuleSource(source);
     const operations = part === 'files' ? ruleOperations : scriptRuleOperations;
+    decorateRuleSource(source, undefined, operations);
     source.addEventListener('keydown', event => {
       if (event.key !== 'Tab' || event.shiftKey || source.readOnly) return;
       const prefix = source.value.slice(0, source.selectionStart).match(/(?:^|\s)([A-Za-z]+)$/)?.[1];
@@ -406,7 +406,7 @@ function changeRuleFolder(view, from, to) {
   });
 }
 
-function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确定', languageChoices) {
+function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确定', languageChoices, preview) {
   view.treePrompt?.remove();
   const form = make('form', '', 'workspace-editor rule-tree-prompt');
   let control;
@@ -420,6 +420,7 @@ function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确�
     control.required = true;
   } else form.append(make('p', label));
   const language = languageChoices && networkInput(form, '语言', 'python', languageChoices);
+  for (const text of preview ?? []) form.append(make('p', text, 'script-template-prompt-preview'));
   const buttons = make('div', '', 'workspace-toolbar');
   const submit = make('button', submitLabel);
   submit.type = 'submit';

@@ -11,7 +11,10 @@ mod live_details;
 pub use crate::certificates::PublicCertificate;
 pub use crate::identity::{CERTIFICATE_DOWNLOAD_URL, CERTIFICATE_VERIFY_URL};
 pub use crate::local_network::proxy_addresses;
-pub use crate::rules::{MAX_RULE_TRANSFER_BYTES, RuleChange, RulePart};
+pub use crate::rules::{
+    MAX_RULE_TRANSFER_BYTES, RuleChange, RulePart, ScriptTemplateContent, capture_script_template,
+    template_rule_line,
+};
 pub use crate::settings::ToolKind;
 pub use crate::storage::desktop_history::{
     CaptureBatch, HistoryDay, HistoryDeletePlan, HistoryDeletion, HistoryPage,
