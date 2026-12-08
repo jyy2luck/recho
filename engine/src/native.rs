@@ -1,5 +1,6 @@
 //! Typed access for the in-process desktop client; the control API remains available.
 use super::*;
+use std::collections::BTreeSet;
 
 #[path = "capture_conditions.rs"]
 mod capture_conditions;
@@ -767,6 +768,15 @@ impl DesktopEngine {
             .unwrap()
             .take_capture_batch(group, switched)
             .map_err(|error| error.to_string())
+    }
+
+    pub fn protect_live_captures(&self, ids: BTreeSet<String>) {
+        self.running
+            .engine
+            .history
+            .lock()
+            .unwrap()
+            .protect_live_captures(ids);
     }
 
     pub async fn archive_captures(

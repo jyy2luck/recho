@@ -299,9 +299,20 @@ impl CaptureWriter {
             }
         }
         let mut evicted = Vec::new();
-        for (_, (excess, mut rows)) in due {
+        for (group, (excess, mut rows)) in due {
             rows.sort_unstable();
-            evicted.extend(rows.into_iter().take(excess).map(|(_, id)| id));
+            // Keep each protected row's place in the cleanup order until a later interval.
+            for (_, id) in rows.into_iter().take(excess) {
+                if let Some(maintenance) = maintenance.as_deref_mut()
+                    && history.protected_live_ids.contains(&id)
+                {
+                    maintenance
+                        .overflow_since
+                        .insert(group.into(), Instant::now());
+                } else {
+                    evicted.push(id);
+                }
+            }
         }
         history.evict_live_captures(evicted, false);
     }
@@ -1476,6 +1487,73 @@ mod tests {
     }
 
     #[test]
+    fn live_overflow_defers_protected_rows_until_the_next_cleanup() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = History::open(directory.path(), 200).unwrap();
+        store.enable_desktop_captures().unwrap();
+        store.live_capture_limit = 1;
+        let writer = store.capture_writer().unwrap();
+        let history = Arc::new(Mutex::new(store));
+        let capture = || {
+            Recording::new_hidden(
+                history.clone(),
+                "proxy",
+                "GET",
+                "http://localhost/overflow",
+                Headers::new(),
+                64,
+                false,
+            )
+            .finish(None)
+            .id
+        };
+        let selected = capture();
+        let filtered = capture();
+        let unprotected = capture();
+        let newest = capture();
+        let cleanup = || {
+            writer
+                .serial
+                .lock()
+                .unwrap()
+                .overflow_since
+                .insert("default".into(), Instant::now() - LIVE_CLEANUP_INTERVAL);
+            writer.flush(&history, false).unwrap();
+        };
+        let live = |id: &str| history.lock().unwrap().live_ids.contains_key(id);
+
+        history
+            .lock()
+            .unwrap()
+            .protect_live_captures([selected.clone(), filtered.clone()].into());
+        cleanup();
+        assert!(live(&selected));
+        assert!(live(&filtered));
+        assert!(!live(&unprotected));
+        assert!(live(&newest));
+
+        history
+            .lock()
+            .unwrap()
+            .protect_live_captures([filtered.clone()].into());
+        writer.flush(&history, false).unwrap();
+        assert!(live(&selected));
+        cleanup();
+        assert!(!live(&selected));
+        assert!(live(&filtered));
+
+        history
+            .lock()
+            .unwrap()
+            .protect_live_captures(BTreeSet::new());
+        writer.flush(&history, false).unwrap();
+        assert!(live(&filtered));
+        cleanup();
+        assert!(!live(&filtered));
+        assert!(live(&newest));
+    }
+
+    #[test]
     fn retention_cleans_saved_and_pending_captures_and_blocks_late_writes() {
         let directory = tempfile::tempdir().unwrap();
         let mut store = History::open(directory.path(), 200).unwrap();
@@ -1688,6 +1766,11 @@ mod tests {
 }
 
 impl History {
+    pub(crate) fn protect_live_captures(&mut self, mut ids: BTreeSet<String>) {
+        ids.retain(|id| self.live_ids.contains_key(id));
+        self.protected_live_ids = ids;
+    }
+
     pub(super) fn trim_live_record_pressure(&mut self) {
         if self
             .pending_captures

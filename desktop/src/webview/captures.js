@@ -221,7 +221,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       current = id;
       onSelect(id, true);
     }
-    onCount(ids.length, rows.size, selection.size);
+    onCount(ids.length, rows.size, selection.size, predicate ? ids : [], selection);
     paintSelection();
   }
 

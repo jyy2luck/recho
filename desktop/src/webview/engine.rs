@@ -91,6 +91,9 @@ pub(super) enum Command {
         #[serde(default)]
         highlight: String,
     },
+    ProtectLiveCaptures {
+        ids: BTreeSet<String>,
+    },
     Catalog {
         kind: CatalogKind,
         #[serde(default)]
@@ -689,6 +692,7 @@ async fn run(
             }
             command = commands.recv() => match command {
                 Some(Command::Ready) => {
+                    engine.protect_live_captures(BTreeSet::new());
                     previous_status = None;
                     previous_breakpoints = Value::Null;
                     group = None;
@@ -863,6 +867,10 @@ async fn run(
                         Err(error) => (None, Vec::new(), Some(error)),
                     };
                     publish(Message::CaptureMatches { request, visible, marked, error });
+                    continue;
+                }
+                Some(Command::ProtectLiveCaptures { ids }) => {
+                    engine.protect_live_captures(ids);
                     continue;
                 }
                 Some(Command::Catalog { kind, offset }) => {

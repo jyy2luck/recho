@@ -344,6 +344,7 @@ pub struct History {
     pub(crate) capture_evictions: BTreeMap<String, usize>,
     next_live_ids: BTreeMap<String, u64>,
     inflight_captures: BTreeSet<String>,
+    protected_live_ids: BTreeSet<String>,
     pub capture_list_filters: crate::capture_filters::Filters,
     limit: usize,
     pub error: Option<String>,
@@ -421,6 +422,7 @@ impl History {
             capture_evictions: BTreeMap::new(),
             next_live_ids: BTreeMap::new(),
             inflight_captures: BTreeSet::new(),
+            protected_live_ids: BTreeSet::new(),
             capture_list_filters: crate::capture_filters::Filters::load(directory)?,
             limit,
             error: None,
@@ -575,6 +577,7 @@ impl History {
         self.live_ids.clear();
         self.next_live_ids.clear();
         self.inflight_captures.clear();
+        self.protected_live_ids.clear();
         self.sessions.clear();
         self.revision += 1;
         self.session_revisions.clear();
@@ -690,6 +693,7 @@ impl History {
         self.next_live_ids.clear();
         self.capture_evictions.clear();
         self.inflight_captures.clear();
+        self.protected_live_ids.clear();
         self.volatile_bodies.clear();
         self.volatile_body_bytes = 0;
         self.reset_capture_updates();
@@ -868,6 +872,7 @@ impl History {
         for id in removed {
             self.live_details.remove(&id);
             self.inflight_captures.remove(&id);
+            self.protected_live_ids.remove(&id);
             self.session_revisions.remove(&id);
             if let Some((group, _)) = self.live_ids.remove(&id) {
                 self.remove_capture_update(id, group);

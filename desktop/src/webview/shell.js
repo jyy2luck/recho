@@ -24,6 +24,7 @@ let page = 'capture';
 let status;
 let activeGroup = 'default';
 let selectedCount = 0;
+let protectedCaptures = new Set();
 const captureFacets = [['devices', '设备'], ['apps', '应用程序'], ['hosts', '域名']];
 const facetFilters = {devices: new Set(), apps: new Set(), hosts: new Set()};
 let sidebarVisible = true;
@@ -347,9 +348,14 @@ const captures = initializeCaptures({
     else detail.refresh();
     updateActions();
   },
-  onCount(visible, total, selection = captures.getSelected().length) {
-    selectedCount = selection;
-    byId('status-count').textContent = `共 ${visible} 项 · 已选择 ${selection}`;
+  onCount(visible, total, count, matches, selection) {
+    selectedCount = count;
+    byId('status-count').textContent = `共 ${visible} 项 · 已选择 ${count}`;
+    const next = new Set(page === 'capture' ? [...matches, ...selection] : []);
+    if (next.size !== protectedCaptures.size || [...next].some(id => !protectedCaptures.has(id))) {
+      protectedCaptures = next;
+      send({ type: 'protect_live_captures', ids: [...next] });
+    }
     updateActions();
   },
   onActivate(_id, toggle) { setInspector(!toggle || !inspectorVisible); },
