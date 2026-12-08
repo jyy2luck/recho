@@ -1,9 +1,10 @@
 use super::*;
 use crate::storage::{MAX_PENDING_CAPTURE_RECORDS, Session};
 use serde::{Deserialize, Serialize};
+use std::{borrow::Cow, cell::OnceCell};
 
 // A HAR group can receive live captures after import.
-const MAX_CAPTURE_FILTER_IDS: usize = MAX_PENDING_CAPTURE_RECORDS + super::har::MAX_ENTRIES;
+const MAX_CAPTURE_FILTER_IDS: usize = MAX_PENDING_CAPTURE_RECORDS + super::har::MAX_HAR_ENTRIES;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Field {
@@ -245,9 +246,43 @@ impl ConditionSet {
             .map_err(|error| error.to_string())
     }
 
-    pub(crate) fn history_matcher(&self) -> Result<impl Fn(&Session) -> bool + '_> {
+    pub(crate) fn history_matcher(
+        &self,
+    ) -> Result<impl Fn(&Session, &BodySearch<'_>) -> bool + '_> {
         let matchers = self.compile()?;
-        Ok(move |session: &Session| matches_set(&matchers, self.any, session, "无"))
+        Ok(move |session: &Session, bodies: &BodySearch<'_>| {
+            matches_set(&matchers, self.any, session, "无", bodies)
+        })
+    }
+}
+
+pub(crate) struct BodySearch<'a> {
+    load: &'a dyn Fn(bool) -> Option<Vec<u8>>,
+    decoded: [OnceCell<Option<String>>; 2],
+}
+
+impl<'a> BodySearch<'a> {
+    pub(crate) fn new(load: &'a dyn Fn(bool) -> Option<Vec<u8>>) -> Self {
+        Self {
+            load,
+            decoded: Default::default(),
+        }
+    }
+
+    fn text<'b>(&'b self, session: &'b Session, response: bool) -> &'b str {
+        self.decoded[usize::from(response)]
+            .get_or_init(|| {
+                (self.load)(response).map(|bytes| match String::from_utf8_lossy(&bytes) {
+                    Cow::Borrowed(_) => String::from_utf8(bytes).expect("validated UTF-8"),
+                    Cow::Owned(text) => text,
+                })
+            })
+            .as_deref()
+            .unwrap_or(if response {
+                &session.response_body
+            } else {
+                &session.request_body
+            })
     }
 }
 
@@ -305,7 +340,7 @@ impl<'a> Matcher<'a> {
         })
     }
 
-    fn matches(&self, session: &Session, highlight: &str) -> bool {
+    fn matches(&self, session: &Session, highlight: &str, bodies: &BodySearch<'_>) -> bool {
         let field = self.condition.field;
         let status = session.status.to_string();
         if let Some(values) = self.condition.choices() {
@@ -357,9 +392,8 @@ impl<'a> Matcher<'a> {
             Field::ResponseType => content_type(&session.response_headers),
             Field::RequestHeaders => &session.request_headers,
             Field::ResponseHeaders => &session.response_headers,
-            // shortcut: Body searches use the capture preview. Read archived bodies if full-body search is required.
-            Field::RequestBody => &session.request_body,
-            Field::ResponseBody => &session.response_body,
+            Field::RequestBody => bodies.text(session, false),
+            Field::ResponseBody => bodies.text(session, true),
             Field::Highlight => highlight,
             Field::Notes => &session.notes,
             Field::All => {
@@ -374,7 +408,7 @@ impl<'a> Matcher<'a> {
                     &session.notes,
                 ];
                 if self.condition.deep {
-                    fields.extend([session.request_body.as_str(), &session.response_body]);
+                    fields.extend([bodies.text(session, false), bodies.text(session, true)]);
                     fields.extend(session.script_logs.iter().map(String::as_str));
                 }
                 all = fields.join("\n");
@@ -431,14 +465,26 @@ impl DesktopEngine {
                         .collect::<Result<Vec<_>>>()?
                 };
                 for session in sessions.into_iter().flatten() {
+                    let load = |response| {
+                        let (bytes, headers) = self
+                            .running
+                            .engine
+                            .history
+                            .lock()
+                            .unwrap()
+                            .session_body(&session, response)
+                            .ok()?;
+                        wire::decoded(&bytes, &headers, self.running.engine.config.request).ok()
+                    };
+                    let bodies = BodySearch::new(&load);
                     let is_marked = !markers.is_empty()
-                        && matches_set(&markers, highlights.any, &session, "无");
+                        && matches_set(&markers, highlights.any, &session, "无", &bodies);
                     if is_marked {
                         marked.push(session.id.clone());
                     }
                     if let Some(visible) = &mut visible {
                         let color = if is_marked { highlight } else { "无" };
-                        if matches_set(&filters, conditions.any, &session, color) {
+                        if matches_set(&filters, conditions.any, &session, color, &bodies) {
                             visible.push(session.id);
                         }
                     }
@@ -455,21 +501,27 @@ pub struct CaptureMatches {
     pub marked: Vec<String>,
 }
 
-fn matches_set(matchers: &[Matcher<'_>], any: bool, session: &Session, highlight: &str) -> bool {
+fn matches_set(
+    matchers: &[Matcher<'_>],
+    any: bool,
+    session: &Session,
+    highlight: &str,
+    bodies: &BodySearch<'_>,
+) -> bool {
     let Some((first, remaining)) = matchers.split_first() else {
         return true;
     };
     let fallback = if any { Relation::Or } else { Relation::And };
-    let mut matched = first.matches(session, highlight);
+    let mut matched = first.matches(session, highlight, bodies);
     for rule in remaining {
         // OR starts a new group so AND takes precedence.
         if rule.condition.relation.unwrap_or(fallback) == Relation::Or {
             if matched {
                 return true;
             }
-            matched = rule.matches(session, highlight);
+            matched = rule.matches(session, highlight, bodies);
         } else {
-            matched = matched && rule.matches(session, highlight);
+            matched = matched && rule.matches(session, highlight, bodies);
         }
     }
     matched
@@ -494,15 +546,16 @@ mod tests {
             ]
         }))
         .unwrap();
-        assert!(conditions.history_matcher().unwrap()(&session));
+        let bodies = BodySearch::new(&|_| None);
+        assert!(conditions.history_matcher().unwrap()(&session, &bodies));
         conditions.items[0].enabled = false;
-        assert!(!conditions.history_matcher().unwrap()(&session));
+        assert!(!conditions.history_matcher().unwrap()(&session, &bodies));
         conditions.items[0].enabled = true;
         conditions.items[1].relation = None;
         conditions.items[2].relation = None;
-        assert!(!conditions.history_matcher().unwrap()(&session));
+        assert!(!conditions.history_matcher().unwrap()(&session, &bodies));
         conditions.any = true;
-        assert!(conditions.history_matcher().unwrap()(&session));
+        assert!(conditions.history_matcher().unwrap()(&session, &bodies));
     }
 
     #[tokio::test]
@@ -591,6 +644,78 @@ mod tests {
         );
         conditions.items[3].enabled = true;
         assert!(conditions.validate().is_err());
+        engine.stop().await;
+    }
+
+    #[tokio::test]
+    async fn live_and_history_search_decode_complete_bodies_beyond_the_preview() {
+        use std::io::Write as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(directory.path().into(), 0)
+            .await
+            .unwrap();
+        let body = format!("{} TailToken", "x".repeat(70_000));
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(body.as_bytes()).unwrap();
+        let mut records = vec![];
+        for (id, encoding, body) in [
+            ("plain", "", body.into_bytes()),
+            (
+                "compressed",
+                "Content-Encoding: gzip",
+                gzip.finish().unwrap(),
+            ),
+        ] {
+            records.push((
+                Session {
+                    id: id.into(),
+                    started_at: crate::storage::now(),
+                    response_headers: encoding.into(),
+                    response_body: "preview without the full body".into(),
+                    response_body_complete: Some(true),
+                    ..Session::default()
+                },
+                None,
+                Some(body),
+            ));
+        }
+        engine
+            .running
+            .engine
+            .history
+            .lock()
+            .unwrap()
+            .import_records(records)
+            .unwrap();
+        let ids = ["plain".into(), "compressed".into()];
+        for field in [Field::ResponseBody, Field::All] {
+            let conditions = ConditionSet {
+                items: vec![Condition {
+                    field,
+                    value: "tailtoken".into(),
+                    deep: true,
+                    ..Condition::default()
+                }],
+                ..ConditionSet::default()
+            };
+            assert_eq!(
+                engine
+                    .filter_captures(&ids, &conditions, &ConditionSet::default(), "")
+                    .unwrap()
+                    .visible
+                    .unwrap(),
+                ids
+            );
+            assert_eq!(
+                engine
+                    .filtered_desktop_history_page(None, 0, &conditions, &QuickFilters::default())
+                    .unwrap()
+                    .rows
+                    .len(),
+                2
+            );
+        }
         engine.stop().await;
     }
 

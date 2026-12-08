@@ -656,8 +656,8 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     const comparable = getSelected().filter(item => !item.incognito).length;
     for (const button of menu.querySelectorAll("button")) {
       switch (button.dataset.captureAction) {
-        case "edit_resend":
-        case "export_har": button.disabled = !onAction; break;
+        case "edit_resend": button.disabled = !onAction; break;
+        case "export_har": button.disabled = !onAction || comparable !== selection.size; break;
         case "bookmark":
         case "add_compare": button.disabled = !onAction || record.incognito; break;
         case "compare": button.disabled = !onAction || record.incognito || comparable < 2; break;

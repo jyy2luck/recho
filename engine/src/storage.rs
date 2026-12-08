@@ -806,10 +806,18 @@ impl History {
         let session = self
             .get(id)?
             .ok_or_else(|| crate::wire::Error::new(404, "History record not found"))?;
-        let complete = if phase == "request" {
-            session.request_body_complete
+        self.session_body(&session, phase == "response")
+    }
+
+    pub(super) fn session_body(
+        &self,
+        session: &Session,
+        response: bool,
+    ) -> Result<(Vec<u8>, Headers)> {
+        let (complete, headers) = if response {
+            (session.response_body_complete, &session.response_headers)
         } else {
-            session.response_body_complete
+            (session.request_body_complete, &session.request_headers)
         };
         if complete != Some(true) {
             return Err(crate::wire::Error::new(
@@ -817,12 +825,8 @@ impl History {
                 "A complete body is unavailable for this record",
             ));
         }
-        let data = self.body_bytes(id, usize::from(phase == "response"), session.incognito)?;
-        let headers = crate::wire::parse_headers(if phase == "request" {
-            &session.request_headers
-        } else {
-            &session.response_headers
-        })?;
+        let data = self.body_bytes(&session.id, usize::from(response), session.incognito)?;
+        let headers = crate::wire::parse_headers(headers)?;
         Ok((data, headers))
     }
 

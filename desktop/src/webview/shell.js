@@ -74,10 +74,12 @@ function openCaptureTabMenu(tab, x, y) {
   const id = tab.dataset.value;
   const rename = button('重命名标签', 'rename-group', id);
   const clear = button('清空捕获', 'clear-group', id);
+  const exportHar = button('导出此会话 HAR', 'export-group-har', id);
   clear.disabled = !status;
-  for (const item of [rename, clear]) item.setAttribute('role', 'menuitem');
+  exportHar.disabled = ![...ensureGroup(id).rows.values()].some(row => !row.incognito);
+  for (const item of [rename, exportHar, clear]) item.setAttribute('role', 'menuitem');
   captureTabMenuAnchor = tab;
-  captureTabMenu.replaceChildren(clear, rename);
+  captureTabMenu.replaceChildren(clear, rename, exportHar);
   captureTabMenu.hidden = false;
   captureTabMenu.style.left = `${Math.max(4, Math.min(x, innerWidth - captureTabMenu.offsetWidth - 4))}px`;
   captureTabMenu.style.top = `${Math.max(4, Math.min(y, innerHeight - captureTabMenu.offsetHeight - 4))}px`;
@@ -1172,7 +1174,7 @@ function updateActions() {
     archive: status && live && !status.incognito && ensureGroup(activeGroup).rows.size > 0,
     clear: status && live,
     'copy-url': hasSelection,
-    'export-har': hasSelection,
+    'export-har': hasSelection && captures.getSelected().every(row => !row.incognito),
     capture: status,
     turbo: status,
     port: status,
@@ -1361,7 +1363,7 @@ function selectedAction(action, rows = captures.getSelected()) {
   if (action === 'hide' && page === 'capture' && rows.length) return send({ type: 'hide_captures', group: activeGroup, ids: rows.map(row => row.id) });
   if (action === 'copy-url') return copyText(rows.map(row => row.url).join('\n'));
   if (action === 'export_har' || action === 'export-har') {
-    if (rows.length) send({ type: 'export_har', ids: rows.map(row => row.id) });
+    if (rows.length && rows.every(row => !row.incognito)) send({ type: 'export_har', ids: rows.map(row => row.id) });
     return;
   }
   if (action === 'bookmark' || action === 'add_compare') {
@@ -1444,6 +1446,7 @@ function action(name, value, target, event) {
       renderFacets();
       return applyFilters();
     case 'new-group': return newGroup();
+    case 'export-group-har': return selectedAction('export-har', [...ensureGroup(value).rows.values()].filter(row => !row.incognito));
     case 'group': navigate('capture', true); return selectGroup(value);
     case 'close-group':
       if (value === activeGroup) { closingGroup = value; selectGroup('default'); return; }

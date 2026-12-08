@@ -18,8 +18,12 @@ pub use crate::whistle::{
     RuleFile, RuleFileDiagnostic, RuleFileLine, RuleFileStatus, SUPPORTED_OPERATIONS,
     Source as RuleSource, Workspace as RuleWorkspace,
 };
+pub(crate) use capture_conditions::BodySearch;
 pub use capture_conditions::{CaptureMatches, Condition, ConditionSet, Field, Operator, Relation};
+pub use har::MAX_HAR_ENTRIES;
 pub use live_details::LiveDetails;
+
+pub(crate) const DESKTOP_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 pub fn write_local_file(path: &std::path::Path, bytes: &[u8]) -> std::result::Result<(), String> {
     crate::storage::atomic_write(path, bytes).map_err(|error| error.to_string())
@@ -419,7 +423,7 @@ impl DesktopEngine {
         )
         .map_err(|error| error.to_string())?;
         config.desktop_captures = true;
-        config.request = 32 * 1024 * 1024;
+        config.request = DESKTOP_BODY_LIMIT;
         start(config)
             .await
             .map(|running| Self { running })

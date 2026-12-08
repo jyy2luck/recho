@@ -1,5 +1,5 @@
 use super::*;
-use crate::native::{ConditionSet, Field, QuickFilters, Row};
+use crate::native::{BodySearch, ConditionSet, DESKTOP_BODY_LIMIT, Field, QuickFilters, Row};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -473,7 +473,13 @@ impl History {
                 .map_err(crate::wire::Error::bad)?
                 .map(serde_json::from_str::<Session>)
                 .transpose()?;
-            if session.as_ref().is_some_and(|session| !matches(session)) {
+            if session.as_ref().is_some_and(|session| {
+                let load = |response| {
+                    let (bytes, headers) = self.session_body(session, response).ok()?;
+                    crate::wire::decoded(&bytes, &headers, DESKTOP_BODY_LIMIT).ok()
+                };
+                !matches(session, &BodySearch::new(&load))
+            }) {
                 continue;
             }
             let mut row = stored_row(summary, session.as_ref())?;

@@ -4,7 +4,7 @@ use base64::engine::general_purpose::STANDARD;
 use std::{io::Read, path::Path};
 
 const MAX_FILE: usize = 32 * 1024 * 1024;
-pub(super) const MAX_ENTRIES: usize = 200;
+pub const MAX_HAR_ENTRIES: usize = 3000;
 
 impl DesktopEngine {
     pub fn import_har(&self, path: &Path) -> std::result::Result<(String, usize), String> {
@@ -21,8 +21,10 @@ impl DesktopEngine {
             let entries = document["log"]["entries"]
                 .as_array()
                 .ok_or_else(|| Error::bad("HAR log.entries is required"))?;
-            if entries.is_empty() || entries.len() > MAX_ENTRIES {
-                return Err(Error::bad("HAR must contain 1 to 200 entries"));
+            if entries.is_empty() || entries.len() > MAX_HAR_ENTRIES {
+                return Err(Error::bad(format!(
+                    "HAR must contain 1 to {MAX_HAR_ENTRIES} entries"
+                )));
             }
             let group = uuid::Uuid::new_v4().to_string();
             let creator = document["log"]["creator"]["name"].as_str();
@@ -47,74 +49,204 @@ impl DesktopEngine {
     }
 
     pub fn export_har(&self, path: &Path, ids: &[String]) -> std::result::Result<usize, String> {
-        let export = || -> Result<_> {
-            if ids.is_empty() || ids.len() > MAX_ENTRIES {
-                return Err(Error::bad("Select 1 to 200 records for HAR"));
-            }
-            let mut entries = Vec::with_capacity(ids.len());
-            let mut size = 0;
-            let history = self.running.engine.history.lock().unwrap();
-            for id in ids {
-                let session = history
-                    .get(id)?
-                    .ok_or_else(|| Error::bad("Capture was removed"))?;
-                if session.incognito {
-                    return Err(Error::bad("Incognito records cannot be exported"));
-                }
-                // An explicit marker distinguishes unavailable bytes from an empty body.
-                let mut content = |complete, phase| -> Result<Value> {
-                    if complete != Some(true) {
-                        return Ok(json!({"_rechoIncomplete":true}));
-                    }
-                    let (raw, headers) = history.body(id, phase)?;
-                    let bytes = wire::decoded(&raw, &headers, self.running.engine.config.request)?;
-                    size += bytes.len();
-                    if size > MAX_FILE {
-                        return Err(Error::bad("HAR export exceeds 32 MiB"));
-                    }
-                    Ok(match std::str::from_utf8(&bytes) {
-                        Ok(text) if !text.contains('\0') => json!({"text":text,"size":bytes.len()}),
-                        _ => {
-                            json!({"text":STANDARD.encode(&bytes),"encoding":"base64","size":bytes.len()})
-                        }
-                    })
-                };
-                let req = content(session.request_body_complete, "request")?;
-                let response = content(session.response_body_complete, "response")?;
-                let headers = |text: &str| {
-                    text.lines()
-                        .filter_map(|line| line.split_once(':'))
-                        .map(|(name, value)| json!({"name":name,"value":value.trim()}))
-                        .collect::<Vec<_>>()
-                };
-                let mut entry = json!({
-                    "startedDateTime":session.started_at, "time":session.duration,
-                    "request":{"method":session.method,"url":session.url,"httpVersion":session.protocol,
-                        "headers":headers(&session.request_headers),"queryString":[],"cookies":[],
-                        "headersSize":-1,"bodySize":session.request_bytes,"postData":req},
-                    "response":{"status":session.status,"statusText":"","httpVersion":session.protocol,
-                        "headers":headers(&session.response_headers),"cookies":[],
-                        "content":response,"redirectURL":"","headersSize":-1,"bodySize":session.response_bytes},
-                    "cache":{},"timings":{"send":0,"wait":session.duration,"receive":0},
-                    "serverIPAddress":session.server_ip,"_rechoError":session.error,
-                });
-                if !session.notes.is_empty() {
-                    entry["comment"] = json!(session.notes);
-                }
-                entries.push(entry);
-            }
-            drop(history);
-            let bytes = serde_json::to_vec(
-                &json!({"log":{"version":"1.2","creator":{"name":"recho","version":"0.1.0"},"entries":entries}}),
-            )?;
-            if bytes.len() > MAX_FILE {
-                return Err(Error::bad("Encoded HAR exceeds 32 MiB"));
-            }
-            crate::storage::atomic_write(path, &bytes)?;
-            Ok(ids.len())
-        };
-        export().map_err(|error| error.to_string())
+        let history = self.running.engine.history.lock().unwrap();
+        let bytes = har_bytes(&history, ids, self.running.engine.config.request, true)
+            .map_err(|error| error.to_string())?;
+        drop(history);
+        crate::storage::atomic_write(path, &bytes).map_err(|error| error.to_string())?;
+        Ok(ids.len())
     }
+}
+
+pub(crate) fn har_bytes(
+    history: &History,
+    ids: &[String],
+    limit: usize,
+    include_bodies: bool,
+) -> Result<Vec<u8>> {
+    if ids.is_empty() || ids.len() > MAX_HAR_ENTRIES {
+        return Err(Error::bad(format!(
+            "Select 1 to {MAX_HAR_ENTRIES} records for HAR"
+        )));
+    }
+    let mut entries = Vec::with_capacity(ids.len());
+    let mut size = 0;
+    for id in ids {
+        let session = history
+            .get(id)?
+            .ok_or_else(|| Error::bad("Capture was removed"))?;
+        if session.incognito {
+            return Err(Error::bad("Incognito records cannot be exported"));
+        }
+        let mut content = |complete, phase, mime, transferred| -> Result<Value> {
+            if !include_bodies || complete != Some(true) {
+                return Ok(json!({"mimeType":mime,"size":transferred,"_rechoIncomplete":true}));
+            }
+            let (raw, headers) = history.session_body(&session, phase == "response")?;
+            let bytes = wire::decoded(&raw, &headers, limit)?;
+            size += bytes.len();
+            if size > MAX_FILE {
+                return Err(Error::bad("HAR export exceeds 32 MiB"));
+            }
+            Ok(match std::str::from_utf8(&bytes) {
+                Ok(text) if !text.contains('\0') => {
+                    json!({"text":text,"size":bytes.len(),"mimeType":mime})
+                }
+                _ => {
+                    json!({"text":STANDARD.encode(&bytes),"encoding":"base64","size":bytes.len(),"mimeType":mime})
+                }
+            })
+        };
+        let request_headers = header_pairs(&session.request_headers);
+        let response_headers = header_pairs(&session.response_headers);
+        let req = content(
+            session.request_body_complete,
+            "request",
+            header(&request_headers, "content-type").unwrap_or(""),
+            session.request_bytes,
+        )?;
+        let response = content(
+            session.response_body_complete,
+            "response",
+            header(&response_headers, "content-type").unwrap_or(""),
+            session.response_bytes,
+        )?;
+        let url = url::Url::parse(&session.url).ok();
+        let query = url
+            .iter()
+            .flat_map(|url| url.query_pairs())
+            .map(|(name, value)| json!({"name":name,"value":value}))
+            .collect::<Vec<_>>();
+        let started = Some(session.started_at.as_str());
+        let request_end = session.request_finished_at.as_deref();
+        let response_start = session.response_started_at.as_deref();
+        let response_end = session.response_finished_at.as_deref();
+        let send = elapsed(started, request_end);
+        let wait = elapsed(request_end, response_start);
+        let receive = elapsed(response_start, response_end);
+        let (send, wait, receive) = if [send, wait, receive].iter().all(|time| *time < 0) {
+            (0, session.duration as i64, 0)
+        } else {
+            (send, wait, receive)
+        };
+        let time = send.max(0) + wait.max(0) + receive.max(0);
+        let reason = hyper::StatusCode::from_u16(session.status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+            .unwrap_or_default();
+        let mut entry = json!({
+            "startedDateTime":session.started_at, "time":time,
+            "request":{"method":session.method,"url":session.url,"httpVersion":session.protocol,
+                "headers":har_headers(&request_headers, &req),"queryString":query,"cookies":cookies(&request_headers, false),
+                "headersSize":-1,"bodySize":req["size"]},
+            "response":{"status":session.status,"statusText":reason,"httpVersion":session.protocol,
+                "headers":har_headers(&response_headers, &response),"cookies":cookies(&response_headers, true),
+                "content":response,"redirectURL":header(&response_headers, "location").unwrap_or(""),
+                "headersSize":-1,"bodySize":response["size"]},
+            "cache":{},"timings":{"send":send,"wait":wait,"receive":receive},
+            "serverIPAddress":session.server_ip,"_rechoError":session.error,
+        });
+        if req["size"] != 0 || req["_rechoIncomplete"] == true {
+            entry["request"]["postData"] = req;
+        }
+        if !session.notes.is_empty() {
+            entry["comment"] = json!(session.notes);
+        }
+        entries.push(entry);
+    }
+    let bytes = serde_json::to_vec(
+        &json!({"log":{"version":"1.2","creator":{"name":"recho","version":env!("CARGO_PKG_VERSION")},"entries":entries}}),
+    )?;
+    if bytes.len() > MAX_FILE {
+        return Err(Error::bad("Encoded HAR exceeds 32 MiB"));
+    }
+    Ok(bytes)
+}
+
+fn header_pairs(text: &str) -> Vec<(&str, &str)> {
+    text.lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name, value.trim()))
+        .collect()
+}
+
+fn header<'a>(headers: &[(&'a str, &'a str)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| *value)
+}
+
+fn har_headers(headers: &[(&str, &str)], content: &Value) -> Vec<Value> {
+    let complete = content["_rechoIncomplete"] != true;
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            if complete
+                && ["content-encoding", "transfer-encoding"]
+                    .iter()
+                    .any(|key| name.eq_ignore_ascii_case(key))
+            {
+                return None;
+            }
+            let length;
+            let value = if complete
+                && name.eq_ignore_ascii_case("content-length")
+                && content["size"] != 0
+            {
+                length = content["size"].to_string();
+                length.as_str()
+            } else {
+                value
+            };
+            Some(json!({"name":name,"value":value}))
+        })
+        .collect()
+}
+
+fn cookies(headers: &[(&str, &str)], response: bool) -> Vec<Value> {
+    let header_name = if response { "set-cookie" } else { "cookie" };
+    headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(header_name))
+        .flat_map(|(_, value)| {
+            let mut parts = value.split(';').map(str::trim);
+            let cookie = |part: &str| {
+                let (name, value) = part.split_once('=')?;
+                (!name.is_empty()).then(|| json!({"name":name,"value":value}))
+            };
+            if !response {
+                return parts.filter_map(cookie).collect::<Vec<_>>();
+            }
+            let Some(mut first) = parts.next().and_then(cookie) else {
+                return Vec::new();
+            };
+            for part in parts {
+                let (name, value) = part.split_once('=').unwrap_or((part, ""));
+                match name.to_ascii_lowercase().as_str() {
+                    "domain" => first["domain"] = json!(value),
+                    "path" => first["path"] = json!(value),
+                    "expires" => {
+                        if let Ok(time) = chrono::DateTime::parse_from_rfc2822(value) {
+                            first["expires"] = json!(time.to_rfc3339());
+                        }
+                    }
+                    "httponly" => first["httpOnly"] = json!(true),
+                    "secure" => first["secure"] = json!(true),
+                    _ => {}
+                }
+            }
+            vec![first]
+        })
+        .collect()
+}
+
+fn elapsed(start: Option<&str>, end: Option<&str>) -> i64 {
+    let parse = |value: &str| chrono::DateTime::parse_from_rfc3339(value).ok();
+    start
+        .and_then(parse)
+        .zip(end.and_then(parse))
+        .map_or(-1, |(start, end)| (end - start).num_milliseconds().max(0))
 }
 
 fn parse_entry(
@@ -364,6 +496,87 @@ mod tests {
             .unwrap();
         assert!(encoded.bytes.is_empty());
         assert!(encoded.notice.is_some());
+        engine.stop().await;
+    }
+
+    #[tokio::test]
+    async fn har_exports_decoded_headers_cookies_redirects_and_timings() {
+        use std::io::Write as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(directory.path().into(), 0)
+            .await
+            .unwrap();
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(b"decoded").unwrap();
+        let gzip = gzip.finish().unwrap();
+        let session = Session {
+            id: "sample".into(),
+            method: "GET".into(),
+            status: 302,
+            url: "http://127.0.0.1/?q=a&q=b".into(),
+            protocol: "HTTP/1.1".into(),
+            started_at: "2026-12-08T00:00:00.000Z".into(),
+            request_finished_at: Some("2026-12-08T00:00:00.001Z".into()),
+            response_started_at: Some("2026-12-08T00:00:00.021Z".into()),
+            response_finished_at: Some("2026-12-08T00:00:00.036Z".into()),
+            request_headers: "Cookie: session=a; mode=b".into(),
+            response_headers: format!(
+                "Content-Type: text/plain\nContent-Encoding: gzip\nContent-Length: {}\nSet-Cookie: x=1; Path=/; HttpOnly\nLocation: /next",
+                gzip.len()
+            ),
+            request_body_complete: Some(true),
+            response_body_complete: Some(true),
+            response_bytes: gzip.len(),
+            ..Session::default()
+        };
+        engine
+            .running
+            .engine
+            .history
+            .lock()
+            .unwrap()
+            .import_records(vec![(session, Some(Vec::new()), Some(gzip))])
+            .unwrap();
+        let output = directory.path().join("output.har");
+        engine.export_har(&output, &["sample".into()]).unwrap();
+        let har: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
+        let entry = &har["log"]["entries"][0];
+        assert_eq!(
+            entry["request"]["queryString"],
+            json!([{"name":"q","value":"a"},{"name":"q","value":"b"}])
+        );
+        assert_eq!(
+            entry["request"]["cookies"][1],
+            json!({"name":"mode","value":"b"})
+        );
+        assert!(entry["request"].get("postData").is_none());
+        assert_eq!(entry["response"]["statusText"], "Found");
+        assert_eq!(entry["response"]["redirectURL"], "/next");
+        assert_eq!(
+            entry["response"]["cookies"][0],
+            json!({"name":"x","value":"1","path":"/","httpOnly":true})
+        );
+        assert_eq!(
+            entry["response"]["content"],
+            json!({"mimeType":"text/plain","size":7,"text":"decoded"})
+        );
+        assert_eq!(entry["response"]["bodySize"], 7);
+        assert!(
+            !entry["response"]["headers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|header| header["name"] == "Content-Encoding")
+        );
+        assert!(
+            entry["response"]["headers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"name":"Content-Length","value":"7"}))
+        );
+        assert_eq!(entry["timings"], json!({"send":1,"wait":20,"receive":15}));
+        assert_eq!(entry["time"], 36);
         engine.stop().await;
     }
 }

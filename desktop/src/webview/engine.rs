@@ -6,8 +6,8 @@ use super::{
 use crate::body::{Content, response};
 use crate::platform::{ProxyOwner, ProxyPreferences};
 use recho_core::native::{
-    ConditionSet, DesktopEngine, Detail, HistoryDeletePlan, HistoryDeletion, Phase, QuickFilters,
-    Row, RuleChange, RuleSource,
+    ConditionSet, DesktopEngine, Detail, HistoryDeletePlan, HistoryDeletion, MAX_HAR_ENTRIES,
+    Phase, QuickFilters, Row, RuleChange, RuleSource,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
@@ -967,8 +967,8 @@ async fn run(
                     Ok(())
                 }
                 Some(Command::ExportHar { ids }) if file_picker.is_empty() => {
-                    if !(1..=200).contains(&ids.len()) {
-                        Err("请选择 1 至 200 条记录".into())
+                    if !(1..=MAX_HAR_ENTRIES).contains(&ids.len()) {
+                        Err(format!("请选择 1 至 {MAX_HAR_ENTRIES} 条记录"))
                     } else {
                         file_picker.spawn(async move { (HarAction::Export(ids), records::choose_har(true).await) });
                         Ok(())
