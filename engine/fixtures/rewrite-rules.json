@@ -1,0 +1,47 @@
+{
+  "format": "recho-rules",
+  "version": 1,
+  "files": [
+    {
+      "name": "样例 · 替换请求",
+      "group": "本机样例",
+      "kind": "replaceRequest",
+      "text": "# 替换调用的请求正文\nrewrite.test/replace reqBody://{sample-request.json} includeFilter://m:POST",
+      "enabled": false
+    },
+    {
+      "name": "样例 · 替换响应",
+      "group": "本机样例",
+      "kind": "replaceResponse",
+      "text": "# 保留上游状态码，替换响应正文\nrewrite.test/replace resBody://{sample-response.json}",
+      "enabled": false
+    },
+    {
+      "name": "样例 · 重定向 URL",
+      "group": "本机样例",
+      "kind": "redirect",
+      "text": "# 保留 Host，连接本机端口\n127.0.0.1:18771 rewrite.test\n# 转发到另一个 URL\nrewrite.test/forward http://127.0.0.1:18771/target?mode=forwarded",
+      "enabled": false
+    },
+    {
+      "name": "样例 · 修改请求",
+      "group": "本机样例",
+      "kind": "modifyRequest",
+      "text": "rewrite.test/modify reqHeaders://x-rewrite=on urlParams://name=demo method://POST reqReplace://demo=sample reqMerge://flag=1 reqEdits://{sample-query-append.json}\nrewrite.test/modify headerReplace://req.x-rewrite:on=active delete://reqHeaders.x-debug|urlParams.tmp",
+      "enabled": false
+    },
+    {
+      "name": "样例 · 修改响应",
+      "group": "本机样例",
+      "kind": "modifyResponse",
+      "text": "rewrite.test/modify resHeaders://x-rewritten=on replaceStatus://201 resReplace://original=edited resMerge://{sample-response-patch.json}\nrewrite.test/modify headerReplace://res.x-rewritten:on=active delete://resHeaders.x-debug",
+      "enabled": false
+    }
+  ],
+  "values": [
+    {"id":"sample-request","name":"sample-request.json","kind":"json","text":"{\"message\":\"replacement request\"}"},
+    {"id":"sample-response","name":"sample-response.json","kind":"json","text":"{\"message\":\"replacement response\"}"},
+    {"id":"sample-query-append","name":"sample-query-append.json","kind":"json","text":"[{\"type\":\"queryAdd\",\"replacement\":\"name=extra\"}]"},
+    {"id":"sample-response-patch","name":"sample-response-patch.json","kind":"json","text":"{\"nested\":{\"added\":true}}"}
+  ]
+}

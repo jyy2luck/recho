@@ -1,4 +1,3 @@
-const ruleParts = {rules: '本地规则', files: '手写规则', values: 'Values'};
 const ruleFeatures = {rewrite: '重写', breakpoint: '断点', script: '脚本'};
 const rewriteKinds = {
   replaceRequest: ['替换请求', '使用预设的方法、路径、请求头或正文', 'request'],
@@ -7,7 +6,14 @@ const rewriteKinds = {
   modifyRequest: ['修改请求', '逐项修改查询参数、请求头或正文', 'request'],
   modifyResponse: ['修改响应', '逐项修改响应头或正文', 'response'],
 };
-const ruleOperations = ['reqHeaders', 'resHeaders', 'resBody', 'file', 'host', 'statusCode', 'replaceStatus', 'includeFilter', 'excludeFilter', 'lineProps'];
+const rewriteOperations = {
+  replaceRequest: ['reqBody'],
+  replaceResponse: ['resBody', 'file', 'statusCode'],
+  redirect: ['host', 'url'],
+  modifyRequest: ['reqHeaders', 'urlParams', 'method', 'reqReplace', 'reqMerge', 'reqEdits', 'headerReplace', 'delete'],
+  modifyResponse: ['resHeaders', 'replaceStatus', 'resReplace', 'resMerge', 'resEdits', 'headerReplace', 'delete'],
+};
+const ruleOperations = [...new Set([...Object.values(rewriteOperations).flat().filter(name => name !== 'url'), 'includeFilter', 'excludeFilter', 'lineProps'])];
 let ruleSequence = 0;
 const ruleCallbacks = new Map();
 let pendingBreakpoints = [];
@@ -34,7 +40,7 @@ function ruleData(view, action, callback = () => {}) {
   });
 }
 
-function renderRules(target, {part = 'rules', category = '', capture, source} = {}) {
+function renderRules(target, {category = 'rewrite', part = category === 'rewrite' ? 'files' : 'rules', rewriteKind = 'replaceRequest', capture, source, selections = new Map()} = {}) {
   const toolbar = make('header', '', 'workspace-toolbar');
   const error = make('p', '', 'workspace-error');
   error.setAttribute('role', 'alert');
@@ -45,18 +51,24 @@ function renderRules(target, {part = 'rules', category = '', capture, source} = 
   const editor = make('section', '', 'rule-workspace-editor');
   const search = make('input');
   search.type = 'search';
-  search.placeholder = part === 'rules' ? '搜索规则' : part === 'files' ? '搜索手写规则' : '搜索 Values';
+  search.placeholder = part === 'values' ? '搜索 Values' : category === 'script' ? '搜索脚本' : '搜索规则';
   search.setAttribute('aria-label', search.placeholder);
   sidebar.append(search, actions, items);
   area.append(sidebar, editor);
   target.replaceChildren(toolbar, error, area);
-  const view = {target, toolbar, error, actions, items, editor, search, part, category, closedGroups: new Set()};
+  const view = {target, toolbar, error, actions, items, editor, search, part, category, rewriteKind, selections, closedGroups: new Set(), capture};
   for (const other of ruleViews) if (!other.target.isConnected || other.target === target) ruleViews.delete(other);
   ruleViews.add(view);
   search.addEventListener('input', () => drawRules(view));
   loadRules(view, () => {
     if (source) showRuleSource(view, source);
     else if (capture) createRule(view, capture);
+    else {
+      const key = part === 'files' ? 'name' : 'id';
+      const selection = selections.get(`${rewriteKind}:${part}`);
+      const entry = view.data?.[part]?.find(entry => entry[key] === selection);
+      if (entry) editRule(view, entry);
+    }
   });
 }
 
@@ -119,16 +131,32 @@ ruleModal.addEventListener('close', () => {
 });
 
 function drawRules(view) {
-  const {part, category, toolbar, actions, items, search} = view;
+  const {part, category, rewriteKind, toolbar, actions, items, search} = view;
   toolbar.replaceChildren();
-  const switchPart = next => {
-    if (part !== next) withRuleConfirmation(view, () => renderRules(view.target, {part: next, category}));
+  const switchTab = (nextPart, nextKind = rewriteKind) => {
+    if (part === nextPart && rewriteKind === nextKind) return;
+    withRuleConfirmation(view, () => {
+      view.selections.set(`${rewriteKind}:${part}`, view.selected);
+      const capture = nextPart === 'files' && !view.selected ? view.capture : undefined;
+      renderRules(view.target, {part: nextPart, category, rewriteKind: nextKind, selections: view.selections, capture});
+    });
   };
-  for (const [key, label] of Object.entries(ruleParts)) {
-    if (category && key !== 'rules' && !(category === 'rewrite' && key === 'files')) continue;
-    const tab = workspaceButton(label, () => switchPart(key));
-    tab.setAttribute('aria-pressed', String(part === key));
-    toolbar.append(tab);
+  if (category === 'rewrite' && part !== 'rules') {
+    const kinds = make('div', '', 'workspace-toolbar rewrite-tabs');
+    kinds.setAttribute('aria-label', '重写类型');
+    for (const [kind, [label]] of Object.entries(rewriteKinds)) {
+      const tab = workspaceButton(label, () => switchTab(part, kind));
+      tab.setAttribute('aria-pressed', String(rewriteKind === kind));
+      kinds.append(tab);
+    }
+    const parts = make('div', '', 'workspace-toolbar rewrite-tabs');
+    parts.setAttribute('aria-label', '重写内容');
+    for (const [key, label] of [['files', 'Rules'], ['values', 'Values']]) {
+      const tab = workspaceButton(label, () => switchTab(key));
+      tab.setAttribute('aria-pressed', String(part === key));
+      parts.append(tab);
+    }
+    toolbar.append(kinds, parts);
   }
   if (part === 'rules' && category) {
     const current = view.data?.features?.[category] !== false;
@@ -155,7 +183,12 @@ function drawRules(view) {
       });
     });
   }
-  toolbar.append(workspaceButton('导入', () => withRuleConfirmation(view, openRuleTransfer)),
+  const tools = make('div', '', 'workspace-toolbar rule-workspace-tools');
+  if (category === 'rewrite') {
+    tools.append(workspaceButton(part === 'rules' ? '返回 Rules' : '旧版结构化规则', () => switchTab(part === 'rules' ? 'files' : 'rules')));
+    tools.append(workspaceButton('语法帮助', () => withRuleConfirmation(view, openRewriteHelp)));
+  }
+  tools.append(workspaceButton('导入', () => withRuleConfirmation(view, openRuleTransfer)),
     workspaceButton(part === 'values' ? '导出 Values' : '导出规则', () => exportRules(part === 'values')),
     workspaceButton('刷新', () => {
       withRuleConfirmation(view, () => {
@@ -165,15 +198,29 @@ function drawRules(view) {
         loadRules(view);
       });
     }));
-  if (part === 'rules') toolbar.append(workspaceButton('导入分享规则', () => withRuleConfirmation(view, () => importSharedRule(view))));
+  if (part !== 'values') tools.append(workspaceButton('导入分享规则', () => withRuleConfirmation(view, () => importSharedRule(view))));
+  toolbar.append(tools);
 
   const list = view.data?.[part] ?? [];
+  const fileKinds = new Map();
+  if (part === 'files') {
+    for (const line of view.data?.lines ?? []) {
+      if (!fileKinds.has(line.file)) fileKinds.set(line.file, new Set());
+      const kinds = fileKinds.get(line.file);
+      for (const [kind, operations] of Object.entries(rewriteOperations)) {
+        if (line.actions.some(action => operations.includes(action))) kinds.add(kind);
+      }
+    }
+  }
   const key = part === 'files' ? 'name' : 'id';
   const selected = list.find(entry => entry[key] === view.selected);
   const selectedIndex = list.indexOf(selected);
   const query = search.value.trim().toLowerCase();
-  actions.replaceChildren(workspaceButton(part === 'values' ? '新建 Value' : part === 'files' ? '新建手写文件' : '新建规则', () => {
-    withRuleConfirmation(view, () => createRule(view));
+  actions.replaceChildren(workspaceButton(part === 'values' ? '新建 Value' : category === 'script' ? '新建脚本' : '新建规则', () => {
+    withRuleConfirmation(view, () => createRule(view, {group: selected?.group || selected?.folder || ''}));
+  }));
+  if (part !== 'rules') actions.append(workspaceButton('新建文件夹', () => {
+    withRuleConfirmation(view, () => newRuleFolder(view));
   }));
   if (selected) {
     actions.append(workspaceButton('复制', () => {
@@ -200,6 +247,10 @@ function drawRules(view) {
   const groups = new Map();
   for (const entry of list) {
     if (part === 'rules' && !ruleCategory(entry, category)) continue;
+    if (part === 'files' && entry.name !== view.selected) {
+      const kinds = fileKinds.get(entry.name);
+      if (entry.kind ? entry.kind !== rewriteKind : kinds?.size ? !kinds.has(rewriteKind) : rewriteKind !== 'replaceRequest') continue;
+    }
     const folder = entry.group || entry.folder || '';
     const behavior = view.data?.behaviors?.[entry.id];
     if (query && ![entry.name, folder, entry.match?.method, entry.match?.url, behavior]
@@ -216,7 +267,7 @@ function drawRules(view) {
       if (group.open) view.closedGroups.delete(folder);
       else view.closedGroups.add(folder);
     });
-    group.append(make('summary', folder || (part === 'values' ? 'Values' : '未分组')));
+    group.append(make('summary', folder || '未分组'));
     for (const entry of entries) {
       const row = make('div', '', 'rule-workspace-row');
       if (part !== 'values') {
@@ -264,6 +315,21 @@ function drawRules(view) {
   }
   if (!groups.size) items.append(make('p', '暂无条目', 'muted'));
   items.scrollTop = scroll;
+}
+
+function newRuleFolder(view) {
+  const form = make('form', '', 'workspace-editor');
+  const name = networkInput(form, '文件夹名称', '');
+  name.required = true;
+  const submit = workspaceButton('新建条目', () => {
+    if (name.reportValidity() && name.value.trim()) createRule(view, {group: name.value.trim()});
+  });
+  form.addEventListener('submit', event => { event.preventDefault(); submit.click(); });
+  form.append(submit);
+  view.dirty = false;
+  view.editor.ruleSave = null;
+  view.editor.replaceChildren(form);
+  name.focus();
 }
 
 function ruleId() {
@@ -471,6 +537,19 @@ function createRule(view, context = {}) {
   choices.querySelector('button')?.focus();
 }
 
+function defaultRuleFile(kind, {group = '', url: address, method: requestMethod} = {}) {
+  const pattern = address ? '$' + address.replace(/\s/g, encodeURIComponent) : 'api.example.com/search';
+  const method = /^[A-Z]+$/i.test(requestMethod ?? '') ? ' includeFilter://m:' + requestMethod : '';
+  const example = {
+    replaceRequest: `${pattern} reqBody://{request.json}`,
+    replaceResponse: `${pattern} resBody://{response.json}`,
+    redirect: `${pattern} https://test.example.com/v2/search`,
+    modifyRequest: `${pattern} reqHeaders://x-debug=1 urlParams://scene=test`,
+    modifyResponse: `${pattern} resHeaders://x-debug=1 replaceStatus://403`,
+  }[kind];
+  return {name: '新建规则', group, kind, enabled: true, text: `# ${example}${method}\n`};
+}
+
 function defaultLocalRule(category, capture) {
   const entry = {
     id: ruleId(), name: '新建规则', enabled: Boolean(category),
@@ -521,18 +600,11 @@ function editRule(view, previous = null, context = {}) {
       const selected = view.data?.rules?.find(rule => rule.id === view.selected);
       if (!category && selected?.folder) entry.folder = selected.folder;
     }
-    else if (part === 'values') entry = {id: ruleId(), name: '新建 Value', kind: 'text', text: ''};
-    else {
-      const url = context.url ? '$' + context.url.replace(/\s/g, encodeURIComponent) : '';
-      const method = /^[A-Z]+$/i.test(context.method ?? '') ? ' includeFilter://m:' + context.method : '';
-      entry = {
-        name: '新建规则文件', group: '', enabled: true,
-        text: url ? url + ' resHeaders://({"x-recho-rule":"matched"})' + method + '\n' : '',
-      };
-    }
+    else if (part === 'values') entry = {id: ruleId(), name: '新建 Value', group: context.group || '', kind: 'text', text: ''};
+    else entry = defaultRuleFile(view.rewriteKind, context);
   }
   view.selected = previous?.[part === 'files' ? 'name' : 'id'];
-  view.dirty = !previous && Boolean((context.url && !context.rewriteKind) || context.copy || context.imported);
+  view.dirty = !previous && Boolean((part === 'rules' && context.url && !context.rewriteKind) || context.copy || context.imported);
   const footer = make('div', '', 'workspace-toolbar');
   let autosave;
   let draftRevision = 0;
@@ -561,10 +633,10 @@ function editRule(view, previous = null, context = {}) {
     }));
   } else {
     name = networkInput(form, '名称', entry.name);
-    const group = part === 'files' ? networkInput(form, '分组', entry.group) : null;
+    const group = networkInput(form, '文件夹', entry.group || '');
     const enabled = part === 'files' ? networkInput(form, '启用文件', entry.enabled, 'checkbox') : null;
     const kind = part === 'values' ? networkInput(form, '类型', entry.kind, {text: '文本', json: 'JSON', javascript: 'JavaScript', python: 'Python'}) : null;
-    const source = ruleArea(form, part === 'files' ? '手写规则内容' : 'Value 内容', entry.text, 16);
+    const source = ruleArea(form, part === 'files' ? '规则内容' : 'Value 内容', entry.text, 16);
     source.dataset.ruleSource = '';
     if (part === 'files') {
       decorateRuleSource(source);
@@ -577,7 +649,8 @@ function editRule(view, previous = null, context = {}) {
         source.setRangeText(operation + '://', source.selectionStart - prefix.length, source.selectionEnd, 'end');
         source.dispatchEvent(new Event('input', {bubbles: true}));
       });
-      form.append(make('small', ruleOperations.join(' · '), 'muted'));
+      const operations = entry.kind ? rewriteOperations[entry.kind] : ruleOperations;
+      if (operations) form.append(make('small', operations.map(action => action === 'url' ? 'https://…' : action + '://').join(' · '), 'muted'));
       for (const diagnostic of (view.data?.diagnostics ?? []).filter(item => item.file === previous?.name)) {
         form.append(workspaceButton('第 ' + diagnostic.line + ' 行 · ' + diagnostic.message, () => focusRuleLine(source, diagnostic.line)));
       }
@@ -590,8 +663,8 @@ function editRule(view, previous = null, context = {}) {
       }
     }
     read = () => part === 'values'
-      ? {...entry, name: name.value.trim(), kind: kind.value, text: source.value}
-      : {name: name.value.trim(), group: group.value.trim(), enabled: enabled.checked, text: source.value};
+      ? {...entry, name: name.value.trim(), group: group.value.trim(), kind: kind.value, text: source.value}
+      : {...entry, name: name.value.trim(), group: group.value.trim(), enabled: enabled.checked, text: source.value};
   }
   name.required = true;
   function saveScriptDraft() {
@@ -1011,6 +1084,7 @@ function modifyRuleFields(root, action, phase) {
 function saveRule(view, previous, entry) {
   ruleData(view, {type: 'save', part: view.part, previous, entry}, data => {
     view.data = data;
+    view.capture = undefined;
     view.dirty = false;
     view.target.querySelector('.rule-confirm')?.remove();
     const selected = data[view.part].find(item => item[view.part === 'files' ? 'name' : 'id'] === data.selected);
@@ -1038,14 +1112,16 @@ function focusRuleLine(control, line, expected) {
 function showRuleSource(view, source) {
   const entry = view.data?.files?.find(item => item.name === source.file);
   if (!entry) {
-    view.error.textContent = '手写规则文件已移除';
+    view.error.textContent = '规则文件已移除';
     return;
   }
+  const match = (view.data?.lines ?? []).find(item => item.file === source.file && item.line === source.line
+    && (!source.text || item.text === source.text));
+  view.rewriteKind = entry.kind || Object.keys(rewriteOperations).find(kind =>
+    match?.actions.some(action => rewriteOperations[kind].includes(action))) || view.rewriteKind;
   editRule(view, entry);
   const control = view.editor.querySelector('[data-rule-source]');
   focusRuleLine(control, source.line, source.text);
-  const match = (view.data?.lines ?? []).find(item => item.file === source.file && item.line === source.line
-    && (!source.text || item.text === source.text));
   const status = match?.editableStatus;
   if (!status) return;
   const row = make('div', '', 'workspace-toolbar');
@@ -1069,17 +1145,27 @@ function showRuleSource(view, source) {
 
 function openRulesDialog(options = {}) {
   const target = make('div', '', 'workspace-dialog-list rule-workspace-dialog');
-  dialog(ruleFeatures[options.category] || '规则与 Values', target);
+  dialog(ruleFeatures[options.category] || '重写', target);
   renderRules(target, options);
 }
 
 function openCaptureRule(action, record) {
-  const category = {'add-rewrite': 'rewrite', 'add-breakpoint': 'breakpoint', 'add-script': 'script'}[action];
-  openRulesDialog({part: action === 'create-file-rule' ? 'files' : 'rules', category, capture: record});
+  const category = {'add-breakpoint': 'breakpoint', 'add-script': 'script'}[action] || 'rewrite';
+  openRulesDialog({category, capture: record});
 }
 
 function openRuleSource(source) {
   if (source?.file) openRulesDialog({part: 'files', source});
+}
+
+function openRewriteHelp() {
+  ruleRequest({type: 'rewrite_help'}, (data, error) => {
+    if (error) return report(error, true);
+    const root = make('div', '', 'workspace-editor rewrite-help');
+    const content = ruleArea(root, '规则语法与示例', data.text, 22);
+    content.readOnly = true;
+    dialog('重写语法帮助', root);
+  });
 }
 
 function importSharedRule(view) {
@@ -1101,7 +1187,7 @@ function importSharedRule(view) {
     else {
       const target = make('div', '', 'workspace-dialog-list rule-workspace-dialog');
       dialog('导入分享规则', target);
-      renderRules(target, {capture: {imported: data.rule}});
+      renderRules(target, {part: 'rules', capture: {imported: data.rule}});
     }
   });
   apply.disabled = true;

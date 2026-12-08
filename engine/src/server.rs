@@ -135,9 +135,10 @@ impl HttpRules {
         self.files
             .rewrite_headers(true, &mut response.headers, &mut changes);
         self.files.rewrite_status(&mut response, &mut changes);
-        let replaced_body = !self.client_head
-            && !matches!(response.status, 204 | 205 | 304)
-            && self.files.rewrite_body(&mut response, &mut changes);
+        let allow_body = !self.client_head && !matches!(response.status, 204 | 205 | 304);
+        let replaced_body = allow_body && self.files.rewrite_body(&mut response, &mut changes);
+        self.files
+            .modify_response(&mut response, allow_body, &mut changes)?;
         let mut recording = record.lock().unwrap();
         recording.session.rule_changes.extend(changes);
         recording.rule_logs(&mut self.script_context);
@@ -3317,7 +3318,11 @@ impl Engine {
             }
         }
         req = prepared;
-        if matched.legacy.iter().any(Rule::request_body) {
+        let replaces_body = matched.files.replaces_request_body();
+        let needs_body = replaces_body
+            || matched.files.needs_body_edit(false)
+            || matched.legacy.iter().any(Rule::request_body);
+        if needs_body {
             if let Some(mut body) = incoming.take() {
                 let (data, trailers) =
                     read_body_with_trailers(&mut body, self.config.request, self.config.timeout)
@@ -3329,10 +3334,10 @@ impl Engine {
             }
         }
         let before_bytes = bytes.clone();
-        let (original, original_binary) = if matched.legacy.iter().any(Rule::request_body) {
+        let (original, original_binary) = if needs_body {
             if let Some(bytes) = &bytes {
                 wire::script_body(bytes, &req.headers, self.config.request).or_else(|error| {
-                    if matched.legacy.iter().any(Rule::replaces_request_body) {
+                    if replaces_body || matched.legacy.iter().any(Rule::replaces_request_body) {
                         Ok((Some(String::new()), None))
                     } else {
                         Err(error)
@@ -3351,6 +3356,7 @@ impl Engine {
         };
         req.body = original.clone();
         req.binary_body = original_binary.clone();
+        matched.files.rewrite_request_body(&mut req, &mut changes);
         let (mut req, mock) = self
             .rules
             .apply_request_flow(
@@ -3363,6 +3369,7 @@ impl Engine {
         matched
             .files
             .rewrite_headers(false, &mut req.headers, &mut changes);
+        matched.files.modify_request(&mut req, &mut changes)?;
         let mock = matched.files.take_direct(&mut changes).or(mock);
         {
             let mut recording = record.lock().unwrap();
@@ -3378,7 +3385,7 @@ impl Engine {
                 bytes = Some(Bytes::copy_from_slice(binary));
                 req.headers.remove("content-encoding");
             }
-        } else if req.body != original || original_binary.is_some() {
+        } else if replaces_body || req.body != original || original_binary.is_some() {
             bytes = Some(Bytes::from(req.body.clone().unwrap_or_default()));
             req.headers.remove("content-encoding");
         }
@@ -3431,6 +3438,9 @@ impl Engine {
                 && incoming.as_ref().is_some_and(|body| !body.is_end_stream())
             {
                 recording.mark_original_body_unavailable(true);
+            }
+            if body_changed {
+                recording.session.request_trailers.clear();
             }
             recording.session.method = req.method.clone();
             recording.session.url = req.url.clone();
@@ -3672,7 +3682,9 @@ impl Engine {
             body: None,
             binary_body: None,
         };
-        if matched.legacy.iter().any(Rule::response_body) {
+        if matched.legacy.iter().any(Rule::response_body)
+            || (matched.files.needs_body_edit(true) && !matched.files.replaces_response_body())
+        {
             let (bytes, trailers) =
                 read_body_with_trailers(&mut incoming, self.config.request, self.config.timeout)
                     .await?;
@@ -3753,9 +3765,13 @@ impl Engine {
         let before_rules = has_upstream.then(|| original.clone());
         let before_bytes = bytes.as_ref().filter(|_| has_upstream).cloned();
         let mut bytes = bytes.unwrap_or_default();
-        let (text, binary) = if matched.legacy.iter().any(Rule::response_body) {
+        let (text, binary) = if matched.legacy.iter().any(Rule::response_body)
+            || (matched.files.needs_body_edit(true) && !matched.files.replaces_response_body())
+        {
             wire::script_body(&bytes, &original.headers, self.config.request).or_else(|error| {
-                if matched.legacy.iter().any(Rule::replaces_response_body) {
+                if matched.files.replaces_response_body()
+                    || matched.legacy.iter().any(Rule::replaces_response_body)
+                {
                     Ok((Some(String::new()), None))
                 } else {
                     Err(error)
@@ -3780,6 +3796,7 @@ impl Engine {
         } else if changed.body != text || binary.is_some() {
             bytes = Bytes::from(changed.body.clone().unwrap_or_default());
             changed.headers.remove("content-encoding");
+            record.lock().unwrap().session.response_trailers.clear();
         }
         if bytes.len() > self.config.request {
             return Err(Error::new(

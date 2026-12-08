@@ -154,6 +154,7 @@ fn parse_bundle(text: &str, values_only: bool) -> Result<Bundle> {
             bundle.values.push(RuleValue {
                 id: Uuid::new_v4().to_string(),
                 name: name.into(),
+                group: group.into(),
                 text: text.into(),
                 kind: ValueKind::Text,
             });
@@ -161,6 +162,7 @@ fn parse_bundle(text: &str, values_only: bool) -> Result<Bundle> {
             bundle.files.push(RuleFile {
                 name: name.into(),
                 group: group.into(),
+                kind: None,
                 text: text.into(),
                 enabled: false,
             });

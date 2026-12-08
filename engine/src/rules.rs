@@ -17,7 +17,7 @@ use uuid::Uuid;
 mod edits;
 mod transfer;
 pub const MAX_RULE_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
-use edits::Modification;
+pub(crate) use edits::Modification;
 pub use edits::preview as preview_edit;
 
 use crate::{
@@ -27,6 +27,37 @@ use crate::{
         Error, Headers, RequestData, ResponseData, Result, method, normalize_headers, parse_url,
     },
 };
+
+pub(crate) fn redirect_request(
+    req: &mut RequestData,
+    mut url: url::Url,
+    preserve_host: bool,
+) -> Result<()> {
+    if url.as_str().ends_with("/*") {
+        let original = parse_url(&req.url)?;
+        let path = format!(
+            "{}{}",
+            url.path().trim_end_matches('*'),
+            original.path().trim_start_matches('/')
+        );
+        url.set_path(&path);
+        url.set_query(original.query());
+    }
+    if !preserve_host {
+        req.headers.insert(
+            "host".into(),
+            json!(&url[url::Position::BeforeHost..url::Position::AfterPort]),
+        );
+    } else if !req.headers.contains_key("host") {
+        let original = parse_url(&req.url)?;
+        req.headers.insert(
+            "host".into(),
+            json!(&original[url::Position::BeforeHost..url::Position::AfterPort]),
+        );
+    }
+    req.url = url.into();
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,6 +213,8 @@ enum ValueKind {
 struct RuleValue {
     id: String,
     name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    group: String,
     kind: ValueKind,
     text: String,
 }
@@ -1285,12 +1318,13 @@ impl Rules {
     }
     pub(crate) fn prepare_with_files(
         &self,
-        req: RequestData,
+        mut req: RequestData,
         changes: &mut Vec<RuleChange>,
     ) -> Result<(RequestData, Vec<Rule>, Resolved, Arc<Compiled>)> {
         let (legacy, files) = self.snapshot();
         let resolved = files.resolve(&req);
-        let (req, selected) = Self::prepare_legacy(legacy, req, changes)?;
+        let redirected = resolved.rewrite_url(&mut req, changes)?;
+        let (req, selected) = Self::prepare_legacy(legacy, req, changes, redirected)?;
         Ok((req, selected, resolved, files))
     }
     pub(crate) fn compiled_files(&self) -> Arc<Compiled> {
@@ -1314,16 +1348,22 @@ impl Rules {
         req: RequestData,
         changes: &mut Vec<RuleChange>,
     ) -> Result<(RequestData, Vec<Rule>)> {
-        Self::prepare_legacy(self.snapshot().0, req, changes)
+        Self::prepare_legacy(self.snapshot().0, req, changes, false)
     }
     fn prepare_legacy(
         snapshot: Vec<Rule>,
         mut req: RequestData,
         changes: &mut Vec<RuleChange>,
+        already_redirected: bool,
     ) -> Result<(RequestData, Vec<Rule>)> {
-        let redirect = snapshot.iter().find(|rule| {
-            rule.matches(&req) && rule.request.as_ref().is_some_and(|a| a.redirect.is_some())
-        });
+        let redirect = (!already_redirected)
+            .then(|| {
+                snapshot.iter().find(|rule| {
+                    rule.matches(&req)
+                        && rule.request.as_ref().is_some_and(|a| a.redirect.is_some())
+                })
+            })
+            .flatten();
         let legacy = redirect
             .filter(|rule| {
                 rule.request.as_ref().is_some_and(|a| {
@@ -1371,30 +1411,11 @@ impl Rules {
     }
     fn redirect(req: &mut RequestData, change: &Action) -> Result<()> {
         if let Some(destination) = &change.redirect {
-            let mut url = parse_url(destination)?;
-            if destination.ends_with("/*") {
-                let original = parse_url(&req.url)?;
-                let path = format!(
-                    "{}{}",
-                    url.path().trim_end_matches('*'),
-                    original.path().trim_start_matches('/')
-                );
-                url.set_path(&path);
-                url.set_query(original.query());
-            }
-            if change.preserve_host != Some(true) {
-                req.headers.insert(
-                    "host".into(),
-                    json!(&url[url::Position::BeforeHost..url::Position::AfterPort]),
-                );
-            } else if !req.headers.contains_key("host") {
-                let original = parse_url(&req.url)?;
-                req.headers.insert(
-                    "host".into(),
-                    json!(&original[url::Position::BeforeHost..url::Position::AfterPort]),
-                );
-            }
-            req.url = url.to_string();
+            redirect_request(
+                req,
+                parse_url(destination)?,
+                change.preserve_host == Some(true),
+            )?;
         }
         Ok(())
     }

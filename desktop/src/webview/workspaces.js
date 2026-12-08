@@ -332,7 +332,7 @@ function ruleDefinitionFields(form, rule) {
 
 function renderWorkspace(name) {
   const target = byId('workspace-page');
-  if (name === 'rules') return renderRules(target);
+  if (name === 'rewrite' || name === 'script') return renderRules(target, {category: name});
   if (name !== 'tools') {
     renderWorkspaceCatalog(name, target);
     return;
@@ -923,7 +923,7 @@ function openTool(kind, title, capture) {
   if (kind === 'import-rules') return openRuleTransfer();
   if (kind === 'export-rules' || kind === 'export-values') return exportRules(kind === 'export-values');
   if (kind === 'breakpoint-queue') return openBreakpointQueue();
-  if (kind === 'rules' || kind in ruleFeatures) return openRulesDialog({category: kind === 'rules' ? '' : kind});
+  if (kind in ruleFeatures) return openRulesDialog({category: kind});
   if (kind === 'bookmarks' || kind === 'library') {
     const root = make('div', '', 'workspace-dialog-list');
     dialog(title, root);

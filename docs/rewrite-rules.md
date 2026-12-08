@@ -1,0 +1,41 @@
+# 重写规则速查
+
+打开「重写」，选择操作类型。**Rules** 用来写匹配条件和动作，**Values** 用来保存可复用的正文或配置。每个文档可以写多行，`#` 开头的行是注释。启用 Rules 文档后才会应用其中的规则。
+
+每行以域名或 URL 开头，后面跟一个或多个动作。域名可以带路径，`*` 匹配所有域名。`includeFilter://m:POST` 只匹配 POST，`excludeFilter://m:POST` 排除 POST。
+
+```text
+api.test/items reqBody://{request.json} includeFilter://m:POST
+api.test/items resBody://{response.json}
+```
+
+`{request.json}` 引用 Values 中同名条目。五个类型共享 Values，引用使用条目名。简单内容可以直接写成 `(hello)`。
+
+## 五类常用写法
+
+| 类型 | 示例 | 效果 |
+| --- | --- | --- |
+| 替换请求 | `api.test/items reqBody://{request.json}` | 将发送到上游的请求正文换成指定内容 |
+| 替换响应 | `api.test/items resBody://{response.json}` | 将上游响应的正文换成指定内容 |
+| 重定向 URL | `api.test/items http://127.0.0.1:18771/items` | 代理直接转发到目标 URL，客户端在同一次请求中收到结果 |
+| 修改请求 | `api.test/items reqHeaders://x-debug=1 urlParams://mode=test` | 给请求设置指定请求头和查询参数 |
+| 修改响应 | `api.test/items resHeaders://x-debug=1 replaceStatus://201` | 给上游响应设置指定响应头和状态码 |
+
+将域名或路径指到指定 IP，写成 `127.0.0.1:18771 api.test/items` 或 `api.test/items host://127.0.0.1:18771`。这种写法保留原 URL 和 Host。目标端口可省略，省略时使用请求端口。直接填写目标 URL 时，末尾 `/*` 会附上原请求路径和查询参数，例如 `api.test http://127.0.0.1:18771/test/*`。
+
+`file://{response.json}` 和 `statusCode://404` 可以由代理直接返回响应。`replaceStatus://404` 则修改上游实际返回的状态码。`method://PATCH` 可以改写转发给上游的请求方法。
+
+## 修改正文、头部和参数
+
+- `reqReplace://old=new` 与 `resReplace://old=new` 替换 UTF-8 正文中的文字。可在 Values 中存放 JSON 对象，例如 `{"old":"new","/[0-9]+/g":"number"}`。正则支持 `g`、`i`、`m`、`s`。
+- `reqMerge://{request-patch.json}` 与 `resMerge://{response-patch.json}` 合并 JSON 对象字段。对 `application/x-www-form-urlencoded` 正文按参数名更新，也可直接写 `key=value`。
+- `reqHeaders` 和 `resHeaders` 接受 `key=value`、JSON 对象或每行一个 `Header: Value`。JSON 对象中的 `null` 移除对应头部。
+- `headerReplace://req.accept:html=plain` 替换请求头值中的一部分，`headerReplace://res.content-type:html=plain` 修改响应头值。`delete://reqHeaders.x-debug|urlParams.tmp` 删除请求头和查询参数，`delete://resHeaders.x-debug` 删除响应头。
+- `urlParams://mode=test` 按参数名覆盖 `mode`，并保留其它参数。要追加同名参数，使用 `reqEdits://{query-append.json}`。在 Values 中写 `[ {"type":"queryAdd","replacement":"mode=extra"} ]`。
+- `reqEdits` 和 `resEdits` 接受 Recho 的有序修改列表。类型包括 `body`、`headerAdd`、`headerReplace`、`headerRemove`。请求另外支持 `queryAdd`、`queryReplace`、`queryRemove`。可写 `search`、`replacement`、`regex`、`caseSensitive` 和 `enabled`。
+
+同名头部和查询参数设置发生冲突时，靠前的设置优先。可以用 `lineProps://important` 提升当前规则优先级。
+
+## 本机示例
+
+从「重写」导入示例，启用其中的五个规则文档。示例的上游使用 `127.0.0.1:18771`，目标域名使用 `rewrite.test`。修改示例中的端口即可连接自己的本机回显服务。[五类规则样例](../engine/fixtures/rewrite-rules.json)

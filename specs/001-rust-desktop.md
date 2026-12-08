@@ -16,6 +16,12 @@ Windows 使用 WebView2，macOS 使用 WKWebView。应用直接启动系统 WebV
 2. 在 Windows 和 macOS 上直接启动应用，使用隔离数据目录和随机代理端口。通过本地 HTTP 服务验证转发、实时抓包、正文查看和复制、归档、历史及正常退出。
 3. 运行平台检查脚本验证 Rust 测试和引擎集成测试。macOS 界面回归使用 [smoke-macos.py](../scripts/smoke-macos.py)。
 
+## 重写与脚本
+
+- 工作台分别提供「重写」和「脚本」。重写包含「替换请求」「替换响应」「重定向 URL」「修改请求」「修改响应」。各类型用 Rules 和 Values 切换文档列表，左侧按文件夹组织条目，右侧编辑文档内容。Values 由五类规则共享。
+- Rules 支持多行规则、注释和方法过滤。文档可以整体启用或停用。规则可按名称引用共享 Values，正文替换使用 `reqBody` 和 `resBody`，自定义修改列表使用 `reqEdits` 和 `resEdits`。`urlParams` 按名称覆盖，`queryAdd` 允许追加同名参数。
+- 重定向规则支持完整目标 URL 的代理内转发，也支持 `host://` 与 IP 优先写法，将请求指向指定上游地址。规则引擎报告来源文档和行号。[规则速查](../docs/rewrite-rules.md) · [本机样例](../engine/fixtures/rewrite-rules.json)
+
 ## 第一阶段 · 历史记录
 
 - egui/eframe + Glow 原生窗口，直接链接 Rust 引擎；无 Flutter、Dart、WebView。

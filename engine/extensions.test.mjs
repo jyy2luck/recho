@@ -94,6 +94,58 @@ test('network conditions apply to matching proxy connections and persist', async
   assert.equal(await (await send(restarted, target)).text(), payload);
 });
 
+test('five rewrite sample categories work through the proxy', async t => {
+  const { engine, api } = await fixture(t);
+  const seen = [];
+  const origin = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    seen.push({ url: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() });
+    res.writeHead(200, { 'content-type': 'application/json', 'x-debug': 'origin' });
+    res.end('{"message":"original","nested":{"kept":true}}');
+  });
+  const port = await listen(origin);
+  t.after(() => origin.close());
+  const sample = await readFile(new URL('./fixtures/rewrite-rules.json', import.meta.url), 'utf8');
+  const rulesText = sample.replaceAll('18771', String(port));
+  const preview = await api('/rules/import/preview', 'POST', { rulesText });
+  assert.equal(preview.status, 200, JSON.stringify(preview.value));
+  assert.deepEqual(preview.value.diagnostics, []);
+  const imported = await api('/rules/import', 'POST', { rulesText, expected: preview.value.expected });
+  assert.equal(imported.status, 200, JSON.stringify(imported.value));
+  const { files, enabled } = (await api('/rule-files')).value;
+  const activated = await api('/rule-files', 'PUT', {
+    enabled: true, files: files.map(file => ({ ...file, enabled: true })), expected: { files, enabled },
+  });
+  assert.equal(activated.status, 200, JSON.stringify(activated.value));
+  const send = (path, method = 'GET', body) => fetch('http://127.0.0.1:' + engine.proxyPort, {
+    method, path: 'http://rewrite.test' + path,
+    headers: { host: 'rewrite.test', 'x-debug': 'client', ...(body ? { 'content-type': 'application/json' } : {}) }, body,
+  });
+
+  const replaced = await send('/replace', 'POST', '{"message":"original request"}');
+  assert.deepEqual(await replaced.json(), { message: 'replacement response' });
+  assert.equal(seen[0].headers.host, 'rewrite.test');
+  assert.deepEqual(JSON.parse(seen[0].body), { message: 'replacement request' });
+
+  const forwarded = await send('/forward');
+  assert.equal(forwarded.status, 200);
+  assert.equal(seen[1].url, '/target?mode=forwarded');
+  assert.equal(seen[1].headers.host, `127.0.0.1:${port}`);
+  await forwarded.text();
+
+  const modified = await send('/modify?name=old&unchanged=one%20two&name=older&tmp=drop', 'PUT', '{"name":"demo"}');
+  assert.equal(modified.status, 201);
+  assert.equal(modified.headers.get('x-rewritten'), 'active');
+  assert.equal(modified.headers.get('x-debug'), null);
+  assert.deepEqual(await modified.json(), { message: 'edited', nested: { kept: true, added: true } });
+  assert.equal(seen[2].method, 'POST');
+  assert.equal(seen[2].headers['x-rewrite'], 'active');
+  assert.equal(seen[2].headers['x-debug'], undefined);
+  assert.equal(seen[2].url, '/modify?name=demo&unchanged=one%20two&name=extra');
+  assert.deepEqual(JSON.parse(seen[2].body), { name: 'sample', flag: '1' });
+});
+
 test('rule files apply atomically to real traffic and retain capture provenance', async t => {
   const { engine, api, restart } = await fixture(t);
   let upstreamHits = 0;

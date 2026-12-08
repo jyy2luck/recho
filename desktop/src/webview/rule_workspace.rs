@@ -95,6 +95,7 @@ pub(super) enum Action {
         edit: Value,
         sample: String,
     },
+    RewriteHelp,
     LoadRewriteRequest {
         id: String,
     },
@@ -145,6 +146,7 @@ pub(super) async fn run(
 ) -> Result<Value, String> {
     match action {
         Action::Load { part } => load(engine, part).await,
+        Action::RewriteHelp => Ok(json!({"text": include_str!("../../../docs/rewrite-rules.md")})),
         Action::Save {
             part,
             previous,

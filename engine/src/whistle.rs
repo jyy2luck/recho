@@ -7,20 +7,32 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use url::Url;
 
 use crate::{
-    rules::{RuleChange, header_changed},
+    rules::{Modification, RuleChange, header_changed, redirect_request},
     wire::{self, Error, Headers, RequestData, ResponseData, Result},
 };
 
 pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "reqHeaders",
     "resHeaders",
+    "reqBody",
     "resBody",
     "file",
     "host",
+    "url",
+    "method",
+    "urlParams",
+    "reqReplace",
+    "resReplace",
+    "reqMerge",
+    "resMerge",
+    "reqEdits",
+    "resEdits",
+    "headerReplace",
+    "delete",
     "statusCode",
     "replaceStatus",
     "includeFilter",
@@ -53,6 +65,8 @@ pub struct RuleFile {
     pub name: String,
     #[serde(default)]
     pub group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub text: String,
     #[serde(default = "enabled")]
     pub enabled: bool,
@@ -62,6 +76,7 @@ impl Default for RuleFile {
         Self {
             name: String::new(),
             group: String::new(),
+            kind: None,
             text: String::new(),
             enabled: true,
         }
@@ -112,7 +127,11 @@ pub(crate) struct Resolved {
     pub response_headers: Headers,
     pub direct: Option<(u16, String)>,
     pub replace_status: Option<u16>,
+    redirect: Option<(Url, usize)>,
+    request_body: Option<(Arc<str>, usize)>,
     response_body: Option<(Arc<str>, usize)>,
+    request_edits: Vec<(MessageEdit, usize)>,
+    response_edits: Vec<(MessageEdit, usize)>,
     pub sources: Vec<Source>,
     pub request_sources: Vec<Source>,
     request_header_sources: BTreeMap<String, usize>,
@@ -122,6 +141,28 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
+    pub(crate) fn rewrite_url(
+        &self,
+        request: &mut RequestData,
+        changes: &mut Vec<RuleChange>,
+    ) -> Result<bool> {
+        let Some((url, source)) = &self.redirect else {
+            return Ok(false);
+        };
+        let before_url = request.url.clone();
+        let before_host = request.headers.get("host").cloned();
+        redirect_request(request, url.clone(), false)?;
+        self.record_rewrite(
+            *source,
+            changes,
+            false,
+            before_url != request.url,
+            before_host.as_ref() != request.headers.get("host"),
+            false,
+        );
+        Ok(true)
+    }
+
     pub(crate) fn rewrite_headers(
         &mut self,
         response: bool,
@@ -161,6 +202,105 @@ impl Resolved {
         self.response_body.is_some()
     }
 
+    pub(crate) fn replaces_request_body(&self) -> bool {
+        self.request_body.is_some()
+    }
+
+    pub(crate) fn needs_body_edit(&self, response: bool) -> bool {
+        let edits = if response {
+            &self.response_edits
+        } else {
+            &self.request_edits
+        };
+        edits.iter().any(|(edit, _)| edit.needs_body())
+    }
+
+    pub(crate) fn rewrite_request_body(
+        &self,
+        request: &mut RequestData,
+        changes: &mut Vec<RuleChange>,
+    ) {
+        if let Some((text, source)) = &self.request_body {
+            let body_changed =
+                request.body.as_deref() != Some(text) || request.binary_body.is_some();
+            request.body = Some(text.to_string());
+            request.binary_body = None;
+            let headers_changed = clear_body_headers(&mut request.headers);
+            self.record_rewrite(
+                *source,
+                changes,
+                false,
+                false,
+                headers_changed,
+                body_changed,
+            );
+        }
+    }
+
+    pub(crate) fn modify_request(
+        &self,
+        request: &mut RequestData,
+        changes: &mut Vec<RuleChange>,
+    ) -> Result<()> {
+        let mut method_set = false;
+        let mut query_keys = HashSet::new();
+        for (edit, source) in &self.request_edits {
+            let start_line = match edit {
+                MessageEdit::Method(method) if !method_set => {
+                    method_set = true;
+                    let changed = request.method != *method;
+                    request.method = method.clone();
+                    changed
+                }
+                MessageEdit::Method(_) => false,
+                MessageEdit::Query(params) => {
+                    patch_query(&mut request.url, params, &mut query_keys)?
+                }
+                MessageEdit::DeleteQuery(name) => delete_query(&mut request.url, name.as_deref())?,
+                _ => {
+                    let before_url = request.url.clone();
+                    let (headers, body) = edit.apply(
+                        Some(&mut request.url),
+                        &mut request.headers,
+                        &mut request.body,
+                        &mut request.binary_body,
+                        true,
+                    )?;
+                    self.record_rewrite(
+                        *source,
+                        changes,
+                        false,
+                        before_url != request.url,
+                        headers,
+                        body,
+                    );
+                    continue;
+                }
+            };
+            self.record_rewrite(*source, changes, false, start_line, false, false);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn modify_response(
+        &self,
+        response: &mut ResponseData,
+        allow_body: bool,
+        changes: &mut Vec<RuleChange>,
+    ) -> Result<()> {
+        for (edit, source) in &self.response_edits {
+            let (headers, body) = edit.apply(
+                None,
+                &mut response.headers,
+                &mut response.body,
+                &mut response.binary_body,
+                allow_body,
+            )?;
+            self.record_rewrite(*source, changes, true, false, headers, body);
+        }
+        Ok(())
+    }
+
     pub(crate) fn rewrite_body(
         &self,
         response: &mut ResponseData,
@@ -174,19 +314,7 @@ impl Resolved {
             || response.headers.contains_key("content-encoding");
         response.body = Some(body.to_string());
         response.binary_body = None;
-        let mut headers_changed = false;
-        for name in [
-            "content-encoding",
-            "content-length",
-            "content-md5",
-            "content-digest",
-            "digest",
-            "etag",
-            "trailer",
-            "transfer-encoding",
-        ] {
-            headers_changed |= response.headers.remove(name).is_some();
-        }
+        let headers_changed = clear_body_headers(&mut response.headers);
         if body_changed || headers_changed {
             self.record_rewrite(*source, changes, true, false, headers_changed, body_changed);
         }
@@ -228,6 +356,23 @@ impl Resolved {
     }
 }
 
+fn clear_body_headers(headers: &mut Headers) -> bool {
+    let mut changed = false;
+    for name in [
+        "content-encoding",
+        "content-length",
+        "content-md5",
+        "content-digest",
+        "digest",
+        "etag",
+        "trailer",
+        "transfer-encoding",
+    ] {
+        changed |= headers.remove(name).is_some();
+    }
+    changed
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Compiled {
     lines: Vec<Line>,
@@ -250,9 +395,13 @@ struct Line {
 #[derive(Debug)]
 enum Action {
     Host(HostTarget),
+    Redirect(Url),
     RequestHeaders(Arc<Headers>),
     ResponseHeaders(Arc<Headers>),
+    RequestBody(Arc<str>),
     ResponseBody(Arc<str>),
+    RequestEdit(&'static str, MessageEdit),
+    ResponseEdit(&'static str, MessageEdit),
     File { body: Arc<str>, key: Option<String> },
     Status(u16),
     ReplaceStatus(u16),
@@ -262,14 +411,293 @@ impl Action {
     fn name(&self) -> &'static str {
         match self {
             Self::Host(_) => "host",
+            Self::Redirect(_) => "url",
             Self::RequestHeaders(_) => "reqHeaders",
             Self::ResponseHeaders(_) => "resHeaders",
+            Self::RequestBody(_) => "reqBody",
             Self::ResponseBody(_) => "resBody",
+            Self::RequestEdit(name, _) | Self::ResponseEdit(name, _) => name,
             Self::File { .. } => "file",
             Self::Status(_) => "statusCode",
             Self::ReplaceStatus(_) => "replaceStatus",
         }
     }
+}
+
+#[derive(Clone, Debug)]
+enum MessageEdit {
+    Method(String),
+    Query(Arc<[(String, String)]>),
+    DeleteQuery(Option<String>),
+    DeleteHeader(String),
+    HeaderReplace(String, Arc<TextReplacement>),
+    Merge(Arc<Map<String, Value>>),
+    Replace(Arc<[TextReplacement]>),
+    Edits(Arc<[Modification]>),
+}
+
+#[derive(Debug)]
+struct TextReplacement {
+    pattern: regex::Regex,
+    replacement: String,
+    expand: bool,
+    global: bool,
+}
+
+impl MessageEdit {
+    fn needs_body(&self) -> bool {
+        match self {
+            Self::Merge(_) | Self::Replace(_) => true,
+            Self::Edits(edits) => edits
+                .iter()
+                .any(|edit| edit.enabled && edit.r#type == "body"),
+            _ => false,
+        }
+    }
+
+    fn apply(
+        &self,
+        mut url: Option<&mut String>,
+        headers: &mut Headers,
+        body: &mut Option<String>,
+        binary: &mut Option<Vec<u8>>,
+        allow_body: bool,
+    ) -> Result<(bool, bool)> {
+        let before_headers = headers.clone();
+        let before_body = (allow_body && self.needs_body()).then(|| (body.clone(), binary.clone()));
+        match self {
+            Self::DeleteHeader(name) => {
+                headers.remove(name);
+            }
+            Self::HeaderReplace(name, replacement) => {
+                if let Some(value) = headers.get_mut(name) {
+                    let apply = |value: &mut Value| -> Result<()> {
+                        if let Some(text) = value.as_str() {
+                            let updated = replacement.apply(text);
+                            hyper::header::HeaderValue::from_str(&updated).map_err(Error::bad)?;
+                            *value = Value::String(updated);
+                        }
+                        Ok(())
+                    };
+                    if let Some(values) = value.as_array_mut() {
+                        for value in values {
+                            apply(value)?;
+                        }
+                    } else {
+                        apply(value)?;
+                    }
+                }
+            }
+            Self::Edits(edits) => {
+                for edit in edits
+                    .iter()
+                    .filter(|edit| allow_body || edit.r#type != "body")
+                {
+                    edit.apply(url.as_deref_mut(), headers, body, binary)?;
+                }
+            }
+            Self::Merge(patch) if allow_body => {
+                if let Some(text) = body.as_mut() {
+                    if headers
+                        .get("content-type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| {
+                            kind.split(';').next().is_some_and(|kind| {
+                                kind.trim()
+                                    .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+                            })
+                        })
+                    {
+                        let mut entries = Vec::new();
+                        for (key, value) in patch.iter() {
+                            append_parameter(&mut entries, key, value);
+                        }
+                        *text = replace_parameters(text, &entries);
+                    } else if let Ok(mut object) = serde_json::from_str::<Map<String, Value>>(text)
+                    {
+                        if merge_json(&mut object, patch) {
+                            *text = serde_json::to_string(&object)?;
+                        }
+                    }
+                }
+            }
+            Self::Replace(replacements) if allow_body => {
+                if let Some(text) = body.as_mut() {
+                    for item in replacements.iter() {
+                        *text = item.apply(text);
+                    }
+                }
+            }
+            _ => {}
+        }
+        let body_changed = before_body.is_some_and(|(before_text, before_bytes)| {
+            before_text != *body || before_bytes != *binary
+        });
+        if body_changed {
+            clear_body_headers(headers);
+        }
+        Ok((before_headers != *headers, body_changed))
+    }
+}
+
+impl TextReplacement {
+    fn new(search: &str, replacement: &str) -> Result<Self> {
+        if search.is_empty() {
+            return Err(Error::bad("替换匹配内容不可为空"));
+        }
+        let regular = search
+            .strip_prefix('/')
+            .and_then(|rest| rest.rsplit_once('/'));
+        let (pattern, expand, global) = if let Some((pattern, flags)) = regular {
+            if !flags
+                .chars()
+                .all(|flag| matches!(flag, 'g' | 'i' | 'm' | 's'))
+            {
+                return Err(Error::bad("替换正则仅支持 g、i、m、s 标志"));
+            }
+            let pattern = regex::RegexBuilder::new(pattern)
+                .case_insensitive(flags.contains('i'))
+                .multi_line(flags.contains('m'))
+                .dot_matches_new_line(flags.contains('s'))
+                .build()
+                .map_err(Error::bad)?;
+            (pattern, true, flags.contains('g'))
+        } else {
+            (
+                regex::Regex::new(&regex::escape(search)).map_err(Error::bad)?,
+                false,
+                true,
+            )
+        };
+        Ok(Self {
+            pattern,
+            replacement: replacement.into(),
+            expand,
+            global,
+        })
+    }
+
+    fn apply(&self, input: &str) -> String {
+        let limit = usize::from(!self.global);
+        if self.expand {
+            self.pattern
+                .replacen(input, limit, self.replacement.as_str())
+        } else {
+            self.pattern
+                .replacen(input, limit, regex::NoExpand(&self.replacement))
+        }
+        .into_owned()
+    }
+}
+
+fn delete_query(url: &mut String, name: Option<&str>) -> Result<bool> {
+    let mut target = wire::parse_url(url)?;
+    let Some(query) = target.query() else {
+        return Ok(false);
+    };
+    let remaining = name.map(|name| {
+        query
+            .split('&')
+            .filter(|raw| {
+                url::form_urlencoded::parse(raw.as_bytes())
+                    .next()
+                    .is_none_or(|(key, _)| key != name)
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    });
+    if remaining.as_deref() == Some(query) {
+        return Ok(false);
+    }
+    target.set_query(remaining.as_deref().filter(|value| !value.is_empty()));
+    *url = target.into();
+    Ok(true)
+}
+
+fn merge_json(target: &mut Map<String, Value>, patch: &Map<String, Value>) -> bool {
+    let mut changed = false;
+    for (key, next) in patch {
+        if let (Some(Value::Object(previous)), Value::Object(incoming)) =
+            (target.get_mut(key), next)
+        {
+            changed |= merge_json(previous, incoming);
+        } else if target.get(key) != Some(next) {
+            target.insert(key.clone(), next.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn append_parameter(entries: &mut Vec<(String, String)>, key: &str, value: &Value) {
+    if let Value::Array(values) = value {
+        for value in values {
+            append_parameter(entries, key, value);
+        }
+    } else {
+        let value = match value {
+            Value::Null => String::new(),
+            Value::String(text) => text.clone(),
+            value => value.to_string(),
+        };
+        entries.push((key.to_owned(), value));
+    }
+}
+
+fn replace_parameters(query: &str, entries: &[(String, String)]) -> String {
+    let mut keys: HashSet<_> = entries.iter().map(|(key, _)| key.as_str()).collect();
+    let encode = |key: &str, value: &str| {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair(key, value)
+            .finish()
+    };
+    let mut parts = Vec::new();
+    for raw in query.split('&').filter(|_| !query.is_empty()) {
+        let decoded = url::form_urlencoded::parse(raw.as_bytes()).next();
+        let key = decoded.as_ref().map(|(key, _)| key.as_ref()).unwrap_or("");
+        if keys.remove(key) {
+            parts.extend(
+                entries
+                    .iter()
+                    .filter(|(name, _)| name == key)
+                    .map(|(name, value)| encode(name, value)),
+            );
+        } else if !entries.iter().any(|(name, _)| name == key) {
+            parts.push(raw.to_owned());
+        }
+    }
+    parts.extend(
+        entries
+            .iter()
+            .filter(|(key, _)| keys.contains(key.as_str()))
+            .map(|(key, value)| encode(key, value)),
+    );
+    parts.join("&")
+}
+
+fn patch_query(
+    url: &mut String,
+    params: &[(String, String)],
+    seen: &mut HashSet<String>,
+) -> Result<bool> {
+    let entries: Vec<_> = params
+        .iter()
+        .filter(|(key, _)| !seen.contains(key))
+        .cloned()
+        .collect();
+    if entries.is_empty() {
+        return Ok(false);
+    }
+    seen.extend(entries.iter().map(|(key, _)| key.clone()));
+    let mut target = wire::parse_url(url)?;
+    let previous = target.query().unwrap_or("");
+    let updated = replace_parameters(previous, &entries);
+    if updated == previous {
+        return Ok(false);
+    }
+    target.set_query(Some(&updated));
+    *url = target.into();
+    Ok(true)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -685,6 +1113,10 @@ impl Compiled {
                     Action::Host(target) if result.host.is_none() => {
                         result.host = Some(target.route(&url, &line.source));
                     }
+                    Action::Redirect(target) if result.redirect.is_none() => {
+                        result.redirect = Some((target.clone(), source));
+                        request_hit = true;
+                    }
                     Action::RequestHeaders(patch) => {
                         request_hit |= fill_headers(
                             &mut result.request_headers,
@@ -701,8 +1133,20 @@ impl Compiled {
                             source,
                         );
                     }
+                    Action::RequestBody(body) if result.request_body.is_none() => {
+                        result.request_body = Some((body.clone(), source));
+                        request_hit = true;
+                    }
                     Action::ResponseBody(body) if result.response_body.is_none() => {
                         result.response_body = Some((body.clone(), source));
+                        response_hit = true;
+                    }
+                    Action::RequestEdit(_, edit) => {
+                        result.request_edits.push((edit.clone(), source));
+                        request_hit = true;
+                    }
+                    Action::ResponseEdit(_, edit) => {
+                        result.response_edits.push((edit.clone(), source));
                         response_hit = true;
                     }
                     Action::Status(code) if result.direct.is_none() => {
@@ -844,6 +1288,10 @@ impl Line {
                 actions.push(Action::Host(HostTarget::parse(token)?));
                 continue;
             }
+            if token.starts_with("http://") || token.starts_with("https://") {
+                actions.push(Action::Redirect(wire::parse_url(token)?));
+                continue;
+            }
             if windows_file_path(token) {
                 return Err(Error::bad(
                     "当前不读取外部文件路径，请改用 file://{Value} 或内联值",
@@ -852,7 +1300,7 @@ impl Line {
             let (name, raw) = token.split_once("://").ok_or_else(|| {
                 Error::bad(format!("不支持的操作 {token}，含空格的内容请放入 Values"))
             })?;
-            if !SUPPORTED_OPERATIONS.contains(&name) {
+            if name == "url" || !SUPPORTED_OPERATIONS.contains(&name) {
                 return Err(Error::bad(format!("不支持的操作 {name}://")));
             }
             if name == "lineProps" {
@@ -908,12 +1356,12 @@ impl Line {
                 inline = Operand::new(value);
                 (&inline, None)
             } else {
-                if matches!(name, "file" | "resBody") && windows_file_path(raw) {
+                if matches!(name, "file" | "reqBody" | "resBody") && windows_file_path(raw) {
                     return Err(Error::bad(format!(
                         "{name} 当前不读取外部文件路径，请改用 {name}://{{Value}} 或内联值"
                     )));
                 }
-                if matches!(name, "file" | "resBody")
+                if matches!(name, "file" | "reqBody" | "resBody")
                     || raw.starts_with(['{', '(', '<', '`', '/', '.', '~'])
                     || raw.contains("://")
                     || raw.contains('\\')
@@ -925,10 +1373,76 @@ impl Line {
                 inline = Operand::new(raw);
                 (&inline, None)
             };
+            if name == "headerReplace" {
+                for (target, replacement) in value.object()? {
+                    let (phase, predicate) = target
+                        .split_once('.')
+                        .ok_or_else(|| Error::bad("头部替换需要 req. 或 res. 前缀"))?;
+                    let (header, search) = predicate
+                        .split_once(':')
+                        .ok_or_else(|| Error::bad("头部替换需要 header:search"))?;
+                    let replacement = replacement
+                        .as_str()
+                        .ok_or_else(|| Error::bad("头部替换值必须是字符串"))?;
+                    hyper::header::HeaderValue::from_str(replacement).map_err(Error::bad)?;
+                    let edit = MessageEdit::HeaderReplace(
+                        patch_header_name(header)?,
+                        Arc::new(TextReplacement::new(search, replacement)?),
+                    );
+                    actions.push(match phase {
+                        "req" => Action::RequestEdit("headerReplace", edit),
+                        "res" => Action::ResponseEdit("headerReplace", edit),
+                        _ => return Err(Error::bad("头部替换需要 req. 或 res. 前缀")),
+                    });
+                }
+                continue;
+            }
+            if name == "delete" {
+                for target in value.text.split(['|', '&']).map(str::trim) {
+                    actions.push(match target.split_once('.') {
+                        Some(("reqHeaders", header)) => Action::RequestEdit("delete", MessageEdit::DeleteHeader(patch_header_name(header)?)),
+                        Some(("resHeaders", header)) => Action::ResponseEdit("delete", MessageEdit::DeleteHeader(patch_header_name(header)?)),
+                        Some(("urlParams", key)) if !key.is_empty() => Action::RequestEdit("delete", MessageEdit::DeleteQuery(Some(key.to_owned()))),
+                        None if target == "urlParams" => Action::RequestEdit("delete", MessageEdit::DeleteQuery(None)),
+                        _ => return Err(Error::bad("delete 目前支持 reqHeaders.<名称>、resHeaders.<名称> 和 urlParams[.<名称>]")),
+                    });
+                }
+                continue;
+            }
             actions.push(match name {
                 "reqHeaders" => Action::RequestHeaders(value.headers()?),
                 "resHeaders" => Action::ResponseHeaders(value.headers()?),
+                "reqBody" => Action::RequestBody(value.text.clone()),
                 "resBody" => Action::ResponseBody(value.text.clone()),
+                "method" => Action::RequestEdit(
+                    "method",
+                    MessageEdit::Method(wire::method(value.text.trim())?),
+                ),
+                "urlParams" => {
+                    Action::RequestEdit("urlParams", MessageEdit::Query(value.parameters()?.into()))
+                }
+                "reqReplace" => Action::RequestEdit(
+                    "reqReplace",
+                    MessageEdit::Replace(value.replacements()?.into()),
+                ),
+                "resReplace" => Action::ResponseEdit(
+                    "resReplace",
+                    MessageEdit::Replace(value.replacements()?.into()),
+                ),
+                "reqMerge" => {
+                    Action::RequestEdit("reqMerge", MessageEdit::Merge(Arc::new(value.object()?)))
+                }
+                "resMerge" => {
+                    Action::ResponseEdit("resMerge", MessageEdit::Merge(Arc::new(value.object()?)))
+                }
+                "reqEdits" => Action::RequestEdit(
+                    "reqEdits",
+                    MessageEdit::Edits(value.edits("request")?.into()),
+                ),
+                "resEdits" => Action::ResponseEdit(
+                    "resEdits",
+                    MessageEdit::Edits(value.edits("response")?.into()),
+                ),
                 "file" => Action::File {
                     body: value.text.clone(),
                     key: key.map(str::to_owned),
@@ -1005,26 +1519,76 @@ impl Operand {
         }
         let headers = header_patch(&self.text)?;
         for name in headers.keys() {
-            if matches!(
-                name.as_str(),
-                "content-length"
-                    | "connection"
-                    | "proxy-connection"
-                    | "keep-alive"
-                    | "transfer-encoding"
-                    | "te"
-                    | "trailer"
-                    | "upgrade"
-                    | "proxy-authorization"
-                    | "proxy-authenticate"
-            ) {
-                return Err(Error::bad(format!(
-                    "代理传输层负责 {name}，规则文件不支持改写此头部"
-                )));
-            }
+            patch_header_name(name)?;
         }
         Ok(self.parsed.get_or_init(|| Arc::new(headers)).clone())
     }
+
+    fn object(&self) -> Result<Map<String, Value>> {
+        let text = self.text.trim();
+        if text.starts_with('{') {
+            return Ok(serde_json::from_str(text)?);
+        }
+        if text.is_empty() || !text.split('&').all(|pair| pair.contains('=')) {
+            return Err(Error::bad("需要 JSON 对象或以 & 分隔的 key=value"));
+        }
+        Ok(url::form_urlencoded::parse(text.as_bytes())
+            .map(|(key, value)| (key.into_owned(), Value::String(value.into_owned())))
+            .collect())
+    }
+
+    fn parameters(&self) -> Result<Vec<(String, String)>> {
+        let mut result = Vec::new();
+        for (key, value) in self.object()? {
+            if key.is_empty() || key.chars().any(char::is_control) {
+                return Err(Error::bad("查询参数名称不可为空或包含控制字符"));
+            }
+            append_parameter(&mut result, &key, &value);
+        }
+        Ok(result)
+    }
+
+    fn replacements(&self) -> Result<Vec<TextReplacement>> {
+        self.object()?
+            .into_iter()
+            .map(|(search, value)| {
+                let replacement = value
+                    .as_str()
+                    .ok_or_else(|| Error::bad("正文替换值必须是字符串"))?;
+                TextReplacement::new(&search, replacement)
+            })
+            .collect()
+    }
+
+    fn edits(&self, phase: &str) -> Result<Vec<Modification>> {
+        let edits: Vec<Modification> = serde_json::from_str(&self.text)?;
+        for edit in &edits {
+            edit.validate(phase)?;
+        }
+        Ok(edits)
+    }
+}
+
+fn patch_header_name(name: &str) -> Result<String> {
+    let name = hyper::header::HeaderName::from_bytes(name.as_bytes()).map_err(Error::bad)?;
+    if matches!(
+        name.as_str(),
+        "content-length"
+            | "connection"
+            | "proxy-connection"
+            | "keep-alive"
+            | "transfer-encoding"
+            | "te"
+            | "trailer"
+            | "upgrade"
+            | "proxy-authorization"
+            | "proxy-authenticate"
+    ) {
+        return Err(Error::bad(format!(
+            "代理传输层负责 {name}，规则文件不支持改写此头部"
+        )));
+    }
+    Ok(name.to_string())
 }
 
 fn header_patch(text: &str) -> Result<Headers> {
