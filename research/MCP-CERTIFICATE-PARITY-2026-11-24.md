@@ -1,6 +1,6 @@
-# Reqable 3.3.11 的 MCP 与证书安装
+# 竞品 3.3.11 的 MCP 与证书安装
 
-2026-11-24，在 macOS 打开 `/Applications/Reqable.app` 3.3.11（233），从菜单与弹窗实测。主程序 SHA-256 为 `de94f86a8dcfa90d5cdd2c8a3e24dea03cc9411942298492e569af871b026f00`。以下 ID 来自 REA 对原版窗口的截图与可访问性观察。
+2026-11-24，在 macOS 打开竞品 3.3.11（233），从菜单与弹窗实测。主程序 SHA-256 为 `de94f86a8dcfa90d5cdd2c8a3e24dea03cc9411942298492e569af871b026f00`。以下 ID 来自 REA 对原版窗口的截图与可访问性观察。
 
 ## MCP
 
