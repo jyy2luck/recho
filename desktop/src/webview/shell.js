@@ -721,7 +721,8 @@ function applyFilters(refreshConditions = true) {
     persistGroups();
   }
   const enabledFilters = status?.enabled_list_filters ?? [];
-  if (page !== 'capture' || !appFilter && !hostFilters.size && !conditionMatches && !enabledFilters.length && Object.values(quick).every(value => !value)) {
+  const { device, path } = ensureGroup(activeGroup);
+  if (page !== 'capture' || !appFilter && !hostFilters.size && !device && !path && !conditionMatches && !enabledFilters.length && Object.values(quick).every(value => !value)) {
     captures.setPredicate(null);
     return;
   }
@@ -732,6 +733,8 @@ function applyFilters(refreshConditions = true) {
     }
     if (conditionMatches && !conditionMatches.has(row.id)) return false;
     if ((appFilter && row.application !== appFilter) || (hostFilters.size && !hostFilters.has(row.host))) return false;
+    if (device && row.client_ip !== device) return false;
+    if (path && !inCapturePath(row, path)) return false;
     if (quick.protocol === 'HTTP' && !row.url.startsWith('http:')) return false;
     if (quick.protocol === 'HTTPS' && !row.url.startsWith('https:')) return false;
     if (quick.protocol === 'WebSocket' && !row.websocket) return false;
@@ -834,7 +837,10 @@ function installCaptureGroup() {
 function receiveRows(message) {
   const id = message.group ?? activeGroup;
   const group = ensureGroup(id);
-  const dirtyFacets = message.replace || message.rows.some(row => !group.rows.has(row.id)) || message.removed?.length;
+  const dirtyFacets = message.replace || message.removed?.length || message.rows.some(row => {
+    const old = group.rows.get(row.id);
+    return !old || old.client_ip !== row.client_ip || old.application !== row.application || old.host !== row.host || old.url !== row.url;
+  });
   if (message.replace) group.rows.clear();
   for (const row of message.rows) group.rows.set(row.id, row);
   for (const removed of message.removed ?? []) group.rows.delete(removed);
@@ -879,15 +885,27 @@ function renderSidebar() {
   const sidebar = byId('sidebar');
   sidebar.replaceChildren(make('header', pageNames[page]));
   if (page === 'capture') {
+    const search = make('input');
+    search.id = 'capture-sidebar-search';
+    search.type = 'search';
+    search.placeholder = '搜索设备、应用程序和域名';
+    search.setAttribute('aria-label', search.placeholder);
+    search.addEventListener('input', filterCaptureSidebar);
+    sidebar.append(search);
     const librarySidebar = make('div');
     librarySidebar.id = 'sidebar-library';
-    sidebar.append(sidebarSection('规范文件', [['protobuf', 'Protobuf 规范']]),
-      librarySidebar, sidebarSection('设备', [['certificate', '安装 CA 证书']]));
+    sidebar.append(sidebarSection('规范文件', [['protobuf', 'Protobuf 规范']]), librarySidebar);
     renderLibrarySidebar();
-    for (const [id, label] of [['apps', '应用程序'], ['hosts', '域名']]) {
+    for (const [id, label] of [['devices', '设备'], ['apps', '应用程序'], ['hosts', '域名'], ['paths', '路径树']]) {
       const items = make('div', '', 'side-items');
       items.id = id;
       const facet = section(label, items);
+      if (id === 'paths') {
+        facet.open = Boolean(ensureGroup(activeGroup).path);
+        facet.addEventListener('toggle', () => {
+          if (facet.open && facet.isConnected) renderFacets();
+        });
+      }
       if (id === 'hosts') {
         const wrapper = make('div', '', 'domain-facet');
         const count = button('', 'clear-hosts');
@@ -972,6 +990,102 @@ function closeHistoryTab(date = history.date) {
   }
   renderTabs();
 }
+function capturePathKey(row) {
+  return row.host + capturePath(row.url).replace(/\/+$/, '');
+}
+function inCapturePath(row, path) {
+  const key = capturePathKey(row);
+  return key === path || key.startsWith(`${path}/`);
+}
+function renderPathTree(root, group) {
+  const selected = group.path;
+  const paths = new Map(selected ? [[selected, []]] : []);
+  for (const row of group.rows.values()) {
+    if (!row.host) continue;
+    const path = capturePathKey(row);
+    if (!paths.has(path)) paths.set(path, []);
+    paths.get(path).push(row);
+  }
+  const entries = [...paths.keys()].sort().map(path => [path, paths.get(path)]);
+  const signature = JSON.stringify(entries.map(([path, records]) => [path, records.map(row => row.id)]));
+  if (root.dataset.signature !== signature) {
+    const expanded = new Set([...root.querySelectorAll('details[open]')].map(node => node.dataset.path));
+    const focus = root.contains(document.activeElement) && document.activeElement.dataset.path;
+    function renderLevel(container, entries, start = 0) {
+      const folders = new Map();
+      for (const entry of entries) {
+        const full = entry[0];
+        const end = full.indexOf('/', start);
+        const path = end === -1 ? full : full.slice(0, end);
+        if (!folders.has(path)) folders.set(path, []);
+        folders.get(path).push(entry);
+      }
+      for (const [path, entries] of folders) {
+        const label = decodeCaptureUrl(path.slice(start)) || '/';
+        const folder = section(label, make('div', '', 'side-items'));
+        const summary = folder.firstElementChild;
+        const children = folder.lastElementChild;
+        summary.dataset.path = path;
+        summary.title = decodeCaptureUrl(path);
+        summary.setAttribute('aria-label', `路径 ${summary.title}`);
+        folder.dataset.path = path;
+        folder.open = expanded.has(path) || selected === path || Boolean(selected?.startsWith(`${path}/`));
+        const showMenu = (x, y) => {
+          const ids = entries.flatMap(([, records]) => records.map(row => row.id));
+          captures.openPathMenu(ids, x, y, summary);
+        };
+        summary.addEventListener('contextmenu', event => {
+          event.preventDefault();
+          showMenu(event.clientX, event.clientY);
+        });
+        summary.addEventListener('keydown', event => {
+          if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+          event.preventDefault();
+          const bounds = summary.getBoundingClientRect();
+          showMenu(bounds.left, bounds.bottom);
+        });
+        function renderContents() {
+          if (children.childElementCount) return;
+          const choice = button('筛选此路径', 'facet', path);
+          choice.dataset.filter = 'paths';
+          choice.dataset.path = path;
+          choice.title = summary.title;
+          choice.setAttribute('aria-label', `筛选路径 ${summary.title}`);
+          choice.setAttribute('aria-pressed', group.path === path);
+          children.append(choice);
+          renderLevel(children, entries.filter(([entry]) => entry !== path), path.length + 1);
+          for (const row of paths.get(path) ?? []) {
+            const request = button(`${row.method} #${row.live_id}`, 'path-request', row.id);
+            request.dataset.path = row.id;
+            request.title = row.url;
+            children.append(request);
+          }
+        }
+        folder.addEventListener('toggle', () => { if (folder.open) renderContents(); });
+        if (folder.open) renderContents();
+        container.append(folder);
+      }
+    }
+    const focusTag = document.activeElement.tagName;
+    root.replaceChildren();
+    renderLevel(root, entries);
+    if (focus) [...root.querySelectorAll(`${focusTag}[data-path]`)].find(control => control.dataset.path === focus)?.focus({ preventScroll: true });
+    root.dataset.signature = signature;
+  }
+  for (const option of root.querySelectorAll('[data-action="facet"]')) option.setAttribute('aria-pressed', selected === option.dataset.value);
+}
+function filterCaptureSidebar() {
+  const search = byId('capture-sidebar-search');
+  if (!search) return;
+  const query = search.value.trim().toLowerCase();
+  for (const id of ['devices', 'apps', 'hosts']) {
+    const group = byId(id);
+    for (const item of group.querySelectorAll('[data-action="facet"]')) {
+      item.hidden = !item.dataset.value.toLowerCase().includes(query);
+    }
+    if (query && group.querySelector('[data-action="facet"]:not([hidden])')) group.parentElement.open = true;
+  }
+}
 function renderFacets() {
   if (page !== 'capture') return;
   const count = byId('host-selection-count');
@@ -980,24 +1094,27 @@ function renderFacets() {
     count.textContent = hostFilters.size;
     count.setAttribute('aria-label', `已选 ${hostFilters.size} 个域名，清空选择`);
   }
-  const rows = ensureGroup(activeGroup).rows.values();
+  const group = ensureGroup(activeGroup);
+  const devices = new Set(group.device ? [group.device] : []);
   const apps = new Set();
   const hosts = new Set(hostFilters);
-  for (const row of rows) {
+  for (const row of group.rows.values()) {
+    if (row.client_ip) devices.add(row.client_ip);
     if (row.application) apps.add(row.application);
     if (row.host) hosts.add(row.host);
   }
-  for (const [id, options] of [['apps', apps], ['hosts', hosts]]) {
+  for (const [id, options] of [['devices', devices], ['apps', apps], ['hosts', hosts]]) {
     const target = byId(id);
     if (!target) continue;
     const values = [...options].sort((left, right) => left.localeCompare(right, 'zh-CN'));
     const signature = JSON.stringify(values);
-    const selection = JSON.stringify(id === 'hosts' ? [...hostFilters] : appFilter);
+    const selection = JSON.stringify(id === 'hosts' ? [...hostFilters] : id === 'devices' ? group.device : appFilter);
     if (signature === target.dataset.signature && selection === target.dataset.selection) continue;
     target.dataset.selection = selection;
     if (signature !== target.dataset.signature) {
       target.dataset.signature = signature;
       target.replaceChildren();
+      if (id === 'devices') target.append(button('安装 CA 证书', 'certificate'));
       if (!values.length && id === 'apps') target.append(make('span', '暂无应用程序', 'muted'));
       for (const value of values) {
         const option = button(value, 'facet', value);
@@ -1011,11 +1128,14 @@ function renderFacets() {
         target.append(option);
       }
     }
-    for (const option of target.querySelectorAll('button')) {
+    for (const option of target.querySelectorAll('[data-action="facet"]')) {
       const value = option.dataset.value;
-      option.setAttribute('aria-pressed', id === 'hosts' ? hostFilters.has(value) : appFilter === value);
+      option.setAttribute('aria-pressed', id === 'hosts' ? hostFilters.has(value) : id === 'devices' ? group.device === value : appFilter === value);
     }
   }
+  const paths = byId('paths');
+  if (paths?.parentElement.open) renderPathTree(paths, group);
+  filterCaptureSidebar();
 }
 function updateActions() {
   const live = page === 'capture';
@@ -1279,11 +1399,16 @@ function action(name, value, target, event) {
       updateConditionLimit();
       byId('condition-list').querySelector('[data-action="add-condition"]').focus();
       return applyFilters();
-    case 'facet':
+    case 'facet': {
+      const group = ensureGroup(activeGroup);
       if (target.dataset.filter === 'apps') appFilter = appFilter === value ? '' : value;
+      else if (target.dataset.filter === 'devices') group.device = group.device === value ? '' : value;
+      else if (target.dataset.filter === 'paths') group.path = group.path === value ? '' : value;
       else if (!hostFilters.delete(value)) hostFilters.add(value);
       renderFacets();
       return applyFilters();
+    }
+    case 'path-request': return captures.openRequest(value);
     case 'clear-hosts':
       hostFilters.clear();
       target.parentElement.querySelector('summary').focus();

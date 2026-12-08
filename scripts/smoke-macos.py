@@ -295,6 +295,33 @@ try:
     copy_body(text)
     screenshot("gzip-detail")
     ui("press", "关闭详情面板")
+    phase = "capture_explorer"
+    address = "127.0.0.1"
+
+    def address_labels():
+        return sum(address in labels(node) for node in window_nodes())
+
+    initial_address_labels = address_labels()
+    ui("click-text", "搜索设备、应用程序和域名")
+    ui("key", 0)  # A cannot match the loopback address.
+    wait_for(lambda: address_labels() < initial_address_labels)
+    ui("key", 51)
+    wait_for(lambda: address_labels() == initial_address_labels)
+    ui("click-text", "路径树")
+    ui("click-text", f"路径 {address}")
+    ui("click-text", f"路径 {address}/gzip")
+    click_prefix("POST #")
+    wait_for(lambda: within("抓包详情", gzip_url))
+    ui("press", "关闭详情面板")
+    ui("press", f"筛选路径 {address}/gzip")
+    wait_for(lambda: "共 1 项" in tree())
+    ui("press", f"筛选路径 {address}/gzip")
+    wait_for(lambda: "共 2 项" in tree())
+    ui("right-click-text", f"路径 {address}")
+    wait_for(lambda: window_contains("已选择 2", "导出所选 HAR"))
+    ui("key", 53)
+    ui("click-text", "路径树")
+    report["capture_explorer"] = {"facet_search": True, "path_details": True, "path_filter": True, "directory_selection": True}
     phase = "capture_columns"
     ui("right-click-text", "图标")
     wait_for(lambda: window_contains("恢复默认", "路径", "协议", "头部信息"))

@@ -123,6 +123,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
   let anchor = null;
   let doubleClickOnCurrent = null;
   let contextId = null;
+  let menuAnchor;
   let sortColumn = idColumn;
   let ascending = true;
   let sortHistory = false;
@@ -277,7 +278,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     }
     if (!rows.has(anchor)) anchor = null;
     selectionChanged(selection.has(current) ? current : selection.values().next().value ?? null);
-    if (contextId !== null && !ids.includes(contextId)) closeMenu();
+    if (contextId !== null && (!rows.has(contextId) || !menuAnchor && !ids.includes(contextId))) closeMenu();
     schedulePaint();
   }
 
@@ -643,12 +644,14 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     if (menu.hidden) return;
     menu.hidden = true;
     contextId = null;
-    if (restoreFocus) grid.focus({preventScroll: true});
+    if (restoreFocus) (menuAnchor?.isConnected ? menuAnchor : grid).focus({preventScroll: true});
+    menuAnchor = undefined;
   }
 
-  function openMenu(id, x, y) {
+  function openMenu(id, x, y, returnFocus) {
     if (!selection.has(id)) choose(id);
     contextId = id;
+    menuAnchor = returnFocus;
     const record = rows.get(id);
     const comparable = getSelected().filter(item => !item.incognito).length;
     for (const button of menu.querySelectorAll("button")) {
@@ -774,6 +777,15 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     grid.style.setProperty('--capture-viewport-height', `${grid.clientHeight}px`);
     schedulePaint();
   }).observe(grid);
+  function revealRow(index) {
+    if (index < 0) return;
+    const headerHeight = header.offsetHeight;
+    const top = index * rowHeight;
+    if (top < grid.scrollTop) grid.scrollTop = top;
+    else if (top + rowHeight + headerHeight > grid.scrollTop + grid.clientHeight) {
+      grid.scrollTop = top + rowHeight + headerHeight - grid.clientHeight;
+    }
+  }
   rowGroup.addEventListener("click", event => {
     const row = event.target.closest("[data-id]");
     if (!row || !rows.has(row.dataset.id)) return;
@@ -848,11 +860,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     event.preventDefault();
     index = Math.max(0, Math.min(ids.length - 1, index));
     choose(ids[index], event);
-    const top = index * rowHeight;
-    if (top < grid.scrollTop) grid.scrollTop = top;
-    else if (top + rowHeight + headerHeight > grid.scrollTop + grid.clientHeight) {
-      grid.scrollTop = top + rowHeight + headerHeight - grid.clientHeight;
-    }
+    revealRow(index);
   });
 
   loadPreferences();
@@ -881,6 +889,21 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     getRow: id => rows.get(id),
     getRows,
     getSelected,
+    openRequest(id) {
+      if (!rows.has(id)) return;
+      choose(id);
+      onActivate(id);
+      revealRow(ids.indexOf(id));
+    },
+    openPathMenu(requestIds, x, y, returnFocus) {
+      const available = requestIds.filter(id => rows.has(id));
+      if (!available.length) return;
+      selection.clear();
+      for (const id of available) selection.add(id);
+      anchor = available[0];
+      selectionChanged(anchor);
+      openMenu(anchor, x, y, returnFocus);
+    },
     selectionState: () => ({ids: [...selection], current, anchor}),
     restoreSelection(state) {
       selection.clear();
