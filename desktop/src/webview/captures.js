@@ -679,6 +679,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     const selected = getSelected();
     switch (button.dataset.captureAction) {
       case "copy_url": copyText(record.url); break;
+      case "view-url":
       case "copy_curl":
       case "create-file-rule":
       case "add-rewrite":
@@ -805,6 +806,11 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     if (command && event.shiftKey && event.key.toLowerCase() === "c" && current !== null) {
       event.preventDefault();
       onAction?.('copy_curl', [rows.get(current)]);
+      return;
+    }
+    if (command && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "u" && current !== null) {
+      event.preventDefault();
+      onAction?.('view-url', [rows.get(current)]);
       return;
     }
     if (command) return;

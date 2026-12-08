@@ -1203,6 +1203,12 @@ function choiceDialog(title, options, current, change) {
   dialog(title, list);
 }
 function selectedAction(action, rows = captures.getSelected()) {
+  if (action === 'view-url' && rows[0]) {
+    const content = make('div', '', 'workspace-editor');
+    const url = ruleArea(content, '完整 URL', rows[0].url, 4);
+    url.readOnly = true;
+    return dialog('查看 URL', content, () => copyText(url.value), '复制 URL');
+  }
   if (action === 'copy_curl' && rows.length) return send({ type: 'copy_curl', row: rows[0] });
   if (action === 'hide' && page === 'capture' && rows.length) return send({ type: 'hide_captures', group: activeGroup, ids: rows.map(row => row.id) });
   if (action === 'copy-url') return copyText(rows.map(row => row.url).join('\n'));
