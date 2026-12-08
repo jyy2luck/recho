@@ -138,7 +138,10 @@ function drawRules(view) {
       if (view.busy) { toggle.checked = current; return; }
       ruleData(view, {type: 'feature', feature: category, enabled, expected: current}, () => loadRules(view));
     });
-    if (category === 'script') toolbar.append(workspaceButton('脚本日志', openRuleLogs));
+    if (category === 'script') toolbar.append(
+      workspaceButton('脚本控制台', () => withRuleConfirmation(view, openRuleLogs)),
+      workspaceButton('Python 环境', () => withRuleConfirmation(view, openScriptRuntime)),
+    );
     if (category === 'breakpoint') toolbar.append(workspaceButton('待处理断点 (' + pendingBreakpoints.length + ')', openBreakpointQueue));
   }
   if (part === 'files') {
@@ -404,8 +407,10 @@ function defaultLocalRule(category, capture) {
     entry.name = (ruleFeatures[category] ?? '规则') + ' ' + host;
   }
   if (category === 'breakpoint') entry.request = {breakpoint: true};
-  else if (category === 'script') entry.request = {python: 'def onRequest(context, request):\n    return request\n'};
-  else if (capture?.rewriteKind) {
+  else if (category === 'script') {
+    entry.request = {python: 'def onRequest(context, request):\n    return request\n'};
+    entry.response = {python: 'def onResponse(context, response):\n    return response\n'};
+  } else if (capture?.rewriteKind) {
     const kind = capture.rewriteKind;
     const [, , phase] = rewriteKinds[kind];
     if (kind === 'redirect') entry.request = {redirect: ''};
@@ -454,8 +459,11 @@ function editRule(view, previous = null, context = {}) {
   view.selected = previous?.[part === 'files' ? 'name' : 'id'];
   view.dirty = !previous && Boolean((context.url && !context.rewriteKind) || context.copy || context.imported);
   const footer = make('div', '', 'workspace-toolbar');
+  let autosave;
+  let draftRevision = 0;
   const save = workspaceButton('保存', () => {
     if (view.busy || !name.reportValidity()) return;
+    clearTimeout(autosave);
     try {
       saveRule(view, previous, read());
     } catch (error) {
@@ -511,10 +519,36 @@ function editRule(view, previous = null, context = {}) {
       : {name: name.value.trim(), group: group.value.trim(), enabled: enabled.checked, text: source.value};
   }
   name.required = true;
-  form.addEventListener('input', () => {
+  function saveScriptDraft() {
+    if (!form.isConnected || form.closest('dialog:not([open])') || !view.dirty || view.target.querySelector('.rule-confirm')) return;
+    if (view.busy) { autosave = setTimeout(saveScriptDraft, 1000); return; }
+    try {
+      const draft = read();
+      if (draft.name !== previous.name || draft.folder !== previous.folder || draft.enabled !== (previous.enabled !== false) ||
+          draft.match.url !== previous.match.url || draft.match.method !== (previous.match.method || '*') ||
+          JSON.stringify(draft.match.exclude ?? []) !== JSON.stringify(previous.match.exclude ?? [])) return;
+      const revision = draftRevision;
+      ruleData(view, {type: 'save', part, previous, entry: draft}, data => {
+        const stored = data.rules?.find(rule => rule.id === data.selected);
+        if (!stored || !form.isConnected) return;
+        previous = stored;
+        view.data = data;
+        view.dirty = draftRevision !== revision;
+        drawRules(view);
+      });
+    } catch (error) {
+      view.error.textContent = error.message;
+    }
+  }
+  form.addEventListener('input', event => {
+    ++draftRevision;
     view.dirty = true;
     const title = view.items.querySelector('[aria-pressed="true"] .rule-row-title');
     if (title) title.textContent = `${name.value.trim() || entry.name} *`;
+    clearTimeout(autosave);
+    if (category === 'script' && previous && event.target.matches('.rule-script-editor textarea')) {
+      autosave = setTimeout(saveScriptDraft, 1200);
+    }
   });
   footer.append(save, workspaceButton('取消', () => withRuleConfirmation(view, () => {
     view.selected = null;
@@ -543,6 +577,7 @@ function localRuleFields(form, entry, view) {
     actionFields.replaceChildren();
     const kind = (!view.category || view.category === 'rewrite') && rewriteKind(data);
     if (kind) return rewriteRuleActions(actionFields, data, kind);
+    if (view.category === 'script') return scriptRuleActions(actionFields, data, view);
     return genericRuleActions(actionFields, data);
   }
   let actions = drawActions(entry);
@@ -586,6 +621,60 @@ function localRuleFields(form, entry, view) {
         json.parentElement.hidden = !guided.hidden;
         button.textContent = guided.hidden ? '表单编辑' : 'JSON 编辑';
       } catch (error) { report(error.message, true); }
+    },
+  };
+}
+
+function scriptRuleActions(guided, entry, view) {
+  const tabs = make('div', '', 'workspace-toolbar');
+  const editors = make('div');
+  const controls = [];
+  for (const [key, label, callback] of [['request', '请求前', 'onRequest'], ['response', '响应后', 'onResponse']]) {
+    const action = entry[key] ?? {};
+    const panel = make('section', '', 'rule-script-editor');
+    const python = ruleArea(panel, `Python · ${callback}`, action.python ?? '', 13);
+    python.placeholder = `def ${callback}(context, ${key}):\n    return ${key}`;
+    const advanced = make('details', '', 'rule-script-options');
+    advanced.append(make('summary', '脚本选项'));
+    const pythonValue = networkInput(advanced, 'Python Value 名称或 ID', action.pythonValue);
+    const reuse = networkInput(advanced, '复用 Python 进程', action.pythonReuse, 'checkbox');
+    const js = ruleArea(advanced, 'JavaScript', action.script ?? '', 7);
+    const jsValue = networkInput(advanced, 'JavaScript Value 名称或 ID', action.scriptValue);
+    panel.append(advanced);
+    advanced.open = Boolean(action.pythonValue || action.pythonReuse || action.script || action.scriptValue);
+    const tab = workspaceButton(label, () => {
+      for (const control of controls) {
+        control.tab.setAttribute('aria-pressed', String(control.tab === tab));
+        control.panel.hidden = control.tab !== tab;
+      }
+    });
+    tabs.append(tab);
+    editors.append(panel);
+    controls.push({key, tab, panel, python, pythonValue, reuse, js, jsValue});
+  }
+  (controls.find(({key}) => ruleCategory({[key]: entry[key]}, 'script')) ?? controls[0]).tab.click();
+  const consolePanel = make('section', '', 'rule-script-console');
+  consolePanel.append(make('strong', '脚本控制台'));
+  appendScriptLogs(consolePanel, entry.id);
+  const layout = make('div', '', 'rule-script-layout');
+  layout.append(editors, consolePanel);
+  if (view?.selected === entry.id) {
+    tabs.append(make('small', '已保存规则的代码编辑会自动保存', 'muted'));
+  }
+  guided.append(tabs, layout);
+  return {
+    read(data) {
+      for (const {key, python, pythonValue, reuse, js, jsValue} of controls) {
+        const next = {...data[key]};
+        for (const [field, input] of [['python', python], ['pythonValue', pythonValue], ['script', js], ['scriptValue', jsValue]]) {
+          if (input.value.trim()) next[field] = field.endsWith('Value') ? input.value.trim() : input.value;
+          else delete next[field];
+        }
+        if (reuse.checked && (next.python || next.pythonValue)) next.pythonReuse = true;
+        else if (next.pythonReuse !== false) delete next.pythonReuse;
+        if (Object.keys(next).length) data[key] = next;
+        else delete data[key];
+      }
     },
   };
 }
@@ -957,17 +1046,71 @@ function saveActiveRule() {
   return true;
 }
 
-function openRuleLogs() {
-  const root = make('div');
+function appendScriptLogs(root, ruleId) {
   const status = make('p', '正在读取…', 'muted');
   const logs = make('pre', '', 'rule-preview');
-  const refresh = () => ruleRequest({type: 'script_logs'}, (data, error) => {
-    status.textContent = error ?? (data.logs.length ? '' : '暂无脚本日志');
-    logs.textContent = (data?.logs ?? []).map(log => [log.timestamp, log.phase, log.url, log.text].join(' ')).join('\n');
-  });
+  let timer;
+  let pending;
+  const visible = () => root.isConnected && !root.closest('dialog:not([open])');
+  function refresh() {
+    if (!visible() || pending) return;
+    pending = true;
+    clearTimeout(timer);
+    ruleRequest({type: 'script_logs'}, (data, error) => {
+      pending = false;
+      if (!visible()) return;
+      const entries = (data?.logs ?? []).filter(log => !ruleId || log.ruleId === ruleId);
+      status.textContent = error ?? (entries.length ? '' : '暂无脚本日志');
+      const text = entries.map(log => [log.timestamp, log.phase, log.url, log.text].join(' ')).join('\n');
+      if (text !== logs.textContent) {
+        const tail = logs.scrollTop + logs.clientHeight >= logs.scrollHeight - 2;
+        logs.textContent = text;
+        if (tail) logs.scrollTop = logs.scrollHeight;
+      }
+      timer = setTimeout(refresh, 1500);
+    });
+  }
   root.append(workspaceButton('刷新', refresh), status, logs);
+  queueMicrotask(refresh);
+}
+
+function openRuleLogs() {
+  const root = make('div');
+  appendScriptLogs(root);
   dialog('脚本日志', root);
-  refresh();
+}
+
+function openScriptRuntime() {
+  const form = make('fieldset', '', 'workspace-editor');
+  const executable = networkInput(form, 'Python 3 可执行文件', '');
+  executable.required = true;
+  executable.disabled = true;
+  executable.placeholder = 'python3';
+  const status = make('p', '正在读取…', 'workspace-error');
+  let expected;
+  const save = workspaceButton('保存', () => {
+    if (!executable.reportValidity()) return;
+    if (!executable.value.trim()) { status.textContent = '请输入 Python 命令或可执行文件路径。'; return; }
+    save.disabled = executable.disabled = true;
+    ruleRequest({type: 'script_runtime', executable: executable.value.trim(), expected}, (_, error) => {
+      if (!form.isConnected) return;
+      save.disabled = executable.disabled = false;
+      status.textContent = error ?? '';
+      if (!error) openRulesDialog({category: 'script'});
+    });
+  });
+  save.disabled = true;
+  const footer = make('div', '', 'workspace-toolbar');
+  footer.append(save, workspaceButton('返回脚本', () => openRulesDialog({category: 'script'})));
+  form.append(status, footer);
+  dialog('Python 环境', form);
+  ruleRequest({type: 'script_runtime'}, (data, error) => {
+    if (!form.isConnected) return;
+    status.textContent = error ?? '';
+    if (error) return;
+    executable.value = expected = data.executable;
+    save.disabled = executable.disabled = false;
+  });
 }
 
 function exportRules(values) {

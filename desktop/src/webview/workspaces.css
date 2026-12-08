@@ -33,8 +33,14 @@
 .workspace-editor label { display: grid; grid-template-columns: minmax(100px, 35%) minmax(0, 1fr); align-items: center; gap: 6px; }
 .workspace-editor label :is(textarea, input[type="text"], input[type="password"]) { width: 100%; }
 .workspace-editor textarea { min-height: 60px; resize: vertical; }
+.workspace-editor label[hidden] { display: none; }
+.workspace-mirror-options { padding: 8px; border: 1px solid var(--line); border-radius: 5px; }
+.workspace-mirror-options summary { cursor: pointer; }
+.workspace-mirror-options label { margin-top: 6px; }
 .workspace-matchers { border-top: 1px solid var(--line); padding-top: 6px; }
 .workspace-matcher { display: grid; gap: 4px; padding: 6px; border: 1px solid var(--line); }
+.workspace-matcher-invalid { border-color: var(--danger); }
+.workspace-matcher > .workspace-toolbar { justify-content: space-between; margin: 0; }
 .workspace-error { color: var(--danger); }
 
 .workspace-highlight { width: min(655px, 77vw); }
@@ -125,6 +131,13 @@
 .rule-guided details { display: grid; padding: 6px; }
 .rule-guided details label { margin-top: 6px; }
 .rule-preview { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 40vh; }
+.rule-script-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(10rem, 36%); gap: 10px; }
+.workspace-editor .rule-script-editor label { grid-template-columns: minmax(0, 1fr); }
+.workspace-editor .rule-script-options label:has(input[type="checkbox"]) { grid-template-columns: 1fr auto; }
+.rule-script-options { margin-top: 6px; }
+.rule-script-console { min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; }
+.rule-script-console > button { margin-inline-start: 6px; }
+.rule-script-console p { margin: 6px 0; }
 #shell-dialog:has(.rule-workspace-dialog) { width: min(790px, 85vw); }
 .rule-workspace-dialog { width: auto; }
 .rule-confirm { border: 1px solid var(--line); border-radius: 5px; padding: 8px; background: var(--chrome); }

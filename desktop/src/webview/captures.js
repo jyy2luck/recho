@@ -308,6 +308,8 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
         case "add_compare": button.disabled = !onAction || record.incognito; break;
         case "compare": button.disabled = !onAction || record.incognito || comparable < 2; break;
         case "create-file-rule": button.disabled = !onAction || !/^https?:\/\//.test(record.url); break;
+        case "add-mirror":
+        case "add-gateway": button.disabled = !onAction || !/^(https?|wss?):\/\//.test(record.url); break;
         case "hide": button.hidden = history; break;
       }
     }
@@ -331,6 +333,8 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
       case "add-rewrite":
       case "add-breakpoint":
       case "add-script":
+      case "add-mirror":
+      case "add-gateway":
       case "edit_resend":
         onAction?.(button.dataset.captureAction, [record]); break;
       case "compare": onAction?.("compare", selected.filter(item => !item.incognito)); break;

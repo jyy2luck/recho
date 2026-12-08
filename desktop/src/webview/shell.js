@@ -1161,6 +1161,8 @@ function selectedAction(action, rows = captures.getSelected()) {
   }
   if (['create-file-rule', 'add-rewrite', 'add-breakpoint', 'add-script'].includes(action))
     return openCaptureRule(action, rows[0]);
+  if (action === 'add-mirror' || action === 'add-gateway')
+    return openTool(action.slice(4), null, rows[0]);
   if (action === 'clipboard_error') return report('无法访问剪贴板', true);
   if (action === 'edit_resend') return records.open({ row: rows[0] });
   return openTool(action, null, rows);

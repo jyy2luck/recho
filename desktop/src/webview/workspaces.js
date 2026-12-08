@@ -9,7 +9,12 @@ const workspaceToolNames = {
   'new-raw': '新建原始请求', bookmark: '加入书签', 'import-har': '导入 HAR', 'export-har': '导出 HAR',
 };
 const networkModes = { intercept: '拦截', bypass: '绕行', allow: '允许', deny: '禁止', blockRequest: '屏蔽请求', blockResponse: '屏蔽响应', suspendRequest: '暂停请求', suspendResponse: '暂停响应' };
-const mirrorPolicies = { original: '保留原始地址', target: '使用镜像地址', preserve: '保留原值' };
+const mirrorPolicies = { preserve: '保留原值', original: '使用原始连接地址', target: '使用镜像地址' };
+const gatewayModes = {
+  allow: '仅允许', bypass: '绕行', blockRequest: '屏蔽出站请求', blockResponse: '屏蔽入站响应',
+  suspendRequest: '挂起出站请求', suspendResponse: '挂起入站响应',
+};
+const gatewayTypes = {domain: '域名', ip: 'IP / CIDR', http: 'HTTP', websocket: 'WebSocket'};
 const networkSections = {
   ssl: {
     list: 'sslProfiles', active: 'activeSSLProfile', defaults: {mode: 'intercept', patterns: ['*'], hideBypassed: false},
@@ -24,12 +29,12 @@ const networkSections = {
     fields: [['host', 'HTTP 代理服务器地址'], ['port', '端口', 'number'], ['username', '用户名（可选）'], ['password', '密码（可选）', 'password'], ['mode', '模式', {allow: '仅代理匹配域名', bypass: '不代理匹配域名'}], ['patterns', '域名或域名:端口（每行一项）', 'lines']],
   },
   gateway: {
-    list: 'gateways', enabled: 'gatewayEnabled', defaults: {enabled: true, layer: 'l7', mode: 'allow', patterns: [], showBlocked: true, matchers: []},
-    fields: [['enabled', '启用此网关', 'checkbox'], ['layer', '控制层', {l4: 'L4', l7: 'L7'}], ['mode', '行为', {allow: '允许', bypass: '绕行', blockRequest: '屏蔽请求', blockResponse: '屏蔽响应', suspendRequest: '暂停请求', suspendResponse: '暂停响应'}], ['showBlocked', '记录被屏蔽的流量', 'checkbox'], ['patterns', '通配规则（每行一项）', 'lines'], ['folder', '文件夹']],
+    list: 'gateways', enabled: 'gatewayEnabled', defaults: {enabled: true, layer: 'l7', mode: 'allow', patterns: [], showBlocked: false, matchers: []},
+    fields: [['enabled', '启用此网关', 'checkbox'], ['folder', '分组'], ['layer', '控制层', {l4: '网络层（L4）', l7: '应用层（L7）'}], ['mode', '行为', gatewayModes], ['showBlocked', '在抓包列表显示被屏蔽的流量', 'checkbox']],
   },
   mirror: {
-    list: 'mirrors', enabled: 'mirrorEnabled', defaults: {enabled: true, host: '', target: '127.0.0.1:8080', hostPolicy: 'original', sniPolicy: 'original', cnPolicy: 'original'},
-    fields: [['enabled', '启用此镜像', 'checkbox'], ['host', '来源域名（可含端口，支持 * 和 ?）'], ['target', '镜像地址 · 主机:端口'], ['hostPolicy', 'Host 头部', mirrorPolicies], ['sniPolicy', 'SNI', mirrorPolicies], ['cnPolicy', '证书 CN', mirrorPolicies], ['folder', '文件夹']],
+    list: 'mirrors', enabled: 'mirrorEnabled', defaults: {enabled: true, host: '', target: '', hostPolicy: 'preserve', sniPolicy: 'preserve', cnPolicy: 'preserve'},
+    fields: [['enabled', '启用此镜像', 'checkbox'], ['folder', '分组'], ['host', '原始域名或 IP'], ['target', '镜像域名或 IP']],
   },
   reverse: {
     list: 'reverseProxies', enabled: 'reverseEnabled', defaults: {enabled: true, listenHost: '127.0.0.1', port: 8081, target: 'http://127.0.0.1:8080', preserveHost: false},
@@ -369,51 +374,92 @@ function guardNetworkDialog(event) {
   cancelNetworkEditor(view);
 }
 
-function editNetworkProfile(view, entry) {
+function captureNetworkDraft(kind, capture) {
+  if (!capture) return {};
+  const url = new URL(capture.url);
+  const name = `${workspaceToolNames[kind]} ${url.host}`;
+  if (kind === 'mirror') return {name, host: url.host};
+  if (capture.method === 'CONNECT') return {name, layer: 'l4', matchers: [{type: 'domain', pattern: url.hostname, ports: url.port}]};
+  const type = url.protocol.startsWith('ws') || capture.protocol === 'WebSocket' ? 'websocket' : 'http';
+  return {name, matchers: [{type, pattern: capture.url, method: capture.method ?? '*'}]};
+}
+
+function editNetworkProfile(view, entry, capture) {
   const schema = networkSections[view.kind];
-  const draft = entry ?? {id: networkId(), name: `新建${workspaceToolNames[view.kind]}`, ...schema.defaults};
+  const draft = entry ?? {id: networkId(), name: `新建${workspaceToolNames[view.kind]}`, ...schema.defaults, ...captureNetworkDraft(view.kind, capture)};
   const form = make('fieldset', '', 'workspace-editor');
   const fields = [['name', '名称'], ...schema.fields].map(([key, label, kind]) => [key, kind, networkInput(form, label, draft[key], kind)]);
+  const field = key => fields.find(([name]) => name === key)[2];
+  if (view.kind === 'mirror') {
+    field('host').required = field('target').required = true;
+    field('host').placeholder = '*.example.com:8080';
+    field('target').placeholder = 'localhost:3000';
+    form.append(make('p', '原始地址支持 * 和 ?。省略原始端口时匹配 HTTP 80 或 HTTPS 443，省略镜像端口时沿用请求端口。', 'muted'));
+    const options = make('details', '', 'workspace-mirror-options');
+    options.append(make('summary', 'Host 与 TLS 设置'));
+    for (const [key, label] of [['hostPolicy', 'Host 头部'], ['sniPolicy', 'SNI'], ['cnPolicy', '证书 CN']]) {
+      fields.push([key, mirrorPolicies, networkInput(options, label, draft[key], mirrorPolicies)]);
+    }
+    form.append(options);
+  }
   const matchers = [];
   if (view.kind === 'gateway') {
-    const field = (key) => fields.find(([name]) => name === key)[2];
     const layer = field('layer');
     const mode = field('mode');
+    const blockRequest = Array.from(mode.options).find(option => option.value === 'blockRequest');
+    const showBlocked = field('showBlocked');
+    const list = make('div', '', 'workspace-matchers');
+    list.append(make('strong', '匹配任一条件'));
+    const matcherToolbar = make('div', '', 'workspace-toolbar');
+    const type = networkInput(matcherToolbar, '条件类型', 'domain', gatewayTypes);
+    const l4Modes = ['allow', 'bypass', 'blockRequest'];
+    const l4Types = ['domain', 'ip'];
     function updateLayer() {
       const l4 = layer.value === 'l4';
-      const l4Modes = ['allow', 'bypass', 'blockRequest'];
-      const l4Types = ['domain', 'ip'];
       for (const option of mode.options) option.disabled = l4 && !l4Modes.includes(option.value);
       if (mode.selectedOptions[0]?.disabled) mode.value = 'allow';
-      for (const {values} of matchers) {
-        for (const option of values.type.options) option.disabled = l4 && !l4Types.includes(option.value);
-        if (values.type.selectedOptions[0]?.disabled) values.type.value = 'domain';
-        values.method.parentElement.hidden = values.type.value !== 'http';
+      blockRequest.textContent = l4 ? '屏蔽' : gatewayModes.blockRequest;
+      showBlocked.parentElement.hidden = !mode.value.startsWith('block');
+      for (const {element, kind} of matchers) {
+        element.classList.toggle('workspace-matcher-invalid', l4 && !l4Types.includes(kind));
       }
+      for (const option of type.options) option.disabled = l4 && !l4Types.includes(option.value);
+      if (type.selectedOptions[0]?.disabled) type.value = 'domain';
     }
-    const list = make('div', '', 'workspace-matchers');
-    list.append(make('strong', '匹配条件'));
-    function addMatcher(matcher = {type: 'domain', pattern: '', method: '*', ports: ''}) {
+    function addMatcher(matcher) {
+      const kind = matcher.type;
       const element = make('div', '', 'workspace-matcher');
-      const values = Object.fromEntries([
-        ['type', '类型', {domain: '域名', ip: 'IP / CIDR', http: 'HTTP', websocket: 'WebSocket'}],
-        ['pattern', '匹配内容'], ['ports', '端口范围（可选）'], ['method', '方法 / *'],
-      ].map(([key, label, kind]) => [key, networkInput(element, label, matcher[key], kind)]));
-      values.type.addEventListener('change', updateLayer);
-      element.append(workspaceButton('移除条件', () => {
+      const heading = make('div', '', 'workspace-toolbar');
+      const remove = workspaceButton('移除', () => {
         view.editor.dirty = true;
         element.remove();
-      }));
+      });
+      remove.setAttribute('aria-label', `移除${gatewayTypes[kind]}条件`);
+      heading.append(make('strong', gatewayTypes[kind]), remove);
+      element.append(heading);
+      const pattern = networkInput(element, ['http', 'websocket'].includes(kind) ? '匹配 URL' : gatewayTypes[kind], matcher.pattern);
+      pattern.required = true;
+      pattern.placeholder = {domain: '*.example.com', ip: '192.0.2.0/24', http: 'https://example.com/*', websocket: 'wss://example.com/*'}[kind];
+      const ports = networkInput(element, '端口范围（可选）', matcher.ports);
+      ports.placeholder = '80, 443, 8000-8099';
+      const method = kind === 'http' ? networkInput(element, '请求方法', matcher.method ?? '*') : null;
+      if (method) method.placeholder = '*';
       list.append(element);
-      matchers.push({element, values});
+      matchers.push({element, kind, pattern, ports, method});
       updateLayer();
+      return pattern;
+    }
+    if (draft.patterns?.length) {
+      fields.push(['patterns', 'lines', networkInput(form, '已有通配规则（每行一项）', draft.patterns, 'lines')]);
     }
     for (const matcher of draft.matchers ?? []) addMatcher(matcher);
-    form.append(list, workspaceButton('添加匹配条件', () => {
+    matcherToolbar.append(workspaceButton('添加条件', () => {
       view.editor.dirty = true;
-      addMatcher();
-    }), make('p', '域名和 URL 可使用 * 和 ?。端口可填写 80,8080,9090-9999，留空时匹配所有端口。', 'muted'));
+      addMatcher({type: type.value}).focus();
+    }));
+    form.append(list, matcherToolbar);
     layer.addEventListener('change', updateLayer);
+    mode.addEventListener('change', updateLayer);
     updateLayer();
   }
   const error = make('p', '', 'workspace-error');
@@ -427,10 +473,25 @@ function editNetworkProfile(view, entry) {
       else if (kind === 'number') value[key] = Number(field.value);
       else if (kind === 'lines') value[key] = field.value.split('\n').map(line => line.trim()).filter(Boolean);
       else if (['username', 'password', 'folder'].includes(key) && field.value === '') delete value[key];
-      else value[key] = field.value;
+      else value[key] = kind === 'password' ? field.value : field.value.trim();
     }
     if (!value.name.trim()) { error.textContent = '请输入配置名称'; return; }
-    if (view.kind === 'gateway') value.matchers = matchers.filter(({element}) => form.contains(element)).map(({values}) => Object.fromEntries(Object.entries(values).map(([key, field]) => [key, field.value])));
+    if (view.kind === 'gateway') {
+      if (form.querySelector('.workspace-matcher-invalid')) {
+        error.textContent = '网络层仅支持域名和 IP 条件，请移除标记的条件。';
+        return;
+      }
+      value.matchers = [];
+      for (const {element, kind, pattern, ports, method} of matchers) {
+        if (!form.contains(element)) continue;
+        if (!pattern.reportValidity()) return;
+        value.matchers.push({type: kind, pattern: pattern.value.trim(), ports: ports.value.trim(), method: method?.value.trim() || '*'});
+      }
+      if (!value.matchers.length && !value.patterns?.length && (!entry || entry.matchers?.length || entry.patterns?.length)) {
+        error.textContent = '请至少添加一个匹配条件。';
+        return;
+      }
+    }
     const entries = [...(view.settings[schema.list] ?? [])];
     const index = entries.findIndex(profile => profile.id === value.id);
     if (entry && (index < 0 || JSON.stringify(entries[index]) !== JSON.stringify(entry))) {
@@ -444,7 +505,7 @@ function editNetworkProfile(view, entry) {
   actions.append(save, workspaceButton('取消', () => cancelNetworkEditor(view)),
     workspaceButton('刷新配置列表', () => loadNetworkTool(view)));
   form.append(error, actions);
-  view.editor = {form, error, save};
+  view.editor = {form, error, save, dirty: Boolean(capture)};
   form.addEventListener('input', () => { view.editor.dirty = true; });
   renderNetworkTool(view);
 }
@@ -475,7 +536,30 @@ function renderNetworkProfiles(view, target) {
   search.setAttribute('aria-label', '搜索配置名称或地址');
   search.placeholder = '搜索配置名称或地址';
   search.value = view.search ?? '';
-  const [table, body] = workspaceTable([schema.active ? '当前' : '启用', '名称', '地址或匹配条件', '模式']);
+  const ruleList = ['mirror', 'gateway'].includes(view.kind);
+  if (ruleList) {
+    for (const [label, importing] of [['导入规则', true], ['导出规则', false]]) {
+      options.append(workspaceButton(label, () => {
+        view.waiting = true;
+        renderNetworkTool(view);
+        ruleRequest({type: 'transfer_network_rules', feature: view.kind, import: importing}, (data, error) => {
+          if (!view.root.isConnected || !view.root.closest('dialog')?.open) return;
+          view.waiting = false;
+          view.error = error;
+          if (data?.count !== undefined) {
+            report(`已导入 ${data.count} 条规则，导入的规则已停用`);
+            loadNetworkTool(view);
+            return;
+          }
+          if (data?.name) report(`已导出 ${data.name}`);
+          renderNetworkTool(view);
+        });
+      }));
+    }
+  }
+  const columns = view.kind === 'mirror' ? ['原始地址', '镜像地址'] :
+    view.kind === 'gateway' ? ['匹配条件', '控制层 / 行为'] : ['地址或匹配条件', '模式'];
+  const [table, body] = workspaceTable([schema.active ? '当前' : '启用', '名称', ...(ruleList ? ['分组'] : []), ...columns]);
   const actions = make('footer', '', 'workspace-toolbar');
   const replace = (list, extra = {}) => patchNetworkTool(view, {[schema.list]: list, ...extra});
   const menu = make('div', '', 'network-row-menu');
@@ -500,7 +584,7 @@ function renderNetworkProfiles(view, target) {
       renderNetworkTool(view);
     };
     return [
-      ['新建配置', () => editNetworkProfile(view), false], ['编辑', () => editNetworkProfile(view, entry), !entry],
+      [ruleList ? '新建规则' : '新建配置', () => editNetworkProfile(view), false], ['编辑', () => editNetworkProfile(view, entry), !entry],
       ['复制', copy, !entry], ['上移', () => shift(-1), selected <= 0],
       ['下移', () => shift(1), !entry || selected === entries.length - 1], ['删除', remove, !entry],
     ];
@@ -520,7 +604,7 @@ function renderNetworkProfiles(view, target) {
   }
   function openMenu(x, y) {
     menu.replaceChildren();
-    for (const [label, run, disabled] of commands().slice(1)) {
+    for (const [label, run, disabled] of commands().slice(ruleList ? 0 : 1)) {
       const button = workspaceButton(label, () => { menu.hidden = true; run(); });
       button.disabled = disabled;
       menu.append(button);
@@ -535,7 +619,7 @@ function renderNetworkProfiles(view, target) {
     body.replaceChildren();
     for (const profile of entries) {
       const summary = networkSummary(profile);
-      if (!`${profile.name} ${summary}`.toLowerCase().includes(query)) continue;
+      if (!`${profile.name} ${profile.folder ?? ''} ${summary}`.toLowerCase().includes(query)) continue;
       const row = body.insertRow();
       row.classList.toggle('workspace-row-selected', profile.id === view.selected);
       row.addEventListener('click', event => {
@@ -557,8 +641,11 @@ function renderNetworkProfiles(view, target) {
       title.className = 'workspace-row-name';
       title.disabled = view.waiting;
       row.insertCell().append(title);
-      row.insertCell().textContent = summary;
-      row.insertCell().textContent = networkModes[profile.mode] ?? '';
+      if (ruleList) row.insertCell().textContent = profile.folder ?? '';
+      row.insertCell().textContent = view.kind === 'mirror' ? profile.host : summary;
+      row.insertCell().textContent = view.kind === 'mirror' ? profile.target : view.kind === 'gateway'
+        ? `${profile.layer.toUpperCase()} · ${profile.layer === 'l4' && profile.mode === 'blockRequest' ? '屏蔽' : gatewayModes[profile.mode]}`
+        : networkModes[profile.mode] ?? '';
       row.addEventListener('dblclick', () => { if (!view.waiting) editNetworkProfile(view, profile); });
       row.addEventListener('contextmenu', event => {
         if (view.waiting) return;
@@ -714,15 +801,15 @@ function editAccessToken(view, token, revoke) {
   input?.focus();
 }
 
-function openTool(kind, title) {
+function openTool(kind, title, capture) {
   title ||= workspaceToolNames[kind] ?? workspaceCatalogNames[kind] ?? '调试工具';
   if (kind === 'tokens') return openAccessTokens();
   if (kind === 'mcp') return mcp.open();
   if (networkSections[kind]) {
     const root = make('div', '', 'workspace-network');
-    const view = {kind, root};
+    const view = {kind, root, capture};
     activeNetworkTool = view;
-    dialog('网络配置', root);
+    dialog(capture ? `添加${workspaceToolNames[kind]}规则` : '网络配置', root);
     for (const event of ['submit', 'cancel', 'keydown']) byId('shell-dialog').addEventListener(event, guardNetworkDialog);
     loadNetworkTool(view);
     return;
@@ -786,6 +873,12 @@ function receiveWorkspace(message) {
       view.settings = message.settings;
     }
     view.saving = false;
+    if (!message.error && view.capture) {
+      const capture = view.capture;
+      view.capture = null;
+      editNetworkProfile(view, null, capture);
+      return;
+    }
     renderNetworkTool(view);
   } else if (message.type === 'access_tokens' || message.type === 'access_token_copy') {
     const view = activeAccessTokens;

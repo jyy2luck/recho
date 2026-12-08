@@ -77,6 +77,14 @@ pub(super) enum Action {
         drop: bool,
     },
     ScriptLogs,
+    ScriptRuntime {
+        executable: Option<String>,
+        expected: Option<String>,
+    },
+    TransferNetworkRules {
+        feature: NetworkRule,
+        import: bool,
+    },
     CopyRule {
         rule: Value,
     },
@@ -106,6 +114,13 @@ pub(super) enum Action {
     Export {
         values: bool,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NetworkRule {
+    Mirror,
+    Gateway,
 }
 
 #[derive(Deserialize)]
@@ -225,6 +240,27 @@ pub(super) async fn run(
             engine.request("POST", &path, body).await
         }
         Action::ScriptLogs => engine.request("GET", "/script-logs", Value::Null).await,
+        Action::ScriptRuntime {
+            executable,
+            expected,
+        } => {
+            let settings = if let Some(executable) = executable {
+                let expected = expected.ok_or("请先读取当前 Python 环境")?;
+                engine
+                    .request(
+                        "PATCH",
+                        "/settings",
+                        json!({"_expected": {"pythonExecutable": expected}, "pythonExecutable": executable}),
+                    )
+                    .await?
+            } else {
+                engine.request("GET", "/settings", Value::Null).await?
+            };
+            Ok(json!({"executable": settings["pythonExecutable"]}))
+        }
+        Action::TransferNetworkRules { feature, import } => {
+            transfer_network_rules(engine, feature, import).await
+        }
         Action::CopyRule { rule } => {
             let values = engine.request("GET", VALUES, Value::Null).await?;
             let values = values["values"].as_array().ok_or("Values 数据无效")?;
@@ -329,6 +365,59 @@ pub(super) async fn run(
             Ok(json!({"name":path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()}))
         }
     }
+}
+
+async fn transfer_network_rules(
+    engine: &DesktopEngine,
+    feature: NetworkRule,
+    import: bool,
+) -> Result<Value, String> {
+    let (key, name) = match feature {
+        NetworkRule::Mirror => ("mirrors", "recho-mirror.json"),
+        NetworkRule::Gateway => ("gateways", "recho-gateway.json"),
+    };
+    let pick = if import {
+        crate::files::pick("json", false)
+    } else {
+        crate::files::pick_named("json", name.into())
+    };
+    let Some(path) = pick.await.map_err(|error| error.to_string())?? else {
+        return Ok(json!({}));
+    };
+    let current = engine.request("GET", "/settings", Value::Null).await?;
+    if import {
+        let file =
+            tokio::task::spawn_blocking(move || crate::rules_ui::transfer::ImportFile::read(path))
+                .await
+                .map_err(|error| error.to_string())??;
+        let bundle: Value = serde_json::from_str(&file.text).map_err(|error| error.to_string())?;
+        let imported = bundle[key]
+            .as_array()
+            .ok_or("文件中的规则类型与当前工具不一致")?;
+        let previous = current[key].as_array().ok_or("规则列表无效")?;
+        let mut combined = previous.clone();
+        for entry in imported {
+            let mut entry = entry.as_object().cloned().ok_or("导入的规则无效")?;
+            entry.insert("id".into(), json!(uuid::Uuid::new_v4().to_string()));
+            entry.insert("enabled".into(), Value::Bool(false));
+            combined.push(Value::Object(entry));
+        }
+        engine
+            .request(
+                "PATCH",
+                "/settings",
+                json!({"_expected": {key: previous}, key: combined}),
+            )
+            .await?;
+        return Ok(json!({"count": imported.len()}));
+    }
+    let bytes = serde_json::to_vec_pretty(&json!({key: current[key]}))
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_RULE_TRANSFER_BYTES {
+        return Err("导出文件超过可重新导入的 64 MiB 上限".into());
+    }
+    recho_core::native::write_local_file(&path, &bytes)?;
+    Ok(json!({"name": path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()}))
 }
 
 impl Transfer {
