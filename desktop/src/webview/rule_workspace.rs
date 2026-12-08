@@ -13,15 +13,87 @@ pub(super) enum Part {
     Rules,
     Files,
     Values,
+    ScriptRules,
+    Scripts,
 }
 
 impl Part {
     fn endpoint(self) -> (&'static str, &'static str) {
         match self {
-            Self::Rules => (RULES, "rules"),
+            Self::Rules | Self::ScriptRules => (RULES, "rules"),
             Self::Files => (FILES, "files"),
-            Self::Values => (VALUES, "values"),
+            Self::Values | Self::Scripts => (VALUES, "values"),
         }
+    }
+
+    fn script_workspace(self) -> bool {
+        matches!(self, Self::ScriptRules | Self::Scripts)
+    }
+
+    fn group_field(self) -> &'static str {
+        if matches!(self, Self::Rules | Self::ScriptRules) {
+            "folder"
+        } else {
+            "group"
+        }
+    }
+
+    fn includes(self, entry: &Value) -> bool {
+        match self {
+            Self::ScriptRules => entry["scriptText"].is_string(),
+            Self::Scripts => matches!(entry["kind"].as_str(), Some("javascript" | "python")),
+            _ => true,
+        }
+    }
+
+    fn editor_data(self, mut data: Value) -> Value {
+        let key = match self {
+            Self::ScriptRules => "script_rules",
+            Self::Scripts => "scripts",
+            _ => return data,
+        };
+        let entries = data[self.endpoint().1]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| self.includes(entry))
+            .cloned()
+            .map(|mut entry| {
+                if matches!(self, Self::ScriptRules)
+                    && let Some(fields) = entry.as_object_mut()
+                {
+                    if let Some(folder) = fields.remove("folder") {
+                        fields.insert("group".into(), folder);
+                    }
+                    if let Some(source) = fields.remove("scriptText") {
+                        fields.insert("text".into(), source);
+                    }
+                }
+                entry
+            })
+            .collect::<Vec<_>>();
+        if let Some(data) = data.as_object_mut() {
+            data.remove(self.endpoint().1);
+            data.insert(key.into(), json!(entries));
+        }
+        data
+    }
+
+    fn stored_entry(self, mut entry: Value) -> Value {
+        if matches!(self, Self::ScriptRules)
+            && let Some(fields) = entry.as_object_mut()
+        {
+            if let Some(folder) = fields
+                .remove("group")
+                .filter(|folder| folder.as_str() != Some(""))
+            {
+                fields.insert("folder".into(), folder);
+            }
+            if let Some(text) = fields.remove("text") {
+                fields.insert("scriptText".into(), text);
+            }
+        }
+        entry
     }
 
     fn key(self, entry: &Value) -> Option<String> {
@@ -113,6 +185,7 @@ pub(super) enum Action {
         sample: String,
     },
     RewriteHelp,
+    ScriptHelp,
     LoadRewriteRequest {
         id: String,
     },
@@ -164,7 +237,18 @@ pub(super) async fn run(
     match action {
         Action::Load { part } => {
             let mut data = load(engine, part).await?;
-            if !matches!(part, Part::Rules) {
+            if part.script_workspace() {
+                let rules = if matches!(part, Part::ScriptRules) {
+                    data["rules"].clone()
+                } else {
+                    engine.request("GET", RULES, Value::Null).await?["rules"].clone()
+                };
+                data["hasLegacyScripts"] = json!(
+                    rules
+                        .as_array()
+                        .is_some_and(|rules| rules.iter().any(is_legacy_script))
+                );
+            } else if !matches!(part, Part::Rules) {
                 let rules = engine.request("GET", RULES, Value::Null).await?;
                 data["hasLegacyRewrites"] = json!(
                     rules["rules"]
@@ -172,9 +256,10 @@ pub(super) async fn run(
                         .is_some_and(|rules| rules.iter().any(is_legacy_rewrite))
                 );
             }
-            Ok(data)
+            Ok(part.editor_data(data))
         }
         Action::RewriteHelp => Ok(json!({"text": include_str!("../../../docs/rewrite-rules.md")})),
+        Action::ScriptHelp => Ok(json!({"text": include_str!("../../../docs/script-rules.md")})),
         Action::Save {
             part,
             previous,
@@ -183,10 +268,20 @@ pub(super) async fn run(
             let current = load(engine, part).await?;
             let (_, list) = part.endpoint();
             let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
+            let previous = previous.map(|entry| part.stored_entry(entry));
+            let entry = entry.map(|entry| part.stored_entry(entry));
+            if part.script_workspace()
+                && previous
+                    .iter()
+                    .chain(entry.iter())
+                    .any(|entry| !part.includes(entry))
+            {
+                return Err("脚本条目类型无效".into());
+            }
             let selected = replace_entry(&mut entries, part, previous.as_ref(), entry)?;
             let mut saved = write(engine, part, current, entries, None).await?;
             saved["selected"] = selected;
-            Ok(saved)
+            Ok(part.editor_data(saved))
         }
         Action::Move { part, key, down } => {
             let current = load(engine, part).await?;
@@ -194,17 +289,17 @@ pub(super) async fn run(
             let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
             let index = entries
                 .iter()
-                .position(|entry| part.key(entry).as_deref() == Some(&key))
+                .position(|entry| part.includes(entry) && part.key(entry).as_deref() == Some(&key))
                 .ok_or("条目不存在")?;
             let destination = if down {
-                index.checked_add(1)
+                (index + 1..entries.len()).find(|next| part.includes(&entries[*next]))
             } else {
-                index.checked_sub(1)
+                (0..index).rev().find(|next| part.includes(&entries[*next]))
             };
-            if let Some(destination) = destination.filter(|index| *index < entries.len()) {
+            if let Some(destination) = destination {
                 entries.swap(index, destination);
             }
-            write(engine, part, current, entries, None).await
+            Ok(part.editor_data(write(engine, part, current, entries, None).await?))
         }
         Action::Regroup { part, from, to } => {
             if matches!(part, Part::Rules)
@@ -216,11 +311,17 @@ pub(super) async fn run(
             let current = load(engine, part).await?;
             let (_, list) = part.endpoint();
             let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
-            if regroup(&mut entries, &from, to.as_deref()) {
-                write(engine, part, current, entries, None).await
+            let saved = if regroup(
+                entries.iter_mut().filter(|entry| part.includes(entry)),
+                part.group_field(),
+                &from,
+                to.as_deref(),
+            ) {
+                write(engine, part, current, entries, None).await?
             } else {
-                Ok(current)
-            }
+                current
+            };
+            Ok(part.editor_data(saved))
         }
         Action::FilesEnabled { enabled, expected } => {
             let current = load(engine, Part::Files).await?;
@@ -479,12 +580,14 @@ async fn load(engine: &DesktopEngine, part: Part) -> Result<Value, String> {
     let mut data = engine
         .request("GET", part.endpoint().0, Value::Null)
         .await?;
-    if matches!(part, Part::Rules) {
+    if matches!(part, Part::Rules) || part.script_workspace() {
         let settings = engine.request("GET", "/settings", Value::Null).await?;
         data["features"] = json!({
             "rewrite":settings["rewriteEnabled"], "breakpoint":settings["breakpointEnabled"], "script":settings["scriptEnabled"],
         });
-        add_rule_behaviors(&mut data);
+        if matches!(part, Part::Rules) {
+            add_rule_behaviors(&mut data);
+        }
     }
     Ok(data)
 }
@@ -526,10 +629,24 @@ fn is_legacy_rewrite(rule: &Value) -> bool {
         })
 }
 
-fn regroup(entries: &mut [Value], from: &str, to: Option<&str>) -> bool {
+fn is_legacy_script(rule: &Value) -> bool {
+    rule["scriptText"].is_null()
+        && ["request", "response"].iter().any(|phase| {
+            ["python", "script", "pythonValue", "scriptValue"]
+                .iter()
+                .any(|key| !rule[*phase][*key].is_null())
+        })
+}
+
+fn regroup<'a>(
+    entries: impl IntoIterator<Item = &'a mut Value>,
+    group_field: &str,
+    from: &str,
+    to: Option<&str>,
+) -> bool {
     let mut changed = false;
     for entry in entries {
-        let Some(group) = entry["group"].as_str() else {
+        let Some(group) = entry[group_field].as_str() else {
             continue;
         };
         let Some(suffix) = group.strip_prefix(from) else {
@@ -540,7 +657,11 @@ fn regroup(entries: &mut [Value], from: &str, to: Option<&str>) -> bool {
         }
         let next = to.map_or_else(String::new, |to| format!("{to}{suffix}"));
         if next != group {
-            entry["group"] = json!(next);
+            if group_field == "folder" && next.is_empty() {
+                entry.as_object_mut().unwrap().remove(group_field);
+            } else {
+                entry[group_field] = json!(next);
+            }
             changed = true;
         }
     }
@@ -567,12 +688,14 @@ fn replace_entry(
     };
     let key = part.key(&entry).ok_or("条目标识不能为空")?;
     let same_group = |current: &Value| {
-        current["group"].as_str().unwrap_or("") == entry["group"].as_str().unwrap_or("")
+        current[part.group_field()].as_str().unwrap_or("")
+            == entry[part.group_field()].as_str().unwrap_or("")
     };
     if entries.iter().enumerate().any(|(index, current)| {
         Some(index) != position
             && (part.key(current).as_deref() == Some(&key)
                 || !matches!(part, Part::Rules)
+                    && part.includes(current)
                     && same_group(current)
                     && current["name"] == entry["name"])
     }) {
@@ -637,12 +760,12 @@ mod tests {
             json!({"name":"Child","group":"Folder/Nested"}),
             json!({"name":"Sibling","group":"Folder2"}),
         ];
-        assert!(regroup(&mut entries, "Folder", Some("Renamed")));
+        assert!(regroup(&mut entries, "group", "Folder", Some("Renamed")));
         assert_eq!(entries[0]["group"], "Renamed");
         assert_eq!(entries[1]["group"], "Renamed/Nested");
         assert_eq!(entries[2]["group"], "Folder2");
-        assert!(!regroup(&mut entries, "Folder", None));
-        assert!(regroup(&mut entries, "Renamed", None));
+        assert!(!regroup(&mut entries, "group", "Folder", None));
+        assert!(regroup(&mut entries, "group", "Renamed", None));
         assert_eq!(entries[0]["group"], "");
         assert_eq!(entries[1]["group"], "");
         assert_eq!(entries[2]["group"], "Folder2");
@@ -673,6 +796,65 @@ mod tests {
             .unwrap(),
             r#"["","改名"]"#
         );
+    }
+
+    #[tokio::test]
+    async fn script_workspace_round_trips_text_rules_and_grouped_sources() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(directory.path().into(), Some(0))
+            .await
+            .unwrap();
+        let mut transfer = Transfer::default();
+        let script = json!({"id":"source","name":"check","group":"A",
+            "kind":"javascript","text":"request.method = 'POST';"});
+        let saved = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::Save {
+                part: Part::Scripts,
+                previous: None,
+                entry: Some(script),
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(saved["scripts"][0]["group"], "A");
+        let text = "example.test reqScript://{A.check}";
+        let rule = json!({"id":"text-rule","name":"Check","group":"A",
+            "enabled":false,"match":{"url":"*"},"text":text});
+        let saved = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::Save {
+                part: Part::ScriptRules,
+                previous: None,
+                entry: Some(rule),
+            },
+        ))
+        .await
+        .unwrap();
+        let mut rule = saved["script_rules"][0].clone();
+        assert_eq!(rule["text"], text);
+        assert_eq!(rule["scriptBindings"]["A.check"], "source");
+        assert_eq!(rule["group"], "A");
+        let previous = rule.clone();
+        rule["group"] = json!("");
+        rule["enabled"] = json!(true);
+        let saved = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::Save {
+                part: Part::ScriptRules,
+                previous: Some(previous),
+                entry: Some(rule),
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(saved["selected"], "text-rule");
+        assert_eq!(saved["script_rules"][0]["enabled"], true);
+        assert!(saved["script_rules"][0].get("group").is_none());
+        engine.stop().await;
     }
 
     #[tokio::test]

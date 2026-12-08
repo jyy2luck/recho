@@ -13,6 +13,8 @@ api.test/items resBody://{response.json}
 
 当根目录同时有名为 `A.a` 的 Value 时，`{A.a}` 优先引用根目录条目。用 `{/A/a}` 可明确引用 A 文件夹里的 `a`。
 
+脚本的请求前与响应后动作见 [脚本规则](script-rules.md)。
+
 ## 五类常用写法
 
 | 类型 | 示例 | 效果 |

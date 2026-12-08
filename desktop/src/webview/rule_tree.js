@@ -1,9 +1,13 @@
 const ruleDrafts = new Map(Object.entries(startupRuleWorkspace.drafts ?? {}));
-const ruleFolders = {files: [], values: [], ...startupRuleWorkspace.folders};
+const ruleFolders = {files: [], values: [], script_rules: [], scripts: [], ...startupRuleWorkspace.folders};
 const ruleValueKinds = {text: '文本', json: 'JSON', javascript: 'JavaScript', python: 'Python'};
+const scriptFileKinds = {python: 'Python', javascript: 'JavaScript'};
+const scriptRuleOperations = ['reqScript', 'resScript', 'includeFilter', 'excludeFilter'];
 const ruleTreeNames = {
   files: ['规则', '新建规则'],
   values: ['Value', '新建 Value'],
+  script_rules: ['规则', '新建规则'],
+  scripts: ['脚本', '新建脚本'],
 };
 let ruleTreeWidth;
 
@@ -77,24 +81,44 @@ function ruleNameTaken(view, name, group, except) {
   return false;
 }
 
+function newRuleTextEntry(view, context) {
+  const group = context.group || '';
+  const id = ruleId();
+  switch (view.part) {
+    case 'files':
+      return {...defaultRuleFile(view.rewriteKind, context), enabled: false};
+    case 'script_rules': {
+      const pattern = context.url ? '$' + context.url.replace(/\s/g, encodeURIComponent) : 'api.example.com/search';
+      const method = /^[A-Z]+$/i.test(context.method ?? '') ? ' includeFilter://m:' + context.method : '';
+      return {id, name: '新建规则', group, enabled: false, match: {url: '*'},
+        text: '# ' + pattern + ' reqScript://{A.check} resScript://{A.format}' + method + '\n'};
+    }
+    case 'scripts': {
+      const kind = context.kind || 'python';
+      const text = kind === 'python' ? 'def onRequest(context, request):\n    return request\n\n\ndef onResponse(context, response):\n    return response\n' : '';
+      return {id, name: '新建脚本', group, kind, text};
+    }
+    default:
+      return {id, name: '新建 Value', group, kind: 'text', text: ''};
+  }
+}
+
 function addRuleText(view, context) {
   if (view.busy || !view.data) return;
   const {part} = view;
   if (!context.copy && !context.migrate && context.name === undefined) {
-    ruleTreePrompt(view, ruleTreeNames[part][0] + '名称', '', name => {
+    ruleTreePrompt(view, ruleTreeNames[part][0] + '名称', '', (name, kind) => {
       if (!name) return '请输入名称';
-      if (ruleNameTaken(view, name, context.group)) return '此目录已有同名条目';
-      addRuleText(view, {...context, name});
-    });
+      if (ruleNameTaken(view, name, context.group)) return '当前文件夹已存在同名条目';
+      addRuleText(view, {...context, name, kind});
+    }, undefined, '新建', part === 'scripts' ? scriptFileKinds : undefined);
     return;
   }
-  let entry = part === 'files'
-    ? {...defaultRuleFile(view.rewriteKind, context), enabled: false}
-    : {id: ruleId(), name: '新建 Value', group: context.group || '', kind: 'text', text: ''};
+  let entry = newRuleTextEntry(view, context);
   if (context.copy) {
     entry = {...context.copy, name: context.copy.name + ' 副本'};
-    if (part === 'files') entry.enabled = false;
-    else entry.id = ruleId();
+    if ('enabled' in entry) entry.enabled = false;
+    if (part !== 'files') entry.id = ruleId();
   }
   if (context.migrate) {
     entry.name = context.migrate.name + '（迁移）';
@@ -127,12 +151,12 @@ function selectRuleText(view, key) {
     button.setAttribute('aria-pressed', String(button.dataset.ruleKey === view.selected));
   }
   if (!item) {
-    editor.append(make('p', '选择条目以编辑', 'muted'));
+    editor.append(make('p', '选择' + ruleTreeNames[part][0] + '以编辑', 'muted'));
     return;
   }
   const {previous, entry} = item;
   const form = make('div', '', 'workspace-editor rule-text-editor');
-  const label = part === 'files' ? '规则内容' : 'Value 内容';
+  const label = ruleTreeNames[part][0] + '内容';
   const source = ruleArea(form, label, entry.text);
   if (part === 'values' && entry.kind === 'text') source.style.fontFamily = 'inherit';
   source.dataset.ruleSource = '';
@@ -140,12 +164,14 @@ function selectRuleText(view, key) {
   source.closest('label').firstChild.remove();
   source.closest('label').classList.add('rule-source-field');
   const diagnostics = make('div', '', 'rule-text-diagnostics');
-  if (part === 'files') {
+  if (part === 'scripts') decorateRuleSource(source, entry.kind);
+  if (part === 'files' || part === 'script_rules') {
     decorateRuleSource(source);
+    const operations = part === 'files' ? ruleOperations : scriptRuleOperations;
     source.addEventListener('keydown', event => {
       if (event.key !== 'Tab' || event.shiftKey || source.readOnly) return;
       const prefix = source.value.slice(0, source.selectionStart).match(/(?:^|\s)([A-Za-z]+)$/)?.[1];
-      const operation = prefix && ruleOperations.find(operation => operation.toLowerCase().startsWith(prefix.toLowerCase()));
+      const operation = prefix && operations.find(operation => operation.toLowerCase().startsWith(prefix.toLowerCase()));
       if (!operation) return;
       event.preventDefault();
       source.setRangeText(operation + '://', source.selectionStart - prefix.length, source.selectionEnd, 'end');
@@ -155,7 +181,7 @@ function selectRuleText(view, key) {
       item.file === previous?.name && (item.group || '') === (previous?.group || ''))) {
       diagnostics.append(workspaceButton('第 ' + diagnostic.line + ' 行 · ' + diagnostic.message, () => focusRuleLine(source, diagnostic.line)));
     }
-  } else {
+  } else if (part === 'values') {
     for (const reference of view.data?.valueReferencesById?.[previous?.id] ?? []) {
       const path = reference.group ? reference.group + '/' + reference.file : reference.file;
       diagnostics.append(workspaceButton(path + ':' + reference.line, () => openRuleSource(reference)));
@@ -184,14 +210,15 @@ function selectRuleText(view, key) {
 }
 
 function updateRuleTreeData(view, data) {
-  view.data = {hasLegacyRewrites: view.data?.hasLegacyRewrites, ...data};
+  view.data = {features: view.data?.features, hasLegacyRewrites: view.data?.hasLegacyRewrites,
+    hasLegacyScripts: view.data?.hasLegacyScripts, ...data};
 }
 
 function saveRuleText(view, key, enable = false) {
   const item = ruleTreeEntries(view).get(key);
   if (view.busy || !item) return;
   const {part} = view;
-  const entry = enable && part === 'files' ? {...item.entry, enabled: true} : item.entry;
+  const entry = enable && (part === 'files' || part === 'script_rules') ? {...item.entry, enabled: true} : item.entry;
   if (!ruleDrafts.has(key) && entry.enabled === item.previous?.enabled) return;
   const source = view.editor.querySelector('[data-rule-source]');
   const focused = document.activeElement === source;
@@ -379,7 +406,7 @@ function changeRuleFolder(view, from, to) {
   });
 }
 
-function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确定') {
+function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确定', languageChoices) {
   view.treePrompt?.remove();
   const form = make('form', '', 'workspace-editor rule-tree-prompt');
   let control;
@@ -392,6 +419,7 @@ function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确�
     control = networkInput(form, label, value);
     control.required = true;
   } else form.append(make('p', label));
+  const language = languageChoices && networkInput(form, '语言', 'python', languageChoices);
   const buttons = make('div', '', 'workspace-toolbar');
   const submit = make('button', submitLabel);
   submit.type = 'submit';
@@ -402,7 +430,7 @@ function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确�
     event.preventDefault();
     if (view.busy) return;
     const next = choices ? control.value : control?.value.trim();
-    const error = apply(next);
+    const error = apply(next, language?.value);
     if (typeof error === 'string' && control) {
       control.setCustomValidity(error);
       control.reportValidity();
@@ -545,6 +573,7 @@ function drawRuleTree(view) {
   const entries = ruleTreeEntries(view);
   const query = view.search.value.trim().toLowerCase();
   const isFile = part === 'files';
+  const isRule = isFile || part === 'script_rules';
   const create = ruleTreeNames[part][1];
   closeRuleTreeMenu?.();
   view.closeRuleDelete?.();
@@ -634,7 +663,7 @@ function drawRuleTree(view) {
     marker.setAttribute('role', 'img');
     marker.setAttribute('aria-label', '未保存');
     let checkbox;
-    if (isFile) {
+    if (isRule) {
       checkbox = make('input');
       checkbox.type = 'checkbox';
       checkbox.checked = previous?.enabled !== false;
@@ -653,6 +682,7 @@ function drawRuleTree(view) {
       if (!view.busy && view.selected !== key) selectRuleText(view, key);
     });
     button.append(make('span', entry.name, 'rule-row-title'));
+    if (part === 'scripts') button.append(make('small', scriptFileKinds[entry.kind], 'script-row-language'));
     button.dataset.ruleKey = key;
     button.setAttribute('aria-pressed', String(key === view.selected));
     button.title = entry.name;
@@ -676,10 +706,10 @@ function drawRuleTree(view) {
         ['移动到…', () => ruleTreePrompt(view, '移动到', current.group || '', next => moveRuleText(view, key, next),
           [...ruleFolderPaths(view)].map(path => [path, path || '根目录']))],
       ];
-      if (!isFile) options.push(['Value 类型…', () => ruleTreePrompt(view, 'Value 类型', current.kind,
+      if (part === 'values') options.push(['Value 类型…', () => ruleTreePrompt(view, 'Value 类型', current.kind,
         kind => changeRuleText(view, key, {kind}), Object.entries(ruleValueKinds))]);
-      else if (previous) for (const [label, down] of [['上移', false], ['下移', true]]) {
-        const files = view.data.files;
+      else if (isRule && previous) for (const [label, down] of [['上移', false], ['下移', true]]) {
+        const files = view.data[part];
         const identity = ruleTextIdentity(part, previous);
         const index = files.findIndex(file => ruleTextIdentity(part, file) === identity);
         options.push([label, () => ruleData(view, {type: 'move', part, key: identity, down}, data => {

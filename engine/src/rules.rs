@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 #[path = "rule_edits.rs"]
 mod edits;
+mod script_files;
 mod transfer;
 pub const MAX_RULE_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) use edits::Modification;
@@ -264,6 +265,7 @@ fn reject_duplicate_value_names(values: &[RuleValue], previous: &[RuleValue]) ->
 struct ValueSources<'a> {
     entries: BTreeMap<&'a str, (ValueKind, Arc<str>)>,
     changed_kinds: HashSet<&'a str>,
+    script_ids: BTreeMap<String, Option<&'a str>>,
 }
 
 impl<'a> ValueSources<'a> {
@@ -286,9 +288,17 @@ impl<'a> ValueSources<'a> {
             })
             .map(|value| value.id.as_str())
             .collect();
+        let script_ids = crate::whistle::value_names(values.iter().filter_map(|value| {
+            matches!(value.kind, ValueKind::Python | ValueKind::Javascript).then_some((
+                value.group.as_str(),
+                value.name.as_str(),
+                value.id.as_str(),
+            ))
+        }));
         Self {
             entries,
             changed_kinds,
+            script_ids,
         }
     }
 
@@ -777,9 +787,25 @@ pub struct Rule {
     mock: Option<Value>,
     #[serde(skip)]
     mock_body: Option<Arc<str>>,
+    #[serde(rename = "scriptText", skip_serializing_if = "Option::is_none")]
+    pub script_text: Option<String>,
+    #[serde(
+        rename = "scriptBindings",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    script_bindings: BTreeMap<String, String>,
+    #[serde(skip)]
+    compiled_scripts: Arc<[script_files::ScriptLine]>,
 }
 impl Rule {
     fn resolve(&mut self, values: &ValueSources<'_>) -> Result<()> {
+        if let Some(text) = &self.script_text {
+            let (lines, bindings) = script_files::compile(text, &self.script_bindings, values)
+                .map_err(|error| Error::bad(format!("脚本规则 {:?} {error}", self.name)))?;
+            self.compiled_scripts = lines.into();
+            self.script_bindings = bindings;
+        }
         for (phase, action) in [
             ("request", &mut self.request),
             ("response", &mut self.response),
@@ -823,9 +849,10 @@ impl Rule {
         if actions.iter().any(|a| a.breakpoint == Some(true)) {
             kinds.push("断点");
         }
-        if actions
-            .iter()
-            .any(|a| a.python().is_some() || a.script().is_some())
+        if self.script_text.is_some()
+            || actions
+                .iter()
+                .any(|a| a.python().is_some() || a.script().is_some())
         {
             kinds.push("脚本");
         }
@@ -852,7 +879,8 @@ impl Rule {
         self.response.as_ref().is_some_and(Action::needs_body)
     }
     fn matches(&self, req: &RequestData) -> bool {
-        self.enabled
+        self.script_text.is_none()
+            && self.enabled
             && (self.r#match.method == "*" || self.r#match.method == req.method)
             && wildcard(&self.r#match.url, &req.url)
             && !self
@@ -860,6 +888,31 @@ impl Rule {
                 .exclude
                 .iter()
                 .any(|pattern| wildcard(pattern, &req.url))
+    }
+
+    fn select_scripts(&self, url: &url::Url, method: &str, selected: &mut Vec<Rule>) {
+        if !self.enabled {
+            return;
+        }
+        for line in self.compiled_scripts.iter() {
+            if line.matches(url, method) {
+                let (request, response) = line.actions();
+                selected.push(Self {
+                    id: self.id.clone(),
+                    name: self.name.clone(),
+                    folder: self.folder.clone(),
+                    enabled: true,
+                    r#match: self.r#match.clone(),
+                    request,
+                    response,
+                    mock: None,
+                    mock_body: None,
+                    script_text: None,
+                    script_bindings: BTreeMap::new(),
+                    compiled_scripts: Arc::default(),
+                });
+            }
+        }
     }
 }
 
@@ -937,6 +990,13 @@ fn validate(values: Value) -> Result<Vec<Rule>> {
         if rule.r#match.method != "*" {
             rule.r#match.method = method(&rule.r#match.method)?;
         }
+        let has_actions = rule.request.is_some() || rule.response.is_some() || rule.mock.is_some();
+        if rule.script_text.is_some() && has_actions {
+            return Err(Error::bad("文本脚本规则只能包含 scriptText"));
+        }
+        if rule.script_text.is_none() && !rule.script_bindings.is_empty() {
+            return Err(Error::bad("只有文本脚本规则支持 scriptBindings"));
+        }
         if let Some(change) = &mut rule.request {
             change.validate("request")?;
         }
@@ -965,8 +1025,10 @@ fn validate(values: Value) -> Result<Vec<Rule>> {
             }
             rule.mock = Some(normalized);
         }
-        if rule.request.is_none() && rule.response.is_none() && rule.mock.is_none() {
-            return Err(Error::bad("Rule needs request, response, or mock"));
+        if !has_actions && rule.script_text.is_none() {
+            return Err(Error::bad(
+                "Rule needs request, response, mock, or scriptText",
+            ));
         }
         result.push(rule);
     }
@@ -1303,6 +1365,7 @@ impl Rules {
         let legacy = saved
             .rules
             .iter()
+            .filter(|rule| settings.script_enabled || rule.script_text.is_none())
             .cloned()
             .map(|mut rule| {
                 if !settings.rewrite_enabled {
@@ -1351,8 +1414,9 @@ impl Rules {
     ) -> Result<(RequestData, Vec<Rule>, Resolved, Arc<Compiled>)> {
         let (legacy, files) = self.snapshot();
         let resolved = files.resolve(&req);
+        let script_url = Self::script_url(&legacy, &req);
         let redirected = resolved.rewrite_url(&mut req, changes)?;
-        let (req, selected) = Self::prepare_legacy(legacy, req, changes, redirected)?;
+        let (req, selected) = Self::prepare_legacy(legacy, req, changes, redirected, script_url)?;
         Ok((req, selected, resolved, files))
     }
     pub(crate) fn compiled_files(&self) -> Arc<Compiled> {
@@ -1365,24 +1429,54 @@ impl Rules {
     }
     #[cfg(test)]
     pub fn matching(&self, request: &RequestData) -> Vec<Rule> {
-        self.snapshot()
-            .0
-            .into_iter()
-            .filter(|r| r.matches(request))
-            .collect()
+        let rules = self.snapshot().0;
+        let script_url = Self::script_url(&rules, request);
+        Self::select_rules(rules, request, None, script_url.as_ref())
     }
     pub fn prepare(
         &self,
         req: RequestData,
         changes: &mut Vec<RuleChange>,
     ) -> Result<(RequestData, Vec<Rule>)> {
-        Self::prepare_legacy(self.snapshot().0, req, changes, false)
+        let rules = self.snapshot().0;
+        let script_url = Self::script_url(&rules, &req);
+        Self::prepare_legacy(rules, req, changes, false, script_url)
+    }
+
+    fn script_url(rules: &[Rule], request: &RequestData) -> Option<url::Url> {
+        if rules
+            .iter()
+            .any(|rule| rule.enabled && !rule.compiled_scripts.is_empty())
+        {
+            return url::Url::parse(&request.url).ok();
+        }
+        None
+    }
+
+    fn select_rules(
+        rules: Vec<Rule>,
+        request: &RequestData,
+        redirect_rule: Option<&str>,
+        script_url: Option<&url::Url>,
+    ) -> Vec<Rule> {
+        let mut selected = Vec::new();
+        for rule in rules {
+            if rule.script_text.is_some() {
+                if let Some(url) = script_url {
+                    rule.select_scripts(url, &request.method, &mut selected);
+                }
+            } else if rule.matches(request) || redirect_rule == Some(&rule.id) {
+                selected.push(rule);
+            }
+        }
+        selected
     }
     fn prepare_legacy(
         snapshot: Vec<Rule>,
         mut req: RequestData,
         changes: &mut Vec<RuleChange>,
         already_redirected: bool,
+        script_url: Option<url::Url>,
     ) -> Result<(RequestData, Vec<Rule>)> {
         let redirect = (!already_redirected)
             .then(|| {
@@ -1426,10 +1520,8 @@ impl Rules {
                 false,
             );
         }
-        let mut selected: Vec<Rule> = snapshot
-            .into_iter()
-            .filter(|rule| rule.matches(&req) || legacy.as_deref() == Some(&rule.id))
-            .collect();
+        let mut selected =
+            Self::select_rules(snapshot, &req, legacy.as_deref(), script_url.as_ref());
         for rule in &mut selected {
             if let Some(action) = &mut rule.request {
                 action.redirect = None;

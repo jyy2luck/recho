@@ -788,7 +788,7 @@ impl HostTarget {
 }
 
 #[derive(Debug)]
-enum Pattern {
+pub(crate) enum Pattern {
     All,
     Url {
         scheme: Option<String>,
@@ -801,7 +801,7 @@ enum Pattern {
     },
 }
 impl Pattern {
-    fn parse(text: &str) -> Result<Self> {
+    pub(crate) fn parse(text: &str) -> Result<Self> {
         if text == "*" {
             return Ok(Self::All);
         }
@@ -854,7 +854,7 @@ impl Pattern {
             authority_only: !rest.contains(['/', '?']),
         })
     }
-    fn matches(&self, url: &Url, tunnel: bool) -> bool {
+    pub(crate) fn matches(&self, url: &Url, tunnel: bool) -> bool {
         let Self::Url {
             scheme,
             host,

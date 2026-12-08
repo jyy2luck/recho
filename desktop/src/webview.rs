@@ -111,6 +111,8 @@ struct CaptureHeaderColumn {
 enum RuleFolderPart {
     Files,
     Values,
+    ScriptRules,
+    Scripts,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -126,6 +128,8 @@ struct RuleDraft {
 struct RuleFolders {
     files: Vec<String>,
     values: Vec<String>,
+    script_rules: Vec<String>,
+    scripts: Vec<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -593,6 +597,8 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                 match part {
                     RuleFolderPart::Files => rule_workspace.folders.files = folders,
                     RuleFolderPart::Values => rule_workspace.folders.values = folders,
+                    RuleFolderPart::ScriptRules => rule_workspace.folders.script_rules = folders,
+                    RuleFolderPart::Scripts => rule_workspace.folders.scripts = folders,
                 }
                 save_rule_workspace(&rule_workspace);
             }

@@ -229,18 +229,19 @@ impl Conflicts<'_> {
 }
 
 fn rule_references(rule: &Rule, id: &str) -> bool {
-    [&rule.request, &rule.response]
-        .into_iter()
-        .flatten()
-        .any(|action| {
-            [
-                &action.body_value,
-                &action.script_value,
-                &action.python_value,
-            ]
+    rule.script_bindings.values().any(|value| value == id)
+        || [&rule.request, &rule.response]
             .into_iter()
-            .any(|value| value.as_deref() == Some(id))
-        })
+            .flatten()
+            .any(|action| {
+                [
+                    &action.body_value,
+                    &action.script_value,
+                    &action.python_value,
+                ]
+                .into_iter()
+                .any(|value| value.as_deref() == Some(id))
+            })
         || rule
             .mock
             .as_ref()
@@ -249,6 +250,11 @@ fn rule_references(rule: &Rule, id: &str) -> bool {
 }
 
 fn remap_rule_values(rule: &mut Rule, ids: &BTreeMap<String, String>) {
+    for id in rule.script_bindings.values_mut() {
+        if let Some(target) = ids.get(id) {
+            id.clone_from(target);
+        }
+    }
     for action in [&mut rule.request, &mut rule.response]
         .into_iter()
         .flatten()

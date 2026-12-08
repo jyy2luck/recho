@@ -44,8 +44,8 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
   });
 }
 
-function renderRules(target, {category = 'rewrite', part = category === 'rewrite' ? 'files' : 'rules', rewriteKind = 'replaceRequest', capture, source, selections = new Map()} = {}) {
-  const toolbar = make('header', '', 'workspace-toolbar');
+function renderRules(target, {category = 'rewrite', part = category === 'rewrite' ? 'files' : category === 'script' ? 'script_rules' : 'rules', rewriteKind = 'replaceRequest', capture, source, selections = new Map()} = {}) {
+  const toolbar = make('header', '', category === 'script' ? 'workspace-toolbar script-workspace-toolbar' : 'workspace-toolbar');
   const error = make('p', '', 'workspace-error');
   error.setAttribute('role', 'alert');
   const area = make('div', '', 'rule-workspace-split');
@@ -55,12 +55,13 @@ function renderRules(target, {category = 'rewrite', part = category === 'rewrite
   const editor = make('section', '', 'rule-workspace-editor');
   const search = make('input');
   search.type = 'search';
-  search.placeholder = part === 'values' ? '搜索 Values' : category === 'script' ? '搜索脚本' : '搜索规则';
+  search.placeholder = part === 'values' ? '搜索 Values' : part === 'scripts' ? '搜索脚本' : '搜索规则';
   search.setAttribute('aria-label', search.placeholder);
   sidebar.append(search, actions, items);
   if (part === 'rules') area.append(sidebar, editor);
   else {
     area.classList.add('rule-text-workspace');
+    if (category === 'script') area.classList.add('script-workspace-split');
     area.append(sidebar, ruleTreeDivider(area, sidebar), editor);
   }
   target.replaceChildren(toolbar, error, area);
@@ -185,7 +186,17 @@ function drawRules(view) {
     toolbar.append(kinds, parts);
     controls = parts;
   }
-  if (part === 'rules' && category) {
+  if (category === 'script') {
+    const tabs = make('div', '', 'workspace-toolbar script-workspace-tabs');
+    tabs.setAttribute('aria-label', '脚本工作区');
+    for (const [key, label] of [['script_rules', '规则'], ['scripts', '脚本']]) {
+      const tab = workspaceButton(label, () => switchTab(key));
+      tab.setAttribute('aria-pressed', String(part === key));
+      tabs.append(tab);
+    }
+    toolbar.append(tabs);
+  }
+  if (category === 'script' || part === 'rules' && category) {
     const current = view.data?.features?.[category] !== false;
     const toggle = networkInput(toolbar, '启用' + ruleFeatures[category], current, 'checkbox');
     toggle.addEventListener('change', () => {
@@ -193,10 +204,6 @@ function drawRules(view) {
       if (view.busy) { toggle.checked = current; return; }
       ruleData(view, {type: 'feature', feature: category, enabled, expected: current}, () => loadRules(view));
     });
-    if (category === 'script') toolbar.append(
-      workspaceButton('脚本控制台', () => withRuleConfirmation(view, openRuleLogs)),
-      workspaceButton('Python 环境', () => withRuleConfirmation(view, openScriptRuntime)),
-    );
     if (category === 'breakpoint') toolbar.append(workspaceButton('待处理断点 (' + pendingBreakpoints.length + ')', openBreakpointQueue));
   }
   if (part === 'files') {
@@ -213,6 +220,15 @@ function drawRules(view) {
     });
   }
   const tools = make('div', '', 'workspace-toolbar rule-workspace-tools');
+  if (category === 'script') {
+    if (part === 'rules') tools.append(workspaceButton('返回规则', () => switchTab('script_rules')));
+    else if (view.data?.hasLegacyScripts) tools.append(workspaceButton('管理旧脚本', () => switchTab('rules')));
+    tools.append(
+      workspaceButton('脚本控制台', () => withRuleConfirmation(view, openRuleLogs)),
+      workspaceButton('Python 环境', () => withRuleConfirmation(view, openScriptRuntime)),
+      workspaceButton('语法帮助', () => withRuleConfirmation(view, openScriptHelp)),
+    );
+  }
   if (category === 'rewrite') {
     if (part === 'rules' || view.data?.hasLegacyRewrites) {
       tools.append(workspaceButton(part === 'rules' ? '返回 Rules' : '管理旧规则', () => switchTab(part === 'rules' ? 'files' : 'rules')));
@@ -1141,12 +1157,20 @@ function openRuleSource(source) {
 }
 
 function openRewriteHelp() {
-  ruleRequest({type: 'rewrite_help'}, (data, error) => {
+  openRuleHelp('rewrite_help', '重写语法帮助');
+}
+
+function openScriptHelp() {
+  openRuleHelp('script_help', '脚本语法帮助');
+}
+
+function openRuleHelp(type, title) {
+  ruleRequest({type}, (data, error) => {
     if (error) return report(error, true);
     const root = make('div', '', 'workspace-editor rewrite-help');
     const content = ruleArea(root, '规则语法与示例', data.text, 22);
     content.readOnly = true;
-    dialog('重写语法帮助', root);
+    dialog(title, root);
   });
 }
 

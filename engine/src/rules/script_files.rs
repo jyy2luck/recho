@@ -1,0 +1,186 @@
+use std::collections::BTreeMap;
+
+use url::Url;
+
+use super::{Action, ValueKind, ValueSources, method};
+use crate::{
+    whistle::{Pattern, rule_tokens},
+    wire::{Error, Result},
+};
+
+type Bindings = BTreeMap<String, String>;
+
+pub(super) struct ScriptLine {
+    pattern: Pattern,
+    include: Vec<String>,
+    exclude: Vec<String>,
+    request: Option<Action>,
+    response: Option<Action>,
+}
+
+impl ScriptLine {
+    pub(super) fn matches(&self, url: &Url, method: &str) -> bool {
+        (self.include.is_empty() || self.include.iter().any(|value| value == method))
+            && !self.exclude.iter().any(|value| value == method)
+            && self.pattern.matches(url, method == "CONNECT")
+    }
+
+    pub(super) fn actions(&self) -> (Option<Action>, Option<Action>) {
+        (self.request.clone(), self.response.clone())
+    }
+}
+
+pub(super) fn compile(
+    text: &str,
+    saved: &Bindings,
+    values: &ValueSources<'_>,
+) -> Result<(Vec<ScriptLine>, Bindings)> {
+    let mut compiled = Vec::new();
+    let mut bindings = Bindings::new();
+    for (index, line) in text.lines().enumerate() {
+        let mut tokens = rule_tokens(line);
+        let Some(pattern) = tokens.next() else {
+            continue;
+        };
+        let line = parse_line(pattern, tokens, saved, &mut bindings, values)
+            .map_err(|error| Error::bad(format!("第 {} 行：{error}", index + 1)))?;
+        compiled.push(line);
+    }
+    Ok((compiled, bindings))
+}
+
+fn parse_line<'a>(
+    pattern: &str,
+    tokens: impl Iterator<Item = &'a str>,
+    saved: &Bindings,
+    bindings: &mut Bindings,
+    values: &ValueSources<'_>,
+) -> Result<ScriptLine> {
+    let mut line = ScriptLine {
+        pattern: Pattern::parse(pattern)?,
+        include: Vec::new(),
+        exclude: Vec::new(),
+        request: None,
+        response: None,
+    };
+    for token in tokens {
+        let (operation, operand) = token
+            .split_once("://")
+            .ok_or_else(|| Error::bad(format!("不支持的脚本操作 {token}")))?;
+        let action = match operation {
+            "reqScript" => &mut line.request,
+            "resScript" => &mut line.response,
+            "includeFilter" | "excludeFilter" => {
+                let operand = operand
+                    .strip_prefix("m:")
+                    .or_else(|| operand.strip_prefix("method:"))
+                    .ok_or_else(|| Error::bad("脚本方法过滤使用 includeFilter://m:GET"))?;
+                let filter = if operation == "includeFilter" {
+                    &mut line.include
+                } else {
+                    &mut line.exclude
+                };
+                filter.push(method(operand)?);
+                continue;
+            }
+            _ => return Err(Error::bad(format!("不支持的脚本操作 {operation}://"))),
+        };
+        if action.is_some() {
+            return Err(Error::bad(format!("每行只能写一个 {operation}")));
+        }
+        let name = operand
+            .strip_prefix('{')
+            .and_then(|operand| operand.strip_suffix('}'))
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| Error::bad(format!("{operation} 需要 {{脚本名称}}")))?;
+        let id = if let Some(id) = bindings.get(name).or_else(|| saved.get(name)) {
+            id.clone()
+        } else {
+            match values.script_ids.get(name) {
+                Some(Some(id)) => (*id).to_owned(),
+                Some(None) => {
+                    return Err(Error::bad(format!(
+                        "多个脚本匹配 {{{name}}}，请使用唯一名称"
+                    )));
+                }
+                None => return Err(Error::bad(format!("找不到脚本 {{{name}}}"))),
+            }
+        };
+        let source = values.resolve(&id, operation, &[ValueKind::Python, ValueKind::Javascript])?;
+        let mut resolved = Action::default();
+        if values.entries[&id.as_str()].0 == ValueKind::Python {
+            resolved.resolved.python = Some(source);
+        } else {
+            resolved.resolved.script = Some(source);
+        }
+        bindings.insert(name.to_owned(), id);
+        *action = Some(resolved);
+    }
+    if line.request.is_none() && line.response.is_none() {
+        return Err(Error::bad("每行需要 reqScript 或 resScript"));
+    }
+    Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Rules;
+    use crate::wire::{RequestData, ResponseData};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn text_script_rules_run_both_phases_and_preserve_script_ids_on_rename() {
+        let directory = tempfile::tempdir().unwrap();
+        let rules = Rules::open(directory.path(), 1_000, 1_000);
+        let scripts = json!([
+            {"id":"req","group":"My Folder","name":"check","kind":"javascript",
+             "text":"request.headers['x-checked'] = 'first';"},
+            {"id":"res","group":"B","name":"check","kind":"python",
+             "text":"def onResponse(context, response):\n    response.headers['x-format'] = response.request.headers['x-checked']\n    return response\n"}
+        ]);
+        rules.set_values(scripts.clone(), &json!([])).unwrap();
+        let text = "api.test/v1 reqScript://{My Folder.check} resScript://{B.check} includeFilter://m:GET # comment";
+        let saved = rules
+            .set(json!([{"id":"text","match":{"url":"*"},"scriptText":text}]))
+            .unwrap();
+        assert_eq!(
+            saved["rules"][0]["scriptBindings"],
+            json!({"My Folder.check":"req","B.check":"res"})
+        );
+        let request: RequestData = serde_json::from_value(json!({
+            "method":"GET", "url":"https://api.test/v1/item", "headers":{}
+        }))
+        .unwrap();
+        let in_flight = rules.matching(&request);
+        let mut moved = scripts.clone();
+        moved[0]["name"] = json!("renamed");
+        moved[0]["group"] = json!("Other/Sub");
+        moved[0]["text"] = json!("request.headers['x-checked'] = 'second';");
+        rules.set_values(moved.clone(), &scripts).unwrap();
+        assert!(rules.set_values(json!([moved[1]]), &moved).is_err());
+        let reopened = Rules::open(directory.path(), 1_000, 1_000);
+        assert_eq!(reopened.get(), saved);
+        for (selected, expected) in [
+            (in_flight, "first"),
+            (reopened.matching(&request), "second"),
+        ] {
+            assert_eq!(selected.len(), 1);
+            let (request, mock) = rules
+                .apply_request(request.clone(), &selected)
+                .await
+                .unwrap();
+            assert!(mock.is_none());
+            let response: ResponseData = serde_json::from_value(json!({"status":200})).unwrap();
+            let output = rules
+                .apply_response(&request, response, &selected)
+                .await
+                .unwrap();
+            assert_eq!(output.headers["x-format"], expected);
+        }
+        let request = RequestData {
+            method: "POST".into(),
+            ..request
+        };
+        assert!(reopened.matching(&request).is_empty());
+    }
+}

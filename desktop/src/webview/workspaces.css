@@ -65,6 +65,30 @@
 .rewrite-tabs { padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .rule-text-controls > .rule-workspace-tools { flex-basis: auto; margin: 0 0 0 auto; }
 .rule-text-controls > label { display: flex; align-items: center; gap: 4px; }
+.script-workspace-toolbar {
+  gap: 8px 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.script-workspace-toolbar > label { display: flex; align-items: center; gap: 4px; }
+.script-workspace-tabs, .script-workspace-toolbar > .rule-workspace-tools { margin: 0; }
+.script-workspace-tabs {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--side);
+}
+.script-workspace-tabs button { min-width: 62px; border-color: transparent; background: transparent; }
+.script-workspace-tabs button[aria-pressed="true"] { background: var(--selected); }
+.script-workspace-toolbar > .rule-workspace-tools { flex: 0 1 auto; margin-inline-start: auto; }
+.script-workspace-split { padding-top: 3px; }
+.script-workspace-split .rule-workspace-row > button {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+.script-row-language { white-space: nowrap; }
 #shell-dialog-content:has(> .rewrite-help), .rewrite-help, .rewrite-help label {
   display: flex;
   flex-direction: column;
