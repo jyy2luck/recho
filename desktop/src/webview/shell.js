@@ -1394,7 +1394,8 @@ function selectedAction(action, rows = captures.getSelected()) {
   }
   if (action === 'compare') {
     const ids = rows.filter(row => !row.incognito).map(row => row.id);
-    if (ids.length === 2) send({ type: 'save_records', kind: 'compare_now', ids });
+    if (rows.length !== 2 || ids.length !== 2) return;
+    send({ type: 'save_records', kind: 'compare_now', ids });
     return library.open(true);
   }
   if (['create-file-rule', 'add-rewrite', 'add-breakpoint', 'add-script'].includes(action))

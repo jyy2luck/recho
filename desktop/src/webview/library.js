@@ -143,13 +143,20 @@ function initializeLibrary() {
     const output = compare ? model.diff : preview;
     if (output) {
       if (output.partial) detail.append(make('p', '包含不完整正文，仅显示已保存内容。', 'library-partial'));
-      const text = make('pre');
-      if (compare) {
+      if (compare && output.text == null) {
+        detail.append(make('p', '报文超过逐行对比上限，可分别查看两份报文。', 'muted'));
+        for (const [label, key] of [['第一份报文', 'before'], ['第二份报文', 'after']]) {
+          const section = make('details');
+          section.append(make('summary', label), make('pre', output[key]));
+          detail.append(section);
+        }
+      } else if (compare) {
+        const text = make('pre');
         const lines = document.createDocumentFragment();
         for (const line of output.text.split('\n')) lines.append(make('span', line + '\n', line[0] === '+' ? 'diff-added' : line[0] === '-' ? 'diff-removed' : ''));
         text.append(lines);
-      } else text.textContent = output.text;
-      detail.append(text);
+        detail.append(text);
+      } else detail.append(make('pre', output.text));
     } else detail.append(make('p', compare ? '选择两条记录逐行对比。' : '选择书签查看已保存的请求和响应。', 'muted'));
   }
 

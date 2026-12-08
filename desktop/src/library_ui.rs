@@ -107,13 +107,24 @@ pub(super) fn message(value: &Value) -> String {
     )
 }
 
-pub(super) fn line_diff(before: &str, after: &str) -> String {
+pub(super) fn line_diff(before: &str, after: &str) -> Option<String> {
     let left: Vec<_> = before.split('\n').collect();
     let right: Vec<_> = after.split('\n').collect();
+    let head = left.iter().zip(&right).take_while(|(a, b)| a == b).count();
+    let tail = left[head..]
+        .iter()
+        .rev()
+        .zip(right[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let shared_head = &left[..head];
+    let shared_tail = &left[left.len() - tail..];
+    let left = &left[head..left.len() - tail];
+    let right = &right[head..right.len() - tail];
     let width = right.len() + 1;
     let cells = (left.len() + 1).saturating_mul(width);
     if cells > 1_000_000 || before.len().saturating_add(after.len()) > 2 * DIFF_LIMIT {
-        return "报文超过逐行对比上限。".into();
+        return None;
     }
     let mut lengths = vec![0u32; cells];
     for i in (0..left.len()).rev() {
@@ -126,6 +137,11 @@ pub(super) fn line_diff(before: &str, after: &str) -> String {
         }
     }
     let mut output = String::with_capacity(before.len() + after.len());
+    for line in shared_head {
+        output.push_str("  ");
+        output.push_str(line);
+        output.push('\n');
+    }
     let (mut i, mut j) = (0, 0);
     while i < left.len() || j < right.len() {
         let (prefix, line) = if i < left.len() && j < right.len() && left[i] == right[j] {
@@ -145,7 +161,12 @@ pub(super) fn line_diff(before: &str, after: &str) -> String {
         output.push_str(line);
         output.push('\n');
     }
-    output
+    for line in shared_tail {
+        output.push_str("  ");
+        output.push_str(line);
+        output.push('\n');
+    }
+    Some(output)
 }
 
 #[cfg(test)]
@@ -155,12 +176,15 @@ mod tests {
     #[test]
     fn line_diff_aligns_later_common_lines() {
         assert_eq!(
-            line_diff("same\nold\ntail", "same\nnew\ntail"),
+            line_diff("same\nold\ntail", "same\nnew\ntail").unwrap(),
             "  same\n- old\n+ new\n  tail\n"
         );
-        assert_eq!(
-            line_diff(&"a\n".repeat(1_000), &"b\n".repeat(1_000)),
-            "报文超过逐行对比上限。"
+        let shared = "same\n".repeat(2_000);
+        assert!(
+            line_diff(&format!("{shared}old"), &format!("{shared}new"))
+                .unwrap()
+                .ends_with("- old\n+ new\n")
         );
+        assert!(line_diff(&"a\n".repeat(1_000), &"b\n".repeat(1_000)).is_none());
     }
 }

@@ -89,7 +89,12 @@ fn list(document: &Value, key: &str) -> Result<Value, String> {
         .filter_map(|id| pool.iter().find(|item| item["id"] == *id))
         .collect();
     let diff = if let [left, right] = pair.as_slice() {
-        json!({"text":line_diff(&message(left), &message(right)), "partial":incomplete(left) || incomplete(right)})
+        let (before, after) = (message(left), message(right));
+        let partial = incomplete(left) || incomplete(right);
+        match line_diff(&before, &after) {
+            Some(text) => json!({"text":text,"partial":partial}),
+            None => json!({"before":before,"after":after,"partial":partial}),
+        }
     } else {
         Value::Null
     };

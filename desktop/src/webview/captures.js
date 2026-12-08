@@ -661,7 +661,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
         case "export_har": button.disabled = !onAction || comparable !== selection.size; break;
         case "bookmark":
         case "add_compare": button.disabled = !onAction || record.incognito; break;
-        case "compare": button.disabled = !onAction || record.incognito || comparable < 2; break;
+        case "compare": button.disabled = !onAction || selection.size !== 2 || comparable !== 2; break;
         case "create-file-rule": button.disabled = !onAction || !/^https?:\/\//.test(record.url); break;
         case "add-mirror":
         case "add-gateway": button.disabled = !onAction || !/^(https?|wss?):\/\//.test(record.url); break;
