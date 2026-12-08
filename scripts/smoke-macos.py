@@ -196,6 +196,17 @@ try:
     ui("key", 122)  # F1 returns to the capture workbench.
     report["network_condition_settings"] = True
 
+    ui("press", "极速")
+    wait_for(lambda: any("极速" in labels(node) and node.get("AXValue") in ("1", 1, True) for node in window_nodes()))
+    proxy("/turbo", b"capture continues while the list is frozen")
+    wait_for(lambda: len(api("/state")["sessions"]) == 1)
+    assert "共 0 项" in tree() and "/turbo" not in tree()
+    ui("press", "极速")
+    wait_for(lambda: "/turbo" in tree() and "共 1 项" in tree())
+    ui("press", "清空捕获")
+    wait_for(lambda: not api("/state")["sessions"] and "共 0 项" in tree())
+    report["turbo"] = True
+
     phase = "capture_controls"
     ui("press", "抓包保存")
     click_prefix("实时列表上限")

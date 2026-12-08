@@ -28,6 +28,9 @@ pub(super) enum Command {
     Capture {
         running: bool,
     },
+    Turbo {
+        enabled: bool,
+    },
     Clear {
         group: Option<String>,
     },
@@ -324,6 +327,7 @@ fn deserialize_phase<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Phase
 #[derive(Clone, PartialEq, Serialize)]
 pub(super) struct Status {
     running: bool,
+    turbo: bool,
     port: u16,
     host: Ipv4Addr,
     group: String,
@@ -590,6 +594,7 @@ async fn run(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut previous_status = None;
     let mut group = None;
+    let mut turbo = false;
     let mut previous_error = None;
     let mut file_picker = JoinSet::<(HarAction, Result<Option<PathBuf>, String>)>::new();
     let mut body_save: Option<response::SaveHandle> = None;
@@ -703,6 +708,16 @@ async fn run(
                         }
                     }
                 }
+                Some(Command::Turbo { enabled }) => {
+                    if turbo != enabled {
+                        turbo = enabled;
+                        engine.pause_capture_updates(turbo);
+                        if !turbo {
+                            group = None;
+                        }
+                    }
+                    Ok(())
+                }
                 Some(Command::SystemProxy { enabled }) => {
                     previous_status = None;
                     let status = engine.status().await;
@@ -768,16 +783,22 @@ async fn run(
                         engine.discard_captures(&target, None).map(|_| {
                             if target != active {
                                 publish(Message::Rows { group: target, replace: true, rows: Vec::new(), removed: BTreeSet::new() });
+                            } else if turbo {
+                                group = None;
                             }
                             publish(Message::Notice { message: "捕获已清空".into() });
                         })
                     }
                 }
-                Some(Command::HideCaptures { group, ids }) => {
-                    if !valid_group(&group) || ids.is_empty() {
+                Some(Command::HideCaptures { group: target, ids }) => {
+                    if !valid_group(&target) || ids.is_empty() {
                         Err("请选择要移除的抓包".into())
                     } else {
-                        engine.discard_captures(&group, Some(&ids)).map(|_| ())
+                        engine.discard_captures(&target, Some(&ids)).map(|_| {
+                            if turbo && group.as_deref() == Some(target.as_str()) {
+                                group = None;
+                            }
+                        })
                     }
                 }
                 Some(Command::Archive) => {
@@ -1127,6 +1148,7 @@ async fn run(
         let status = engine.status().await;
         let current_status = Status {
             running: status.running,
+            turbo,
             port: status.port,
             host,
             group: status.group.clone(),
@@ -1150,22 +1172,22 @@ async fn run(
             previous_status = Some(current_status);
         }
         let mut error = status.history_error;
-        match engine.capture_batch(
-            &status.group,
-            group.as_deref() != Some(status.group.as_str()),
-        ) {
-            Ok(batch) => {
-                group = Some(status.group);
-                if let Some(batch) = batch {
-                    publish(Message::Rows {
-                        group: batch.group,
-                        replace: batch.replace,
-                        rows: batch.rows.into_values().collect(),
-                        removed: batch.removed,
-                    });
+        let switched = group.as_deref() != Some(status.group.as_str());
+        if !turbo || switched {
+            match engine.capture_batch(&status.group, switched) {
+                Ok(batch) => {
+                    group = Some(status.group);
+                    if let Some(batch) = batch {
+                        publish(Message::Rows {
+                            group: batch.group,
+                            replace: batch.replace,
+                            rows: batch.rows.into_values().collect(),
+                            removed: batch.removed,
+                        });
+                    }
                 }
+                Err(message) => error = Some(message),
             }
-            Err(message) => error = Some(message),
         }
         if error != previous_error {
             if let Some(message) = &error {
