@@ -151,7 +151,8 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     const address = (host, port) => !host || port == null ? show(host) : `${host.includes(':') ? `[${host}]` : host}:${port}`;
     target.append(table([
       ["方法", original?.start_line?.split(' ', 1)[0] || row.method],
-      ["协议", row.protocol || "—"],
+      [row.client_protocol && row.server_ip && row.method !== 'CONNECT' && !row.websocket ? "代理 → 上游协议" : "协议", row.protocol || "—"],
+      ...(row.client_protocol ? [["客户端 → 代理协议", row.client_protocol]] : []),
       ["应用程序", row.application_inferred ? `${row.application}（根据 User-Agent 推断）` : row.application || "—"],
       ["状态", row.status || "—"],
       ["客户端", address(row.client_ip, row.client_port)],

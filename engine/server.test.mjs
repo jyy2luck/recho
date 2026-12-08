@@ -1550,6 +1550,54 @@ test('MITM negotiates HTTP2 end to end and preserves gRPC payloads and trailers'
   const recorded=(await api('/state')).value.sessions.find(s=>s.url.endsWith('/service/Method'));assert.equal(recorded.protocol,'HTTP/2');assert.match(recorded.responseTrailers,/grpc-status: 0/);assert.equal(recorded.grpcMessages.length,2);assert.equal(recorded.grpcMessages[1].fields[1].value.text,'hi');
 });
 
+test('captures complete length-delimited HTTP2 responses through an HTTP1 client', { timeout: 10000 }, async t => {
+  const authority = await createCertificateAuthority(directory);
+  const certificate = await authority.certificateForHost('127.0.0.1');
+  const server = http2.createSecureServer(certificate);
+  const sessions = new Set();
+  server.on('session', session => {
+    sessions.add(session);
+    session.once('close', () => sessions.delete(session));
+  });
+  server.on('stream', stream => {
+    stream.respond({ ':status': 200, 'content-type': 'text/plain', 'content-length': 12 });
+    stream.write('hello recho!');
+  });
+  const port = await listen(server);
+  t.after(async () => {
+    for (const session of sessions) session.destroy();
+    await new Promise(resolve => server.close(resolve));
+    await api('/proxy', 'POST', { interceptTLS: false });
+  });
+  await api('/proxy', 'POST', { interceptTLS: true });
+  await verifyCA();
+  const raw = await tunnel(`127.0.0.1:${port}`);
+  const secure = tls.connect({ socket: raw, host: '127.0.0.1', ca, ALPNProtocols: ['http/1.1'] });
+  t.after(() => secure.destroy());
+  await once(secure, 'secureConnect');
+  assert.equal(secure.alpnProtocol, 'http/1.1');
+  const url = `https://127.0.0.1:${port}/split-protocol`;
+  secure.write(`GET /split-protocol HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`);
+  let response = '';
+  for await (const chunk of secure) {
+    response += chunk.toString();
+    if (response.endsWith('hello recho!')) break;
+  }
+  assert.match(response, /^HTTP\/1\.1 200 .*\r\n/);
+  assert.ok(response.endsWith('hello recho!'));
+  let recorded;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    recorded = (await api('/state')).value.sessions.find(session => session.url === url);
+    if (recorded?.responseFinishedAt || recorded?.error) break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(recorded.protocol, 'HTTP/2');
+  assert.equal(recorded.clientProtocol, 'HTTP/1.1');
+  assert.equal(recorded.responseBytes, 12);
+  assert.equal(recorded.error, null);
+  assert.ok(recorded.responseFinishedAt);
+});
+
 test('binary breakpoints expose editable base64 and validate before resuming both phases', async t=>{
   t.after(()=>api('/rules','PUT',{rules:[]}));const url=`http://127.0.0.1:${origin.address().port}/binary-echo`;
   await api('/rules','PUT',{rules:[{match:{url},request:{breakpoint:true},response:{breakpoint:true}}]});

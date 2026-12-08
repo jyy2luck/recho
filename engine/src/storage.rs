@@ -255,6 +255,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub har_creator: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub har_sizes: Option<[Option<usize>; 3]>,
@@ -1217,6 +1219,7 @@ impl Recording {
             connection_id: None,
             stream_id: None,
             proxy: None,
+            client_protocol: None,
             har_creator: None,
             har_sizes: None,
             pending: true,

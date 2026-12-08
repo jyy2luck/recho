@@ -570,21 +570,27 @@ impl Drop for Driver {
 struct FinishGuard {
     record: Record,
     armed: bool,
+    response_length: Option<u64>,
 }
 impl FinishGuard {
     fn new(record: Record) -> Self {
         Self {
             record,
             armed: true,
+            response_length: None,
         }
     }
 }
 impl Drop for FinishGuard {
     fn drop(&mut self) {
         if self.armed {
-            self.record.lock().unwrap().finish(Some(
-                "Client disconnected before the request completed".into(),
-            ));
+            let mut record = self.record.lock().unwrap();
+            // A downstream length-delimited response can finish before Hyper polls for upstream EOF.
+            let complete = self.response_length == Some(record.response.length as u64)
+                && record.session.request_finished_at.is_some();
+            record.finish(
+                (!complete).then(|| "Client disconnected before the request completed".into()),
+            );
         }
     }
 }
@@ -643,6 +649,7 @@ impl CaptureConnection {
 struct CaptureStream {
     connection: CaptureConnection,
     id: Option<u64>,
+    client_version: hyper::Version,
 }
 
 impl CaptureStream {
@@ -652,6 +659,14 @@ impl CaptureStream {
         recording.session.connection_id = Some(self.connection.id);
         recording.session.stream_id = self.id;
         recording.session.proxy = Some(self.connection.proxy.to_owned());
+        recording.session.client_protocol = Some(
+            match self.client_version {
+                hyper::Version::HTTP_10 => "HTTP/1.0",
+                hyper::Version::HTTP_2 => "HTTP/2",
+                _ => "HTTP/1.1",
+            }
+            .into(),
+        );
     }
 }
 impl HttpBody for ObservedBody {
@@ -1499,12 +1514,15 @@ impl Engine {
             let service = service_fn(move |mut request: Request<Incoming>| {
                 if let Some(connection) = connection {
                     // Hyper does not expose the HTTP/2 stream ID on server requests.
-                    let id = (request.version() < hyper::Version::HTTP_2)
+                    let client_version = request.version();
+                    let id = (client_version < hyper::Version::HTTP_2)
                         .then(|| stream_id.fetch_add(1, Ordering::Relaxed));
                     request.extensions_mut().insert(connection.client.ip());
-                    request
-                        .extensions_mut()
-                        .insert(CaptureStream { connection, id });
+                    request.extensions_mut().insert(CaptureStream {
+                        connection,
+                        id,
+                        client_version,
+                    });
                 }
                 if proxy_peer.is_some_and(|(_, local)| local) {
                     request.extensions_mut().insert(LocalTlsClient);
@@ -3694,13 +3712,21 @@ impl Engine {
                     recording.publish_stream();
                 }
             }
-            let finish = Some(FinishGuard::new(record.clone()));
+            let mut finish = FinishGuard::new(record.clone());
+            if !parts.headers.contains_key(hyper::header::TRAILER)
+                && !parts
+                    .headers
+                    .get(hyper::header::CONTENT_TYPE)
+                    .is_some_and(|mime| mime.as_bytes().starts_with(b"application/grpc"))
+            {
+                finish.response_length = incoming.size_hint().exact();
+            }
             let body = ObservedBody {
                 inner: incoming,
                 record,
                 response: true,
                 limit: self.config.request,
-                finish,
+                finish: Some(finish),
                 driver: Some(driver),
                 permit: Some(permit),
                 timer: None,
@@ -4351,4 +4377,45 @@ pub async fn run() -> Result<()> {
     tokio::signal::ctrl_c().await?;
     running.stop().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disconnected_response_with_exact_body_can_be_archived() {
+        let directory = tempfile::tempdir().unwrap();
+        let history = Arc::new(Mutex::new(History::open(directory.path(), 200).unwrap()));
+        for (length, request_finished, complete) in [
+            (Some(12), true, true),
+            (Some(13), true, false),
+            (None, true, false),
+            (Some(12), false, false),
+        ] {
+            let mut recording = Recording::new_hidden_for_application(
+                history.clone(),
+                "proxy",
+                "POST",
+                "http://example.test/",
+                wire::Headers::default(),
+                1024,
+                false,
+                None,
+            );
+            if request_finished {
+                recording.finish_request();
+            }
+            recording.session.status = 200;
+            recording.response.add(b"012345678901");
+            let record = Arc::new(Mutex::new(recording));
+            let mut guard = FinishGuard::new(record.clone());
+            guard.response_length = length;
+            drop(guard);
+            let recording = record.lock().unwrap();
+            assert_eq!(recording.session.response_finished_at.is_some(), complete);
+            assert_eq!(recording.session.error.is_none(), complete);
+            assert_eq!(recording.session.response_bytes, 12);
+        }
+    }
 }

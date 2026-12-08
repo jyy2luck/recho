@@ -93,6 +93,7 @@ pub struct Row {
     pub stream_id: Option<u64>,
     pub source: String,
     pub proxy: Option<String>,
+    pub client_protocol: Option<String>,
     pub interceptors: Vec<String>,
     pub notes: String,
     pub request_finished_at: Option<String>,
@@ -257,6 +258,7 @@ impl From<&crate::storage::Session> for Row {
                 .clone()
                 .unwrap_or_else(|| session.source.clone()),
             proxy: session.proxy.clone(),
+            client_protocol: session.client_protocol.clone(),
             interceptors: session.interceptors.clone(),
             notes: session.notes.clone(),
             request_finished_at: session.request_finished_at.clone(),
