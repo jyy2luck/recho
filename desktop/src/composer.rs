@@ -3,6 +3,7 @@ use recho_core::native::{Detail, Row};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+pub(crate) mod collection_settings;
 pub(crate) mod operations;
 pub(crate) mod payload;
 pub(crate) mod protocol;
@@ -14,13 +15,13 @@ const VERSIONS: [&str; 4] = ["AUTO", "HTTP/1.1", "HTTP/2", "HTTP/3"];
 const RAW_BODY: &str = "GET / HTTP/1.1\r\nUser-Agent: recho/0.1.0\r\n\r\n";
 const PYTHON_SCRIPT: &str = "def onRequest(context, request):\n    return request\n\ndef onResponse(context, response):\n    return response\n";
 
-fn id() -> String {
+pub(super) fn id() -> String {
     Uuid::new_v4().to_string()
 }
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(super) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
-fn rows<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+pub(super) fn rows<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value[key].as_array().map_or(&[], Vec::as_slice)
 }
 fn rows_mut<'a>(value: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
@@ -44,7 +45,7 @@ pub(crate) fn draft(kind: &str) -> Value {
     json!({
         "id": id(), "kind": kind, "name": name, "method": "GET", "url": "",
         "protocolVersion": "HTTP/1.1", "headers":"", "editorTab":"参数", "responseTab":"响应体",
-        "authorizationType": "无", "authorizationUser": "", "authorizationSecret":"",
+        "authorizationType": "Inherit", "authorizationUser": "", "authorizationSecret":"",
         "authorizationLocation": "header",
         "bodyMode": "文本", "bodyFile": "", "bodyMIME": "", "bodyFields": [],
         "body": body,
@@ -73,6 +74,21 @@ pub(crate) fn normalized(source: &Value) -> Result<Value, String> {
         }
     }
     Ok(result)
+}
+
+pub(crate) fn import_draft(source: &Value) -> Result<Value, String> {
+    if source
+        .get("info")
+        .is_some_and(|info| info.get("schema").is_some())
+        || source.get("format").is_some()
+        || !(source["kind"].is_string()
+            || source["url"]
+                .as_str()
+                .is_some_and(|url| !url.trim().is_empty()))
+    {
+        return Err("请选择 Recho 请求 JSON。集合文件请从集合面板导入。".into());
+    }
+    normalized(source)
 }
 
 pub(crate) fn environments(doc: &Value) -> Map<String, Value> {

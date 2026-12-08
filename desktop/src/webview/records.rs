@@ -306,7 +306,7 @@ pub(super) async fn workspace(
             } else {
                 let raw = serde_json::from_str(source)
                     .map_err(|error| format!("请求 JSON 无效：{error}"))?;
-                composer::normalized(&raw)?
+                composer::import_draft(&raw)?
             };
             Ok(json!({"draft":draft}))
         }
@@ -315,8 +315,10 @@ pub(super) async fn workspace(
             composer::apply_curl(&mut fields, request_from_curl(text.trim())?);
             Ok(fields)
         }
-        WorkspaceAction::CopyCurl { draft } => {
-            let variables = composer::environments(&composer_archive(engine).await?);
+        WorkspaceAction::CopyCurl { mut draft } => {
+            let document = composer_archive(engine).await?;
+            let variables = composer::environments(&document);
+            composer::collection_settings::apply(&document, &mut draft, None);
             Ok(json!({"text": curl(&draft, &variables)?}))
         }
         WorkspaceAction::CopyScript { draft } => {
@@ -1329,6 +1331,7 @@ pub(super) async fn send(
 ) -> Result<RequestResponse, String> {
     let archive = composer_archive(engine).await?;
     let variables = composer::environments(&archive);
+    composer::collection_settings::apply(&archive, &mut draft, None);
     let mut body = payload(&draft, &variables)?;
     body["useCookies"] = json!(draft["useCookies"] == true);
     body["direct"] = json!(draft["proxyMode"] == "direct");

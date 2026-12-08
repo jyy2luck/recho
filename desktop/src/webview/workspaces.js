@@ -198,7 +198,7 @@ function drawWorkspaceCatalog(view) {
   }
 }
 
-function editWorkspaceCatalog(view, original) {
+function editWorkspaceCatalog(view, original, parentId = '') {
   if (view.saving) return;
   view.editId = original?.id ?? null;
   const form = make('fieldset', '', 'workspace-editor');
@@ -206,7 +206,9 @@ function editWorkspaceCatalog(view, original) {
   const name = networkInput(form, '名称', original?.name);
   name.required = true;
   name.maxLength = 512;
-  const parent = view.kind === 'collections' && !original ? networkInput(form, '父集合（可选）', '') : null;
+  const parent = view.kind === 'collections' && !original ? networkInput(form, '父集合', parentId,
+    Object.fromEntries([['', '无'], ...collections.folders().map(folder => [folder.id, folder.id])])) : null;
+  const readCollection = view.kind === 'collections' ? collectionSettingsFields(form, original?.settings ?? {}) : null;
   const enabled = view.kind === 'rules' ? networkInput(form, '启用规则', original?.enabled, 'checkbox') : null;
   const readRuleDefinition = enabled ? ruleDefinitionFields(form, original) : null;
   const active = view.kind === 'environments' ? networkInput(form, '设为当前环境', original?.active ?? true, 'checkbox') : null;
@@ -245,6 +247,7 @@ function editWorkspaceCatalog(view, original) {
     if (invalid) { invalid.reportValidity(); return; }
     const entry = {name: name.value};
     if (parent) entry.parent = parent.value.trim();
+    if (readCollection) entry.settings = readCollection();
     if (enabled) Object.assign(entry, {enabled: enabled.checked}, readRuleDefinition());
     if (active) {
       entry.active = active.checked;
@@ -261,6 +264,30 @@ function editWorkspaceCatalog(view, original) {
   form.append(error, actions);
   view.editor.replaceChildren(make('h3', original ? '编辑' : '新建'), form);
   name.focus();
+}
+
+function collectionSettingsFields(form, settings) {
+  const description = ruleArea(form, '集合说明', settings.description ?? '', 4);
+  const headers = ruleArea(form, '公共 HTTP 请求头（每行 名称: 值）', settings.headers ?? '', 3);
+  const parameters = ruleArea(form, '公共 HTTP 查询参数（每行 名称=值）', settings.parameters ?? '', 3);
+  const auth = networkInput(form, '公共 HTTP 授权', settings.authorizationType ?? 'Inherit',
+    {Inherit: '继承父集合', '无': '无', Basic: 'Basic', Bearer: 'Bearer', Digest: 'Digest', 'API Key': 'API Key'});
+  const user = networkInput(form, '用户名', settings.authorizationUser);
+  const secret = networkInput(form, '密码或令牌', settings.authorizationSecret, 'password');
+  const location = networkInput(form, '添加到', settings.authorizationLocation ?? 'header', {header: '请求头', query: '查询参数'});
+  function updateAuth() {
+    const apiKey = auth.value === 'API Key';
+    user.parentElement.hidden = !apiKey && !['Basic', 'Digest'].includes(auth.value);
+    user.parentElement.firstChild.textContent = apiKey ? 'API Key 名称' : '用户名';
+    secret.parentElement.hidden = ['无', 'Inherit'].includes(auth.value);
+    location.parentElement.hidden = !apiKey;
+  }
+  auth.addEventListener('change', updateAuth);
+  updateAuth();
+  return () => ({description: description.value, headers: headers.value, parameters: parameters.value,
+    authorizationType: auth.value, authorizationUser: user.parentElement.hidden ? '' : user.value,
+    authorizationSecret: secret.parentElement.hidden ? '' : secret.value,
+    authorizationLocation: location.parentElement.hidden ? '' : location.value});
 }
 
 function ruleDefinitionFields(form, rule) {

@@ -159,7 +159,11 @@ pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result
         return Err("请补全捕获的请求正文".into());
     }
     let field = |key| render(text(request, key), variables);
-    let url = request_url(request, variables)?;
+    let url = super::collection_settings::apply_parameters(
+        &request_url(request, variables)?,
+        request,
+        variables,
+    )?;
     let url = url.trim();
     let mut parsed = Url::parse(url).map_err(|_| "请输入有效的 HTTP/HTTPS URL")?;
     if !["http", "https"].contains(&parsed.scheme())

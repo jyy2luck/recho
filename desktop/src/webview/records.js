@@ -16,8 +16,8 @@ function initializeRecords({send, dialog}) {
   let loaded = false;
   let preparing = false;
 
-  function prepare() {
-    if (loaded || preparing) return;
+  function prepare(reload = false) {
+    if (loaded && !reload || preparing) return;
     preparing = true;
     requestWorkspace(null, {type: 'composer_state'}, (data, error) => {
       preparing = false;

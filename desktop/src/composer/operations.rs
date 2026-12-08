@@ -181,6 +181,17 @@ pub(crate) fn mutate(
             for entry in rows_mut(document, "collections") {
                 entry["folder"] = json!(rename(text(entry, "folder")));
             }
+            for entry in rows_mut(document, "environments") {
+                if entry["sourceCollection"].is_string() {
+                    entry["sourceCollection"] = json!(rename(text(entry, "sourceCollection")));
+                }
+            }
+            if let Some(settings) = document["collectionSettings"].as_object_mut() {
+                *settings = std::mem::take(settings)
+                    .into_iter()
+                    .map(|(path, entry)| (rename(&path), entry))
+                    .collect();
+            }
             Ok((collection(document, &target), true))
         }
         "collection_delete" => {
@@ -201,6 +212,14 @@ pub(crate) fn mutate(
                 keep
             });
             detach(document, &removed);
+            for entry in rows_mut(document, "environments") {
+                if !keep(text(entry, "sourceCollection")) {
+                    entry["sourceCollection"] = Value::Null;
+                }
+            }
+            if let Some(settings) = document["collectionSettings"].as_object_mut() {
+                settings.retain(|folder, _| keep(folder));
+            }
             Ok((json!({"deleted":identity}), true))
         }
         "collection_api_get" | "collection_api_update" | "collection_api_delete" => {

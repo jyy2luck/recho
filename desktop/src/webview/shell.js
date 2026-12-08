@@ -1547,18 +1547,24 @@ async function closeWindow() {
 }
 
 function importClipboard(message) {
-  if (message.text?.trim()) return records.importText(message.text);
+  function importText(text) {
+    let value;
+    try { value = JSON.parse(text.trim()); } catch { /* cURL and invalid JSON are handled by the request importer. */ }
+    if (value?.format === 'recho-collection' || typeof value?.info?.schema === 'string') collections.importCollection(text);
+    else records.importText(text);
+  }
+  if (message.text?.trim()) return importText(message.text);
   const panel = make('div', '', 'workspace-editor');
   if (message.error) panel.append(make('p', message.error, 'workspace-error'));
   const input = make('textarea');
   input.rows = 8;
-  input.placeholder = '粘贴 cURL 或请求 JSON';
+  input.placeholder = '粘贴 cURL、请求 JSON 或集合 JSON';
   input.setAttribute('aria-label', '请求文本');
   panel.append(input);
   dialog('从剪贴板导入', panel, () => {
     if (!input.value.trim()) return false;
     const text = input.value;
-    byId('shell-dialog').addEventListener('close', () => records.importText(text), { once: true });
+    byId('shell-dialog').addEventListener('close', () => importText(text), { once: true });
   }, '导入');
 }
 

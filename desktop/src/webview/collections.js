@@ -35,15 +35,57 @@ function initializeCollections() {
   }
 
   function remove(name, type, id) {
-    dialog('确认删除', make('p', `删除「${name}」？`), () => request({ type, id }, () => {
-      if (type === 'remove_request') records.collectionChanged(id);
+    const folder = type === 'remove_folder';
+    const label = folder ? `删除「${name}」及其中的子文件夹和已保存 API？` : `删除「${name}」？`;
+    dialog('确认删除', make('p', label), () => {
+      if (folder || type === 'remove_request') records.flushPending().then(removeEntry);
+      else removeEntry();
+    }, '删除');
+    function removeEntry() {
+      request({ type, id }, data => {
+        if (type === 'remove_request') records.collectionChanged(id);
+        for (const requestId of data.requestIDs ?? []) records.collectionChanged(requestId);
+        refresh();
+        if (activeCatalog?.target.isConnected && ['collections', 'environments'].includes(activeCatalog.kind)) {
+          activeCatalog.editId = null;
+          activeCatalog.editor.replaceChildren();
+          loadWorkspaceCatalog(activeCatalog, 0);
+        }
+      });
+    }
+  }
+
+  function importCollection(text) {
+    request({type: 'import', text}, data => {
+      if (!data) return;
       refresh();
-      if (activeCatalog?.target.isConnected && ['collections', 'environments'].includes(activeCatalog.kind)) {
-        activeCatalog.editId = null;
-        activeCatalog.editor.replaceChildren();
-        loadWorkspaceCatalog(activeCatalog, 0);
-      }
-    }), '删除');
+      if (activeCatalog?.kind === 'collections' && activeCatalog.target.isConnected) loadWorkspaceCatalog(activeCatalog, 0);
+      report([`已导入「${data.name}」，共 ${data.requests} 个请求`, ...data.warnings].join('。'));
+    });
+  }
+
+  function exportCollection(folder) {
+    request({type: 'export', id: folder.id}, data => {
+      if (data) report(`已导出「${data.name}」`);
+    });
+  }
+
+  function transferWorkspace(importing) {
+    const title = importing ? '导入工作区' : '导出工作区';
+    const description = importing
+      ? '新增集合、草稿和环境，保留现有条目及当前环境。上限 16 MiB。'
+      : '导出集合、草稿、环境和 Protobuf 规范。JSON 文件内含已保存的授权与变量值，上限 16 MiB。';
+    dialog(title, make('p', description), () => {
+      records.flushPending().then(() => request(importing ? {type: 'import', workspace: true} : {type: 'export_workspace'}, data => {
+        if (!data) return;
+        if (importing) {
+          records.prepare(true);
+          refresh();
+          if (activeCatalog?.kind === 'collections' && activeCatalog.target.isConnected) loadWorkspaceCatalog(activeCatalog, 0);
+          report(`已导入 ${data.collections} 个集合、${data.requests} 个请求和 ${data.environments} 个环境`);
+        } else report(`已导出「${data.name}」`);
+      }));
+    }, importing ? '选择文件' : '保存文件');
   }
 
   function rename(item) {
@@ -80,11 +122,11 @@ function initializeCollections() {
   function render(sidebar, kind) {
     sidebar.replaceChildren();
     if (!index) return sidebar.append(make('p', '正在读取…', 'muted'));
-    const inspect = id => {
+    const inspect = (id, parent) => {
       if (byId('workspace-page').querySelector('.composer-workspace')) navigate(kind, true);
       if (activeCatalog?.kind !== kind || !activeCatalog.target.isConnected || !activeCatalog.target.contains(activeCatalog.editor)) renderWorkspace(kind);
       if (id) inspectWorkspaceCatalog(activeCatalog, id);
-      else editWorkspaceCatalog(activeCatalog, null);
+      else editWorkspaceCatalog(activeCatalog, null, parent);
     };
     if (kind === 'environments') {
       const select = (label, id) => {
@@ -105,25 +147,46 @@ function initializeCollections() {
       sidebar.append(list);
       return;
     }
+    const ids = new Set(index.folders.map(folder => folder.id));
+    const children = new Map();
     for (const folder of index.folders) {
+      const parent = ids.has(folder.parent) ? folder.parent : '';
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(folder);
+    }
+    function renderFolder(folder) {
       const contents = make('div', '', 'side-items');
       for (const item of folder.requests) contents.append(requestItem(item));
-      if (folder.id !== '我的集合' && !folder.requests.length && !index.folders.some(item => item.parent === folder.id)) {
-        contents.append(workspaceButton('删除空集合', () => remove(folder.name, 'remove_folder', folder.id)));
+      for (const child of children.get(folder.id) ?? []) contents.append(renderFolder(child));
+      const menu = make('details', '', 'library-item-menu');
+      const toggle = make('summary', '⋯');
+      toggle.setAttribute('aria-label', `「${folder.name}」集合操作`);
+      const actions = make('div', '', 'menu-items');
+      actions.append(workspaceButton('编辑集合', () => inspect(folder.id)),
+        workspaceButton('新建子文件夹', () => inspect(null, folder.id)),
+        workspaceButton('导出集合 JSON…', () => exportCollection(folder)));
+      if (folder.id !== '我的集合') {
+        actions.append(workspaceButton('删除集合', () => remove(folder.name, 'remove_folder', folder.id)));
       }
-      const group = section(folder.id, contents);
+      menu.append(toggle, actions);
+      contents.prepend(menu);
+      const group = section(folder.name, contents);
       group.open = !collapsed.has(folder.id);
       group.addEventListener('toggle', () => {
         if (group.open) collapsed.delete(folder.id);
         else collapsed.add(folder.id);
       });
-      sidebar.append(group);
+      return group;
     }
+    for (const folder of children.get('') ?? []) sidebar.append(renderFolder(folder));
     const controls = make('div', '', 'side-items');
     controls.append(workspaceButton('新建文件夹', () => inspect()),
-      workspaceButton('导入请求 JSON', () => action('import-clipboard')));
+      workspaceButton('导入集合 JSON…', () => importCollection()),
+      workspaceButton('从剪贴板导入', () => action('import-clipboard')),
+      workspaceButton('导入工作区…', () => transferWorkspace(true)),
+      workspaceButton('导出工作区…', () => transferWorkspace(false)));
     sidebar.append(controls);
   }
 
-  return { render, refresh, receive, open, remove, requestItem, folders: () => index?.folders ?? [] };
+  return { render, refresh, receive, open, remove, importCollection, requestItem, folders: () => index?.folders ?? [] };
 }

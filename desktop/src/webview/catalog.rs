@@ -4,6 +4,9 @@ use recho_core::native::DesktopEngine;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod collection_transfer;
+mod workspace_transfer;
+
 const WORKSPACE: &str = "/workspace/archive";
 const RULES: &str = "/rules";
 
@@ -11,12 +14,34 @@ const RULES: &str = "/rules";
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum CollectionAction {
     List,
-    Open { id: String },
-    Rename { id: String, name: String },
-    RemoveRequest { id: String },
-    RemoveFolder { id: String },
-    SelectEnvironment { id: Option<String> },
-    RemoveEnvironment { id: String },
+    Open {
+        id: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    RemoveRequest {
+        id: String,
+    },
+    RemoveFolder {
+        id: String,
+    },
+    Import {
+        text: Option<String>,
+        #[serde(default)]
+        workspace: bool,
+    },
+    Export {
+        id: String,
+    },
+    ExportWorkspace,
+    SelectEnvironment {
+        id: Option<String>,
+    },
+    RemoveEnvironment {
+        id: String,
+    },
 }
 
 pub(super) async fn collection_action(
@@ -46,25 +71,56 @@ pub(super) async fn collection_action(
         ),
         CollectionAction::RemoveRequest { id } => ("collection_api_delete", json!({"id":id})),
         CollectionAction::RemoveFolder { id } => {
-            let (folder, _) = mutate(&mut document, "collection_get", &json!({"id":id}))?;
-            if folder["requests"]
-                .as_array()
-                .is_none_or(|requests| !requests.is_empty())
-                || crate::composer::folders(&document).iter().any(|folder| {
-                    folder
-                        .strip_prefix(&id)
-                        .is_some_and(|suffix| suffix.starts_with('/'))
-                })
-                || id == crate::composer::DEFAULT_FOLDER
-            {
-                return Err("只能删除空集合".into());
+            if id == crate::composer::DEFAULT_FOLDER {
+                return Err("默认集合无法删除".into());
             }
             ("collection_delete", json!({"id":id}))
+        }
+        CollectionAction::Import { text, workspace } => {
+            let Some(text) = collection_transfer::read(text).await? else {
+                return Ok(Value::Null);
+            };
+            let result = if workspace {
+                workspace_transfer::import(&mut document, &text)?
+            } else {
+                collection_transfer::import(&mut document, &text)?
+            };
+            engine
+                .request(
+                    "PUT",
+                    WORKSPACE,
+                    json!({"document":document,"expected":previous}),
+                )
+                .await?;
+            return Ok(result);
+        }
+        CollectionAction::Export { id } => {
+            return collection_transfer::export(&document, &id).await;
+        }
+        CollectionAction::ExportWorkspace => {
+            return collection_transfer::write(
+                &workspace_transfer::bundle(&document),
+                "recho-workspace.json",
+            )
+            .await;
         }
         CollectionAction::SelectEnvironment { id } => ("environment_select", json!({"id":id})),
         CollectionAction::RemoveEnvironment { id } => ("environment_delete", json!({"id":id})),
     };
-    let (result, changed) = mutate(&mut document, operation, &arguments)?;
+    let (mut result, changed) = mutate(&mut document, operation, &arguments)?;
+    if operation == "collection_delete" {
+        let folder = arguments["id"].as_str().unwrap_or_default();
+        result["requestIDs"] = json!(
+            crate::composer::rows(previous, "collections")
+                .iter()
+                .filter(|entry| collection_transfer::contains(
+                    folder,
+                    crate::composer::text(entry, "folder")
+                ))
+                .map(|entry| &entry["id"])
+                .collect::<Vec<_>>()
+        );
+    }
     if operation == "collection_api_update" {
         let id = &arguments["id"];
         let old_name = previous["collections"]
@@ -154,6 +210,9 @@ fn workspace_entry(document: &mut Value, kind: CatalogKind, id: &str) -> Result<
     match kind {
         CatalogKind::Collections => {
             let (mut value, _) = mutate(document, "collection_get", &json!({"id":id}))?;
+            value["settings"] = document["collectionSettings"][id]
+                .as_object()
+                .map_or_else(|| json!({}), |settings| json!(settings));
             if let Some(requests) = value["requests"].as_array_mut() {
                 requests.truncate(200);
             }
@@ -175,6 +234,14 @@ fn save_workspace_entry(
     entry: &Value,
     expected: Option<&Value>,
 ) -> Result<Value, String> {
+    let settings = if matches!(kind, CatalogKind::Collections) {
+        entry
+            .get("settings")
+            .map(crate::composer::collection_settings::validate)
+            .transpose()?
+    } else {
+        None
+    };
     if let Some(id) = id {
         let mut current = workspace_entry(document, kind, id)?;
         let mut expected = expected.cloned().ok_or("请先加载当前配置")?;
@@ -196,6 +263,9 @@ fn save_workspace_entry(
                 .as_str()
                 .is_some_and(|name| name.trim() == original)
             {
+                if let Some(settings) = settings {
+                    crate::composer::collection_settings::set(document, id, settings);
+                }
                 return workspace_entry(document, kind, id);
             }
             ("collection_update", json!({"id":id,"name":entry["name"]}))
@@ -216,6 +286,9 @@ fn save_workspace_entry(
     };
     let (saved, _) = mutate(document, operation, &args)?;
     let id = saved["id"].as_str().ok_or("保存结果缺少 ID")?;
+    if let Some(settings) = settings {
+        crate::composer::collection_settings::set(document, id, settings);
+    }
     if matches!(kind, CatalogKind::Environments) {
         if let Some(variables) = entry.get("variables") {
             let next = environment_variables(&saved["variables"], variables)?;
