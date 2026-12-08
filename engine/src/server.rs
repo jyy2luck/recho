@@ -782,7 +782,6 @@ struct Proxy {
 #[derive(Clone, Copy)]
 struct LocalTlsClient;
 
-const TLS_PEER_TRUST_DURATION: Duration = Duration::from_secs(3600);
 struct ApiExecution {
     python_script: String,
     shared: Value,
@@ -2316,14 +2315,13 @@ impl Engine {
             .copied()
             .ok_or_else(|| Error::new(400, "Cannot identify certificate verification client"))?;
         let mut peers = self.verified_tls_peers.lock().unwrap();
-        // shortcut: valid for this peer address for one hour, use a device agent when client identity is available.
-        peers.retain(|_, checked| checked.elapsed() < TLS_PEER_TRUST_DURATION);
+        // shortcut: trust follows the source IP for this run, use device identity once pairing is available.
         if peers.len() >= 256 && !peers.contains_key(&peer) {
             return Err(Error::new(503, "Too many verified TLS clients"));
         }
         peers.insert(peer, Instant::now());
         let message = if self.settings.snapshot().ssl_enabled() {
-            "CA 验证成功。此验证有效一小时，期间 Recho 将按 SSL 配置分析此设备的流量。"
+            "CA 验证成功。Recho 将在本次运行期间按 SSL 配置分析此设备的流量。"
         } else {
             "CA 验证成功。请在 Recho 的 SSL 配置中开启 SSL 代理。"
         };
@@ -3614,18 +3612,13 @@ impl Engine {
             .await;
         let tls_enabled = settings.ssl_enabled();
         let ssl_matches = settings.intercept(host, port);
+        let mut verification = None;
         let mut intercept = false;
         if tls_enabled && ssl_matches && !policy.bypass && !policy.block_request {
             if let Some(peer) = client_ip {
-                intercept = self
-                    .verified_tls_peers
-                    .lock()
-                    .unwrap()
-                    .get(&peer)
-                    .is_some_and(|checked| checked.elapsed() < TLS_PEER_TRUST_DURATION);
-                if !intercept && local_client {
-                    intercept = self.authority.locally_trusted().await;
-                }
+                verification = self.verified_tls_peers.lock().unwrap().get(&peer).copied();
+                intercept = verification.is_some()
+                    || (local_client && self.authority.locally_trusted().await);
             }
         }
         let tunnel_notice = if !tls_enabled {
@@ -3730,9 +3723,12 @@ impl Engine {
                 let socket = TokioIo::new(upgraded);
                 if let Some(certificate) = certificate {
                     let handshake = tokio::time::timeout(engine.config.timeout, TlsAcceptor::from(certificate).accept(socket)).await.map_err(|_| Error::new(504, "Client TLS handshake timed out"))?;
-                    if let (Err(error), Some(peer)) = (&handshake, client_ip) {
+                    if let (Err(error), Some(peer), Some(verification)) = (&handshake, client_ip, verification) {
                         if matches!(error.get_ref().and_then(|source| source.downcast_ref::<rustls::Error>()), Some(rustls::Error::AlertReceived(rustls::AlertDescription::UnknownCA))) {
-                            engine.verified_tls_peers.lock().unwrap().remove(&peer);
+                            let mut peers = engine.verified_tls_peers.lock().unwrap();
+                            if peers.get(&peer) == Some(&verification) {
+                                peers.remove(&peer);
+                            }
                         }
                     }
                     let secure = handshake?;

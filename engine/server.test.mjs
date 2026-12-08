@@ -1043,7 +1043,7 @@ test('selected proxy ports persist while explicit environment ports take precede
   assert.equal(local.proxyPort, selectedPort);
 });
 
-test('HTTPS decryption survives restarts and disabled mode remains a transparent tunnel', async t => {
+test('SSL settings survive restarts, but peer verification is limited to the engine run', async t => {
   const isolated = await mkdtemp(path.join(directory, 'tls-preference-'));
   const authority = await createCertificateAuthority(isolated);
   const localCA = await readFile(authority.caPath);
@@ -1059,6 +1059,13 @@ test('HTTPS decryption survives restarts and disabled mode remains a transparent
   assert.equal((await localAPI('/proxy', 'POST', { interceptTLS: 'yes' })).status, 400);
   assert.equal((await localAPI('/state')).value.interceptTLS, true);
   assert.equal(JSON.parse(await readFile(path.join(isolated, 'settings.json'))).interceptTLS, true);
+  await verifyCA(local, localCA);
+  assert.equal((await localAPI('/proxy', 'POST', { running: false })).value.running, false);
+  assert.equal((await localAPI('/proxy', 'POST', { running: true })).value.running, true);
+  assert.match(await httpsThroughProxy(local, localCA), /local TLS payload/);
+  await local.close();
+  local = await startEngine({ token, dataDir: isolated, proxyPort: 0, upstreamCA: ca });
+  assert.match(await httpsThroughProxy(local, ca), /local TLS payload/);
   await local.close();
   local = await startEngine({ token, dataDir: isolated, proxyPort: 0, upstreamCA: ca, nativeCA: authority.caPath });
   assert.equal((await localAPI('/state')).value.interceptTLS, true);
