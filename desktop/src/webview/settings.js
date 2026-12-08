@@ -216,6 +216,8 @@ function initializeCertificates({send, copyText}) {
   const names = {android: 'Android', ios: 'iOS', firefox: 'Firefox', java: 'Java VM', magisk: 'Magisk'};
   const formats = [['导出 .crt', 'export_der'], ['导出 .pem', 'export_pem'], ['导出 .0', 'export_android']];
   let page, previous, setup, manual, usb, status, certificate, network, pending, message, confirmation;
+  let visibleQr = 'download';
+  const qrToggles = [];
   let devices = [];
   let adb = '', jdk, javaTrusted;
 
@@ -247,6 +249,7 @@ function initializeCertificates({send, copyText}) {
     previous = from;
     page = next;
     manual = usb = false;
+    visibleQr = 'download';
     confirmation = message = null;
     if (page === 'local' || page === 'details' || page === 'magisk') request('check');
     else if (['android', 'ios', 'firefox', 'java'].includes(page)) request('network');
@@ -319,11 +322,12 @@ function initializeCertificates({send, copyText}) {
       ? '将手机与电脑连到同一网络，在手机的 Wi-Fi 设置中选择「手动代理」。'
       : '将 iOS 设备与电脑连到同一网络，在 Wi-Fi 详情中选择「配置代理 → 手动」。');
     if (network?.lan && status?.port) section.append(value(android ? '主机' : '服务器', network.lan), value('端口', String(status.port)));
-    if (!network?.lan || !status?.running) {
-      section.append(make('p', '连接到局域网并启动调试后即可扫码下载。', 'settings-note'));
-      return;
-    }
-    step('下载 CA 证书', '保存代理设置后，在手机浏览器扫码或打开下载地址。', value('下载地址', network.download.url), qrCode(network.download, 'CA 证书下载二维码'));
+    const ready = Boolean(network?.lan && status?.running);
+    const install = step('第 1 步 · 安装 CA 证书', ready
+      ? '保存代理设置后，用手机扫描安装二维码下载 CA 证书。'
+      : '连接到局域网并启动调试后，即可扫码下载 CA 证书。');
+    if (ready) appendQr(install, 'download', '安装', '下载地址');
+    return install;
   }
   function qrCode(code, label) {
     const qr = make('canvas');
@@ -339,14 +343,40 @@ function initializeCertificates({send, copyText}) {
     });
     return qr;
   }
+  function appendQr(section, kind, label, addressLabel) {
+    const code = network[kind];
+    const qr = qrCode(code, `${label}二维码`);
+    qr.id = `certificate-qr-${kind}`;
+    const address = value(addressLabel, code.url);
+    const toggle = make('button');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-controls', qr.id);
+    const update = () => {
+      const expanded = visibleQr === kind;
+      qr.hidden = !expanded;
+      toggle.textContent = `${expanded ? '隐藏' : '显示'}${label}二维码`;
+      toggle.setAttribute('aria-expanded', String(expanded));
+    };
+    toggle.addEventListener('click', () => {
+      visibleQr = visibleQr === kind ? null : kind;
+      qrToggles.forEach(update => update());
+    });
+    qrToggles.push(update);
+    update();
+    address.append(toggle);
+    section.append(address, qr);
+  }
   function verify(mobile = true) {
     if (!network?.verify || !status?.running || (mobile && !network.lan)) return;
     if (!mobile) {
       step('验证 CA 信任', '安装并信任 CA 后，从使用该信任库的应用通过 Recho 代理访问此地址。验证有效一小时。', value('验证地址', network.verify.url));
       return;
     }
-    step('验证 CA 信任', '安装并信任 CA 后，用已配置代理的手机浏览器打开此地址。验证有效一小时，期间 Recho 会按 SSL 配置分析此设备的流量。',
-      value('验证地址', network.verify.url), qrCode(network.verify, 'CA 信任验证二维码'));
+    const activation = status.intercept_tls === false
+      ? '当前 SSL 代理已关闭。验证成功后，请在 SSL 配置中开启。'
+      : '验证成功后，Recho 会自动为此设备开启 SSL 解密，有效一小时。';
+    const section = step('第 2 步 · 验证 CA 证书', `安装并信任 CA 后，用手机扫描验证二维码。${activation}`);
+    appendQr(section, 'verify', '验证', '验证地址');
   }
   function androidUsb() {
     const section = step('通过 USB 发送证书', '用 USB 连接手机，开启 USB 调试，并在手机上批准调试授权。',
@@ -379,6 +409,7 @@ function initializeCertificates({send, copyText}) {
       details: 'CA 证书信息', exports: '导出 CA 证书'};
     title.textContent = confirmation?.label ?? titles[page] ?? `安装 CA 证书到 ${names[page]}`;
     content.replaceChildren();
+    qrToggles.length = 0;
     footer.replaceChildren();
     close.disabled = Boolean(pending);
     if (confirmation) {
@@ -401,19 +432,25 @@ function initializeCertificates({send, copyText}) {
           break;
         }
         case 'exports': content.append(controls(...formats, ['导出 Magisk 模块 (.zip)', 'export_magisk'])); break;
-        case 'android':
+        case 'android': {
           content.append(controls(
-            ['Wi-Fi 下载', () => { usb = false; request('network'); }, !usb, !usb],
+            ['Wi-Fi 下载', () => { usb = false; visibleQr = 'download'; request('network'); }, !usb, !usb],
             ['USB / ADB', () => { usb = true; request('android_devices'); }, usb, usb], formats[0],
           ));
-          if (usb) androidUsb(); else wifi(true);
-          step('在手机上安装', '在 Android 设置中打开「安全 → 加密与凭据 → 安装证书 → CA 证书」，选择下载或发送到手机的证书。');
+          const guide = '在 Android 设置中打开「安全 → 加密与凭据 → 安装证书 → CA 证书」，选择下载或发送到手机的证书。';
+          if (usb) {
+            androidUsb();
+            step('第 1 步 · 安装 CA 证书', guide);
+          } else wifi(true).append(make('p', guide));
           verify();
           break;
+        }
         case 'ios':
-          wifi(false);
-          step('安装描述文件', '打开「设置 → 通用 → VPN 与设备管理」，选中下载的描述文件并安装。', controls(formats[0]));
-          step('启用完全信任', '打开「设置 → 通用 → 关于本机 → 证书信任设置」，为 Recho CA 启用完全信任。');
+          wifi(false).append(
+            make('p', '打开「设置 → 通用 → VPN 与设备管理」，选中下载的描述文件并安装。'),
+            make('p', '打开「设置 → 通用 → 关于本机 → 证书信任设置」，为 Recho CA 启用完全信任。'),
+            controls(formats[0]),
+          );
           verify();
           break;
         case 'firefox':
@@ -449,7 +486,7 @@ function initializeCertificates({send, copyText}) {
     receive(reply) {
       if (reply.type === 'status') {
         const first = reply.running && !status?.running && !reply.intercept_tls_configured;
-        const connectionChanged = reply.running !== status?.running || reply.port !== status?.port;
+        const connectionChanged = reply.running !== status?.running || reply.port !== status?.port || reply.intercept_tls !== status?.intercept_tls;
         status = reply;
         if (first && !modal.open) open('local', undefined, true);
         else if (connectionChanged && modal.open && (page === 'android' || page === 'ios')) render();
