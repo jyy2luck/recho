@@ -12,7 +12,7 @@
 .workspace-tool-groups section { flex: 1 1 180px; padding: 10px; border: 1px solid var(--line); border-radius: 5px; }
 .workspace-tool-groups h3 { margin: 0 0 8px; font-size: 13px; }
 .workspace-tool-groups button { display: block; width: 100%; margin-top: 4px; text-align: left; }
-.workspace-dialog-list { width: min(760px, 75vw); }
+.workspace-dialog-list { width: min(760px, 100%); }
 
 .workspace-table { width: 100%; border-collapse: collapse; }
 .workspace-table th { background: var(--chrome); color: var(--muted); font-weight: 600; }
@@ -22,7 +22,7 @@
 .workspace-table button.workspace-row-name { border-color: transparent; background: transparent; padding: 1px 0; text-align: left; overflow-wrap: anywhere; }
 .workspace-table button.workspace-row-name:hover { text-decoration: underline; }
 
-.workspace-network { width: min(800px, 79vw); min-height: min(410px, 59vh); display: grid; grid-template-columns: 125px minmax(0, 1fr); }
+.workspace-network { width: min(800px, 100%); min-height: min(410px, 59vh); display: grid; grid-template-columns: 125px minmax(0, 1fr); }
 .workspace-network-nav { display: grid; align-content: start; gap: 4px; border-right: 1px solid var(--line); padding-right: 8px; }
 .workspace-network-nav button { text-align: left; }
 .workspace-tool-section { min-width: 0; padding-left: 10px; }
@@ -43,7 +43,7 @@
 .workspace-matcher > .workspace-toolbar { justify-content: space-between; margin: 0; }
 .workspace-error { color: var(--danger); }
 
-.workspace-highlight { width: min(655px, 77vw); }
+.workspace-highlight { width: min(655px, 100%); }
 .workspace-highlight-list { display: grid; gap: 6px; max-height: 360px; overflow: auto; margin: 8px 0; }
 .workspace-highlight-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .workspace-highlight-row > :is(input, select[multiple]) { flex: 1 1 125px; }
@@ -55,7 +55,7 @@
 .workspace-environment-variable { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .workspace-environment-variable label { display: flex; align-items: center; flex: 1 1 auto; }
 
-.workspace-token-list { width: min(565px, 74vw); }
+.workspace-token-list { width: min(565px, 100%); }
 .workspace-token-entries { max-height: 290px; overflow: auto; margin-bottom: 9px; }
 .workspace-token-row { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 7px 0; }
 .workspace-token-row > div { display: grid; gap: 2px; margin-inline-end: auto; overflow-wrap: anywhere; }

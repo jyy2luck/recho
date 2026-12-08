@@ -3,30 +3,32 @@
       <h2 id="connection-settings-title">连接设置</h2>
       <form method="dialog"><button type="submit" aria-label="关闭">×</button></form>
     </header>
-    <div class="settings-row">
-      <span id="settings-address">正在启动引擎…</span>
-      <button type="button" id="settings-port" disabled>修改端口号</button>
-      <button type="button" id="settings-copy-address" disabled>复制代理地址</button>
-      <button type="button" id="settings-copy-https-address" disabled>复制 HTTPS 代理 URL</button>
-    </div>
-    <div class="settings-section">
+    <div class="settings-dialog-content">
       <div class="settings-row">
-        <button type="button" id="settings-system-proxy" disabled>启用系统代理</button>
-        <span id="settings-proxy-state" class="settings-note" role="status"></span>
+        <span id="settings-address">正在启动引擎…</span>
+        <button type="button" id="settings-port" disabled>修改端口号</button>
+        <button type="button" id="settings-copy-address" disabled>复制代理地址</button>
+        <button type="button" id="settings-copy-https-address" disabled>复制 HTTPS 代理 URL</button>
       </div>
-      <fieldset id="settings-proxy-preferences" disabled>
-        <legend>系统代理协议</legend>
+      <div class="settings-section">
         <div class="settings-row">
-          <label><input type="checkbox" data-proxy="http" checked> HTTP</label>
-          <label><input type="checkbox" data-proxy="https" checked> HTTPS</label>
-          <label id="settings-socks-label"><input type="checkbox" data-proxy="socks" disabled> SOCKS5</label>
+          <button type="button" id="settings-system-proxy" disabled>启用系统代理</button>
+          <span id="settings-proxy-state" class="settings-note" role="status"></span>
         </div>
-        <label class="settings-auto"><input type="checkbox" data-proxy="auto"> 随调试启动启用系统代理</label>
-      </fieldset>
+        <fieldset id="settings-proxy-preferences" disabled>
+          <legend>系统代理协议</legend>
+          <div class="settings-row">
+            <label><input type="checkbox" data-proxy="http" checked> HTTP</label>
+            <label><input type="checkbox" data-proxy="https" checked> HTTPS</label>
+            <label id="settings-socks-label"><input type="checkbox" data-proxy="socks" disabled> SOCKS5</label>
+          </div>
+          <label class="settings-auto"><input type="checkbox" data-proxy="auto"> 随调试启动启用系统代理</label>
+        </fieldset>
+      </div>
+      <p class="settings-note">HTTPS 代理连接和 HTTPS 流量解密需要在客户端信任本地 CA。</p>
+      <button type="button" id="settings-certificates">安装 CA 证书</button>
+      <p id="settings-error" class="settings-error" role="alert" hidden></p>
     </div>
-    <p class="settings-note">HTTPS 代理连接和 HTTPS 流量解密需要在客户端信任本地 CA。</p>
-    <button type="button" id="settings-certificates">安装 CA 证书</button>
-    <p id="settings-error" class="settings-error" role="alert" hidden></p>
   </dialog>
 
   <dialog id="proxy-port-dialog" class="settings-dialog settings-dialog-small" aria-labelledby="proxy-port-title">
@@ -34,7 +36,7 @@
       <h2 id="proxy-port-title">修改端口号</h2>
       <button type="button" id="settings-close-port" aria-label="关闭">×</button>
     </header>
-    <form id="settings-port-form">
+    <form id="settings-port-form" class="settings-dialog-content">
       <fieldset id="settings-port-fields">
         <div class="settings-row">
           <label for="settings-port-number">端口号</label>
@@ -63,7 +65,7 @@
     <header class="settings-heading">
       <h2 id="proxy-auto-title">随调试启动启用系统代理</h2>
     </header>
-    <p>下次启动 recho 或恢复调试时，recho 会将选中的协议指向本机监听端口。暂停、退出或手动恢复时会恢复原设置。</p>
+    <p class="settings-dialog-content">下次启动 recho 或恢复调试时，recho 会将选中的协议指向本机监听端口。暂停、退出或手动恢复时会恢复原设置。</p>
     <form method="dialog" class="settings-actions">
       <button type="submit" value="cancel">取消</button>
       <button type="submit" value="enable">启用</button>
@@ -75,7 +77,7 @@
       <h2 id="certificate-title"></h2>
       <button type="button" id="certificate-close" aria-label="关闭">×</button>
     </header>
-    <div id="certificate-content"></div>
+    <div id="certificate-content" class="settings-dialog-content"></div>
     <p id="certificate-feedback" class="settings-note" role="status" hidden></p>
     <footer id="certificate-actions" class="settings-actions"></footer>
   </dialog>

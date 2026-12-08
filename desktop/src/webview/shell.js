@@ -175,7 +175,7 @@ function openSelectMenu(select) {
   selectMenu.style.position = modal && !inPopover ? 'absolute' : 'fixed';
   selectMenu.style.minWidth = `${Math.min(width, bounds.right - bounds.left - 10)}px`;
   selectMenu.style.maxWidth = `${bounds.right - bounds.left - 10}px`;
-  selectMenu.style.maxHeight = `${Math.max(36, Math.min(430, Math.max(roomBelow, roomAbove)))}px`;
+  selectMenu.style.maxHeight = `${Math.max(36, roomBelow, roomAbove)}px`;
   const above = selectMenu.offsetHeight > roomBelow && roomAbove > roomBelow;
   selectMenu.style.left = `${Math.max(5, Math.min(left - bounds.left, bounds.right - bounds.left - selectMenu.offsetWidth - 5))}px`;
   selectMenu.style.top = `${(above ? top - selectMenu.offsetHeight : bottom) - bounds.top}px`;
@@ -263,7 +263,24 @@ for (const control of byId('shell-dialog').querySelectorAll('[data-dialog-close]
 
 for (const modal of document.querySelectorAll('dialog')) {
   const heading = modal.querySelector('header');
-  let x = 0, y = 0, drag, backdropPress;
+  const resizeHandle = make('button', '', 'resize-grip');
+  resizeHandle.type = 'button';
+  resizeHandle.setAttribute('aria-label', '调整弹窗大小');
+  resizeHandle.title = '拖动或用方向键调整弹窗大小';
+  modal.append(resizeHandle);
+  let x = 0, y = 0, drag, resizeDrag, backdropPress;
+  function positionModal(left, top) {
+    const bounds = modal.getBoundingClientRect();
+    x += Math.max(0, Math.min(innerWidth - bounds.width, left)) - bounds.left;
+    y += Math.max(0, Math.min(innerHeight - bounds.height, top)) - bounds.top;
+    modal.style.translate = `${x}px ${y}px`;
+  }
+  function resizeModal(bounds, deltaX, deltaY) {
+    modal.dataset.resized = '';
+    modal.style.width = `${Math.max(260, Math.min(innerWidth - 32, bounds.width + deltaX))}px`;
+    modal.style.height = `${Math.max(144, Math.min(innerHeight - 32, bounds.height + deltaY))}px`;
+    positionModal(bounds.left, bounds.top);
+  }
   const onBackdrop = event => {
     if (event.target !== modal) return false;
     const { left, top, right, bottom } = modal.getBoundingClientRect();
@@ -288,11 +305,36 @@ for (const modal of document.querySelectorAll('dialog')) {
     modal.style.translate = `${x}px ${y}px`;
   });
   heading.addEventListener('lostpointercapture', () => { drag = null; });
+  resizeHandle.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    resizeHandle.setPointerCapture(event.pointerId);
+    resizeDrag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, bounds: modal.getBoundingClientRect() };
+  });
+  resizeHandle.addEventListener('pointermove', event => {
+    if (resizeDrag?.pointer !== event.pointerId) return;
+    resizeModal(resizeDrag.bounds, event.clientX - resizeDrag.x, event.clientY - resizeDrag.y);
+  });
+  resizeHandle.addEventListener('lostpointercapture', () => { resizeDrag = null; });
+  resizeHandle.addEventListener('keydown', event => {
+    const delta = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    resizeModal(modal.getBoundingClientRect(), ...delta);
+  });
+  window.addEventListener('resize', () => {
+    if (modal.open) {
+      const { left, top } = modal.getBoundingClientRect();
+      positionModal(left, top);
+    }
+  });
   modal.addEventListener('close', () => {
     x = y = 0;
-    drag = null;
+    drag = resizeDrag = null;
     backdropPress = false;
+    modal.removeAttribute('data-resized');
     modal.style.removeProperty('translate');
+    modal.style.removeProperty('width');
+    modal.style.removeProperty('height');
   });
 }
 
@@ -490,6 +532,7 @@ function closeCaptureSaveMenu(restoreFocus = false) {
   saveModeButton.setAttribute('aria-expanded', 'false');
   if (restoreFocus) saveModeButton.focus();
 }
+window.addEventListener('resize', () => closeCaptureSaveMenu());
 function openCaptureSaveMenu() {
   const mode = captureMode();
   const setting = (control, selected, description) => {
@@ -522,6 +565,7 @@ function openCaptureSaveMenu() {
       saveModeMenu.append(disabled);
     }
   }
+  saveModeMenu.style.maxHeight = `${Math.max(0, innerHeight - saveModeButton.getBoundingClientRect().bottom - 5)}px`;
   saveModeMenu.hidden = false;
   saveModeButton.setAttribute('aria-expanded', 'true');
   modes.find(control => control.dataset.value === mode)?.focus();
@@ -1589,6 +1633,34 @@ byId('window-drag').addEventListener('mousedown', event => {
   else send({ type: 'window_drag' });
 });
 byId('window-drag').addEventListener('dblclick', () => action('window-maximize'));
+{
+  const grip = byId('window-resize');
+  let drag;
+  function resizeWindow(width, height) {
+    send({ type: 'window_resize', width: Math.max(0, Math.round(width)), height: Math.max(0, Math.round(height)) });
+  }
+  grip.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    if (!byId('window-drag').hidden) {
+      send({ type: 'window_drag_resize' });
+      return;
+    }
+    grip.setPointerCapture(event.pointerId);
+    drag = { pointer: event.pointerId, x: event.screenX, y: event.screenY, width: innerWidth, height: innerHeight };
+  });
+  grip.addEventListener('pointermove', event => {
+    if (drag?.pointer === event.pointerId) {
+      resizeWindow(drag.width + event.screenX - drag.x, drag.height + event.screenY - drag.y);
+    }
+  });
+  grip.addEventListener('lostpointercapture', () => { drag = undefined; });
+  grip.addEventListener('keydown', event => {
+    const delta = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    resizeWindow(innerWidth + delta[0], innerHeight + delta[1]);
+  });
+}
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     const menuOpen = document.querySelector(openDetailsMenus) || !saveModeMenu.hidden;
@@ -1655,6 +1727,7 @@ window.rechoReceive = message => {
     case 'close_failed': closePending = false; return report(message.message, true);
     case 'clipboard_read': return importClipboard(message);
     case 'window_maximized': {
+      byId('window-resize').hidden = message.maximized;
       const control = document.querySelector('[data-action="window-maximize"]');
       control.title = message.maximized ? '还原' : '最大化';
       control.setAttribute('aria-label', control.title);

@@ -10,7 +10,7 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
   toggle.append(icon, caption);
   const menu = document.createElement('div');
   menu.className = 'menu-items';
-  menu.style.cssText = 'z-index:10;inset:100% 0 auto auto;max-height:320px;overflow:auto;min-width:200px;max-width:360px';
+  menu.style.cssText = 'z-index:10;inset:100% 0 auto auto;overflow:auto;min-width:200px;max-width:360px';
   menu.hidden = true;
   container.append(toggle, menu);
   document.querySelector('[data-action="conditions"]').before(container);
@@ -150,10 +150,12 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
       request('list');
     }
     render();
+    menu.style.maxHeight = `${Math.max(0, innerHeight - toggle.getBoundingClientRect().bottom - 5)}px`;
     menu.hidden = false;
     toggle.setAttribute('aria-expanded', 'true');
   });
   document.addEventListener('pointerdown', event => { if (!menu.hidden && !container.contains(event.target)) close(); }, true);
+  window.addEventListener('resize', close);
   container.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !menu.hidden) { close(); toggle.focus(); }
   });

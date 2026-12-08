@@ -1,6 +1,5 @@
 .settings-dialog {
   width: min(480px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
   padding: 12px 16px 16px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -9,6 +8,9 @@
   box-shadow: 0 16px 40px #0004;
 }
 
+.settings-dialog[open] { display: flex; flex-direction: column; }
+.settings-dialog-content { min-height: 0; overflow: auto; }
+.settings-dialog > :is(header, footer) { flex: none; }
 .settings-dialog-small { width: min(390px, calc(100vw - 32px)); }
 .settings-dialog::backdrop { background: #0005; }
 

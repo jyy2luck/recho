@@ -25,6 +25,8 @@ use tao::{
 use tokio::sync::mpsc;
 use wry::{NewWindowResponse, WebView, WebViewBuilder};
 
+const MIN_WINDOW_SIZE: LogicalSize<u32> = LogicalSize::new(1050, 600);
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum HostCommand {
@@ -35,6 +37,12 @@ enum HostCommand {
     WindowMaximize,
     #[cfg(windows)]
     WindowDrag,
+    #[cfg(windows)]
+    WindowDragResize,
+    WindowResize {
+        width: u32,
+        height: u32,
+    },
     #[cfg(target_os = "macos")]
     MenuState {
         state: crate::native_menu::WebState,
@@ -172,7 +180,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     let window = WindowBuilder::new()
         .with_title("recho")
         .with_inner_size(LogicalSize::new(1450.0, 900.0))
-        .with_min_inner_size(LogicalSize::new(1050.0, 600.0));
+        .with_min_inner_size(MIN_WINDOW_SIZE);
     #[cfg(windows)]
     let window = {
         use tao::{platform::windows::IconExtWindows, window::Icon};
@@ -328,6 +336,23 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                 let _ = window.drag_window();
             }
             #[cfg(windows)]
+            Event::UserEvent(UiEvent::Host(HostCommand::WindowDragResize)) => {
+                if !window.is_maximized() && window.fullscreen().is_none() {
+                    let _ = window.drag_resize_window(tao::window::ResizeDirection::SouthEast);
+                }
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::WindowResize { width, height })) => {
+                if !window.is_maximized() && window.fullscreen().is_none() {
+                    let size = resize_window_size(width, height);
+                    #[cfg(target_os = "macos")]
+                    let origin = window.outer_position().ok();
+                    window.set_inner_size(size);
+                    #[cfg(target_os = "macos")]
+                    if let Some(origin) = origin {
+                        window.set_outer_position(origin);
+                    }
+                }
+            }
             Event::WindowEvent {
                 event: WindowEvent::Resized(_),
                 ..
@@ -335,7 +360,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                 deliver(
                     &webview,
                     &serde_json::json!({
-                        "type": "window_maximized", "maximized": window.is_maximized()
+                        "type": "window_maximized", "maximized": window.is_maximized() || window.fullscreen().is_some()
                     }),
                 );
             }
@@ -525,6 +550,23 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     worker
         .join()
         .map_err(|_| std::io::Error::other("抓包引擎异常退出").into())
+}
+
+fn resize_window_size(width: u32, height: u32) -> LogicalSize<u32> {
+    LogicalSize::new(
+        width.clamp(MIN_WINDOW_SIZE.width, u16::MAX.into()),
+        height.clamp(MIN_WINDOW_SIZE.height, u16::MAX.into()),
+    )
+}
+
+#[test]
+fn window_resize_respects_size_limits() {
+    assert_eq!(resize_window_size(700, 900), LogicalSize::new(1050, 900));
+    assert_eq!(resize_window_size(1450, 400), LogicalSize::new(1450, 600));
+    assert_eq!(
+        resize_window_size(u32::MAX, 900),
+        LogicalSize::new(65535, 900)
+    );
 }
 
 fn deliver(webview: &WebView, message: &impl serde::Serialize) {
