@@ -359,6 +359,11 @@ mod tests {
             engine.detail(&rows[0].id, Phase::Response).unwrap().bytes,
             b"abc"
         );
+        let encoded = engine
+            .detail_with_encoded_body(&rows[0].id, Phase::Response, true)
+            .unwrap();
+        assert!(encoded.bytes.is_empty());
+        assert!(encoded.notice.is_some());
         engine.stop().await;
     }
 }

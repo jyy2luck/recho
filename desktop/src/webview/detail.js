@@ -63,6 +63,28 @@ function prepareJsonHighlight(node, value) {
   node.matchTokens = jsonTokens(value);
 }
 
+function detailPairs(parts, separator) {
+  return parts.map(part => {
+    const index = part.indexOf(separator, separator === ':' ? 1 : 0);
+    return index < 0 ? [part.trim(), ''] : [part.slice(0, index).trim(), part.slice(index + 1).trim()];
+  });
+}
+
+function detailHeaderFields(headers) {
+  return detailPairs(headers.split(/\r?\n/).filter(Boolean), ':');
+}
+
+function detailQuery(value) {
+  const path = value.split('#', 1)[0];
+  const start = path.indexOf('?');
+  return new URLSearchParams(start < 0 ? '' : path.slice(start + 1));
+}
+
+function detailElapsed(start, end) {
+  const duration = Date.parse(end) - Date.parse(start);
+  return duration >= 0 ? `${duration} ms` : '—';
+}
+
 function initializeDetail({send, getRow, copyText, onRuleSource}) {
   const detail = document.getElementById("detail");
   const placeholder = detail.querySelector("#detail-placeholder");
@@ -120,19 +142,37 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       error.setAttribute("role", "alert");
       target.append(error);
     }
+    const show = value => value === '' || value == null ? '—' : value;
+    const size = value => value == null ? '—' : formatCaptureSize(value);
+    const address = (host, port) => !host || port == null ? show(host) : `${host.includes(':') ? `[${host}]` : host}:${port}`;
     target.append(table([
       ["方法", original?.start_line?.split(' ', 1)[0] || row.method],
       ["协议", row.protocol || "—"],
       ["应用程序", row.application || "—"],
-      ["服务器 IP", row.server_ip || "—"],
       ["状态", row.status || "—"],
-    ]));
-    const urlWithoutFragment = requestUrl(row, original).split("#", 1)[0];
-    const queryStart = urlWithoutFragment.indexOf("?");
-    if (queryStart !== -1) {
-      const params = new URLSearchParams(urlWithoutFragment.slice(queryStart + 1));
-      if (params.size) target.append(table(params, "查询参数"));
-    }
+      ["客户端", address(row.client_ip, row.client_port)],
+      ["服务器", address(row.server_ip, row.server_port)],
+      ["连接 ID", show(row.connection_id)],
+      ["流 ID", show(row.stream_id)],
+      ["代理", show(row.proxy)],
+      ["来源", show(row.source)],
+      ["请求体大小", size(row.request_bytes)],
+      ["响应体大小", size(row.response_wire_bytes)],
+      ["总大小", size(row.total_bytes)],
+    ]), table([
+      ["请求开始", show(row.started_at)],
+      ["请求结束", show(row.request_finished_at)],
+      ["响应开始", show(row.response_started_at)],
+      ["响应结束", show(row.response_finished_at)],
+      ["请求阶段", detailElapsed(row.started_at, row.request_finished_at)],
+      ["等待响应", detailElapsed(row.request_finished_at, row.response_started_at)],
+      ["接收响应", detailElapsed(row.response_started_at, row.response_finished_at)],
+      ["总耗时", row.duration_ms == null ? '—' : `${row.duration_ms} ms`],
+    ], '时间'));
+    if (row.interceptors?.length || row.notes) target.append(table([
+      ...(row.interceptors?.length ? [['拦截器', row.interceptors.join('、')]] : []),
+      ...(row.notes ? [['备注', row.notes]] : []),
+    ], '会话信息'));
     if (result?.rule_sources?.length) {
       target.append(text('strong', '命中的规则'));
       for (const source of result.rule_sources) {
@@ -205,16 +245,25 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     return element;
   }
 
-  function lines(headers) {
-    return headers.split(/\r?\n/).filter(Boolean);
+  function cookieValues(panel, headers) {
+    const name = panel.phase === 'request' ? 'cookie' : 'set-cookie';
+    return detailHeaderFields(headers)
+      .filter(([key, value]) => key.toLowerCase() === name && value)
+      .map(([, value]) => value);
   }
 
-  function fields(headers) {
-    return lines(headers).map((line) => {
-      const separator = line.indexOf(":", 1);
-      if (separator < 0) return [line, ""];
-      return [line.slice(0, separator), line.slice(separator + 1).trim()];
-    });
+  function cookieFields(panel, headers, target) {
+    const cookies = cookieValues(panel, headers)
+      .map(value => detailPairs(value.split(';').filter(part => part.trim()), '='))
+      .filter(parts => parts.length);
+    if (!cookies.length) {
+      target.append(text('p', panel.phase === 'request' ? '无 Cookie' : '无 Set-Cookie'));
+      return;
+    }
+    if (panel.phase === 'request') target.append(table(cookies.flat()));
+    else for (const [cookie, ...attributes] of cookies) {
+      target.append(table([['值', cookie[1]], ...attributes], cookie[0] || 'Set-Cookie'));
+    }
   }
 
   function hexDump(body) {
@@ -554,12 +603,12 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     return {search, input};
   }
 
-  function transact(panel, name, raw = false, original = false) {
+  function transact(panel, name, raw = false, original = false, encoded = false) {
     const row = getRow(selected);
-    if (row) send({type: 'capture_body', row, phase: panel.phase, action: name, raw, original});
+    if (row) send({type: 'capture_body', row, phase: panel.phase, action: name, raw, original, encoded});
   }
 
-  function renderBody(panel, target, result, rawHead = null) {
+  function renderBody(panel, target, result, rawHead = null, encoded = false) {
     const body = result.body || '';
     const raw = rawHead !== null;
     const binary = result.body_kind === 'hex';
@@ -604,11 +653,12 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       tree?.paint();
     }));
     const original = panel.active.dataset.original === 'true';
-    const copy = iconAction(jsonFormat ? '复制格式化 JSON' : '复制正文', '\ue14d', () => transact(panel, jsonFormat ? 'copy_json' : 'copy', raw, original));
+    const copyLabel = encoded ? '复制十六进制报文' : jsonFormat ? '复制格式化 JSON' : '复制正文';
+    const copy = iconAction(copyLabel, '\ue14d', () => transact(panel, jsonFormat ? 'copy_json' : 'copy', raw, original, encoded));
     copy.disabled = !body && !rawHead || format === 'JSON' && !jsonFormat;
     if (panel.phase === 'response' || raw) {
-      const save = iconAction('保存正文', '\ue2c4', () => transact(panel, 'save', raw, original));
-      save.disabled = !body && !rawHead;
+      const save = iconAction(encoded ? '保存原始正文' : '保存正文', '\ue2c4', () => transact(panel, 'save', raw, original, encoded));
+      save.disabled = encoded ? !body : !body && !rawHead;
       toolbar.append(save);
     }
     toolbar.append(copy);
@@ -625,6 +675,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       load(panel);
     }));
     target.append(toolbar, search);
+    if (encoded) target.append(text('p', '重建起始行和头部，并以十六进制显示解压前的正文。'));
     if (result.notice) target.append(text('p', result.notice));
     if (['JSON', 'Tree'].includes(format) && json === undefined) target.append(text('p', '正文不是有效 JSON 或预览不完整'));
     else {
@@ -653,7 +704,16 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       if (result?.type === 'error') target.append(text('p', result.message));
       return;
     }
-    if (!result) {
+    if (tab === 'query') {
+      const params = detailQuery(requestUrl(row, original));
+      target.append(params.size ? table(params) : text('p', '无查询参数'));
+      return;
+    }
+    if (tab === 'cookies') {
+      cookieFields(panel, original?.headers ?? currentHeaders(panel, row), target);
+      return;
+    }
+    if (!result || (['raw', 'raw2', 'body'].includes(tab) && (tab === 'raw2') !== panel.resultEncoded)) {
       target.append(text("p", "正在读取详情…"));
       return;
     }
@@ -670,38 +730,58 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     }
     if (tab === "headers") {
       const headers = original?.headers ?? result.headers;
-      if (headers) target.append(table(fields(headers)));
-      if (result.trailers) target.append(table(fields(result.trailers), "尾部"));
-      if (!headers && !result.trailers) target.append(text("p", "无头部"));
+      target.append(headers ? table(detailHeaderFields(headers)) : text('p', '无头部'));
+      return;
+    }
+    if (tab === 'trailers') {
+      target.append(table(detailHeaderFields(result.trailers)));
       return;
     }
     const body = original?.preview ?? result;
-    if (tab === "raw") {
-      renderBody(panel, target, body, original?.raw_head ?? result.raw_head);
+    if (tab === 'raw' || tab === 'raw2') {
+      renderBody(panel, target, body, original?.raw_head ?? result.raw_head, tab === 'raw2');
     } else if (body.body || panel.offsets.length > 1) renderBody(panel, target, body);
     else target.append(text("p", body.notice || (panel.phase === "request" ? "无请求体" : "无响应体")));
   }
 
-  const tabParts = {overview: ['startLine'], raw: ['startLine', 'headers', 'body'], headers: ['headers'], body: ['body']};
+  const rawParts = ['startLine', 'headers', 'body'];
+  const tabParts = {overview: ['startLine'], raw: rawParts, raw2: rawParts, query: ['startLine'], headers: ['headers'], body: ['body'], cookies: ['headers'], trailers: []};
   const responseBox = detail.querySelector('#detail-response-actions');
   const copyHeaders = detail.querySelector('#detail-copy-headers');
   const copyResponse = detail.querySelector('#detail-copy-response');
+  function currentHeaders(panel, row) {
+    return panel.result?.headers ?? row?.[`${panel.phase}_headers`] ?? '';
+  }
+
   function updateTabs(panel) {
     const original = panel.result?.original;
-    const available = {overview: original?.start_line != null, headers: original?.headers != null, body: original?.preview != null};
-    available.raw = available.overview || available.headers || available.body;
+    const row = getRow(selected);
+    const cookies = cookieValues(panel, currentHeaders(panel, row)).length;
+    const originalCookies = original?.headers != null && cookieValues(panel, original.headers).length;
+    const available = {
+      overview: original?.start_line != null,
+      query: panel.phase === 'request' && row && original?.start_line != null
+        && detailQuery(row.url).toString() !== detailQuery(requestUrl(row, original)).toString(),
+      headers: original?.headers != null,
+      cookies: original?.headers != null && (cookies || originalCookies),
+      body: original?.preview != null,
+    };
+    available.raw2 = available.raw = available.overview || available.headers || available.body;
     const changes = panel.result?.rule_changes ?? [];
     for (const tab of panel.tabs) {
       const kind = tab.dataset.tab;
       if (tab.dataset.original === 'true') {
         tab.hidden = !available[kind];
-        if (tab.hidden && panel.active === tab) panel.active = panel.tabs.find(candidate => candidate.dataset.tab === kind && !candidate.dataset.original);
       } else {
+        if (kind === 'cookies') tab.hidden = !(cookies || originalCookies);
+        if (kind === 'trailers') tab.hidden = !panel.result?.trailers;
         const names = [...new Set(changes.filter(change => change.parts.some(part => tabParts[kind].includes(part))).map(change => change.name))];
         tab.title = names.join('\n') || (available[kind] ? '规则处理后的报文' : '');
         tab.textContent = tab.dataset.label + (tab.title ? '*' : '');
       }
     }
+    if (panel.active.hidden) panel.active = panel.tabs.find(tab => !tab.hidden && tab.dataset.tab === panel.active.dataset.tab)
+      || panel.tabs.find(tab => !tab.hidden && !tab.dataset.original);
     for (const tab of panel.tabs) {
       tab.setAttribute("aria-selected", tab === panel.active);
       tab.tabIndex = tab === panel.active ? 0 : -1;
@@ -714,17 +794,17 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       copyHeaders.disabled = !panel.result?.headers;
       copyResponse.disabled = panel.result?.body_kind !== 'text' || Boolean(panel.result?.notice && !panel.result?.limited);
     } else {
-      const row = getRow(selected);
-      const originalUrl = panel.active.dataset.original && ['overview', 'raw'].includes(panel.active.dataset.tab) ? original : null;
+      const originalUrl = panel.active.dataset.original && ['overview', 'raw', 'raw2', 'query'].includes(panel.active.dataset.tab) ? original : null;
       if (row) showUrl(requestUrl(row, originalUrl));
     }
   }
 
   function activate(panel, active) {
+    const encodingChanged = (panel.active.dataset.tab === 'raw2') !== (active.dataset.tab === 'raw2');
     panel.active = active;
     panel.searchOpen = false;
     panel.query = '';
-    if (panel.offsets.length > 1) {
+    if (panel.offsets.length > 1 || encodingChanged) {
       panel.offsets = [0];
       load(panel);
     }
@@ -736,6 +816,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
   for (const panel of panels) {
     for (const tab of panel.tabs.slice()) {
       tab.dataset.label = tab.textContent;
+      if (tab.dataset.tab === 'trailers') continue;
       const original = tab.cloneNode(true);
       original.id += '-original';
       original.dataset.original = 'true';
@@ -770,7 +851,8 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     const row = getRow(selected);
     if (!row) return;
     panel.pending = ++requestNumber;
-    send({type: 'detail', row, phase: panel.phase, request: panel.pending, expanded: panel.expanded, offset: panel.offsets.at(-1)});
+    panel.pendingEncoded = panel.active.dataset.tab === 'raw2';
+    send({type: 'detail', row, phase: panel.phase, request: panel.pending, encoded: panel.pendingEncoded, expanded: panel.expanded, offset: panel.offsets.at(-1)});
   }
 
   function refresh(onlyMissing = false) {
@@ -884,6 +966,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       if (!panel) return;
       panel.pending = null;
       panel.result = message;
+      panel.resultEncoded = panel.pendingEncoded;
       if (!visible) return;
       updateTabs(panel);
       render(panel);

@@ -13,8 +13,12 @@
         <div class="detail-tabs" role="tablist" aria-label="请求详情">
           <button id="detail-request-overview" type="button" role="tab" aria-controls="detail-request-content" aria-selected="true" data-tab="overview">总览</button>
           <button id="detail-request-raw" type="button" role="tab" aria-controls="detail-request-content" aria-selected="false" tabindex="-1" data-tab="raw">原始</button>
+          <button id="detail-request-raw2" type="button" role="tab" aria-controls="detail-request-content" aria-selected="false" tabindex="-1" data-tab="raw2">Raw2</button>
+          <button id="detail-request-query" type="button" role="tab" aria-controls="detail-request-content" aria-selected="false" tabindex="-1" data-tab="query">查询参数</button>
           <button id="detail-request-headers" type="button" role="tab" aria-controls="detail-request-content" aria-selected="false" tabindex="-1" data-tab="headers">请求头</button>
           <button id="detail-request-body" type="button" role="tab" aria-controls="detail-request-content" aria-selected="false" tabindex="-1" data-tab="body">请求体</button>
+          <button id="detail-request-trailers" type="button" role="tab" aria-controls="detail-request-content" aria-selected="false" tabindex="-1" data-tab="trailers" hidden>尾部</button>
+          <button id="detail-request-cookies" type="button" role="tab" aria-controls="detail-request-content" aria-selected="false" tabindex="-1" data-tab="cookies" hidden>Cookie</button>
         </div>
         <div id="detail-request-content" class="detail-content" role="tabpanel" aria-labelledby="detail-request-overview" tabindex="0"></div>
       </section>
@@ -29,8 +33,11 @@
         </header>
         <div class="detail-tabs" role="tablist" aria-label="响应详情">
           <button id="detail-response-raw" type="button" role="tab" aria-controls="detail-response-content" aria-selected="false" tabindex="-1" data-tab="raw">原始</button>
+          <button id="detail-response-raw2" type="button" role="tab" aria-controls="detail-response-content" aria-selected="false" tabindex="-1" data-tab="raw2">Raw2</button>
           <button id="detail-response-headers" type="button" role="tab" aria-controls="detail-response-content" aria-selected="false" tabindex="-1" data-tab="headers">响应头</button>
           <button id="detail-response-body" type="button" role="tab" aria-controls="detail-response-content" aria-selected="true" data-tab="body">响应体</button>
+          <button id="detail-response-trailers" type="button" role="tab" aria-controls="detail-response-content" aria-selected="false" tabindex="-1" data-tab="trailers" hidden>尾部</button>
+          <button id="detail-response-cookies" type="button" role="tab" aria-controls="detail-response-content" aria-selected="false" tabindex="-1" data-tab="cookies" hidden>Set-Cookie</button>
         </div>
         <p class="detail-response-metrics"><span id="detail-response-time"></span><span id="detail-response-size"></span></p>
         <div id="detail-response-content" class="detail-content" role="tabpanel" aria-labelledby="detail-response-body" tabindex="0"></div>

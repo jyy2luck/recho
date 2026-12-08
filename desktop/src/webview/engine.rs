@@ -184,6 +184,8 @@ pub(super) enum Command {
         phase: Phase,
         request: u64,
         #[serde(default)]
+        encoded: bool,
+        #[serde(default)]
         expanded: bool,
         #[serde(default)]
         offset: usize,
@@ -201,6 +203,8 @@ pub(super) enum Command {
         phase: Phase,
         original: bool,
         raw: bool,
+        #[serde(default)]
+        encoded: bool,
         action: BodyAction,
     },
     #[serde(skip)]
@@ -1052,13 +1056,13 @@ async fn run(
                     }
                     Ok(())
                 }
-                Some(Command::Detail { row, phase, request, expanded, offset }) => {
-                    let result = live_details.get(&row.id, phase).map_or_else(
-                        || engine.detail(&row.id, phase),
+                Some(Command::Detail { row, phase, request, expanded, offset, encoded }) => {
+                    let result = live_details.get_with_encoded_body(&row.id, phase, encoded).map_or_else(
+                        || engine.detail_with_encoded_body(&row.id, phase, encoded),
                         Ok,
                     );
                     publish(match result {
-                        Ok(detail) => detail_message(request, &row, detail, expanded, offset),
+                        Ok(detail) => detail_message(request, &row, detail, expanded, offset, encoded),
                         Err(message) => Message::Error { message, request: Some(request) },
                     });
                     continue;
@@ -1068,9 +1072,9 @@ async fn run(
                         crate::composer::capture_curl(&row, &detail, &detail.bytes)
                     }).map(|text| publish(Message::Clipboard { text }))
                 }
-                Some(Command::CaptureBody { row, phase, original, raw, action }) => (|| {
-                    let detail = live_details.get(&row.id, phase).map_or_else(
-                        || engine.detail(&row.id, phase), Ok,
+                Some(Command::CaptureBody { row, phase, original, raw, encoded, action }) => (|| {
+                    let detail = live_details.get_with_encoded_body(&row.id, phase, encoded).map_or_else(
+                        || engine.detail_with_encoded_body(&row.id, phase, encoded), Ok,
                     )?;
                     let actual = detail.headers.as_str();
                     let original_line = if original { detail.original.start_line.as_deref() } else { None };
@@ -1080,12 +1084,15 @@ async fn run(
                     } else {
                         (detail.bytes, detail.notice)
                     };
-                    let content = Content::new(bytes);
+                    let content = if encoded { Content::Binary(bytes) } else { Content::new(bytes) };
                     let raw_request = raw && phase == Phase::Request;
                     let request_text = || response::request_text(&crate::workbench::raw_head(&row, true, original_line, headers), &content);
                     match action {
                         BodyAction::Save if body_save.is_none() && file_picker.is_empty() => {
-                            body_save = Some(if raw_request {
+                            body_save = Some(if encoded {
+                                if notice.is_some() { return Err("原始字节未完整捕获。".into()); }
+                                response::save(content.bytes().to_vec(), "bin", "raw-body")
+                            } else if raw_request {
                                 let name = if notice.is_some() { "request-preview" } else { "request" };
                                 response::save(request_text().into_bytes(), "txt", name)
                             } else {
@@ -1095,6 +1102,7 @@ async fn run(
                         BodyAction::Save => return Err("已有文件对话框打开".into()),
                         action => {
                             let text = match action {
+                                BodyAction::Copy if encoded => response::request_text(&crate::workbench::raw_head(&row, phase == Phase::Request, original_line, headers), &content),
                                 BodyAction::Copy if raw_request => request_text(),
                                 BodyAction::Copy => response::clipboard_text(&content),
                                 BodyAction::CopyJson => response::prepare_json(content.bytes())?,
@@ -1484,6 +1492,7 @@ fn detail_message(
     detail: Detail,
     expanded: bool,
     offset: usize,
+    encoded: bool,
 ) -> Message {
     let Detail {
         phase,
@@ -1513,6 +1522,7 @@ fn detail_message(
                 original.body_notice,
                 expanded,
                 offset,
+                encoded,
             )
         }),
         raw_head: original_head,
@@ -1522,7 +1532,7 @@ fn detail_message(
         headers,
         trailers,
         raw_head,
-        preview: body_preview(&bytes, notice, expanded, offset),
+        preview: body_preview(&bytes, notice, expanded, offset, encoded),
         original,
         rule_changes,
         rule_sources,
@@ -1534,6 +1544,7 @@ fn body_preview(
     mut notice: Option<String>,
     expanded: bool,
     offset: usize,
+    encoded: bool,
 ) -> BodyPreview {
     // Keep large bodies out of a single WebView IPC message.
     let max_text = if expanded {
@@ -1543,7 +1554,7 @@ fn body_preview(
     };
     let max_hex = if expanded { 512 * 1024 } else { MAX_HEX_BYTES };
     let (body, body_kind, start, end) = match std::str::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => {
+        Ok(text) if !encoded && !text.contains('\0') => {
             let start = text.floor_char_boundary(offset.min(text.len()));
             let end = text.floor_char_boundary((start + max_text).min(text.len()));
             (text[start..end].to_owned(), "text", start, end)
@@ -1672,7 +1683,7 @@ mod tests {
                 original: Default::default(),
             };
             let Message::Detail { preview, .. } =
-                detail_message(7, &Row::default(), detail, false, 0)
+                detail_message(7, &Row::default(), detail, false, 0, false)
             else {
                 panic!("expected detail message");
             };
@@ -1685,13 +1696,16 @@ mod tests {
             assert!(preview.notice.unwrap().contains("仅显示前"));
         }
         let text = "你".repeat(5);
-        let second = body_preview(text.as_bytes(), None, false, 4);
+        let second = body_preview(text.as_bytes(), None, false, 4, false);
         assert_eq!(
             (second.byte_offset, second.byte_end, second.body.as_str()),
             (3, 15, "你你你你")
         );
-        let binary = body_preview(&[0; 60], None, false, 32);
+        let binary = body_preview(&[0; 60], None, false, 32, false);
         assert_eq!((binary.byte_offset, binary.byte_end), (32, 60));
         assert!(binary.body.starts_with("00000020"));
+        let encoded = body_preview(b"plain", None, false, 0, true);
+        assert_eq!(encoded.body_kind, "hex");
+        assert!(encoded.body.starts_with("00000000  70 6c 61 69 6e"));
     }
 }

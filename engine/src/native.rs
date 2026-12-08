@@ -349,8 +349,11 @@ impl OriginalDetail {
         snapshot: crate::storage::OriginalMessage,
         body: Option<&[u8]>,
         decode_limit: usize,
+        encoded: bool,
     ) -> Self {
-        let (bytes, body_notice) = if let Some(body) = body {
+        let (bytes, body_notice) = if let Some(body) = body.filter(|_| encoded) {
+            (Some(body.to_vec()), None)
+        } else if let Some(body) = body {
             let headers = snapshot
                 .body_encoding
                 .into_iter()
@@ -363,6 +366,8 @@ impl OriginalDetail {
                     Some("原始正文解码失败，显示原始字节。".into()),
                 ),
             }
+        } else if encoded && (snapshot.body_preview.is_some() || snapshot.body_complete.is_some()) {
+            (None, Some("原始字节未完整归档。".into()))
         } else if let Some(preview) = snapshot.body_preview {
             (
                 Some(preview.into_bytes()),
@@ -717,6 +722,15 @@ impl DesktopEngine {
     }
 
     pub fn detail(&self, id: &str, phase: Phase) -> std::result::Result<Detail, String> {
+        self.detail_with_encoded_body(id, phase, false)
+    }
+
+    pub fn detail_with_encoded_body(
+        &self,
+        id: &str,
+        phase: Phase,
+        encoded: bool,
+    ) -> std::result::Result<Detail, String> {
         let result = || -> Result<Detail> {
             let history = self.running.engine.history.lock().unwrap();
             let session = history
@@ -743,10 +757,19 @@ impl DesktopEngine {
                 ),
             };
             let decode_limit = self.running.engine.config.request;
-            let (bytes, notice) = if complete == Some(true) {
+            let (bytes, notice) = if encoded && session.source == "import" {
+                (Vec::new(), Some("HAR 未保留传输正文的原始字节。".into()))
+            } else if complete == Some(true) {
                 let (bytes, parsed_headers) = history.body(id, phase.name())?;
                 drop(history);
-                (wire::decoded(&bytes, &parsed_headers, decode_limit)?, None)
+                let bytes = if encoded {
+                    bytes
+                } else {
+                    wire::decoded(&bytes, &parsed_headers, decode_limit)?
+                };
+                (bytes, None)
+            } else if encoded {
+                (Vec::new(), Some("原始字节未完整捕获。".into()))
             } else {
                 let notice = if transferred > decode_limit {
                     format!(
@@ -782,6 +805,7 @@ impl DesktopEngine {
                     },
                     original_bytes.as_deref(),
                     decode_limit,
+                    encoded,
                 ),
             })
         };
@@ -996,6 +1020,11 @@ mod tests {
         let detail = engine.detail(&rows[0].id, Phase::Response).unwrap();
         assert!(detail.notice.is_none());
         assert_eq!(detail.bytes, expected.as_bytes());
+        let encoded = engine
+            .detail_with_encoded_body(&rows[0].id, Phase::Response, true)
+            .unwrap();
+        assert!(encoded.notice.is_none());
+        assert_eq!(encoded.bytes, expected.as_bytes());
         assert!(
             engine
                 .live_details()

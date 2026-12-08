@@ -49,6 +49,10 @@ pub struct LiveDetails(Arc<Mutex<Recent>>);
 
 impl LiveDetails {
     pub fn get(&self, id: &str, phase: Phase) -> Option<Detail> {
+        self.get_with_encoded_body(id, phase, false)
+    }
+
+    pub fn get_with_encoded_body(&self, id: &str, phase: Phase, encoded: bool) -> Option<Detail> {
         let (message, original, original_body, rule_sources, rule_changes) = {
             let recent = self.0.lock().unwrap();
             let entry = recent.entries.iter().rev().find(|entry| entry.id == id)?;
@@ -72,14 +76,21 @@ impl LiveDetails {
                 changes,
             )
         };
-        let bytes = if message.notice.is_some() {
+        if encoded && message.notice.is_some() {
+            return None;
+        }
+        let bytes = if encoded || message.notice.is_some() {
             message.body.to_vec()
         } else {
             let headers = parse_headers(&message.headers).ok()?;
             decoded(&message.body, &headers, MAX_BODY_BYTES).ok()?
         };
-        let original =
-            OriginalDetail::from_capture(original, original_body.as_deref(), MAX_BODY_BYTES);
+        let original = OriginalDetail::from_capture(
+            original,
+            original_body.as_deref(),
+            MAX_BODY_BYTES,
+            encoded,
+        );
         if original_body.is_some() && original.body_notice.is_some() {
             return None;
         }
@@ -230,6 +241,11 @@ mod tests {
         let preview = cache.get(&session.id, Phase::Response).unwrap();
         assert_eq!(preview.bytes, b"preview");
         assert!(preview.notice.is_some());
+        assert!(
+            cache
+                .get_with_encoded_body(&session.id, Phase::Response, true)
+                .is_none()
+        );
 
         session.response_body_complete = Some(true);
         cache.publish(
@@ -257,5 +273,35 @@ mod tests {
         assert!(cache.get(&session.id, Phase::Response).is_none());
         cache.remove(&session.id);
         assert!(cache.get(&session.id, Phase::Request).is_none());
+    }
+
+    #[test]
+    fn live_details_preserves_content_encoding() {
+        use std::io::Write;
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(b"text").unwrap();
+        let encoded = gzip.finish().unwrap();
+        let session = Session {
+            id: "gzip".into(),
+            response_headers: "content-encoding: gzip".into(),
+            response_body_complete: Some(true),
+            ..Default::default()
+        };
+        let cache = LiveDetails::default();
+        cache.publish(
+            &session,
+            [None, Some(Arc::from(encoded.clone())), None, None],
+        );
+        assert_eq!(
+            cache.get(&session.id, Phase::Response).unwrap().bytes,
+            b"text"
+        );
+        assert_eq!(
+            cache
+                .get_with_encoded_body(&session.id, Phase::Response, true)
+                .unwrap()
+                .bytes,
+            encoded
+        );
     }
 }

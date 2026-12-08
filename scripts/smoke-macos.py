@@ -137,6 +137,9 @@ class Origin(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(output)))
         if self.path == "/gzip":
             self.send_header("Content-Encoding", "gzip")
+        if self.path.startswith("/plain?"):
+            self.send_header("Set-Cookie", "session=test==; Expires=Wed, 09 Jun 2032 10:18:14 GMT; HttpOnly")
+            self.send_header("Set-Cookie", "theme=dark; Path=/; SameSite=Lax")
         self.end_headers()
         self.wfile.write(output)
 
@@ -173,9 +176,9 @@ try:
     time.sleep(5)
     screenshot("empty")
 
-    def proxy(path, body):
+    def proxy(path, body, headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        connection.request("POST", f"http://127.0.0.1:{origin.server_port}{path}", body=body, headers={"Content-Type": "text/plain"})
+        connection.request("POST", f"http://127.0.0.1:{origin.server_port}{path}", body=body, headers={"Content-Type": "text/plain", **(headers or {})})
         response = connection.getresponse()
         received = response.read()
         assert response.status == 200
@@ -259,8 +262,9 @@ try:
 
     text = ("webview-start\n" + ("abcdefghijklmnopqrstuvwxyz0123456789" * 2 + "\n") * 1100 + "中文正文\nwebview-tail-END\n").encode()
     phase = "webview_interaction"
-    proxy("/plain", text)
-    url = f"http://127.0.0.1:{origin.server_port}/plain"
+    path = "/plain?item=first&item=second&decoded=a+b"
+    proxy(path, text, {"Cookie": "session=test==; theme=dark"})
+    url = f"http://127.0.0.1:{origin.server_port}{path}"
     wait_for(lambda: url in tree())
     ui("click-text", url)
     wait_for(lambda: "已选择 1" in tree())
@@ -269,6 +273,13 @@ try:
     wait_for(lambda: within("抓包详情", url))
     copy_body(text)
     screenshot("plain-detail")
+    ui("click-text", "查询参数")
+    wait_for(lambda: within("请求", '"a b"') and within("请求", '"first"') and within("请求", '"second"'))
+    ui("click-text", "Cookie")
+    wait_for(lambda: within("请求", '"test=="') and within("请求", '"dark"'))
+    ui("click-text", "Set-Cookie")
+    wait_for(lambda: within("响应", 'Wed, 09 Jun 2032 10:18:14 GMT') and within("响应", '"SameSite"'))
+    ui("click-text", "响应体")
     ui("click-text", "请求体")
     copy_body(text, "请求")
     ui("click-text", "请求头")
@@ -292,6 +303,10 @@ try:
     proxy("/gzip", text)
     gzip_url = f"http://127.0.0.1:{origin.server_port}/gzip"
     open_capture(gzip_url)
+    copy_body(text)
+    ui("press", "Raw2", "响应")
+    wait_for(lambda: within("响应", "00000000  1f 8b 08"))
+    ui("click-text", "响应体")
     copy_body(text)
     screenshot("gzip-detail")
     ui("press", "关闭详情面板")
