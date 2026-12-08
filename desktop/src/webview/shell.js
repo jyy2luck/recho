@@ -25,7 +25,7 @@ let status;
 let activeGroup = 'default';
 let selectedCount = 0;
 let appFilter = '';
-let hostFilter = '';
+let hostFilters = new Set();
 let sidebarVisible = true;
 let inspectorVisible = false;
 let inspectorCollapsed = false;
@@ -597,7 +597,7 @@ function rememberGroup() {
   const group = ensureGroup(activeGroup);
   group.selection = captures.selectionState();
   const highlighted = highlightsByGroup.get(activeGroup);
-  group.options = { ...group.options, application: appFilter, host: hostFilter,
+  group.options = { ...group.options, application: appFilter, hosts: [...hostFilters],
     protocol: quick.protocol ?? '', version: quick.version ?? '', content_type: quick.content ?? '',
     status: Number(quick.status?.[0] ?? 0), conditions: captureConditions(),
     highlights: highlighted?.conditions, highlight_color: highlighted?.color };
@@ -617,7 +617,7 @@ function restoreGroup() {
   const options = group.options || {};
   Object.assign(quick, { protocol: options.protocol || '', version: options.version || '', content: options.content_type || '', status: options.status ? `${options.status}xx` : '' });
   appFilter = options.application || '';
-  hostFilter = options.host || '';
+  hostFilters = new Set(options.hosts);
   conditionMatches = undefined;
   captures.setHighlights([], '');
   renderQuickFilters();
@@ -670,7 +670,7 @@ function applyFilters(refreshConditions = true) {
     persistGroups();
   }
   const enabledFilters = status?.enabled_list_filters ?? [];
-  if (page !== 'capture' || !appFilter && !hostFilter && !conditionMatches && !enabledFilters.length && Object.values(quick).every(value => !value)) {
+  if (page !== 'capture' || !appFilter && !hostFilters.size && !conditionMatches && !enabledFilters.length && Object.values(quick).every(value => !value)) {
     captures.setPredicate(null);
     return;
   }
@@ -680,7 +680,7 @@ function applyFilters(refreshConditions = true) {
       if (applicable.length && !applicable.some(Boolean)) return false;
     }
     if (conditionMatches && !conditionMatches.has(row.id)) return false;
-    if ((appFilter && row.application !== appFilter) || (hostFilter && row.host !== hostFilter)) return false;
+    if ((appFilter && row.application !== appFilter) || (hostFilters.size && !hostFilters.has(row.host))) return false;
     if (quick.protocol === 'HTTP' && !row.url.startsWith('http:')) return false;
     if (quick.protocol === 'HTTPS' && !row.url.startsWith('https:')) return false;
     if (quick.protocol === 'WebSocket' && !row.websocket) return false;
@@ -827,7 +827,15 @@ function renderSidebar() {
     for (const [id, label] of [['apps', '应用程序'], ['hosts', '域名']]) {
       const items = make('div', '', 'side-items');
       items.id = id;
-      sidebar.append(section(label, items));
+      const facet = section(label, items);
+      if (id === 'hosts') {
+        const wrapper = make('div', '', 'domain-facet');
+        const count = button('', 'clear-hosts');
+        count.id = 'host-selection-count';
+        count.title = '清空域名选择';
+        wrapper.append(count, facet);
+        sidebar.append(wrapper);
+      } else sidebar.append(facet);
     }
     renderFacets();
   } else if (page === 'history') {
@@ -906,28 +914,46 @@ function closeHistoryTab(date = history.date) {
 }
 function renderFacets() {
   if (page !== 'capture') return;
+  const count = byId('host-selection-count');
+  if (count) {
+    count.hidden = !hostFilters.size;
+    count.textContent = hostFilters.size;
+    count.setAttribute('aria-label', `已选 ${hostFilters.size} 个域名，清空选择`);
+  }
   const rows = ensureGroup(activeGroup).rows.values();
   const apps = new Set();
-  const hosts = new Set();
+  const hosts = new Set(hostFilters);
   for (const row of rows) {
     if (row.application) apps.add(row.application);
     if (row.host) hosts.add(row.host);
   }
-  for (const [id, options, current] of [['apps', apps, appFilter], ['hosts', hosts, hostFilter]]) {
+  for (const [id, options] of [['apps', apps], ['hosts', hosts]]) {
     const target = byId(id);
     if (!target) continue;
     const values = [...options].sort((left, right) => left.localeCompare(right, 'zh-CN'));
-    const signature = JSON.stringify([current, values]);
-    if (signature === target.dataset.signature) continue;
-    target.dataset.signature = signature;
-    target.replaceChildren();
-    if (!values.length && id === 'apps') target.append(make('span', '暂无应用程序', 'muted'));
-    for (const value of values) {
-      const option = button(value, 'facet', value);
-      option.dataset.filter = id;
-      option.title = value;
-      option.setAttribute('aria-pressed', current === value);
-      target.append(option);
+    const signature = JSON.stringify(values);
+    const selection = JSON.stringify(id === 'hosts' ? [...hostFilters] : appFilter);
+    if (signature === target.dataset.signature && selection === target.dataset.selection) continue;
+    target.dataset.selection = selection;
+    if (signature !== target.dataset.signature) {
+      target.dataset.signature = signature;
+      target.replaceChildren();
+      if (!values.length && id === 'apps') target.append(make('span', '暂无应用程序', 'muted'));
+      for (const value of values) {
+        const option = button(value, 'facet', value);
+        option.dataset.filter = id;
+        option.title = value;
+        if (id === 'hosts') {
+          const check = make('span', '✓', 'domain-check');
+          check.setAttribute('aria-hidden', 'true');
+          option.append(check);
+        }
+        target.append(option);
+      }
+    }
+    for (const option of target.querySelectorAll('button')) {
+      const value = option.dataset.value;
+      option.setAttribute('aria-pressed', id === 'hosts' ? hostFilters.has(value) : appFilter === value);
     }
   }
 }
@@ -1177,7 +1203,12 @@ function action(name, value, target, event) {
       return applyFilters();
     case 'facet':
       if (target.dataset.filter === 'apps') appFilter = appFilter === value ? '' : value;
-      else hostFilter = hostFilter === value ? '' : value;
+      else if (!hostFilters.delete(value)) hostFilters.add(value);
+      renderFacets();
+      return applyFilters();
+    case 'clear-hosts':
+      hostFilters.clear();
+      target.parentElement.querySelector('summary').focus();
       renderFacets();
       return applyFilters();
     case 'new-group': return newGroup();

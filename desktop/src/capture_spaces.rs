@@ -14,7 +14,8 @@ pub(super) const CAPTURE_ARCHIVE_INTERVALS: [u64; 5] = [5, 10, 20, 30, 60];
 pub struct Space {
     pub name: String,
     pub application: String,
-    pub host: String,
+    #[serde(alias = "host", deserialize_with = "deserialize_hosts")]
+    pub hosts: BTreeSet<String>,
     pub protocol: String,
     pub version: String,
     pub content_type: String,
@@ -27,6 +28,22 @@ pub struct Space {
     pub preset: Option<String>,
     pub highlights: ConditionSet,
     pub highlight_color: Option<String>,
+}
+
+fn deserialize_hosts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeSet<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Hosts {
+        Multiple(BTreeSet<String>),
+        Single(String),
+    }
+    Ok(match Hosts::deserialize(deserializer)? {
+        Hosts::Multiple(hosts) => hosts,
+        Hosts::Single(host) if host.is_empty() => BTreeSet::new(),
+        Hosts::Single(host) => BTreeSet::from([host]),
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,5 +114,24 @@ impl Spaces {
             return Err("抓包工作区超过 4 MiB".into());
         }
         recho_core::native::write_local_file(&self.path, &bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_spaces_restore_legacy_and_multiple_hosts() {
+        let legacy: Space = serde_json::from_str(r#"{"host":"old.test"}"#).unwrap();
+        assert_eq!(legacy.hosts, BTreeSet::from(["old.test".into()]));
+        let current: Space =
+            serde_json::from_str(r#"{"hosts":["one.test","two.test","one.test"]}"#).unwrap();
+        assert_eq!(
+            serde_json::to_value(current).unwrap()["hosts"],
+            serde_json::json!(["one.test", "two.test"])
+        );
+        let cleared: Space = serde_json::from_str(r#"{"host":""}"#).unwrap();
+        assert!(cleared.hosts.is_empty());
     }
 }

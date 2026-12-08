@@ -176,6 +176,23 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 #sidebar .history-date > button:first-child { flex: 1; min-width: 0; }
 #sidebar .side-items button[aria-pressed="true"] { background: var(--selected); }
 #sidebar .side-items button:enabled:hover { border-color: var(--focus); background: var(--hover); }
+.domain-facet { position: relative; }
+.domain-facet:has(#host-selection-count:not([hidden])) summary { padding-inline-end: 43px; }
+#host-selection-count {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 4px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--selected);
+  font-size: 11px;
+  line-height: 18px;
+}
+#hosts button { position: relative; padding-inline-end: 24px; }
+.domain-check { position: absolute; inset-inline-end: 7px; color: var(--success); visibility: hidden; }
+#hosts button[aria-pressed="true"] .domain-check { visibility: visible; }
 .pane-divider { position: relative; background: var(--chrome); border-inline: 1px solid var(--line); }
 .pane-resize { position: absolute; inset: 0; cursor: ew-resize; touch-action: none; }
 .pane-resize:is(:hover, :active, :focus-visible) { background: var(--selected); }
