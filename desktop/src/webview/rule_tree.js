@@ -469,18 +469,26 @@ function renameRuleTreeRow(view, anchor, label, name, apply) {
   view.cancelTreeRename = close;
   input.addEventListener('click', event => event.stopPropagation());
   input.addEventListener('input', () => input.setCustomValidity(''));
-  input.addEventListener('blur', () => close());
+  function commit(restoreFocus) {
+    if (view.cancelTreeRename !== close) return;
+    if (view.busy) return close(restoreFocus);
+    const error = apply(input.value.trim());
+    if (typeof error !== 'string') return close(restoreFocus);
+    if (restoreFocus) {
+      input.setCustomValidity(error);
+      input.reportValidity();
+    } else {
+      view.error.textContent = error;
+      close();
+    }
+  }
+  input.addEventListener('blur', () => commit(false));
   input.addEventListener('keydown', event => {
     if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.key === 'Escape') return close(true);
-    if (view.busy) return;
-    const error = apply(input.value.trim());
-    if (typeof error === 'string') {
-      input.setCustomValidity(error);
-      input.reportValidity();
-    } else close(true);
+    commit(true);
   });
   if (folder) anchor.replaceChildren(input);
   else anchor.replaceWith(input);
@@ -588,9 +596,21 @@ function drawRuleTree(view) {
   const folders = new Map();
   const scroll = items.scrollTop;
   items.replaceChildren();
+  items.ondragover = event => {
+    if (view.busy || !entries.get(view.draggedRule)?.entry.group || event.target.closest('.rule-tree-folder')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  };
+  items.ondrop = event => {
+    if (view.busy || !view.draggedRule || event.target.closest('.rule-tree-folder')) return;
+    event.preventDefault();
+    const error = moveRuleText(view, view.draggedRule, '');
+    view.draggedRule = null;
+    if (error) view.error.textContent = error;
+  };
   function folder(path) {
     if (folders.has(path)) return folders.get(path);
-    const name = path.split('/').at(-1) || '根目录';
+    const name = path.split('/').at(-1);
     const group = make('details', '', 'rule-tree-folder');
     const summary = make('summary', name);
     summary.dataset.folder = path;
@@ -633,6 +653,7 @@ function drawRuleTree(view) {
     summary.addEventListener('drop', event => {
       if (!view.draggedRule) return;
       event.preventDefault();
+      event.stopPropagation();
       clearDrop();
       const key = view.draggedRule;
       view.draggedRule = null;
@@ -641,13 +662,13 @@ function drawRuleTree(view) {
     });
     return group;
   }
-  for (const path of paths) if (!query || path.toLowerCase().includes(query)) folder(path);
   const lineActions = new Map();
   if (isFile) for (const line of view.data?.lines ?? []) {
     const identity = ruleTextIdentity(part, {group: line.group, name: line.file});
     if (!lineActions.has(identity)) lineActions.set(identity, new Set());
     for (const action of line.actions) lineActions.get(identity).add(action);
   }
+  const top = document.createDocumentFragment();
   for (const [key, {entry, previous}] of entries) {
     if (isFile && key !== view.selected) {
       const available = lineActions.get(ruleTextIdentity(part, previous ?? entry));
@@ -721,8 +742,10 @@ function drawRuleTree(view) {
       ruleTreeMenu(view, event, options);
     });
     row.append(button, deletion);
-    folder(entry.group || '').append(row);
+    (entry.group ? folder(entry.group) : top).append(row);
   }
+  items.prepend(top);
+  for (const path of paths) if (path && (!query || path.toLowerCase().includes(query))) folder(path);
   items.scrollTop = scroll;
   if (!view.selected && !view.editor.firstChild) selectRuleText(view, null);
 }
