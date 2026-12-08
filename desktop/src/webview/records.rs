@@ -156,10 +156,32 @@ pub(super) async fn poll_workspace_operations(
         let (Some(id), Some(name)) = (operation["id"].as_str(), operation["name"].as_str()) else {
             continue;
         };
-        let result = update_archive(engine, |document| {
-            composer::operations::apply_once(document, id, name, &operation["arguments"])
-        })
-        .await;
+        let args = &operation["arguments"];
+        let result = if matches!(
+            name,
+            "rest_http_create_from_capture" | "capture_generate_curl"
+        ) {
+            match captured_workspace_arguments(engine, name, args) {
+                Ok(command) if name == "capture_generate_curl" => Ok((command, false)),
+                Ok(request) => {
+                    update_archive(engine, |document| {
+                        composer::operations::apply_once(
+                            document,
+                            id,
+                            name,
+                            &json!({"request":request}),
+                        )
+                    })
+                    .await
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            update_archive(engine, |document| {
+                composer::operations::apply_once(document, id, name, args)
+            })
+            .await
+        };
         let reply = match result {
             Ok((value, changed)) => {
                 if changed {
@@ -174,6 +196,33 @@ pub(super) async fn poll_workspace_operations(
             .request("POST", &format!("/ui-operations/{id}"), reply)
             .await;
     }
+}
+
+fn captured_workspace_arguments(
+    engine: &DesktopEngine,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let numeric;
+    let id = if let Some(number) = args["id"].as_u64() {
+        numeric = number.to_string();
+        &numeric
+    } else {
+        document_id(&args["id"])?
+    };
+    let row = engine.capture_row_by_id(id)?;
+    if row.incognito || row.websocket || row.method == "CONNECT" || row.pending {
+        return Err("请选择已完成的普通 HTTP 抓包".into());
+    }
+    let detail = engine.detail(&row.id, Phase::Request)?;
+    if name == "capture_generate_curl" {
+        return composer::capture_curl(&row, &detail, &detail.bytes)
+            .map(|command| json!({"command":command}));
+    }
+    if detail.bytes.len() > MAX_EDITOR_BYTES / 2 {
+        return Err("正文超过编辑上限".into());
+    }
+    composer::capture_http_draft(&row, &detail, &detail.bytes)
 }
 
 fn upsert(document: &mut Value, key: &str, entry: Value) -> Result<(), String> {
@@ -1122,6 +1171,109 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(loaded["spec"]["source"], source);
+        engine.stop().await;
+    }
+
+    #[tokio::test]
+    async fn mcp_capture_tools_open_a_draft_and_generate_curl_without_sending() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(data.path().join("profile"), 0)
+            .await
+            .unwrap();
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/capture-tool", target.local_addr().unwrap());
+        let input = data.path().join("fixture.har");
+        std::fs::write(&input, json!({"log":{"entries":[{
+            "request":{"method":"POST","url":url,"httpVersion":"HTTP/1.1",
+                "headers":[{"name":"X-Capture","value":"sample"}],"postData":{"text":"existing body"}},
+            "response":{"status":200,"content":{"text":"existing response"}},
+        }]}}).to_string()).unwrap();
+        let (_, group, _) = import_har(&engine, &input).unwrap();
+        let id = engine
+            .capture_batch(&group, true)
+            .unwrap()
+            .unwrap()
+            .rows
+            .into_keys()
+            .next()
+            .unwrap();
+        let access = engine
+            .request("POST", "/mcp-access", json!({"name":"Capture tool test"}))
+            .await
+            .unwrap();
+        let token = access["tokens"][0]["token"].as_str().unwrap();
+        let port = engine.status().await.port;
+        for name in ["capture_generate_curl", "rest_http_create_from_capture"] {
+            let request = async {
+                let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":name,"arguments":{"id":id}}})
+                .to_string();
+                let scope = if name == "capture_generate_curl" {
+                    "minimal"
+                } else {
+                    "all"
+                };
+                let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                socket.write_all(format!("POST /mcp?scope={scope} HTTP/1.1\r\nHost: localhost:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                let mut bytes = Vec::new();
+                socket.read_to_end(&mut bytes).await.unwrap();
+                let response = std::str::from_utf8(&bytes).unwrap();
+                let (head, body) = response.split_once("\r\n\r\n").unwrap();
+                assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+                let response: Value = serde_json::from_str(body).unwrap();
+                assert_eq!(response["result"]["isError"], false, "{response}");
+                serde_json::from_str::<Value>(
+                    response["result"]["content"][0]["text"].as_str().unwrap(),
+                )
+                .unwrap()
+            };
+            let process = async {
+                loop {
+                    if engine.pending_workspace_operations()["operations"]
+                        .as_array()
+                        .is_some_and(|list| !list.is_empty())
+                    {
+                        let mut draft = None;
+                        poll_workspace_operations(&engine, |_, value| draft = Some(value.clone()))
+                            .await;
+                        return draft;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            };
+            let (value, changed) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                tokio::join!(request, process)
+            })
+            .await
+            .unwrap();
+            if name == "capture_generate_curl" {
+                let command = value["command"].as_str().unwrap();
+                assert!(command.contains(&url) && command.contains("existing body"));
+                assert!(changed.is_none());
+            } else {
+                assert_eq!(changed.unwrap(), value);
+                assert_eq!(value["url"], url);
+                assert_eq!(value["body"], "existing body");
+                assert!(
+                    value["headers"]
+                        .as_str()
+                        .unwrap()
+                        .contains("X-Capture: sample")
+                );
+                let archive = composer_archive(&engine).await.unwrap();
+                assert_eq!(archive["activeRequestID"], value["id"]);
+                assert_eq!(archive["requests"].as_array().unwrap().len(), 1);
+            }
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(75), target.accept())
+                .await
+                .is_err()
+        );
         engine.stop().await;
     }
 }

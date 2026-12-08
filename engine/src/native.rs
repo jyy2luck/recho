@@ -890,6 +890,23 @@ impl DesktopEngine {
         self.detail_with_encoded_body(id, phase, false)
     }
 
+    pub fn capture_row_by_id(&self, id: &str) -> std::result::Result<Row, String> {
+        let history = self.running.engine.history.lock().unwrap();
+        let result = || -> Result<_> {
+            let capture = history
+                .find_capture(id, false)?
+                .ok_or_else(|| Error::new(404, "抓包记录不存在"))?;
+            let id = capture["id"]
+                .as_str()
+                .ok_or_else(|| Error::bad("抓包 ID 无效"))?;
+            let session = history
+                .get(id)?
+                .ok_or_else(|| Error::new(404, "抓包记录不存在"))?;
+            Ok(history.capture_row(&session))
+        };
+        result().map_err(|error| error.to_string())
+    }
+
     pub fn protocol_messages(
         &self,
         id: &str,

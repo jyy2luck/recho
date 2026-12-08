@@ -566,7 +566,8 @@ test('MCP HTTP shares tools, remains local and uncaptured, and works while captu
   const notification = await send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   assert.equal(notification.status, 202); assert.equal(notification.value, null);
   const tools = (await rpc('tools/list')).value.result.tools;
-  assert.equal(tools.length, 64); assert.ok(tools.some(tool => tool.name === 'rule_update'));
+  assert.ok(tools.some(tool => tool.name === 'rule_update'));
+  assert.ok(tools.some(tool => tool.name === 'collection_folder_create'));
   assert.equal((await call('settings_update', { settings: { breakpointEnabled: false } })).isError, false);
   assert.equal((await api('/settings')).value.breakpointEnabled, false);
   assert.equal((await call('settings_get')).isError, false);
@@ -606,6 +607,49 @@ test('MCP HTTP shares tools, remains local and uncaptured, and works while captu
   assert.equal((await call('capture_live_set_enabled', { enabled: true })).isError, false);
   const sessions = (await api('/state')).value.sessions;
   assert.equal(sessions.length, 1); assert.equal(sessions[0].url, 'http://http-mcp.test/ok');
+});
+
+test('MCP settings categories scope reads and require checked writes', async t => {
+  const { engine, api } = await fixture(t);
+  const token = (await api('/mcp-access', 'POST', { name: 'Scoped settings test' })).value.tokens.at(-1).token;
+  const rpc = async (scope, method, params = {}) => {
+    const response = await fetch(`http://127.0.0.1:${engine.proxyPort}/mcp?scope=${scope}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const call = (scope, name, arguments_) => rpc(scope, 'tools/call', { name, arguments: arguments_ });
+  const prefix = 'capture_mirror_';
+  const allowed = { settings: { mirrorEnabled: true }, expected: { mirrorEnabled: false } };
+  const toolNames = async scope => (await rpc(scope, 'tools/list')).result.tools.map(tool => tool.name);
+  const minimal = await toolNames('minimal');
+  const all = await toolNames('all');
+  for (const kind of ['ssl', 'upstream_tls', 'access', 'upstream', 'gateway', 'mirror', 'reverse', 'network_condition', 'report_server']) {
+    assert.ok(minimal.includes(`capture_${kind}_get_config`));
+    assert.ok(!minimal.includes(`capture_${kind}_update_config`));
+    assert.ok(all.includes(`capture_${kind}_update_config`));
+  }
+  const read = (await call('minimal', prefix + 'get_config', {})).result;
+  assert.deepEqual(JSON.parse(read.content[0].text), { mirrorEnabled: false, mirrors: [] });
+  assert.equal((await call('minimal', prefix + 'update_config', allowed)).error.code, -32602);
+  for (const bad of [
+    { ...allowed, settings: { gatewayEnabled: true }, expected: { gatewayEnabled: false } },
+    { ...allowed, expected: {} },
+    { ...allowed, expected: { mirrorEnabled: false, mcpRemoteEnabled: false } },
+  ]) {
+    assert.equal((await call('all', prefix + 'update_config', bad)).result.isError, true);
+  }
+  assert.equal((await call('all', prefix + 'update_config', allowed)).result.isError, false);
+  const conflict = (await call('all', prefix + 'update_config', allowed)).result;
+  assert.equal(conflict.isError, true);
+  assert.match(conflict.content[0].text, /Setting mirrorEnabled changed/);
+  const settings = (await api('/settings')).value;
+  assert.equal(settings.mirrorEnabled, true);
+  assert.equal(settings.gatewayEnabled, false);
+  assert.equal(settings.mcpRemoteEnabled, false);
 });
 
 test('MCP token lists preserve legacy credentials and revoke only deleted clients across transports and restarts', async t => {
@@ -696,7 +740,7 @@ test('MCP helper requires explicit credentials, validates options and enforces m
   const minimal = mcpClient(t, directory, token);
   assert.equal((await minimal('initialize')).result.serverInfo.name, 'recho');
   const tools = (await minimal('tools/list')).result.tools;
-  assert.ok(tools.length > 0 && tools.length < 64);
+  assert.ok(tools.length > 0);
   assert.ok(tools.some(tool => tool.name === 'capture_live_status'));
   assert.ok(tools.some(tool => tool.name === 'capture_search'));
   assert.ok(tools.some(tool => tool.name === 'history_get_by_id'));
@@ -714,7 +758,9 @@ test('MCP helper requires explicit credentials, validates options and enforces m
   assert.equal((await fromUrl(token, 'Bearer wrong-token')).status, 401);
   assert.equal((await minimal('tools/call', { name: 'capture_live_clear', arguments: {} })).error.code, -32602);
   const all = mcpClient(t, directory, token, ['--scope', 'all']);
-  assert.equal((await all('tools/list')).result.tools.length, 64);
+  const allTools = (await all('tools/list')).result.tools;
+  assert.ok(allTools.length > tools.length);
+  assert.ok(allTools.some(tool => tool.name === 'collection_api_generate_curl'));
   assert.equal((await all(7)).error.code, -32600);
   assert.equal((await all('tools/call', [])).error.code, -32602);
   assert.equal((await all('tools/call', { name: 'settings_update', arguments: { settings: { mcpRemoteEnabled: true } } })).result.isError, true);

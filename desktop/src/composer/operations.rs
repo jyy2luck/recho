@@ -1,6 +1,7 @@
 use super::{
-    DEFAULT_FOLDER, VERSIONS, draft, folders, id, normalized, payload::request_from_curl, rows,
-    rows_mut, text,
+    DEFAULT_FOLDER, VERSIONS, draft, environments, folders, id, normalized,
+    payload::{curl, request_from_curl},
+    rows, rows_mut, text,
 };
 use serde_json::{Value, json};
 
@@ -36,6 +37,23 @@ pub(crate) fn mutate(
     args: &Value,
 ) -> Result<(Value, bool), String> {
     let identity = text(args, "id");
+    let operation = match operation {
+        "collection_folder_create" if text(args, "parent").is_empty() => {
+            return Err("请选择父集合".into());
+        }
+        "collection_folder_create" => "collection_create",
+        "collection_folder_get" | "collection_folder_update" | "collection_folder_delete" => {
+            if !identity.contains('/') {
+                return Err("请指定集合内的子文件夹路径".into());
+            }
+            match operation {
+                "collection_folder_get" => "collection_get",
+                "collection_folder_update" => "collection_update",
+                _ => "collection_delete",
+            }
+        }
+        _ => operation,
+    };
     let name = || {
         let name = text(args, "name").trim();
         if name.is_empty() || name.chars().any(char::is_control) || name.len() > 512 {
@@ -222,11 +240,28 @@ pub(crate) fn mutate(
             }
             Ok((json!({"deleted":identity}), true))
         }
-        "collection_api_get" | "collection_api_update" | "collection_api_delete" => {
+        "collection_api_get"
+        | "collection_api_update"
+        | "collection_api_delete"
+        | "collection_api_generate_curl" => {
             let index = existing("collections", document)?;
             let mut entry = rows(document, "collections")[index].clone();
             if operation == "collection_api_get" {
                 return Ok((entry, false));
+            }
+            if operation == "collection_api_generate_curl" {
+                if args["collectionId"]
+                    .as_str()
+                    .is_some_and(|folder| folder != entry["folder"])
+                {
+                    return Err("API 不在指定集合中".into());
+                }
+                let mut request = entry["request"].clone();
+                super::collection_settings::apply(document, &mut request, entry["folder"].as_str());
+                return Ok((
+                    json!({"command":curl(&request, &environments(document))?}),
+                    false,
+                ));
             }
             if operation == "collection_api_delete" {
                 rows_mut(document, "collections").remove(index);
@@ -241,14 +276,22 @@ pub(crate) fn mutate(
             rows_mut(document, "collections")[index] = entry.clone();
             Ok((entry, true))
         }
-        "collection_api_add" => {
+        "collection_api_add" | "collection_api_create" => {
             let folder = args["collectionId"].as_str().unwrap_or(DEFAULT_FOLDER);
             can_select(folder, document)?;
-            let value = json!({"id":id(),"folder":folder,"request":request(args,&Value::Null)?});
+            let request = if operation == "collection_api_create" {
+                request_from_curl(text(args, "command"))?
+            } else {
+                request(args, &Value::Null)?
+            };
+            let value = json!({"id":id(),"folder":folder,"request":request});
             rows_mut(document, "collections").push(value.clone());
             Ok((value, true))
         }
-        "rest_http_create_from_url" | "rest_http_create_from_curl" | "rest_http_update" => {
+        "rest_http_create_from_url"
+        | "rest_http_create_from_curl"
+        | "rest_http_create_from_capture"
+        | "rest_http_update" => {
             let existing = if operation == "rest_http_update" {
                 Some(existing("requests", document)?)
             } else {
@@ -389,6 +432,34 @@ fn detach(document: &mut Value, ids: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_mcp_edits_nested_folders_and_converts_curl_without_sending() {
+        let mut document = json!({"collectionFolders":[DEFAULT_FOLDER],"collections":[]});
+        let (folder, _) = mutate(
+            &mut document,
+            "collection_folder_create",
+            &json!({"parent":DEFAULT_FOLDER,"name":"Nested"}),
+        )
+        .unwrap();
+        let folder = &folder["id"];
+        let (entry, _) = mutate(&mut document, "collection_api_create", &json!({"collectionId":folder,"command":"curl 'http://127.0.0.1:9123/path' -H 'X-Example: yes'"})).unwrap();
+        let (output, changed) = mutate(
+            &mut document,
+            "collection_api_generate_curl",
+            &json!({"collectionId":folder,"id":entry["id"]}),
+        )
+        .unwrap();
+        assert!(text(&output, "command").contains("X-Example: yes"));
+        assert!(!changed);
+        mutate(
+            &mut document,
+            "collection_folder_delete",
+            &json!({"id":folder}),
+        )
+        .unwrap();
+        assert!(rows(&document, "collections").is_empty());
+    }
 
     #[test]
     fn adds_environment_and_collection_without_mutating_on_invalid_request() {

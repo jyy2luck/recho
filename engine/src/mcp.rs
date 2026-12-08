@@ -304,6 +304,33 @@ async fn request_json(
 fn schema(properties: Value, required: &[&str]) -> Value {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
+const SCOPED_SETTINGS: [(&str, &str, crate::settings::ToolKind); 9] = {
+    use crate::settings::ToolKind::*;
+    [
+        ("ssl", "SSL proxy", Ssl),
+        ("upstream_tls", "upstream TLS", UpstreamTls),
+        ("access", "proxy access", Access),
+        ("upstream", "upstream proxy", Upstream),
+        ("gateway", "gateway", Gateway),
+        ("mirror", "mirror", Mirror),
+        ("reverse", "reverse proxy", Reverse),
+        ("network_condition", "network condition", NetworkCondition),
+        ("report_server", "report server", ReportServer),
+    ]
+};
+
+fn scoped_settings_tool(name: &str) -> Option<(crate::settings::ToolKind, bool)> {
+    let name = name.strip_prefix("capture_")?;
+    let (prefix, read) = if let Some(prefix) = name.strip_suffix("_get_config") {
+        (prefix, true)
+    } else {
+        (name.strip_suffix("_update_config")?, false)
+    };
+    SCOPED_SETTINGS
+        .iter()
+        .find_map(|(name, _, kind)| (*name == prefix).then_some((*kind, read)))
+}
+
 fn tools() -> Value {
     let string = json!({"type":"string"});
     let object = json!({"type":"object"});
@@ -373,6 +400,13 @@ fn tools() -> Value {
                 }),
                 &["id"],
             ),
+            true,
+            false,
+        ),
+        (
+            "capture_generate_curl",
+            "Return a cURL command for an existing HTTP capture in the running desktop app",
+            schema(json!({"id":{"type":["integer","string"]}}), &["id"]),
             true,
             false,
         ),
@@ -593,6 +627,34 @@ fn tools() -> Value {
             true,
         ),
         (
+            "collection_folder_get",
+            "Get a collection subfolder by the full folder path returned by collection_structure",
+            schema(json!({"id":string}), &["id"]),
+            true,
+            false,
+        ),
+        (
+            "collection_folder_create",
+            "Create a nested folder under an existing collection or folder path",
+            schema(json!({"name":string,"parent":string}), &["name", "parent"]),
+            false,
+            false,
+        ),
+        (
+            "collection_folder_update",
+            "Rename a subfolder by full path",
+            schema(json!({"id":string,"name":string}), &["id", "name"]),
+            false,
+            false,
+        ),
+        (
+            "collection_folder_delete",
+            "Delete a subfolder by full path, including its saved APIs and descendants",
+            schema(json!({"id":string}), &["id"]),
+            false,
+            true,
+        ),
+        (
             "collection_api_get",
             "Get a saved API from a collection",
             schema(json!({"id":string,"collectionId":string}), &["id"]),
@@ -607,6 +669,23 @@ fn tools() -> Value {
                 &["collectionId", "request"],
             ),
             false,
+            false,
+        ),
+        (
+            "collection_api_create",
+            "Save a request from a cURL command into an API collection without executing it",
+            schema(
+                json!({"collectionId":string,"command":string}),
+                &["collectionId", "command"],
+            ),
+            false,
+            false,
+        ),
+        (
+            "collection_api_generate_curl",
+            "Generate cURL for a saved API using the active environment",
+            schema(json!({"id":string,"collectionId":string}), &["id"]),
+            true,
             false,
         ),
         (
@@ -640,6 +719,13 @@ fn tools() -> Value {
             "rest_http_create_from_curl",
             "Import a cURL command into a request tab without executing a shell",
             schema(json!({"command":string}), &["command"]),
+            false,
+            false,
+        ),
+        (
+            "rest_http_create_from_capture",
+            "Open an editable HTTP draft from a capture ID or session UUID in the running desktop app. Sending requires a separate action",
+            schema(json!({"id":{"type":["integer","string"]}}), &["id"]),
             false,
             false,
         ),
@@ -716,6 +802,35 @@ fn tools() -> Value {
     }
     let mut result:Vec<Value> = specs.into_iter().map(|(name, description, input, read, destructive)| json!({"name":name,"description":description,"inputSchema":input,"annotations":{"readOnlyHint":read,"destructiveHint":destructive,"idempotentHint":read,"openWorldHint":name == "http_request"}})).collect();
     result.extend(dynamic);
+    let defaults = serde_json::to_value(crate::settings::Settings::default()).unwrap();
+    for (prefix, description, kind) in SCOPED_SETTINGS {
+        let properties = kind
+            .fields()
+            .iter()
+            .map(|&key| {
+                let value_type = match defaults[key] {
+                    Value::Array(_) => json!("array"),
+                    Value::Bool(_) => json!("boolean"),
+                    Value::Null => json!(["string", "null"]),
+                    _ => json!("object"),
+                };
+                (key.to_owned(), json!({"type":value_type}))
+            })
+            .collect();
+        let fields = schema(Value::Object(properties), &[]);
+        result.push(json!({
+            "name":format!("capture_{prefix}_get_config"),
+            "description":format!("Read {description} configuration"),
+            "inputSchema":schema(json!({}), &[]),
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+        }));
+        result.push(json!({
+            "name":format!("capture_{prefix}_update_config"),
+            "description":format!("Update {description} configuration. Supply the original value for every changed key from its configuration reader"),
+            "inputSchema":schema(json!({"settings":fields,"expected":fields}), &["settings", "expected"]),
+            "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},
+        }));
+    }
     json!(result)
 }
 
@@ -780,9 +895,24 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             return Err(Error::bad(format!("Invalid argument {key}")));
         }
     }
+    if let Some((kind, read)) = scoped_settings_tool(name) {
+        let value = if read {
+            api(directory, "GET", "/settings", None).await?
+        } else {
+            let settings = args["settings"].as_object().unwrap().clone();
+            let expected = args["expected"].as_object().unwrap().clone();
+            let patch = kind.patch(settings, expected)?;
+            api(directory, "PATCH", "/settings", Some(patch)).await?
+        };
+        if let Some(error) = value["error"].as_str() {
+            return Err(Error::bad(error));
+        }
+        return Ok(kind.select(&value));
+    }
     if name.starts_with("environment_")
         || name.starts_with("collection_")
         || name.starts_with("rest_http_")
+        || name == "capture_generate_curl"
     {
         return api(
             directory,
@@ -1072,6 +1202,7 @@ impl Scope {
     }
     fn contains(self, name: &str) -> bool {
         self == Self::All
+            || scoped_settings_tool(name).is_some_and(|(_, read)| read)
             || matches!(
                 name,
                 "capture_live_status"
@@ -1082,6 +1213,7 @@ impl Scope {
                     | "capture_live_filter"
                     | "capture_search"
                     | "capture_live_get_by_id"
+                    | "capture_generate_curl"
                     | "history_list"
                     | "history_get_by_id"
                     | "capture_live_set_enabled"
@@ -1094,6 +1226,10 @@ impl Scope {
                     | "breakpoint_resume"
                     | "environment_list"
                     | "environment_create"
+                    | "collection_folder_get"
+                    | "collection_folder_create"
+                    | "collection_api_create"
+                    | "collection_api_generate_curl"
             )
     }
 }

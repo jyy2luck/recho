@@ -105,15 +105,30 @@ pub(crate) fn environments(doc: &Value) -> Map<String, Value> {
         .collect()
 }
 
-pub(super) fn capture_curl(row: &Row, detail: &Detail, bytes: &[u8]) -> Result<String, String> {
+pub(super) fn capture_http_draft(
+    row: &Row,
+    detail: &Detail,
+    bytes: &[u8],
+) -> Result<Value, String> {
     if detail.notice.is_some() {
         return Err("完整请求正文不可用".into());
     }
     let mut request = draft("http");
     request["method"] = json!(row.method);
     request["url"] = json!(row.url);
-    request["protocolVersion"] = json!(row.protocol);
+    request["name"] = json!(format!("{} {}", row.method, row.url));
+    request["authorizationType"] = json!("无");
+    request["protocolVersion"] = json!(match row.protocol.as_str() {
+        "HTTP/2" | "HTTP/2.0" => "HTTP/2",
+        "HTTP/3" | "HTTP/3.0" => "HTTP/3",
+        _ => "HTTP/1.1",
+    });
     apply_capture_detail(&mut request, detail, bytes);
+    Ok(request)
+}
+
+pub(super) fn capture_curl(row: &Row, detail: &Detail, bytes: &[u8]) -> Result<String, String> {
+    let request = capture_http_draft(row, detail, bytes)?;
     if text(&request, "bodyMode") == "Base64" {
         return Err("二进制正文请在 API 编辑器中另存为文件后使用 cURL".into());
     }
