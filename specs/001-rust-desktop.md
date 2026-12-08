@@ -8,7 +8,7 @@
 Windows 使用 WebView2，macOS 使用 WKWebView。应用直接启动系统 WebView 工作台，并在同一进程中运行 Rust 引擎。`--egui` 入口及 egui、eframe、wgpu 构建依赖已移除。
 
 - 工作台提供实时抓包、详情和历史、请求编辑、规则、证书和 MCP 配置。导入导出、保存正文及选择证书目录使用系统文件对话框。MCP 可以读写集合、环境和 HTTP 草稿。
-- 默认数据目录为 Windows 的 `%LOCALAPPDATA%\recho-webview` 和 macOS 的 `~/Library/Application Support/recho-webview`。可用绝对路径 `RECHO_DATA_DIR` 打开已有工作区，包括早期版本保存在 `recho` 目录中的数据。`RECHO_PROXY_PORT` 可覆盖监听端口。
+- 默认数据目录为 Windows 的 `%LOCALAPPDATA%\recho` 和 macOS 的 `~/Library/Application Support/recho`。可用绝对路径 `RECHO_DATA_DIR` 打开保存在 `recho-webview` 等目录中的工作区。`RECHO_PROXY_PORT` 可覆盖监听端口。
 
 ### 当前版本验收
 

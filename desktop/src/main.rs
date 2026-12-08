@@ -46,9 +46,9 @@ fn options() -> Result<(PathBuf, Option<u16>), String> {
         })
         .ok_or("Set RECHO_DATA_DIR to an absolute user data directory")?;
         PathBuf::from(base).join(if cfg!(target_os = "macos") {
-            "Library/Application Support/recho-webview"
+            "Library/Application Support/recho"
         } else {
-            "recho-webview"
+            "recho"
         })
     };
     if !directory.is_absolute() {
