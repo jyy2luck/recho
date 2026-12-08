@@ -219,6 +219,10 @@ function requestDialogClose(modal) {
   else if (modal.dispatchEvent(new Event('cancel', { cancelable: true }))) modal.close('cancel');
 }
 
+for (const control of byId('shell-dialog').querySelectorAll('[data-dialog-close]')) {
+  control.addEventListener('click', () => requestDialogClose(control.closest('dialog')));
+}
+
 for (const modal of document.querySelectorAll('dialog')) {
   const heading = modal.querySelector('header');
   let x = 0, y = 0, drag, backdropPress;

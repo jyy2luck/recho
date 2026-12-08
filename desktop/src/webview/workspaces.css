@@ -127,7 +127,8 @@
 .rule-preview { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 40vh; }
 #shell-dialog:has(.rule-workspace-dialog) { width: min(790px, 85vw); }
 .rule-workspace-dialog { width: auto; }
-.rule-confirm { border: 1px solid var(--line); border-radius: 5px; padding: 7px; }
+.rule-confirm { border: 1px solid var(--line); border-radius: 5px; padding: 8px; background: var(--chrome); }
+.rule-confirm p { margin-inline-end: auto; }
 .composer-tab { display: inline-flex; align-items: center; min-width: 0; padding-right: 2px; border: 1px solid var(--line); border-radius: 5px; }
 .composer-tab button[role="tab"] { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-tab:has([aria-selected="true"]) { background: var(--selected); }

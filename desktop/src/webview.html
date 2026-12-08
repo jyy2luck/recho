@@ -100,9 +100,9 @@
   {settings_html}
   <dialog id="shell-dialog">
     <form method="dialog">
-      <header><h2 id="shell-dialog-title"></h2><button value="cancel" aria-label="关闭"><i>&#xe5cd;</i></button></header>
+      <header><h2 id="shell-dialog-title"></h2><button type="button" data-dialog-close aria-label="关闭"><i>&#xe5cd;</i></button></header>
       <div id="shell-dialog-content"></div>
-      <footer><button value="cancel">关闭</button><button id="shell-confirm" value="confirm" hidden>确定</button></footer>
+      <footer><button type="button" data-dialog-close>关闭</button><button id="shell-confirm" value="confirm" hidden>确定</button></footer>
     </form>
   </dialog>
   <script>"use strict";

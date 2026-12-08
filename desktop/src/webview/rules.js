@@ -69,17 +69,25 @@ function ruleCategory(entry, category) {
   return !category || entry.mock || phases.some(phase => Object.keys(phase).some(key => !['breakpoint', 'pythonReuse', ...scriptKeys].includes(key)));
 }
 
-function withRuleConfirmation(view, callback, message = '放弃未保存的修改？') {
+function withRuleConfirmation(view, callback, message) {
   if (view.busy) return;
-  if (view.dirty || message !== '放弃未保存的修改？') {
+  if (view.dirty || message) {
+    const previousFocus = document.activeElement;
     const confirmation = make('div', '', 'workspace-toolbar rule-confirm');
-    confirmation.append(make('p', message), workspaceButton('确定', () => {
+    const keep = workspaceButton(message ? '取消' : '继续编辑', () => {
+      confirmation.remove();
+      previousFocus?.focus();
+    });
+    confirmation.setAttribute('role', 'group');
+    confirmation.setAttribute('aria-label', message || '放弃未保存的修改？');
+    confirmation.append(make('p', message || '放弃未保存的修改？'), workspaceButton(message ? '确定' : '放弃修改', () => {
       confirmation.remove();
       callback();
-    }), workspaceButton('取消', () => confirmation.remove()));
+    }), keep);
     view.target.querySelector('.rule-confirm')?.remove();
     view.error.after(confirmation);
-    confirmation.querySelector('button:last-child').focus();
+    confirmation.scrollIntoView({block: 'nearest'});
+    keep.focus();
   } else callback();
 }
 
@@ -91,7 +99,7 @@ function guardRuleDialog(event) {
   event.preventDefault();
   withRuleConfirmation(view, () => {
     view.dirty = false;
-    modal.close();
+    modal.close('cancel');
   });
 }
 
@@ -585,6 +593,7 @@ function saveRule(view, previous, entry) {
   ruleData(view, {type: 'save', part: view.part, previous, entry}, data => {
     view.data = data;
     view.dirty = false;
+    view.target.querySelector('.rule-confirm')?.remove();
     const selected = data[view.part].find(item => item[view.part === 'files' ? 'name' : 'id'] === data.selected);
     if (selected) editRule(view, selected);
     else {
