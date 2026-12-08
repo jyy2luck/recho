@@ -3,6 +3,9 @@ members = ["desktop", "engine"]
 default-members = ["desktop"]
 resolver = "2"
 
+[workspace.package]
+rust-version = "1.95"
+
 [profile.release]
 opt-level = "s"
 lto = true
