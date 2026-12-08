@@ -981,6 +981,59 @@ impl DesktopEngine {
         result().map_err(|error| error.to_string())
     }
 
+    pub async fn repeat_capture(&self, id: &str) -> std::result::Result<(), String> {
+        let load = || -> Result<Value> {
+            let history = self.running.engine.history.lock().unwrap();
+            let session = history
+                .get(id)?
+                .ok_or_else(|| Error::new(404, "抓包记录已移除"))?;
+            let protocol = match session.protocol.as_str() {
+                "HTTP/1.0" | "HTTP/1.1" => "HTTP/1.1",
+                "HTTP/2.0" | "HTTP/2" => "HTTP/2",
+                "HTTP/3.0" | "HTTP/3" => "HTTP/3",
+                _ => return Err(Error::bad("此记录的协议不支持重放")),
+            };
+            if session.incognito || session.pending || session.method == "CONNECT" {
+                return Err(Error::bad("此记录不可重放"));
+            }
+            let (body, _) = history.session_body(&session, false)?;
+            let headers = session
+                .request_headers
+                .lines()
+                .filter(|line| {
+                    line.split_once(':').is_some_and(|(name, _)| {
+                        ![
+                            "content-length",
+                            "transfer-encoding",
+                            "connection",
+                            "proxy-authorization",
+                            "proxy-connection",
+                        ]
+                        .iter()
+                        .any(|key| name.eq_ignore_ascii_case(key))
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(
+                json!({"url":session.url,"method":session.method,"headers":headers,
+                "bodyBase64":base64::engine::general_purpose::STANDARD.encode(body),
+                "protocol":protocol}),
+            )
+        };
+        let result = self
+            .request(
+                "POST",
+                "/request",
+                load().map_err(|error| error.to_string())?,
+            )
+            .await?;
+        if let Some(error) = result["error"].as_str() {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     pub fn detail_with_encoded_body(
         &self,
         id: &str,
@@ -1140,6 +1193,59 @@ mod tests {
         let _ = stop.send(());
         fixture.await.unwrap();
         drop(client);
+        engine.stop().await;
+    }
+
+    #[tokio::test]
+    async fn repeat_replays_captured_http_bytes_to_a_local_origin() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(directory.path().into(), 0)
+            .await
+            .unwrap();
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = origin.local_addr().unwrap();
+        let fixture = tokio::spawn(async move {
+            let (stream, _) = origin.accept().await.unwrap();
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(
+                    TokioIo::new(stream),
+                    service_fn(|request: Request<Incoming>| async move {
+                        assert_eq!(request.method(), "POST");
+                        assert_eq!(request.uri().path(), "/repeat");
+                        assert_eq!(request.headers()["x-captured"], "value");
+                        assert_eq!(
+                            request.into_body().collect().await.unwrap().to_bytes(),
+                            &[0, 1, 255][..]
+                        );
+                        Ok::<_, Infallible>(Response::new(full(Bytes::from_static(b"echo"))))
+                    }),
+                )
+                .await
+                .unwrap();
+        });
+        engine
+            .running
+            .engine
+            .history
+            .lock()
+            .unwrap()
+            .import_records(vec![(
+                crate::storage::Session {
+                    id: "replay".into(),
+                    url: format!("http://{address}/repeat"),
+                    method: "POST".into(),
+                    protocol: "HTTP/1.1".into(),
+                    started_at: crate::storage::now(),
+                    request_headers: "X-Captured: value\r\nContent-Length: 3".into(),
+                    request_body_complete: Some(true),
+                    ..Default::default()
+                },
+                Some(vec![0, 1, 255]),
+                None,
+            )])
+            .unwrap();
+        engine.repeat_capture("replay").await.unwrap();
+        fixture.await.unwrap();
         engine.stop().await;
     }
 

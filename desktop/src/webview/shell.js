@@ -1352,6 +1352,25 @@ function choiceDialog(title, options, current, change) {
   }
   dialog(title, list);
 }
+function openRepeat(rows) {
+  const fields = make('div', '', 'workspace-editor');
+  const number = (label, initial, max) => {
+    const input = networkInput(fields, label, initial, 'number');
+    input.min = initial;
+    input.max = max;
+    input.step = 1;
+    input.required = true;
+    return input;
+  };
+  const count = number('每条请求的发送次数', 1, Math.floor(100 / rows.length));
+  const delay = number('开始延迟（毫秒）', 0, 60_000);
+  const interval = number('请求间隔（毫秒）', 0, 60_000);
+  dialog(`重放所选的 ${rows.length} 条请求`, fields, () => {
+    if (![count, delay, interval].every(input => input.reportValidity())) return false;
+    send({type: 'repeat_captures', ids: rows.map(row => row.id), count: count.valueAsNumber, delay: delay.valueAsNumber, interval: interval.valueAsNumber});
+  }, '开始重放');
+}
+
 function selectedAction(action, rows = captures.getSelected()) {
   if (action === 'view-url' && rows[0]) {
     const content = make('div', '', 'workspace-editor');
@@ -1360,6 +1379,7 @@ function selectedAction(action, rows = captures.getSelected()) {
     return dialog('查看 URL', content, () => copyText(url.value), '复制 URL');
   }
   if (action === 'copy_curl' && rows.length) return send({ type: 'copy_curl', row: rows[0] });
+  if (action === 'repeat' && rows.length) return openRepeat(rows);
   if (action === 'hide' && page === 'capture' && rows.length) return send({ type: 'hide_captures', group: activeGroup, ids: rows.map(row => row.id) });
   if (action === 'copy-url') return copyText(rows.map(row => row.url).join('\n'));
   if (action === 'export_har' || action === 'export-har') {
@@ -1399,6 +1419,7 @@ function action(name, value, target, event) {
     case 'port': return settings.openPort();
     case 'copy-proxy': return copyText(status && `${status.host}:${status.port}`);
     case 'capture': if (status) send({ type: 'capture', running: !status.running }); return;
+    case 'cancel-repeat': return send({type: 'cancel_repeat'});
     case 'turbo': if (status) send({ type: 'turbo', enabled: !status.turbo }); return;
     case 'system-proxy': if (status) send({ type: 'system_proxy', enabled: !status.system_proxy && !status.system_proxy_pending }); return;
     case 'proxy-preference': return settings.togglePreference(value);
@@ -1714,6 +1735,7 @@ window.rechoReceive = message => {
       }
       break;
     case 'notice': report(message.message); break;
+    case 'repeat_state': document.querySelector('[data-action="cancel-repeat"]').hidden = !message.running; break;
     case 'har_imported': {
       ensureGroup(message.group).name = message.name;
       navigate('capture');

@@ -199,6 +199,13 @@ pub(super) enum Command {
         id: String,
         offset: usize,
     },
+    RepeatCaptures {
+        ids: Vec<String>,
+        count: usize,
+        delay: u64,
+        interval: u64,
+    },
+    CancelRepeat,
     CopyCurl {
         row: Row,
     },
@@ -508,6 +515,9 @@ pub(super) enum Message {
     SuggestedPort {
         port: u16,
     },
+    RepeatState {
+        running: bool,
+    },
     Detail {
         request: u64,
         headers: String,
@@ -622,6 +632,7 @@ async fn run(
     let mut body_save: Option<response::SaveHandle> = None;
     let mut history_delete: Option<(String, HistoryDeletePlan)> = None;
     let mut pending_requests = FuturesUnordered::new();
+    let mut repeating: Option<Pin<Box<dyn Future<Output = String> + '_>>> = None;
     let mut request_handles = BTreeMap::new();
     let (progress_out, mut progress_in) = mpsc::channel(8);
     let mut composer_sockets = records::Sockets::default();
@@ -659,6 +670,12 @@ async fn run(
                 saved.map_err(|error| error.to_string()).and_then(|result| result).map(|saved| {
                     if saved { publish(Message::Notice { message: "已保存正文".into() }); }
                 })
+            }
+            message = async { repeating.as_mut().expect("pending replay").await }, if repeating.is_some() => {
+                repeating = None;
+                publish(Message::RepeatState { running: false });
+                publish(Message::Notice { message });
+                Ok(())
             }
             Some((request, result)) = pending_requests.next(), if !pending_requests.is_empty() => {
                 if let Ok(result) = result {
@@ -1098,6 +1115,26 @@ async fn run(
                     publish(Message::ProtocolMessages { request, data, error });
                     continue;
                 }
+                Some(Command::RepeatCaptures { ids, count, delay, interval }) => {
+                    let total = ids.len().saturating_mul(count);
+                    if repeating.is_some() {
+                        Err("已有重放任务正在运行".into())
+                    } else if !(1..=100).contains(&total) || delay > 60_000 || interval > 60_000 {
+                        Err("一次可重放 1 至 100 条请求，开始延迟和间隔均可为 0 至 60000 毫秒".into())
+                    } else {
+                        publish(Message::Notice { message: format!("正在重放 {total} 条请求") });
+                        publish(Message::RepeatState { running: true });
+                        repeating = Some(Box::pin(repeat_captures(&engine, ids, count, delay, interval)));
+                        Ok(())
+                    }
+                }
+                Some(Command::CancelRepeat) => {
+                    if repeating.take().is_some() {
+                        publish(Message::RepeatState { running: false });
+                        publish(Message::Notice { message: "已停止重放".into() });
+                    }
+                    Ok(())
+                }
                 Some(Command::CopyCurl { row }) => {
                     engine.detail(&row.id, Phase::Request).and_then(|detail| {
                         crate::composer::capture_curl(&row, &detail, &detail.bytes)
@@ -1245,9 +1282,36 @@ async fn run(
         eprintln!("Could not restore the system proxy before exit: {error}");
     }
     drop(pending_requests);
+    drop(repeating);
     drop(pending_rule);
     engine.stop().await;
     publish(Message::Closed);
+}
+
+async fn repeat_captures(
+    engine: &DesktopEngine,
+    ids: Vec<String>,
+    count: usize,
+    delay: u64,
+    interval: u64,
+) -> String {
+    let mut first_error = None;
+    let mut failures = 0;
+    for (index, id) in (0..count).flat_map(|_| &ids).enumerate() {
+        let wait = if index == 0 { delay } else { interval };
+        if wait > 0 {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+        }
+        if let Err(error) = engine.repeat_capture(id).await {
+            failures += 1;
+            first_error.get_or_insert(error);
+        }
+    }
+    let succeeded = ids.len() * count - failures;
+    match first_error {
+        Some(error) => format!("重放完成 {succeeded} 条，失败 {failures} 条。{error}"),
+        None => format!("已重放 {succeeded} 条请求"),
+    }
 }
 
 fn valid_group(group: &str) -> bool {

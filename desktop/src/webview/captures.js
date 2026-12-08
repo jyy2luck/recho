@@ -657,6 +657,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     for (const button of menu.querySelectorAll("button")) {
       switch (button.dataset.captureAction) {
         case "edit_resend": button.disabled = !onAction; break;
+        case "repeat": button.disabled = !onAction || !selection.size || selection.size > 100 || getSelected().some(row => row.incognito || row.pending || row.method === 'CONNECT' || !/^HTTP\/[123]/.test(row.protocol)); break;
         case "export_har": button.disabled = !onAction || comparable !== selection.size; break;
         case "bookmark":
         case "add_compare": button.disabled = !onAction || record.incognito; break;
