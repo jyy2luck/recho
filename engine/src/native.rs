@@ -69,6 +69,7 @@ pub struct Row {
     pub total_bytes: Option<usize>,
     pub host: String,
     pub application: String,
+    pub application_inferred: bool,
     pub application_path: Option<String>,
     pub application_id: Option<String>,
     pub server_ip: String,
@@ -175,6 +176,7 @@ fn quick_content_matches(row: &Row, filter: &str) -> bool {
 impl From<&crate::storage::Session> for Row {
     fn from(session: &crate::storage::Session) -> Self {
         let parsed_url = url::Url::parse(&session.url).ok();
+        let application = session.application_label();
         Self {
             id: session.id.clone(),
             live_id: None,
@@ -196,11 +198,8 @@ impl From<&crate::storage::Session> for Row {
                 .as_ref()
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .unwrap_or_default(),
-            application: session
-                .application
-                .as_ref()
-                .map(|app| app.name.clone())
-                .unwrap_or_else(|| "未知来源".into()),
+            application: application.unwrap_or("未知来源").into(),
+            application_inferred: application.is_some() && session.application.is_none(),
             application_path: session.application.as_ref().map(|app| app.path.clone()),
             application_id: session
                 .application

@@ -143,6 +143,7 @@
   position: fixed;
   z-index: 12;
   display: grid;
+.capture-app-android { color: var(--success); }
   min-width: 150px;
   padding: 4px;
   background: var(--surface);

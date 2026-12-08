@@ -38,6 +38,20 @@ function captureIcon(record) {
     : {glyph: '\ue835', label: '空响应'};
 }
 
+const applicationGlyphs = new Map([
+  ['android', '\ue859'], ['harmonyos', '\ue32b'], ['ios', '\ue32c'], ['ipados', '\ue32f'],
+  ['windows', '\ue30c'], ['macos', '\ue30a'], ['linux', '\ue30a'],
+  ['chrome', '\ue894'], ['google chrome', '\ue894'], ['chromium', '\ue894'],
+  ['edge', '\ue894'], ['msedge', '\ue894'], ['firefox', '\ue894'],
+  ['brave', '\ue894'], ['opera', '\ue894'], ['safari', '\ue894'],
+  ['uc 浏览器', '\ue894'], ['三星浏览器', '\ue894'],
+  ['微信', '\ue0b7'], ['qq', '\ue0b7'], ['企业微信', '\ue0b7'], ['钉钉', '\ue0b7'], ['微博', '\ue0b7'],
+  ['淘宝', '\ue8cc'], ['天猫', '\ue8cc'], ['京东', '\ue8cc'], ['拼多多', '\ue8cc'],
+  ['支付宝', '\ue8a1'], ['中金财富', '\ue8a1'], ['高德地图', '\ue55b'], ['百度', '\ue8b6'],
+  ['cfnetwork', '\ue157'], ['okhttp', '\ue157'], ['cronet', '\ue157'],
+  ['curl', '\ue86f'], ['postman', '\ue86f'], ['python', '\ue86f'],
+]);
+
 function decodeCaptureUrl(value) {
   try { return decodeURIComponent(value); } catch { return value; }
 }
@@ -474,7 +488,10 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
         const icon = document.createElement('i');
         icon.className = 'capture-app-icon';
         icon.setAttribute('aria-hidden', 'true');
-        icon.textContent = '\ue069';
+        const application = record.application?.toLowerCase();
+        icon.textContent = applicationGlyphs.get(application) ?? '\ue069';
+        if (application === 'android') icon.classList.add('capture-app-android');
+        if (record.application_inferred) cell.title = `${record.application}（根据 User-Agent 推断）`;
         cell.prepend(icon);
       }
       if (field === 'status' && record.status) {

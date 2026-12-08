@@ -151,7 +151,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     target.append(table([
       ["方法", original?.start_line?.split(' ', 1)[0] || row.method],
       ["协议", row.protocol || "—"],
-      ["应用程序", row.application || "—"],
+      ["应用程序", row.application_inferred ? `${row.application}（根据 User-Agent 推断）` : row.application || "—"],
       ["状态", row.status || "—"],
       ["客户端", address(row.client_ip, row.client_port)],
       ["服务器", address(row.server_ip, row.server_port)],

@@ -10,6 +10,93 @@ pub struct Application {
     pub bundle_id: Option<String>,
 }
 
+pub(crate) fn infer_client(request_headers: &str) -> Option<&'static str> {
+    let mut agents = request_headers.lines().filter_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("user-agent")
+            .then(|| value.trim())
+    });
+    let agent = agents.next()?;
+    if agents.next().is_some() {
+        return None;
+    }
+    let agent = agent.to_ascii_lowercase();
+    let named_clients: &[(&[&str], &str)] = &[
+        (&["wework/", "wxwork/"], "企业微信"),
+        (&["micromessenger"], "微信"),
+        (&["qq/"], "QQ"),
+        (&["alipay", "%e6%94%af%e4%bb%98%e5%ae%9d/"], "支付宝"),
+        (&["%e6%b7%98%e5%ae%9d/", "taobao"], "淘宝"),
+        (&["%e5%a4%a9%e7%8c%ab/", "tmall"], "天猫"),
+        (&["jd4", "jdmall"], "京东"),
+        (&["pinduoduo"], "拼多多"),
+        (&["dingtalk", "%e9%92%89%e9%92%89/"], "钉钉"),
+        (&["amap_sdk"], "高德地图"),
+        (&["weibo"], "微博"),
+        (&["ciccwm/", "zztapp"], "中金财富"),
+        (&["baidu"], "百度"),
+        (&["whistleclient/"], "Whistle"),
+        (&["electron/"], "Electron"),
+        (
+            &["ucbrowser/", "uc%e6%b5%8f%e8%a7%88%e5%99%a8/"],
+            "UC 浏览器",
+        ),
+        (&["samsungbrowser/"], "三星浏览器"),
+        (&["edg/", "edge/", "edga/", "edgios/"], "Edge"),
+        (&["firefox/", "fxios/"], "Firefox"),
+        (&["brave/"], "Brave"),
+        (&["opera/", "opr/"], "Opera"),
+        (&["chrome/", "crmo/", "crios/"], "Chrome"),
+        (&["chromium/"], "Chromium"),
+        (&["postmanruntime/"], "Postman"),
+        (&["curl/"], "curl"),
+        (&["python-requests/", "python-httpx/"], "Python"),
+    ];
+    if let Some((_, label)) = named_clients
+        .iter()
+        .find(|(tokens, _)| tokens.iter().any(|token| agent.contains(token)))
+    {
+        return Some(label);
+    }
+    let contains = |token| agent.contains(token);
+    if agent.starts_with("chrome ") {
+        Some("Chrome")
+    } else if contains("version/") && contains("safari/") {
+        Some("Safari")
+    } else if contains("harmonyos") {
+        Some("HarmonyOS")
+    } else if contains("android") {
+        Some("Android")
+    } else if contains("hmscore") || contains("huawei") {
+        Some("Huawei")
+    } else if contains("ipad") || (contains("macintosh") && contains("mobile/")) {
+        Some("iPadOS")
+    } else if contains("iphone") || contains("ipod") {
+        Some("iOS")
+    } else if contains("windows nt")
+        || contains("windows phone")
+        || contains("microsoft ncsi")
+        || contains("win64")
+        || contains("win32")
+        || contains("windows 10")
+        || contains("windows 11")
+    {
+        Some("Windows")
+    } else if contains("macintosh") {
+        Some("macOS")
+    } else if contains("cfnetwork/") {
+        Some("CFNetwork")
+    } else if contains("okhttp/") {
+        Some("OkHttp")
+    } else if contains("cronet/") {
+        Some("Cronet")
+    } else if contains("linux") {
+        Some("Linux")
+    } else {
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn bundle_id(path: &std::path::Path) -> Option<String> {
     use std::ffi::{CStr, CString, c_char};
@@ -300,6 +387,74 @@ fn lookup(peer: SocketAddr, local: SocketAddr) -> Option<Application> {
     any(target_os = "macos", target_os = "windows", target_os = "linux")
 ))]
 mod tests {
+    #[test]
+    fn infers_apps_and_platforms_from_connect_headers() {
+        let cases = [
+            ("Android 15", Some("Android")),
+            ("iPhone; CPU iPhone OS 18_0", Some("iOS")),
+            (
+                "Macintosh; Intel Mac OS X 10_15_7) Mobile/15E148",
+                Some("iPadOS"),
+            ),
+            ("Android; HarmonyOS", Some("HarmonyOS")),
+            ("Android; HUAWEI; HMSCore", Some("Android")),
+            ("Huawei; HMSCore", Some("Huawei")),
+            (
+                "Chrome/124.0 Mobile Safari/537.36 MicroMessenger/8.0",
+                Some("微信"),
+            ),
+            ("MicroMessenger/8.0 wxwork/4.0", Some("企业微信")),
+            ("iPhone EdgiOS/136.0 Safari/605.1", Some("Edge")),
+            ("iPhone CriOS/136.0 Safari/605.1", Some("Chrome")),
+            ("Wallet/1 CFNetwork/3860.300 Darwin/24.5", Some("CFNetwork")),
+            ("CustomClient/1.0", None),
+        ];
+        for (agent, expected) in cases {
+            let session = crate::storage::Session {
+                source: "proxy".into(),
+                method: "CONNECT".into(),
+                request_headers: format!("Host: test.local\nUSER-AGENT: {agent}"),
+                ..Default::default()
+            };
+            let row = crate::native::Row::from(&session);
+            assert_eq!(session.application_label(), expected);
+            assert_eq!(row.application, expected.unwrap_or("未知来源"));
+            assert_eq!(row.application_inferred, expected.is_some());
+            assert!(row.application_id.is_none());
+            assert!(row.application_path.is_none());
+        }
+        assert_eq!(super::infer_client("Host: test.local"), None);
+        assert_eq!(
+            super::infer_client("User-Agent: Android\nuser-agent: iPhone"),
+            None
+        );
+    }
+
+    #[test]
+    fn preserves_native_process_and_original_header_precedence() {
+        let mut session = crate::storage::Session {
+            source: "proxy".into(),
+            request_headers: "User-Agent: Android".into(),
+            original_request: crate::storage::OriginalMessage {
+                headers: Some("User-Agent: iPhone".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(session.application_label(), Some("iOS"));
+        session.application = Some(super::Application {
+            pid: 42,
+            name: "Local Browser".into(),
+            path: "/path/to/browser".into(),
+            bundle_id: Some("example.browser".into()),
+        });
+        let row = crate::native::Row::from(&session);
+        assert_eq!(row.application, "Local Browser");
+        assert!(!row.application_inferred);
+        assert_eq!(row.application_id.as_deref(), Some("example.browser"));
+        assert_eq!(row.application_path.as_deref(), Some("/path/to/browser"));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn reads_the_bundle_identifier_of_an_app_executable() {

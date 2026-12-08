@@ -238,6 +238,8 @@ pub struct Session {
     pub tls_decrypted: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application: Option<crate::application::Application>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) application_hint: Option<String>,
     #[serde(default, rename = "serverIP", skip_serializing_if = "Option::is_none")]
     pub server_ip: Option<String>,
     #[serde(default, rename = "clientIP", skip_serializing_if = "Option::is_none")]
@@ -301,6 +303,26 @@ pub struct Session {
 }
 
 impl Session {
+    pub(crate) fn application_label(&self) -> Option<&str> {
+        self.application
+            .as_ref()
+            .map(|app| app.name.as_str())
+            .or_else(|| {
+                if self.source == "proxy" {
+                    self.application_hint.as_deref().or_else(|| {
+                        crate::application::infer_client(
+                            self.original_request
+                                .headers
+                                .as_deref()
+                                .unwrap_or(&self.request_headers),
+                        )
+                    })
+                } else {
+                    None
+                }
+            })
+    }
+
     fn body_complete_mut(&mut self, index: usize) -> &mut Option<bool> {
         match index {
             0 => &mut self.request_body_complete,
@@ -1153,13 +1175,19 @@ impl Recording {
                     .collect::<Vec<_>>(),
             )
         };
+        let request_headers = crate::wire::header_text(&headers);
+        let application_hint = if application.is_none() && source == "proxy" {
+            crate::application::infer_client(&request_headers).map(str::to_owned)
+        } else {
+            None
+        };
         let session = Session {
             id: Uuid::new_v4().to_string(),
             source: source.into(),
             method: method.into(),
             url: url.into(),
             status: 0,
-            request_headers: crate::wire::header_text(&headers),
+            request_headers,
             response_headers: String::new(),
             request_body: String::new(),
             response_body: String::new(),
@@ -1176,6 +1204,7 @@ impl Recording {
             tls: url.starts_with("https:"),
             tls_decrypted: (source == "proxy" && method == "CONNECT").then_some(false),
             application,
+            application_hint,
             server_ip: None,
             client_ip: None,
             client_port: None,

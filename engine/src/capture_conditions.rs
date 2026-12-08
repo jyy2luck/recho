@@ -375,11 +375,7 @@ impl<'a> Matcher<'a> {
             Field::Status => &status,
             Field::Server => session.server_ip.as_deref().unwrap_or(""),
             Field::Client => session.client_ip.as_deref().unwrap_or(""),
-            Field::Application => session
-                .application
-                .as_ref()
-                .map(|application| application.name.as_str())
-                .unwrap_or(""),
+            Field::Application => session.application_label().unwrap_or(""),
             Field::Interceptor => {
                 interceptors = session.interceptors.join("\n");
                 &interceptors

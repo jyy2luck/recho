@@ -48,7 +48,9 @@ impl HistoryDeletePlan {
 }
 
 const HISTORY_DATE: &str = "COALESCE(history_ids.day, date(sessions.started_at, 'localtime'))";
-const MISSING_COLUMN_DATA: &str = "json_type(capture_details.summary, '$.request_headers') IS NULL";
+const MISSING_COLUMN_DATA: &str = "(json_type(capture_details.summary, '$.request_headers') IS NULL
+    OR (json_type(capture_details.summary, '$.application_inferred') IS NULL
+        AND json_extract(capture_details.summary, '$.application') = '未知来源'))";
 
 fn stored_row(summary: Option<&str>, session: Option<&Session>) -> Result<Row> {
     if let Some(document) = session {
