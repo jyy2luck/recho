@@ -119,6 +119,11 @@
 }
 .detail-response-metrics span + span { margin-inline-start: 6px; padding-inline-start: 6px; border-inline-start: 1px solid var(--line); }
 
+#detail-response-content { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+#detail-response-toolbar { flex: none; padding: 4px 8px 0; }
+#detail-response-toolbar:empty { display: none; }
+#detail-response-toolbar .detail-formats { margin-bottom: 0; }
+
 .detail-content {
   flex: 1;
   min-height: 0;

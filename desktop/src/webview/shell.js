@@ -378,9 +378,6 @@ function setInspector(visible) {
   byId('capture-split').classList.toggle('with-detail', visible);
   byId('detail').hidden = !visible;
   updatePaneToggle('detail-toggle', '详情面板', visible);
-  const toggle = document.querySelector('.filter-actions [data-action="inspector"]');
-  toggle.setAttribute('aria-pressed', visible);
-  toggle.title = visible ? '隐藏详情面板' : '显示详情面板';
   if (visible) detail.setVisible(true);
   if (restoreFocus) byId('capture-grid').focus({ preventScroll: true });
 }
@@ -1427,7 +1424,6 @@ function action(name, value, target, event) {
     case 'dismiss-notice': return report('');
     case 'sidebar': sidebarVisible = !sidebarVisible; return updateSidebarVisibility();
     case 'inspector': return setInspector(!inspectorVisible);
-    case 'close-inspector': return closeInspector();
     case 'connection': return settings.open();
     case 'port': return settings.openPort();
     case 'copy-proxy': return copyText(status && `${status.host}:${status.port}`);

@@ -110,7 +110,8 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     tablist: section.querySelector('[role="tablist"]'),
     tabs: Array.from(section.querySelectorAll('[role="tab"]')),
     active: section.querySelector('[aria-selected="true"]'),
-    content: section.querySelector('[role="tabpanel"]'),
+    content: section.querySelector('.detail-content'),
+    toolbar: section.querySelector('#detail-response-toolbar'),
     bodyFormat: null,
     expanded: false,
     offsets: [0],
@@ -621,6 +622,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     if (!binary && !raw && !result.limited) try { json = parseExactJson(body); } catch { /* Plain text and incomplete bodies are common. */ }
     const format = raw ? 'Raw' : binary ? 'Hex' : panel.bodyFormat ?? (panel.phase === 'response' && json !== undefined ? 'JSON' : 'Raw');
     const jsonFormat = format === 'JSON' && json !== undefined;
+    const controls = panel.toolbar ?? target;
     const toolbar = text('div', '');
     toolbar.className = 'detail-formats';
     const availableFormats = panel.phase === 'response' ? ['JSON', 'Tree', 'Raw', 'Hex'] : ['Raw', 'JSON', 'Tree', 'Hex'];
@@ -628,7 +630,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       const button = action(name, () => {
         panel.bodyFormat = name;
         render(panel);
-        panel.content.querySelector(`.detail-formats [aria-pressed="true"]`)?.focus();
+        controls.querySelector('.detail-formats [aria-pressed="true"]')?.focus();
       });
       button.disabled = binary && name !== 'Hex';
       button.setAttribute('aria-pressed', name === format);
@@ -679,7 +681,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       panel.offsets.push(result.byte_end);
       load(panel);
     }));
-    target.append(toolbar, search);
+    controls.append(toolbar, search);
     if (encoded) target.append(text('p', '重建起始行和头部，并以十六进制显示解压前的正文。'));
     if (result.notice) target.append(text('p', result.notice));
     if (['JSON', 'Tree'].includes(format) && json === undefined) target.append(text('p', '正文不是有效 JSON 或预览不完整'));
@@ -692,6 +694,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
   function clearContent(panel) {
     panel.disposeTree?.();
     panel.disposeTree = null;
+    panel.toolbar?.replaceChildren();
     panel.content.replaceChildren();
   }
 
@@ -838,7 +841,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       tab.setAttribute("aria-selected", tab === panel.active);
       tab.tabIndex = tab === panel.active ? 0 : -1;
     }
-    panel.content.setAttribute("aria-labelledby", panel.active.id);
+    panel.content.closest('[role="tabpanel"]').setAttribute("aria-labelledby", panel.active.id);
     if (panel.phase === 'response') {
       statusRule.title = [...new Set(changes.filter(change => change.parts.includes('startLine')).map(change => change.name))].join('\n');
       statusRule.hidden = !statusRule.title || status.hidden;

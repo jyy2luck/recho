@@ -84,7 +84,8 @@ case "click":
     let point = CGPoint(x: bounds["X"]! + Double(CommandLine.arguments[3])!, y: bounds["Y"]! + Double(CommandLine.arguments[4])!)
     click(point)
 case "click-text", "double-click-text", "hover-text", "right-click-text":
-    guard let element = findInWindows(CommandLine.arguments[3]),
+    let scope = CommandLine.arguments.count > 5 ? CommandLine.arguments[5] : nil
+    guard let element = findInWindows(CommandLine.arguments[3], within: scope),
           let position = attribute(element, "AXPosition"), let size = attribute(element, "AXSize") else { exit(5) }
     var point = CGPoint.zero
     var dimensions = CGSize.zero
