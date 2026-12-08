@@ -22,6 +22,7 @@ pub use crate::whistle::{
 pub(crate) use capture_conditions::BodySearch;
 pub use capture_conditions::{CaptureMatches, Condition, ConditionSet, Field, Operator, Relation};
 pub use har::MAX_HAR_ENTRIES;
+pub(crate) use har::har_bytes;
 pub use live_details::LiveDetails;
 
 pub(crate) const DESKTOP_BODY_LIMIT: usize = 32 * 1024 * 1024;
@@ -1250,6 +1251,88 @@ mod tests {
         engine.stop().await;
     }
 
+    #[tokio::test]
+    async fn report_server_sends_new_matching_archives_only() {
+        use tokio::sync::mpsc;
+
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(directory.path().into(), 0)
+            .await
+            .unwrap();
+        let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = relay.local_addr().unwrap();
+        let (send, mut received) = mpsc::unbounded_channel();
+        let fixture = tokio::spawn(async move {
+            while let Ok((stream, _)) = relay.accept().await {
+                hyper::server::conn::http1::Builder::new()
+                    .serve_connection(
+                        TokioIo::new(stream),
+                        service_fn(|request: Request<Incoming>| {
+                            let send = send.clone();
+                            async move {
+                                assert_eq!(request.method(), "POST");
+                                assert_eq!(request.uri().path(), "/reports");
+                                let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                                send.send(serde_json::from_slice::<Value>(&bytes).unwrap())
+                                    .unwrap();
+                                Ok::<_, Infallible>(Response::new(full(Bytes::new())))
+                            }
+                        }),
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let record = |id: &str, host: &str| {
+            let mut record = Recording::new_hidden(
+                engine.running.engine.history.clone(),
+                "proxy",
+                "GET",
+                &format!("http://{host}/{id}"),
+                wire::Headers::new(),
+                1024,
+                false,
+            );
+            record.response.add(b"secret body");
+            record.finish(None);
+        };
+        record("previous", "match.test");
+        let settings = json!({"reportServer":{
+            "enabled":true,"endpoint":format!("http://{address}/reports"),"hostPattern":"match.test"
+        }});
+        engine
+            .request("PATCH", "/settings", settings)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(3)).await;
+        record("matched", "match.test");
+        record("mismatch", "other.test");
+        engine
+            .request("PATCH", "/settings", json!({"incognito":true}))
+            .await
+            .unwrap();
+        record("private", "match.test");
+        engine
+            .request("PATCH", "/settings", json!({"incognito":false}))
+            .await
+            .unwrap();
+        let (saved, _) = engine.archive_captures("default", None).await.unwrap();
+        assert_eq!(saved, 3);
+        let report = tokio::time::timeout(Duration::from_secs(3), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let entry = &report["log"]["entries"][0];
+        assert_eq!(entry["request"]["url"], "http://match.test/matched");
+        assert!(entry["response"]["content"].get("text").is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), received.recv())
+                .await
+                .is_err()
+        );
+        fixture.abort();
+        engine.stop().await;
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]

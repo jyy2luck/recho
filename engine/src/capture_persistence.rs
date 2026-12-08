@@ -67,22 +67,19 @@ impl CaptureWriter {
             if batch.is_empty() {
                 break;
             }
-            {
+            let saved = {
                 let mut db = self.db.lock().unwrap();
                 if db.1 != generation {
                     continue;
                 }
                 let txn = db.0.transaction()?;
-                PendingCaptures::write(&txn, &batch, false)?;
+                let saved = PendingCaptures::write(&txn, &batch, false)?;
                 txn.commit()?;
-            }
-            history
-                .lock()
-                .unwrap()
-                .pending_captures
-                .as_mut()
-                .unwrap()
-                .committed(&batch);
+                saved
+            };
+            let mut history = history.lock().unwrap();
+            history.enqueue_reports(saved);
+            history.pending_captures.as_mut().unwrap().committed(&batch);
             written += 1;
         }
         if !force {
@@ -362,6 +359,8 @@ impl CaptureWriter {
                 saved
             };
             let mut history = history.lock().unwrap();
+            let saved_count = saved.len();
+            history.enqueue_reports(saved);
             let archived: Vec<_> = batch
                 .iter()
                 .map(|item| &item.session.id)
@@ -374,7 +373,7 @@ impl CaptureWriter {
                 .unwrap()
                 .archived
                 .extend(archived);
-            return Ok((saved, selected.len() - saved));
+            return Ok((saved_count, selected.len() - saved_count));
         }
     }
 }
@@ -798,11 +797,11 @@ impl PendingCaptures {
         entries.into_iter().take(BATCH_RECORDS).cloned().collect()
     }
 
-    pub(super) fn write(
+    pub(super) fn write<'a>(
         txn: &rusqlite::Transaction<'_>,
-        batch: &[Arc<PendingCapture>],
+        batch: &'a [Arc<PendingCapture>],
         archived: bool,
-    ) -> Result<usize> {
+    ) -> Result<Vec<&'a Session>> {
         let mut summary = txn.prepare(if archived {
             "INSERT INTO sessions(id, started_at, document, archived) VALUES (?1, ?2, ?3, 1)
              ON CONFLICT(id) DO NOTHING RETURNING 0"
@@ -827,7 +826,7 @@ impl PendingCaptures {
              VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(session_id, phase) DO UPDATE SET
              body = excluded.body, codec = excluded.codec, original_len = excluded.original_len",
         )?;
-        let mut saved = 0;
+        let mut saved = Vec::new();
         for item in batch {
             if item.session.incognito {
                 continue;
@@ -842,7 +841,7 @@ impl PendingCaptures {
             else {
                 continue;
             };
-            saved += 1;
+            saved.push(&item.session);
             details.execute(params![
                 item.session.id,
                 prepared.summary,

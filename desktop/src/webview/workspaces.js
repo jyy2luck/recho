@@ -4,7 +4,7 @@ const workspaceCatalogNames = {
 const workspaceToolNames = {
   ssl: 'SSL 配置', upstream_tls: '上游 TLS 证书', access: '访问控制', upstream: '二级代理', gateway: '网关',
   mirror: '镜像', reverse: '反向代理', mcp: 'MCP', tokens: '访问令牌',
-  network_condition: '网络环境',
+  network_condition: '网络环境', report_server: '报告服务器',
   certificate: '安装 CA 证书', 'export-ca': '导出 CA 证书', highlights: '自动高亮',
   rewrite: '重写', breakpoint: '断点', script: '脚本', 'new-request': '新建 API 请求',
   'new-raw': '新建原始请求', bookmark: '加入书签', 'import-har': '导入 HAR', 'export-har': '导出 HAR',
@@ -761,6 +761,28 @@ function renderNetworkCondition(view, section) {
   section.append(fields);
 }
 
+function renderReportServer(view, section) {
+  const settings = view.settings.reportServer;
+  const fields = make('fieldset', '', 'workspace-editor');
+  fields.disabled = view.waiting;
+  const enabled = networkInput(fields, '启用报告服务器', settings.enabled, 'checkbox');
+  const endpoint = networkInput(fields, '上报地址', settings.endpoint, 'url');
+  endpoint.placeholder = 'https://reports.example.com/har';
+  const host = networkInput(fields, '捕获域名或通配符', settings.hostPattern);
+  host.placeholder = '*.example.com';
+  const bodies = networkInput(fields, '包含完整请求和响应正文', settings.includeBodies, 'checkbox');
+  const submit = () => {
+    endpoint.required = host.required = enabled.checked;
+    if (![endpoint, host].every(input => input.reportValidity())) return;
+    patchNetworkTool(view, {reportServer: {
+      enabled: enabled.checked, endpoint: endpoint.value.trim(), hostPattern: host.value.trim(), includeBodies: bodies.checked,
+    }});
+  };
+  fields.append(make('p', '启用后，新捕获且已归档的匹配请求会以 HAR 发送到指定地址。报告包含请求 URL、头部和 Cookie。无痕抓包不会发送。', 'muted'));
+  fields.append(workspaceButton('应用', submit));
+  section.append(fields);
+}
+
 function renderNetworkTool(view) {
   const root = view.root;
   root.replaceChildren();
@@ -785,11 +807,12 @@ function renderNetworkTool(view) {
     }
   } else if (view.settings) {
     if (view.kind === 'network_condition') renderNetworkCondition(view, section);
+    else if (view.kind === 'report_server') renderReportServer(view, section);
     else renderNetworkProfiles(view, section);
   }
   const nav = make('nav', '', 'workspace-network-nav');
   nav.setAttribute('aria-label', '网络配置');
-  for (const key of [...Object.keys(networkSections), 'network_condition']) {
+  for (const key of [...Object.keys(networkSections), 'network_condition', 'report_server']) {
     const control = workspaceButton(workspaceToolNames[key], () => openTool(key));
     control.setAttribute('aria-pressed', key === view.kind);
     control.disabled = Boolean(view.editor || view.deleting || view.waiting);
@@ -881,7 +904,7 @@ function openTool(kind, title, capture) {
   title ||= workspaceToolNames[kind] ?? workspaceCatalogNames[kind] ?? '调试工具';
   if (kind === 'tokens') return openAccessTokens();
   if (kind === 'mcp') return mcp.open();
-  if (kind === 'network_condition' || networkSections[kind]) {
+  if (['network_condition', 'report_server'].includes(kind) || networkSections[kind]) {
     const root = make('div', '', 'workspace-network');
     const view = {kind, root, capture};
     activeNetworkTool = view;

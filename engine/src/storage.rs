@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -338,6 +338,11 @@ pub struct History {
     volatile_body_bytes: usize,
     desktop_updates: Option<desktop_history::CaptureUpdates>,
     pending_captures: Option<PendingCaptures>,
+    report_server: crate::settings::ReportServer,
+    report_since: String,
+    reports: VecDeque<String>,
+    pub(crate) report_ready: Arc<tokio::sync::Notify>,
+    report_cancel: tokio_util::sync::CancellationToken,
     pub(crate) live_details: crate::native::LiveDetails,
 }
 impl History {
@@ -410,6 +415,11 @@ impl History {
             volatile_body_bytes: 0,
             desktop_updates: None,
             pending_captures: None,
+            report_server: Default::default(),
+            report_since: String::new(),
+            reports: VecDeque::new(),
+            report_ready: Arc::new(tokio::sync::Notify::new()),
+            report_cancel: tokio_util::sync::CancellationToken::new(),
             live_details: Default::default(),
         };
         private_dir(&directory.join(HISTORY_BODIES))?;
@@ -675,6 +685,7 @@ impl History {
         settings: &crate::settings::Settings,
         full_limit: usize,
     ) -> Result<()> {
+        let entering_incognito = settings.incognito && !self.incognito;
         self.incognito = settings.incognito;
         self.auto_save_captures = settings.auto_save_captures;
         self.live_capture_limit = settings.live_capture_limit;
@@ -683,6 +694,16 @@ impl History {
         self.retention_days = settings.retention_days;
         self.history_storage_mib = settings.history_storage_mib;
         self.full_limit = full_limit;
+        let changed_report = self.report_server != settings.report_server;
+        if changed_report {
+            self.report_server = settings.report_server.clone();
+            self.report_since = now();
+        }
+        if changed_report || entering_incognito {
+            self.reports.clear();
+            self.report_cancel.cancel();
+            self.report_cancel = tokio_util::sync::CancellationToken::new();
+        }
         if self.pending_captures.is_none() {
             self.prune()
         } else {
@@ -691,6 +712,66 @@ impl History {
     }
     pub fn cursor(&self) -> String {
         format!("{}:{}", self.epoch, self.revision)
+    }
+
+    fn enqueue_reports(&mut self, sessions: Vec<&Session>) {
+        if self.incognito || !self.report_server.enabled {
+            return;
+        }
+        let pattern = self.report_server.host_pattern.to_ascii_lowercase();
+        for session in sessions {
+            if session.incognito
+                || session.pending
+                || session.source != "proxy"
+                || session.method == "CONNECT"
+                || session.started_at <= self.report_since
+            {
+                continue;
+            }
+            let matches = url::Url::parse(&session.url)
+                .ok()
+                .and_then(|url| {
+                    url.host_str()
+                        .map(|host| crate::rules::wildcard(&pattern, &host.to_ascii_lowercase()))
+                })
+                .unwrap_or(false);
+            if !matches {
+                continue;
+            }
+            if self.reports.len() == 1000 {
+                self.error = Some("报告队列已满，新增报告未发送".into());
+                break;
+            }
+            self.reports.push_back(session.id.clone());
+            self.report_ready.notify_one();
+        }
+    }
+
+    pub(crate) fn next_report(
+        &mut self,
+    ) -> Result<Option<(String, Vec<u8>, tokio_util::sync::CancellationToken)>> {
+        let before = retention_cutoff(self.retention_days);
+        while let Some(id) = self.reports.pop_front() {
+            let exists: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1 AND (?2 IS NULL OR started_at >= ?2))",
+                params![&id, &before],
+                |row| row.get(0),
+            )?;
+            if exists {
+                let bytes = crate::native::har_bytes(
+                    self,
+                    &[id],
+                    self.full_limit,
+                    self.report_server.include_bodies,
+                )?;
+                return Ok(Some((
+                    self.report_server.endpoint.clone(),
+                    bytes,
+                    self.report_cancel.clone(),
+                )));
+            }
+        }
+        Ok(None)
     }
     pub fn cursor_revision(&self, cursor: &str) -> Option<u64> {
         let (epoch, revision) = cursor.split_once(':')?;

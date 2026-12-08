@@ -248,6 +248,7 @@ pub struct Settings {
     pub reverse_proxies: Vec<ReverseProxy>,
     pub reverse_enabled: bool,
     pub network_condition: NetworkCondition,
+    pub report_server: ReportServer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,7 +302,43 @@ impl UpstreamTls {
         Ok(origin)
     }
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReportServer {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub host_pattern: String,
+    pub include_bodies: bool,
 }
+
+impl ReportServer {
+    fn validate(&self) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let endpoint = crate::wire::parse_url(&self.endpoint)?;
+        if self.endpoint.len() > 2048
+            || self.endpoint.contains('#')
+            || (endpoint.scheme() == "http"
+                && !matches!(
+                    endpoint.host_str(),
+                    Some("localhost" | "127.0.0.1" | "[::1]")
+                ))
+        {
+            return Err(Error::bad("报告地址应使用 HTTPS，本机回环地址可使用 HTTP"));
+        }
+        let pattern = &self.host_pattern;
+        if pattern.is_empty()
+            || pattern.len() > 253
+            || !pattern
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-_*?:[]".contains(&byte))
+        {
+            return Err(Error::bad("报告规则需要域名或 IP，可使用通配符"));
+        }
+        Ok(())
+    }
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -340,6 +377,7 @@ impl Default for Settings {
             reverse_proxies: vec![],
             reverse_enabled: false,
             network_condition: NetworkCondition::default(),
+            report_server: ReportServer::default(),
         }
     }
 }
@@ -373,6 +411,7 @@ fn active_valid<'a>(active: &Option<String>, ids: impl Iterator<Item = &'a str>)
 impl Settings {
     pub fn validate(&self) -> Result<()> {
         self.network_condition.validate()?;
+        self.report_server.validate()?;
         check_ids(
             self.upstream_tls_profiles
                 .iter()

@@ -4047,6 +4047,51 @@ impl Running {
 }
 
 impl Engine {
+    async fn send_report(&self, endpoint: &str, payload: Vec<u8>) -> Result<()> {
+        let url = parse_url(endpoint)?;
+        let host = url.host_str().unwrap();
+        let port = url.port_or_known_default().unwrap();
+        let tls = url.scheme() == "https";
+        let (socket, _, peer) = self
+            .transport(
+                host,
+                port,
+                tls.then(|| self.client_tls.clone()),
+                None,
+                host,
+                false,
+            )
+            .await?;
+        if !tls && !peer.ip().is_loopback() {
+            return Err(Error::bad("HTTP 报告服务器必须使用本机回环地址"));
+        }
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(socket))
+            .await
+            .map_err(Error::upstream)?;
+        let driver = Driver(tokio::spawn(async move {
+            let _ = connection.await;
+        }));
+        let request = Request::post(&url[url::Position::BeforePath..url::Position::AfterQuery])
+            .header("host", format_authority(host, port, url.scheme()))
+            .header("content-type", "application/json")
+            .body(full(Bytes::from(payload)))
+            .map_err(Error::bad)?;
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(Error::upstream)?;
+        let status = response.status();
+        drop(driver);
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(Error::upstream(format!(
+                "报告服务器返回 HTTP {}",
+                status.as_u16()
+            )))
+        }
+    }
+
     async fn flush_captures(&self, force: bool) -> Result<()> {
         let writer = self.history.lock().unwrap().capture_writer();
         let Some(writer) = writer else {
@@ -4194,6 +4239,36 @@ async fn start(config: Config) -> Result<Running> {
                                 Some(format!("Cannot save capture history: {error}"));
                         }
                     }
+                }
+            }
+        });
+        let report_engine = engine.clone();
+        let ready = engine.history.lock().unwrap().report_ready.clone();
+        engine.tasks.spawn(async move {
+            loop {
+                let history = report_engine.history.clone();
+                match tokio::task::spawn_blocking(move || history.lock().unwrap().next_report()).await {
+                    Ok(Ok(Some((endpoint, bytes, cancel)))) => {
+                        let sent = tokio::select! {
+                            biased;
+                            _ = report_engine.shutdown.cancelled() => break,
+                            _ = cancel.cancelled() => continue,
+                            result = tokio::time::timeout(Duration::from_secs(10), report_engine.send_report(&endpoint, bytes)) => result,
+                        };
+                        if let Err(error) = sent.map_err(Error::upstream).and_then(|result| result) {
+                            report_engine.history.lock().unwrap().error = Some(format!("报告发送失败：{error}"));
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        tokio::select! {
+                            _ = report_engine.shutdown.cancelled() => break,
+                            _ = ready.notified() => {}
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        report_engine.history.lock().unwrap().error = Some(format!("无法生成报告：{error}"));
+                    }
+                    Err(_) => break,
                 }
             }
         });
