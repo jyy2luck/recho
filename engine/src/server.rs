@@ -3639,8 +3639,31 @@ async fn start(config: Config) -> Result<Running> {
         .ok();
     private_dir(&config.directory)?;
     let settings = SettingsStore::open(&config.directory);
-    if config.desktop_captures && !config.directory.join(HISTORY_DATABASE).try_exists()? {
-        settings.initialize_desktop_defaults()?;
+    let fresh_desktop = config.desktop_captures
+        && settings.is_new()?
+        && !config.directory.join(HISTORY_DATABASE).try_exists()?;
+    let desktop_default_port = 9090;
+    let configured_port = config.port.or(settings.snapshot().proxy_port);
+    let port = configured_port.unwrap_or(if fresh_desktop {
+        desktop_default_port
+    } else if config.desktop_captures {
+        0
+    } else {
+        9988
+    });
+    let listener = match Engine::bind_proxy(port, config.proxy_host).await {
+        Err(_) if fresh_desktop && configured_port.is_none() => {
+            Engine::bind_proxy(0, config.proxy_host).await?
+        }
+        result => result?,
+    };
+    let proxy_port = listener.local_addr()?.port();
+    if fresh_desktop {
+        settings.initialize_desktop_defaults(if configured_port.is_none() {
+            proxy_port
+        } else {
+            desktop_default_port
+        })?;
     }
     let authority = Authority::open(&config.directory).await?;
     let history = Arc::new(Mutex::new(History::open(
@@ -3660,10 +3683,7 @@ async fn start(config: Config) -> Result<Running> {
     let engine = Arc::new(Engine {
         mcp_tokens: Mutex::new(crate::mcp::AccessTokens::load(&config.directory)?),
         proxy: tokio::sync::Mutex::new(Proxy {
-            port: config
-                .port
-                .or(settings.snapshot().proxy_port)
-                .unwrap_or(9988),
+            port: proxy_port,
             running: false,
             intercept: settings.snapshot().intercept_tls,
             cancel: CancellationToken::new(),
@@ -3702,8 +3722,6 @@ async fn start(config: Config) -> Result<Running> {
     };
     let prepared = engine.prepare_reverse(&initial_settings).await?;
     let mut proxy = engine.proxy.lock().await;
-    let listener = Engine::bind_proxy(proxy.port, engine.config.proxy_host).await?;
-    let proxy_port = listener.local_addr()?.port();
     let descriptor = engine.config.directory.join("control.json");
     let owned_descriptor = serde_json::to_vec(
         &json!({"url":format!("http://127.0.0.1:{control_port}"),"token":engine.config.token}),

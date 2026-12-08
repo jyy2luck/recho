@@ -311,11 +311,9 @@ impl DesktopEngine {
         directory: PathBuf,
         port: impl Into<Option<u16>>,
     ) -> std::result::Result<Self, String> {
-        let settings = crate::settings::SettingsStore::open(&directory);
-        let port = port.into().or(settings.snapshot().proxy_port).unwrap_or(0);
         let mut config = Config::embedded(
             directory,
-            Some(port),
+            port.into(),
             uuid::Uuid::new_v4().simple().to_string(),
         )
         .map_err(|error| error.to_string())?;
@@ -696,11 +694,41 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
+    async fn desktop_uses_an_available_port_if_the_first_run_default_is_occupied() {
+        let fresh = tempfile::tempdir().unwrap();
+        let occupied = Engine::bind_proxy(9090, std::net::Ipv4Addr::UNSPECIFIED)
+            .await
+            .ok();
+        let engine = DesktopEngine::start(fresh.path().into(), None)
+            .await
+            .unwrap();
+        let port = engine.status().await.port;
+        if occupied.is_some() {
+            assert_ne!(port, 9090);
+        }
+        assert_eq!(
+            engine.running.engine.settings.snapshot().proxy_port,
+            Some(port)
+        );
+        engine.stop().await;
+        drop(occupied);
+        let reopened = DesktopEngine::start(fresh.path().into(), None)
+            .await
+            .unwrap();
+        assert_eq!(reopened.status().await.port, port);
+        reopened.stop().await;
+    }
+
+    #[tokio::test]
     async fn history_retention_defaults_to_seven_days_only_for_new_profiles() {
         let fresh = tempfile::tempdir().unwrap();
         let engine = DesktopEngine::start(fresh.path().into(), 0).await.unwrap();
         assert_eq!(engine.status().await.retention_days, 7);
         let defaults = engine.status().await;
+        assert_eq!(
+            engine.running.engine.settings.snapshot().proxy_port,
+            Some(9090)
+        );
         assert!(!defaults.incognito && !defaults.auto_save_captures);
         assert_eq!(defaults.live_capture_limit, 1500);
         assert_eq!(defaults.capture_archive_interval_secs, 10);

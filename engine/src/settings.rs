@@ -632,9 +632,13 @@ impl SettingsStore {
             error,
         }
     }
-    pub(crate) fn initialize_desktop_defaults(&self) -> Result<()> {
-        if !self.path.try_exists()? {
+    pub(crate) fn is_new(&self) -> Result<bool> {
+        Ok(!self.path.try_exists()?)
+    }
+    pub(crate) fn initialize_desktop_defaults(&self, proxy_port: u16) -> Result<()> {
+        if self.is_new()? {
             self.save(Settings {
+                proxy_port: Some(proxy_port),
                 retention_days: 7,
                 ..Settings::default()
             })?;
