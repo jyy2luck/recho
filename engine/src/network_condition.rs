@@ -100,7 +100,7 @@ pub enum NetworkPreset {
 }
 
 impl NetworkPreset {
-    // Upstream and downstream in kbit/s, delay in ms, and dropped requests per 10,000.
+    // Upstream and downstream in kbit/s, delay in ms, and retransmissions per 10,000 chunks.
     fn limits(self) -> (u32, u32, u64, u32) {
         match self {
             Self::Offline => (0, 0, 0, 10_000),
@@ -116,15 +116,12 @@ impl NetworkPreset {
     }
 
     pub async fn start(self) -> Result<()> {
-        let (_, _, delay, dropped) = self.limits();
+        let (_, _, delay, _) = self.limits();
         if delay != 0 {
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
-        if dropped == 10_000 {
+        if matches!(self, Self::Offline) {
             return Err(Error::new(502, "网络环境：模拟离线"));
-        }
-        if dropped != 0 && (uuid::Uuid::new_v4().as_u128() >> 96) as u32 % 10_000 < dropped {
-            return Err(Error::new(502, "网络环境：模拟丢包"));
         }
         Ok(())
     }
@@ -138,25 +135,38 @@ pub struct LimitedIo<T> {
 
 impl<T> LimitedIo<T> {
     pub fn new(inner: T, preset: NetworkPreset) -> Self {
-        let (upstream, downstream, _, _) = preset.limits();
+        let (upstream, downstream, latency, loss) = preset.limits();
+        let retry_delay = Duration::from_millis(latency.saturating_mul(2).max(200));
         Self {
             inner,
-            read: Rate::new(downstream),
-            write: Rate::new(upstream),
+            read: Rate::new(downstream, loss, retry_delay),
+            write: Rate::new(upstream, loss, retry_delay),
         }
     }
 }
 
 struct Rate {
     bytes_per_second: u32,
+    loss: u32,
+    retry_delay: Duration,
     ready_at: Pin<Box<Sleep>>,
 }
 
 impl Rate {
-    fn new(kbits_per_second: u32) -> Self {
+    fn new(kbits_per_second: u32, loss: u32, retry_delay: Duration) -> Self {
         Self {
             bytes_per_second: (kbits_per_second * 125).max(1),
-            ready_at: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            loss,
+            retry_delay,
+            ready_at: Box::pin(tokio::time::sleep(Self::loss_delay(loss, retry_delay))),
+        }
+    }
+
+    fn loss_delay(loss: u32, retry_delay: Duration) -> Duration {
+        if loss != 0 && (uuid::Uuid::new_v4().as_u128() >> 96) as u32 % 10_000 < loss {
+            retry_delay
+        } else {
+            Duration::ZERO
         }
     }
 
@@ -166,12 +176,13 @@ impl Rate {
 
     fn advance(&mut self, bytes: usize) {
         let duration =
-            Duration::from_nanos(bytes as u64 * 1_000_000_000 / u64::from(self.bytes_per_second));
+            Duration::from_nanos(bytes as u64 * 1_000_000_000 / u64::from(self.bytes_per_second))
+                + Self::loss_delay(self.loss, self.retry_delay);
         self.ready_at.as_mut().reset(Instant::now() + duration);
     }
 }
 
-// shortcut: pace each connection in chunks, use packet scheduling for per-packet emulation.
+// shortcut: model TCP retransmission as delay for paced chunks; use OS packet scheduling to model actual segments.
 impl<T: AsyncRead + Unpin> AsyncRead for LimitedIo<T> {
     fn poll_read(
         self: Pin<&mut Self>,

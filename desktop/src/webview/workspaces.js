@@ -743,7 +743,7 @@ function renderNetworkCondition(view, section) {
   const actions = make('footer', '', 'workspace-toolbar');
   actions.append(save);
   fields.append(make('p', '可用 * 匹配任意字符，? 匹配单个字符。输入 * 即匹配全部域名。', 'muted'),
-    make('p', '对经过代理的新请求或新建隧道生效。带宽采用预设范围的中值，丢包按请求或连接模拟。', 'muted'),
+    make('p', '对经过代理的新请求或新建隧道生效。带宽采用预设范围的中值，丢包以 TCP 重传延迟模拟。', 'muted'),
     actions);
   section.append(fields);
 }
