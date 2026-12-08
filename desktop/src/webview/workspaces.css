@@ -122,6 +122,12 @@
 .rule-pattern, .rule-operation { color: var(--key); }
 .rule-operand { color: var(--success); }
 .rule-fence { color: var(--warning); }
+.rule-code-editor textarea::placeholder { -webkit-text-fill-color: var(--muted); }
+.rule-code-comment { color: var(--muted); }
+.rule-code-string { color: var(--success); }
+.rule-code-number { color: var(--warning); }
+.rule-code-keyword { color: var(--key); }
+.rule-code-definition { color: var(--focus); }
 @media (forced-colors: active) {
   .rule-source-overlay { visibility: hidden; }
   .rule-source-editor textarea { -webkit-text-fill-color: currentColor; }

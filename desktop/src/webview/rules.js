@@ -300,9 +300,77 @@ function highlightRuleLine(line, style, content) {
   }
 }
 
-function decorateRuleSource(source) {
+const scriptSyntax = {
+  python: {
+    keywords: new Set('and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield'.split(' ')),
+    tokens: /(?<comment>#.*)|(?:\b(?:br|rb|fr|rf|[bfru]))?(?<string>"""|'''|"|')|(?<number>\b0[xob][\da-f_]+|\b\d[\d_]*(?:\.[\d_]*)?(?:e[+-]?[\d_]+)?j?|\.\d[\d_]*(?:e[+-]?[\d_]+)?j?)|(?<word>[\p{ID_Start}_][\p{ID_Continue}]*)/giu,
+  },
+  javascript: {
+    keywords: new Set('async await break case catch class const continue debugger default delete do else export extends false finally for function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while with yield'.split(' ')),
+    tokens: /(?<comment>\/\/.*)|(?<block>\/\*)|(?<string>["'\x60])|(?<number>\b0[xob][\da-f_]+n?|\b\d[\d_]*(?:\.[\d_]*)?(?:e[+-]?[\d_]+)?n?|\.\d[\d_]*(?:e[+-]?[\d_]+)?)|(?<word>[\p{ID_Start}_$][\p{ID_Continue}$]*)/giu,
+  },
+};
+
+function scriptStringEnd(line, start, delimiter) {
+  if (delimiter === '*/') {
+    const close = line.indexOf(delimiter, start);
+    return close < 0 ? -1 : close + delimiter.length;
+  }
+  for (let index = start; index < line.length; index++) {
+    if (line[index] === '\\') index++;
+    else if (line.startsWith(delimiter, index)) return index + delimiter.length;
+  }
+  return -1;
+}
+
+// shortcut: string interpolation and JavaScript regex literals need a parser for syntax inside them.
+function highlightScriptLine(line, syntax, delimiter, content) {
+  let cursor = 0;
+  let definition = false;
+  const {tokens, keywords} = syntax;
+  while (cursor < line.length) {
+    if (delimiter) {
+      const end = scriptStringEnd(line, cursor, delimiter);
+      const klass = delimiter === '*/' ? 'rule-code-comment' : 'rule-code-string';
+      content?.append(make('span', line.slice(cursor, end < 0 ? line.length : end), klass));
+      if (end < 0) break;
+      cursor = end;
+      delimiter = '';
+      continue;
+    }
+    tokens.lastIndex = cursor;
+    const match = tokens.exec(line);
+    if (!match) {
+      content?.append(line.slice(cursor));
+      break;
+    }
+    const {comment, block, string, number, word} = match.groups;
+    const keyword = keywords.has(word);
+    const plain = line.slice(cursor, match.index);
+    if (plain) content?.append(plain);
+    const klass = comment || block ? 'rule-code-comment'
+      : string ? 'rule-code-string'
+      : number ? 'rule-code-number'
+      : keyword ? 'rule-code-keyword'
+      : word && definition && /^\s*\*?\s*$/.test(plain) ? 'rule-code-definition' : '';
+    if (klass) content?.append(make('span', match[0], klass));
+    else content?.append(match[0]);
+    definition = keyword && (word === 'def' || word === 'function' || word === 'class');
+    delimiter = block ? '*/' : string ?? '';
+    cursor = tokens.lastIndex;
+  }
+  if (delimiter === '"' || delimiter === "'") {
+    const trailingBackslashes = line.match(/\\+$/)?.[0].length ?? 0;
+    if (trailingBackslashes % 2 === 0) return '';
+  }
+  return delimiter;
+}
+
+function decorateRuleSource(source, language) {
+  const syntax = scriptSyntax[language];
   const field = source.parentElement;
   const editor = make('span', '', 'rule-source-editor');
+  if (syntax) editor.classList.add('rule-code-editor');
   const gutter = make('span', '', 'rule-source-gutter');
   const numbers = make('span');
   const panel = make('span', '', 'rule-source-panel');
@@ -331,7 +399,8 @@ function decorateRuleSource(source) {
       const lineNumbers = [];
       for (let index = first; index < last; index++) {
         lineNumbers.push(index + 1);
-        highlightRuleLine(lines[index], styles[index], rows);
+        if (syntax) highlightScriptLine(lines[index], syntax, styles[index], rows);
+        else highlightRuleLine(lines[index], styles[index], rows);
         rows.append('\n');
       }
       numbers.textContent = lineNumbers.join('\n');
@@ -349,7 +418,13 @@ function decorateRuleSource(source) {
   function update() {
     lines = source.value.split('\n');
     let embedded = false;
+    let delimiter = '';
     styles = lines.map(line => {
+      if (syntax) {
+        const opened = delimiter;
+        delimiter = highlightScriptLine(line, syntax, delimiter);
+        return opened;
+      }
       if (embedded ? line.trim() === '```' : line.trimStart().startsWith('```')) {
         embedded = !embedded;
         return 'rule-fence';
@@ -634,11 +709,13 @@ function scriptRuleActions(guided, entry, view) {
     const panel = make('section', '', 'rule-script-editor');
     const python = ruleArea(panel, `Python · ${callback}`, action.python ?? '', 13);
     python.placeholder = `def ${callback}(context, ${key}):\n    return ${key}`;
+    decorateRuleSource(python, 'python');
     const advanced = make('details', '', 'rule-script-options');
     advanced.append(make('summary', '脚本选项'));
     const pythonValue = networkInput(advanced, 'Python Value 名称或 ID', action.pythonValue);
     const reuse = networkInput(advanced, '复用 Python 进程', action.pythonReuse, 'checkbox');
     const js = ruleArea(advanced, 'JavaScript', action.script ?? '', 7);
+    decorateRuleSource(js, 'javascript');
     const jsValue = networkInput(advanced, 'JavaScript Value 名称或 ID', action.scriptValue);
     panel.append(advanced);
     advanced.open = Boolean(action.pythonValue || action.pythonReuse || action.script || action.scriptValue);
