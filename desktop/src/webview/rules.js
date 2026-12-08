@@ -483,8 +483,8 @@ function defaultLocalRule(category, capture) {
   }
   if (category === 'breakpoint') entry.request = {breakpoint: true};
   else if (category === 'script') {
-    entry.request = {python: 'def onRequest(context, request):\n    return request\n'};
-    entry.response = {python: 'def onResponse(context, response):\n    return response\n'};
+    entry.request = {python: pythonScriptStarter.request};
+    entry.response = {python: pythonScriptStarter.response};
   } else if (capture?.rewriteKind) {
     const kind = capture.rewriteKind;
     const [, , phase] = rewriteKinds[kind];
