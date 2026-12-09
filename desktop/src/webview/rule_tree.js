@@ -1168,6 +1168,7 @@ function attachRuleTreeDrag(view, tree) {
     const {id, active} = drag;
     drag = null;
     cancelAnimationFrame(frame);
+    frame = null;
     clearMark();
     items.classList.remove('rule-tree-dragging');
     if (active && items.hasPointerCapture(id)) items.releasePointerCapture(id);
@@ -1209,6 +1210,7 @@ function attachRuleTreeDrag(view, tree) {
   };
   items.onpointerleave = () => { if (drag && !drag.active) stop(); };
   items.onpointercancel = items.onlostpointercapture = stop;
+  items.onselectstart = event => { if (drag) event.preventDefault(); };
   items.onclick = event => {
     if (suppressClick && event.detail) {
       event.preventDefault();
