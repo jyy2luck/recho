@@ -187,7 +187,7 @@ test('rule files apply atomically to real traffic and retain capture provenance'
   assert.equal(upstreamHits, 0);
   const session = (await api('/state')).value.sessions[0];
   assert.equal(session.ruleSources, undefined);
-  const hit = { file: 'dev', line: 2, text: lines[1] };
+  const hit = { file: 'dev', group: 'local', line: 2, text: lines[1] };
   assert.deepEqual((await api('/history/' + session.id)).value.ruleSources, [hit]);
   assert.equal((await send('/v1/users-old')).status, 201);
   assert.equal((await send('/v1/users/42', 'POST')).status, 201);

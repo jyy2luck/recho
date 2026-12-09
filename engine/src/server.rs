@@ -122,6 +122,9 @@ impl HttpRules {
         response: ResponseData,
         record: &Record,
     ) -> Result<(ResponseData, bool)> {
+        if let Some(delay) = self.files.response_delay {
+            tokio::time::sleep(delay).await;
+        }
         let mut changes = Vec::new();
         let mut response = rules
             .apply_response_flow(
@@ -2000,6 +2003,7 @@ impl Engine {
                     Ok(json_reply(200, result))
                 }
                 ("GET", "/rule-files") => Ok(json_reply(200, self.rules.get_files())),
+                ("POST", "/rule-files/initialize") => Ok(json_reply(200, self.rules.unify_files()?)),
                 ("PATCH", "/rule-files") => {
                     let input = self.read_json(&mut request).await?;
                     let rules = self.rules.clone();
@@ -3377,7 +3381,11 @@ impl Engine {
             .files
             .rewrite_headers(false, &mut req.headers, &mut changes);
         matched.files.modify_request(&mut req, &mut changes)?;
-        let mock = matched.files.take_direct(&mut changes).or(mock);
+        let mock = matched
+            .files
+            .take_direct(&mut changes, self.config.request)
+            .await?
+            .or(mock);
         {
             let mut recording = record.lock().unwrap();
             recording.session.rule_changes.extend(changes);
@@ -3460,6 +3468,9 @@ impl Engine {
                     recording.publish();
                 }
             }
+        }
+        if let Some(delay) = matched.files.request_delay {
+            tokio::time::sleep(delay).await;
         }
         if let Some(mock) = mock {
             let bytes = Bytes::from(

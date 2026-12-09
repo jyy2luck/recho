@@ -21,6 +21,73 @@ fn fixture(breakpoint: u64) -> (tempfile::TempDir, Arc<Rules>) {
 }
 
 #[tokio::test]
+async fn unified_rule_files_migrate_disabled_state_and_execute_mixed_actions() {
+    let (directory, rules) = fixture(1000);
+    let values = json!([{
+        "id": "script-id", "group": "Folder", "name": "check", "kind": "javascript",
+        "text": "request.body = request.body + ' checked';"
+    }]);
+    rules.set_values(values.clone(), &json!([])).unwrap();
+    rules
+        .set(json!([{
+            "id": "legacy", "name": "Mock", "folder": "Rules", "match": {"url": "*"},
+            "scriptText": "example.test reqScript://{Folder.check}"
+        }]))
+        .unwrap();
+    rules
+        .set_files(json!({
+            "expected":{"files":[],"enabled":true}, "enabled":true,
+            "files":[{"name":"Mock","group":"Rules","kind":"replaceRequest",
+                "text":"example.test reqBody://(old)","enabled":true}]
+        }))
+        .unwrap();
+    rules
+        .set_rewrite_kind(json!({"kind":"replaceRequest","enabled":false,"expected":true}))
+        .unwrap();
+    rules.configure(&crate::settings::Settings {
+        script_enabled: false,
+        ..Default::default()
+    });
+
+    let migrated = rules.unify_files().unwrap();
+    let mut files = migrated["files"].clone();
+    assert_eq!(files[0]["enabled"], false);
+    assert_eq!(files[1]["name"], "Mock 2");
+    assert_eq!(files[1]["enabled"], false);
+    assert_eq!(files[1]["scriptBindings"]["Folder.check"], "script-id");
+    assert_eq!(rules.get()["rules"], json!([]));
+    assert_eq!(rules.unify_files().unwrap(), migrated);
+
+    files[1]["enabled"] = json!(true);
+    files[1]["text"] = json!(
+        "example.test reqBody://(new) reqScript://{Folder.check} resHeaders://x-example=ok includeFilter://m:POST"
+    );
+    rules
+        .set_files(json!({
+            "expected": {"files": migrated["files"], "enabled": true}, "enabled": true,
+            "files": files
+        }))
+        .unwrap();
+    let mut moved = values.clone();
+    moved[0]["name"] = json!("renamed");
+    moved[0]["group"] = json!("Other");
+    rules.set_values(moved, &values).unwrap();
+    let reopened = Rules::open(directory.path(), 1000, 1000);
+    let mut changes = Vec::new();
+    let (mut prepared, selected, resolved, _) = reopened
+        .prepare_with_files(request(), &mut changes)
+        .unwrap();
+    resolved.rewrite_request_body(&mut prepared, &mut changes);
+    let (prepared, _) = reopened.apply_request(prepared, &selected).await.unwrap();
+    assert_eq!(prepared.body.as_deref(), Some("new checked"));
+    assert_eq!(resolved.response_headers["x-example"], "ok");
+    assert_eq!(
+        reopened.get_values()["valueReferencesById"]["script-id"][0]["file"],
+        "Mock 2"
+    );
+}
+
+#[tokio::test]
 async fn values_resolve_by_id_and_updates_keep_in_flight_rules_consistent() {
     let (directory, rules) = fixture(1000);
     let values = json!([
@@ -741,8 +808,8 @@ async fn rule_changes_keep_only_the_parts_each_rule_actually_changed() {
     );
 }
 
-#[test]
-fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
+#[tokio::test]
+async fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
     let (dir, rules) = fixture(1000);
     let values = json!([{"id":"body-id","name":"reply.txt","kind":"text","text":"first"}]);
     rules.set_values(values.clone(), &json!([])).unwrap();
@@ -756,18 +823,29 @@ fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
     rules
         .set_files(json!({"files":[file],"enabled":true,"expected":empty}))
         .unwrap();
-    let (_, old_legacy, old_text, _) = rules
+    let (_, old_legacy, mut old_text, _) = rules
         .prepare_with_files(request(), &mut Vec::new())
         .unwrap();
     let mut changed = values.clone();
     changed[0]["text"] = json!("second");
     rules.set_values(changed.clone(), &values).unwrap();
-    let (_, new_legacy, new_text, _) = rules
+    let (_, new_legacy, mut new_text, _) = rules
         .prepare_with_files(request(), &mut Vec::new())
         .unwrap();
-    assert_eq!(old_text.direct.unwrap().1, "first");
+    let mut changes = Vec::new();
+    let old_text = old_text
+        .take_direct(&mut changes, 1024)
+        .await
+        .unwrap()
+        .unwrap();
+    let new_text = new_text
+        .take_direct(&mut changes, 1024)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(old_text.body.as_deref(), Some("first"));
     assert_eq!(old_legacy[0].mock_body.as_deref(), Some("first"));
-    assert_eq!(new_text.direct.unwrap().1, "second");
+    assert_eq!(new_text.body.as_deref(), Some("second"));
     assert_eq!(new_legacy[0].mock_body.as_deref(), Some("second"));
     let bytes = fs::read(dir.path().join("rules.json")).unwrap();
     let mut renamed = changed.clone();
@@ -794,15 +872,26 @@ fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
     assert_eq!(fs::read(dir.path().join("rules.json")).unwrap(), bytes);
     let reopened = Rules::open(dir.path(), 1000, 20);
     assert_eq!(reopened.get_files()["files"], json!([file]));
-    assert_eq!(
-        reopened.resolve_files(&request()).direct.unwrap().1,
-        "second"
-    );
+    let reopened_body = reopened
+        .resolve_files(&request())
+        .take_direct(&mut changes, 1024)
+        .await
+        .unwrap()
+        .unwrap()
+        .body;
+    assert_eq!(reopened_body.as_deref(), Some("second"));
     reopened
         .set_files(json!({"files":[file],"enabled":false,"expected":current}))
         .unwrap();
     let disabled = Rules::open(dir.path(), 1000, 20);
-    assert!(disabled.resolve_files(&request()).direct.is_none());
+    assert!(
+        disabled
+            .resolve_files(&request())
+            .take_direct(&mut changes, 1024)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(disabled.get_values()["values"], changed);
     // Disabled files still need their shared names when switched back on.
     disabled.set(json!([])).unwrap();
@@ -811,8 +900,8 @@ fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
     assert_eq!(disabled.get_values()["values"], changed);
 }
 
-#[test]
-fn file_rule_lines_keep_source_order_and_only_offer_unambiguous_status_edits() {
+#[tokio::test]
+async fn file_rule_lines_keep_source_order_and_only_offer_unambiguous_status_edits() {
     let (_dir, rules) = fixture(1000);
     let text = "\u{2003}* statusCode://204 includeFilter://method:get # 保留注释  ";
     let files = json!([
@@ -846,7 +935,14 @@ fn file_rule_lines_keep_source_order_and_only_offer_unambiguous_status_edits() {
     assert!(lines[4].enabled);
     assert!(lines[4].important);
     assert_eq!(lines[4].source.file, "On");
-    assert!(rules.resolve_files(&request()).direct.is_none());
+    assert!(
+        rules
+            .resolve_files(&request())
+            .take_direct(&mut Vec::new(), 1024)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(rules.get_files(), reply);
 }
 

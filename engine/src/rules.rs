@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 #[path = "rule_edits.rs"]
 mod edits;
-mod script_files;
+pub(crate) mod script_files;
 mod transfer;
 pub const MAX_RULE_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) use edits::Modification;
@@ -263,7 +263,7 @@ fn reject_duplicate_value_names(values: &[RuleValue], previous: &[RuleValue]) ->
     Ok(())
 }
 
-struct ValueSources<'a> {
+pub(crate) struct ValueSources<'a> {
     entries: BTreeMap<&'a str, (ValueKind, Arc<str>)>,
     changed_kinds: HashSet<&'a str>,
     script_ids: BTreeMap<String, Option<&'a str>>,
@@ -898,22 +898,54 @@ impl Rule {
         for line in self.compiled_scripts.iter() {
             if line.matches(url, method) {
                 let (request, response) = line.actions();
-                selected.push(Self {
-                    id: self.id.clone(),
-                    name: self.name.clone(),
-                    folder: self.folder.clone(),
-                    enabled: true,
-                    r#match: self.r#match.clone(),
-                    request,
-                    response,
-                    mock: None,
-                    mock_body: None,
-                    script_text: None,
-                    script_bindings: BTreeMap::new(),
-                    compiled_scripts: Arc::default(),
-                });
+                let mut selected_rule = Self::script_actions(&self.name, request, response);
+                selected_rule.id.clone_from(&self.id);
+                selected_rule.folder.clone_from(&self.folder);
+                selected_rule.r#match.clone_from(&self.r#match);
+                selected.push(selected_rule);
             }
         }
+    }
+
+    pub(crate) fn script_actions(
+        name: &str,
+        request: Option<Action>,
+        response: Option<Action>,
+    ) -> Self {
+        Self {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            folder: None,
+            enabled: true,
+            r#match: Match {
+                url: "*".into(),
+                method: default_method(),
+                exclude: Vec::new(),
+            },
+            request,
+            response,
+            mock: None,
+            mock_body: None,
+            script_text: None,
+            script_bindings: BTreeMap::new(),
+            compiled_scripts: Arc::default(),
+        }
+    }
+
+    pub(crate) fn script_operations(&self) -> impl Iterator<Item = &'static str> {
+        self.request
+            .iter()
+            .map(|_| "reqScript")
+            .chain(self.response.iter().map(|_| "resScript"))
+    }
+}
+
+impl std::fmt::Debug for Rule {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output
+            .debug_struct("Rule")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
     }
 }
 
@@ -1099,17 +1131,21 @@ struct Saved {
     error: Option<String>,
 }
 
-fn compile_files(files: &Workspace, values: &[RuleValue]) -> Result<Arc<Compiled>> {
-    Compiled::compile(
+fn compile_files(files: &mut Workspace, values: &[RuleValue]) -> Result<Arc<Compiled>> {
+    Compiled::compile_with_scripts(
         files,
-        values.iter().map(|value| {
-            (
-                value.id.as_str(),
-                value.group.as_str(),
-                value.name.as_str(),
-                value.text.as_str(),
-            )
-        }),
+        values
+            .iter()
+            .filter(|value| BODY_VALUE_KINDS.contains(&value.kind))
+            .map(|value| {
+                (
+                    value.id.as_str(),
+                    value.group.as_str(),
+                    value.name.as_str(),
+                    value.text.as_str(),
+                )
+            }),
+        Some(&ValueSources::new(values, &[])),
     )
     .map(Arc::new)
 }
@@ -1197,7 +1233,7 @@ impl Rules {
             for rule in &mut rules {
                 rule.resolve(&sources)?;
             }
-            let files = Workspace {
+            let mut files = Workspace {
                 files: data
                     .get("files")
                     .cloned()
@@ -1217,7 +1253,7 @@ impl Rules {
                     .transpose()?
                     .unwrap_or_default(),
             };
-            let compiled = compile_files(&files, &values)?;
+            let compiled = compile_files(&mut files, &values)?;
             Ok(Saved {
                 files,
                 compiled,
@@ -1256,6 +1292,91 @@ impl Rules {
     pub fn get_files(&self) -> Value {
         self.saved.lock().unwrap().files_reply()
     }
+
+    pub fn unify_files(&self) -> Result<Value> {
+        let scripts_enabled = self.settings.lock().unwrap().script_enabled;
+        let mut saved = self.saved.lock().unwrap();
+        if saved.error.is_some()
+            || (saved.files.enabled
+                && saved.files.disabled_kinds.is_empty()
+                && saved.files.files.iter().all(|file| file.kind.is_none())
+                && saved.rules.iter().all(|rule| rule.script_text.is_none()))
+        {
+            return Ok(saved.files_reply());
+        }
+
+        let mut files = saved.files.clone();
+        for file in &mut files.files {
+            let kind = RewriteKind::from_file(file.kind.take().as_deref());
+            if !files.enabled || kind.is_some_and(|kind| files.disabled_kinds.contains(&kind)) {
+                file.enabled = false;
+            } else if kind.is_none() && !files.disabled_kinds.is_empty() {
+                let lines = || {
+                    saved.compiled.rule_lines.iter().filter(|line| {
+                        line.source.file == file.name && line.source.group == file.group
+                    })
+                };
+                let kinds: BTreeSet<_> = lines()
+                    .flat_map(|line| line.kinds.iter().copied())
+                    .filter(|kind| files.disabled_kinds.contains(kind))
+                    .collect();
+                if !kinds.is_empty() {
+                    if lines().any(|line| line.enabled) {
+                        file.disabled_kinds.extend(kinds);
+                    } else {
+                        file.enabled = false;
+                    }
+                }
+            }
+        }
+        files.enabled = true;
+        files.disabled_kinds.clear();
+
+        let mut rules = saved.rules.clone();
+        rules.retain_mut(|rule| {
+            let Some(text) = rule.script_text.take() else {
+                return true;
+            };
+            let group = rule.folder.take().unwrap_or_default();
+            let base: String = rule
+                .name
+                .trim()
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .collect();
+            let base = if base.is_empty() {
+                "脚本规则"
+            } else {
+                &base
+            };
+            let mut name = base.to_owned();
+            let mut suffix = 2;
+            while files
+                .files
+                .iter()
+                .any(|file| file.group == group && file.name == name)
+            {
+                name = format!("{base} {suffix}");
+                suffix += 1;
+            }
+            files.files.push(RuleFile {
+                name,
+                group,
+                text,
+                enabled: scripts_enabled && rule.enabled,
+                script_bindings: std::mem::take(&mut rule.script_bindings),
+                ..RuleFile::default()
+            });
+            false
+        });
+        let compiled = compile_files(&mut files, &saved.values)?;
+        self.store(&rules, &saved.values, &files)?;
+        saved.files = files;
+        saved.rules = rules;
+        saved.compiled = compiled;
+        Ok(saved.files_reply())
+    }
+
     pub fn set_files(&self, input: Value) -> Result<Value> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -1265,7 +1386,7 @@ impl Rules {
             expected: Value,
         }
         let Update {
-            files,
+            mut files,
             enabled,
             expected,
         } = serde_json::from_value(input)?;
@@ -1282,6 +1403,15 @@ impl Rules {
                 409,
                 "规则文件已被其他编辑器修改，请重新加载后保存",
             ));
+        }
+        for file in &mut files {
+            if file.enabled
+                && saved.files.files.iter().any(|previous| {
+                    previous.name == file.name && previous.group == file.group && !previous.enabled
+                })
+            {
+                file.disabled_kinds.clear();
+            }
         }
         let files = Workspace {
             files,
@@ -1322,8 +1452,8 @@ impl Rules {
         }
         self.save_files(&mut saved, files)
     }
-    fn save_files(&self, saved: &mut Saved, files: Workspace) -> Result<Value> {
-        let compiled = compile_files(&files, &saved.values)?;
+    fn save_files(&self, saved: &mut Saved, mut files: Workspace) -> Result<Value> {
+        let compiled = compile_files(&mut files, &saved.values)?;
         self.store(&saved.rules, &saved.values, &files)?;
         saved.files = files;
         saved.compiled = compiled;
@@ -1383,10 +1513,12 @@ impl Rules {
         for rule in &mut rules {
             rule.resolve(&sources)?;
         }
-        let compiled = compile_files(&saved.files, &values)?;
+        let mut files = saved.files.clone();
+        let compiled = compile_files(&mut files, &values)?;
         compiled.reject_new_diagnostics(&saved.compiled, |_, _| true)?;
-        self.store(&rules, &values, &saved.files)?;
+        self.store(&rules, &values, &files)?;
         saved.compiled = compiled;
+        saved.files = files;
         saved.rules = rules;
         saved.values = values;
         Ok(saved.values_reply())
@@ -1472,10 +1604,12 @@ impl Rules {
         changes: &mut Vec<RuleChange>,
     ) -> Result<(RequestData, Vec<Rule>, Resolved, Arc<Compiled>)> {
         let (legacy, files) = self.snapshot();
-        let resolved = files.resolve(&req);
+        let mut resolved = files.resolve(&req);
         let script_url = Self::script_url(&legacy, &req);
         let redirected = resolved.rewrite_url(&mut req, changes)?;
-        let (req, selected) = Self::prepare_legacy(legacy, req, changes, redirected, script_url)?;
+        let (req, mut selected) =
+            Self::prepare_legacy(legacy, req, changes, redirected, script_url)?;
+        selected.append(&mut resolved.scripts);
         Ok((req, selected, resolved, files))
     }
     pub(crate) fn compiled_files(&self) -> Arc<Compiled> {
@@ -1497,9 +1631,15 @@ impl Rules {
         req: RequestData,
         changes: &mut Vec<RuleChange>,
     ) -> Result<(RequestData, Vec<Rule>)> {
-        let rules = self.snapshot().0;
+        let (rules, files) = self.snapshot();
         let script_url = Self::script_url(&rules, &req);
-        Self::prepare_legacy(rules, req, changes, false, script_url)
+        let scripts = url::Url::parse(&req.url)
+            .ok()
+            .map(|url| files.matching_scripts(&url, &req.method))
+            .unwrap_or_default();
+        let (req, mut selected) = Self::prepare_legacy(rules, req, changes, false, script_url)?;
+        selected.extend(scripts);
+        Ok((req, selected))
     }
 
     fn script_url(rules: &[Rule], request: &RequestData) -> Option<url::Url> {

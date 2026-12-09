@@ -167,6 +167,7 @@ fn parse_bundle(text: &str, values_only: bool) -> Result<Bundle> {
                 kind: None,
                 text: text.into(),
                 enabled: false,
+                ..RuleFile::default()
             });
         }
     }
@@ -465,7 +466,12 @@ impl Rules {
         let mut file_count = 0;
         let mut file_names = HashSet::new();
         let mut imported_files = HashSet::new();
-        for file in bundle.files {
+        for mut file in bundle.files {
+            for id in file.script_bindings.values_mut() {
+                if let Some(replacement) = mapped_ids.get(id) {
+                    id.clone_from(replacement);
+                }
+            }
             if !file_names.insert((file.group.clone(), file.name.clone())) {
                 return Err(Error::bad(format!("重复的导入规则文件 {:?}", file.name)));
             }
@@ -547,13 +553,13 @@ impl Rules {
             }
         }
         let compiled = if can_import {
-            let compiled = compile_files(&files, &values)?;
+            let compiled = compile_files(&mut files, &values)?;
             compiled.reject_new_diagnostics(&saved.compiled, |group, name| {
                 !imported_files.contains(&(group.to_owned(), name.to_owned()))
             })?;
             Some(compiled)
         } else {
-            compile_files(&files, &values).ok()
+            compile_files(&mut files, &values).ok()
         };
         let diagnostics: Vec<_> = compiled
             .iter()

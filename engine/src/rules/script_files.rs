@@ -10,7 +10,7 @@ use crate::{
     wire::{Error, Result},
 };
 
-type Bindings = BTreeMap<String, String>;
+pub(crate) type Bindings = BTreeMap<String, String>;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ScriptTemplateContent {
@@ -34,7 +34,15 @@ pub fn capture_script_template(
             .map(serde_json::from_value)
             .transpose()?
             .unwrap_or_default();
-        let (_, references) = compile(&line, &saved, &ValueSources::new(&values, &[]))?;
+        let sources = ValueSources::new(&values, &[]);
+        let mut references = Bindings::new();
+        for token in rule_tokens(&line).skip(1) {
+            if let Some((operation @ ("reqScript" | "resScript"), operand)) =
+                token.split_once("://")
+            {
+                resolve_operand(operation, operand, &saved, &mut references, &sources)?;
+            }
+        }
         let id = references
             .values()
             .next()
@@ -156,38 +164,50 @@ fn parse_line<'a>(
         if action.is_some() {
             return Err(Error::bad(format!("每行只能写一个 {operation}")));
         }
-        let name = operand
-            .strip_prefix('{')
-            .and_then(|operand| operand.strip_suffix('}'))
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| Error::bad(format!("{operation} 需要 {{脚本名称}}")))?;
-        let id = if let Some(id) = bindings.get(name).or_else(|| saved.get(name)) {
-            id.clone()
-        } else {
-            match values.script_ids.get(name) {
-                Some(Some(id)) => (*id).to_owned(),
-                Some(None) => {
-                    return Err(Error::bad(format!(
-                        "多个脚本匹配 {{{name}}}，请使用唯一名称"
-                    )));
-                }
-                None => return Err(Error::bad(format!("找不到脚本 {{{name}}}"))),
-            }
-        };
-        let source = values.resolve(&id, operation, &[ValueKind::Python, ValueKind::Javascript])?;
-        let mut resolved = Action::default();
-        if values.entries[&id.as_str()].0 == ValueKind::Python {
-            resolved.resolved.python = Some(source);
-        } else {
-            resolved.resolved.script = Some(source);
-        }
-        bindings.insert(name.to_owned(), id);
-        *action = Some(resolved);
+        *action = Some(resolve_operand(
+            operation, operand, saved, bindings, values,
+        )?);
     }
     if line.request.is_none() && line.response.is_none() {
         return Err(Error::bad("每行需要 reqScript 或 resScript"));
     }
     Ok(line)
+}
+
+pub(crate) fn resolve_operand(
+    operation: &str,
+    operand: &str,
+    saved: &Bindings,
+    bindings: &mut Bindings,
+    values: &ValueSources<'_>,
+) -> Result<Action> {
+    let name = operand
+        .strip_prefix('{')
+        .and_then(|operand| operand.strip_suffix('}'))
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| Error::bad(format!("{operation} 需要 {{脚本名称}}")))?;
+    let id = if let Some(id) = bindings.get(name).or_else(|| saved.get(name)) {
+        id.clone()
+    } else {
+        match values.script_ids.get(name) {
+            Some(Some(id)) => (*id).to_owned(),
+            Some(None) => {
+                return Err(Error::bad(format!(
+                    "多个脚本匹配 {{{name}}}，请使用唯一名称"
+                )));
+            }
+            None => return Err(Error::bad(format!("找不到脚本 {{{name}}}"))),
+        }
+    };
+    let source = values.resolve(&id, operation, &[ValueKind::Python, ValueKind::Javascript])?;
+    let mut resolved = Action::default();
+    if values.entries[&id.as_str()].0 == ValueKind::Python {
+        resolved.resolved.python = Some(source);
+    } else {
+        resolved.resolved.script = Some(source);
+    }
+    bindings.insert(name.to_owned(), id);
+    Ok(resolved)
 }
 
 #[cfg(test)]

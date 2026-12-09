@@ -713,6 +713,30 @@ async function hostsFile(t, lines) {
   return () => apply([{ ...file, enabled: false }]);
 }
 
+test('rules serve live local mock files with request and response delays', async t => {
+  const file = path.join(directory, '中文 mock.json');
+  await hostsFile(t, [
+    'mock.invalid/loaded file://"' + file + '" reqDelay://60 resDelay://70',
+  ]);
+  const send = () => request({
+    host: '127.0.0.1', port: engine.proxyPort, path: 'http://mock.invalid/loaded',
+  });
+  const initialHits = originHits;
+  const missing = await send();
+  assert.equal(missing.status, 404);
+  assert.match(JSON.parse(missing.body).error, /test-hosts:1/);
+  for (const body of ['{"version":1}', '{"version":2}']) {
+    await writeFile(file, body);
+    const start = performance.now();
+    const response = await send();
+    assert.ok(performance.now() - start >= 120);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['content-type'], 'application/json');
+    assert.equal(response.body.toString(), body);
+  }
+  assert.equal(originHits, initialHits);
+});
+
 test('hosts file retains Host and original port, records only used routes and respects file enablement', async t => {
   const port = origin.address().port;
   const supplied = 'overridden.invalid:1234';

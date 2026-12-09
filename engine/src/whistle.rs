@@ -2,8 +2,11 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry};
 
 use std::{
     cell::OnceCell,
+    io::{ErrorKind, Read},
     net::{IpAddr, SocketAddr},
+    path::Path,
     sync::Arc,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -11,7 +14,10 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use crate::{
-    rules::{Modification, RuleChange, header_changed, redirect_request},
+    rules::{
+        Action as ScriptAction, Modification, Rule, RuleChange, ValueSources, header_changed,
+        redirect_request, script_files,
+    },
     wire::{self, Error, Headers, RequestData, ResponseData, Result},
 };
 
@@ -20,6 +26,8 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "resHeaders",
     "reqBody",
     "resBody",
+    "reqScript",
+    "resScript",
     "file",
     "host",
     "url",
@@ -35,6 +43,8 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "delete",
     "statusCode",
     "replaceStatus",
+    "reqDelay",
+    "resDelay",
     "includeFilter",
     "excludeFilter",
     "lineProps",
@@ -81,7 +91,7 @@ impl RewriteKind {
         Self::ModifyResponse,
     ];
 
-    fn from_file(kind: Option<&str>) -> Option<Self> {
+    pub(crate) fn from_file(kind: Option<&str>) -> Option<Self> {
         match kind? {
             "replaceRequest" => Some(Self::ReplaceRequest),
             "replaceResponse" => Some(Self::ReplaceResponse),
@@ -104,6 +114,18 @@ pub struct RuleFile {
     pub text: String,
     #[serde(default = "enabled")]
     pub enabled: bool,
+    #[serde(
+        default,
+        rename = "scriptBindings",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub(crate) script_bindings: script_files::Bindings,
+    #[serde(
+        default,
+        rename = "disabledKinds",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
+    pub(crate) disabled_kinds: BTreeSet<RewriteKind>,
 }
 impl Default for RuleFile {
     fn default() -> Self {
@@ -113,6 +135,8 @@ impl Default for RuleFile {
             kind: None,
             text: String::new(),
             enabled: true,
+            script_bindings: BTreeMap::new(),
+            disabled_kinds: BTreeSet::new(),
         }
     }
 }
@@ -163,9 +187,12 @@ pub(crate) struct Resolved {
     pub host: Option<HostRoute>,
     pub request_headers: Headers,
     pub response_headers: Headers,
-    pub direct: Option<(u16, String)>,
+    direct: Option<Direct>,
     pub replace_status: Option<u16>,
-    redirect: Option<(Url, usize)>,
+    pub scripts: Vec<Rule>,
+    pub request_delay: Option<Duration>,
+    pub response_delay: Option<Duration>,
+    redirect: Option<(RedirectTarget, usize)>,
     request_body: Option<(Arc<str>, usize)>,
     response_body: Option<(Arc<str>, usize)>,
     request_edits: Vec<(MessageEdit, usize)>,
@@ -184,12 +211,24 @@ impl Resolved {
         request: &mut RequestData,
         changes: &mut Vec<RuleChange>,
     ) -> Result<bool> {
-        let Some((url, source)) = &self.redirect else {
+        let Some((target, source)) = &self.redirect else {
             return Ok(false);
         };
         let before_url = request.url.clone();
         let before_host = request.headers.get("host").cloned();
-        redirect_request(request, url.clone(), false)?;
+        let url = match target {
+            RedirectTarget::Url(url) => url.clone(),
+            RedirectTarget::Authority(authority) => {
+                let mut url = wire::parse_url(&request.url)?;
+                url.set_host(Some(&authority.host)).map_err(Error::bad)?;
+                if let Some(port) = authority.port {
+                    url.set_port(Some(port))
+                        .map_err(|_| Error::bad("无效的目标端口"))?;
+                }
+                url
+            }
+        };
+        redirect_request(request, url, false)?;
         self.record_rewrite(
             *source,
             changes,
@@ -359,17 +398,40 @@ impl Resolved {
         true
     }
 
-    pub(crate) fn take_direct(&mut self, changes: &mut Vec<RuleChange>) -> Option<ResponseData> {
-        let (status, body) = self.direct.take()?;
-        if let Some(index) = self.direct_source {
-            self.record_rewrite(index, changes, true, true, false, !body.is_empty());
-        }
-        Some(ResponseData {
+    pub(crate) async fn take_direct(
+        &mut self,
+        changes: &mut Vec<RuleChange>,
+        limit: usize,
+    ) -> Result<Option<ResponseData>> {
+        let (Some(direct), Some(index)) = (self.direct.take(), self.direct_source) else {
+            return Ok(None);
+        };
+        let (status, body, binary_body) = match direct {
+            Direct::Status(status) => (status, Some(String::new()), None),
+            Direct::Text(body) => (200, Some(body.to_string()), None),
+            Direct::Local(path) => {
+                let source = &self.sources[index];
+                let body = tokio::task::spawn_blocking(move || read_local_file(&path, limit))
+                    .await
+                    .map_err(|error| Error::new(500, error))?
+                    .map_err(|error| {
+                        Error::new(
+                            error.status,
+                            format!("{}:{} {}", source.file, source.line, error),
+                        )
+                    })?;
+                (200, None, Some(body))
+            }
+        };
+        let has_body = body.as_ref().is_some_and(|body| !body.is_empty())
+            || binary_body.as_ref().is_some_and(|body| !body.is_empty());
+        self.record_rewrite(index, changes, true, true, false, has_body);
+        Ok(Some(ResponseData {
             status,
-            body: Some(body),
-            binary_body: None,
+            body,
+            binary_body,
             headers: Headers::new(),
-        })
+        }))
     }
 
     fn record_rewrite(
@@ -425,6 +487,7 @@ struct Line {
     source: Source,
     patterns: Vec<Pattern>,
     actions: Vec<Action>,
+    script: Option<Rule>,
     include: Vec<String>,
     exclude: Vec<String>,
     important: bool,
@@ -433,7 +496,7 @@ struct Line {
 #[derive(Debug)]
 enum Action {
     Host(HostTarget),
-    Redirect(Url),
+    Redirect(RedirectTarget),
     RequestHeaders(Arc<Headers>),
     ResponseHeaders(Arc<Headers>),
     RequestBody(Arc<str>),
@@ -441,22 +504,41 @@ enum Action {
     RequestEdit(&'static str, MessageEdit),
     ResponseEdit(&'static str, MessageEdit),
     File { body: Arc<str>, key: Option<String> },
+    LocalFile(Arc<Path>),
     Status(u16),
     ReplaceStatus(u16),
+    RequestDelay(Duration),
+    ResponseDelay(Duration),
+}
+
+#[derive(Debug, Clone)]
+enum RedirectTarget {
+    Url(Url),
+    Authority(HostTarget),
+}
+
+#[derive(Debug, PartialEq)]
+enum Direct {
+    Status(u16),
+    Text(Arc<str>),
+    Local(Arc<Path>),
 }
 
 impl Action {
     fn kind(&self) -> RewriteKind {
         match self {
             Self::RequestBody(_) => RewriteKind::ReplaceRequest,
-            Self::ResponseBody(_) | Self::File { .. } | Self::Status(_) => {
+            Self::ResponseBody(_) | Self::File { .. } | Self::LocalFile(_) | Self::Status(_) => {
                 RewriteKind::ReplaceResponse
             }
             Self::Host(_) | Self::Redirect(_) => RewriteKind::Redirect,
-            Self::RequestHeaders(_) | Self::RequestEdit(..) => RewriteKind::ModifyRequest,
-            Self::ResponseHeaders(_) | Self::ResponseEdit(..) | Self::ReplaceStatus(_) => {
-                RewriteKind::ModifyResponse
+            Self::RequestHeaders(_) | Self::RequestEdit(..) | Self::RequestDelay(_) => {
+                RewriteKind::ModifyRequest
             }
+            Self::ResponseHeaders(_)
+            | Self::ResponseEdit(..)
+            | Self::ReplaceStatus(_)
+            | Self::ResponseDelay(_) => RewriteKind::ModifyResponse,
         }
     }
 
@@ -469,9 +551,11 @@ impl Action {
             Self::RequestBody(_) => "reqBody",
             Self::ResponseBody(_) => "resBody",
             Self::RequestEdit(name, _) | Self::ResponseEdit(name, _) => name,
-            Self::File { .. } => "file",
+            Self::File { .. } | Self::LocalFile(_) => "file",
             Self::Status(_) => "statusCode",
             Self::ReplaceStatus(_) => "replaceStatus",
+            Self::RequestDelay(_) => "reqDelay",
+            Self::ResponseDelay(_) => "resDelay",
         }
     }
 }
@@ -759,7 +843,7 @@ pub(crate) struct HostRoute {
     pub source: Source,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct HostTarget {
     host: String,
     port: Option<u16>,
@@ -960,6 +1044,15 @@ pub(crate) fn rule_tokens(mut line: &str) -> impl Iterator<Item = &str> + Clone 
             return None;
         }
         let mut end = line.find(char::is_whitespace).unwrap_or(line.len());
+        let operand = line.strip_prefix("file://").unwrap_or(line);
+        if let Some(quoted) = operand.strip_prefix('"')
+            && let Some(close) = quoted.find('"')
+        {
+            let close = line.len() - operand.len() + close + 2;
+            if line[close..].chars().next().is_none_or(char::is_whitespace) {
+                end = close;
+            }
+        }
         if let Some((_, operand)) = line[..end].split_once("://")
             && operand.starts_with('{')
             && !operand.contains('}')
@@ -1042,10 +1135,77 @@ fn windows_file_path(path: &str) -> bool {
             })
 }
 
+fn windows_disk_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+}
+
+fn local_file_path(raw: &str, explicit: bool) -> Option<Arc<Path>> {
+    let path = raw
+        .strip_prefix('"')
+        .and_then(|path| path.strip_suffix('"'))
+        .unwrap_or(raw);
+    if path.chars().any(char::is_control) || path.contains("://") {
+        return None;
+    }
+    if windows_disk_path(path) && !path[2..].contains(':') {
+        return Some(Arc::from(Path::new(path)));
+    }
+    if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') {
+        return None;
+    }
+    if explicit
+        && (path.contains('%') || windows_disk_path(&path[1..]))
+        && let Ok(url) = Url::parse(&format!("file://{path}"))
+        && let Ok(path) = url.to_file_path()
+    {
+        return Some(Arc::from(path));
+    }
+    Some(Arc::from(Path::new(path)))
+}
+
+fn read_local_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file_error = |error: std::io::Error| {
+        let status = match error.kind() {
+            ErrorKind::NotFound | ErrorKind::NotADirectory => 404,
+            ErrorKind::PermissionDenied => 403,
+            _ => 500,
+        };
+        Error::new(status, format!("无法读取本地文件（{error}）"))
+    };
+    if !path.is_absolute() {
+        return Err(Error::new(404, "本地文件路径不适用于当前系统"));
+    }
+    if !std::fs::metadata(path).map_err(file_error)?.is_file() {
+        return Err(Error::new(404, "本地路径需要指向普通文件"));
+    }
+    let too_large = || Error::new(413, "本地文件大小超过正文限制");
+    let file = std::fs::File::open(path).map_err(file_error)?;
+    if file.metadata().map_err(file_error)?.len() > limit as u64 {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    file.take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut body)
+        .map_err(file_error)?;
+    if body.len() > limit {
+        return Err(too_large());
+    }
+    Ok(body)
+}
+
 impl Compiled {
-    pub(crate) fn compile<'a>(
+    #[cfg(test)]
+    fn compile<'a>(
         workspace: &Workspace,
         shared: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
+    ) -> Result<Self> {
+        Self::compile_with_scripts(&mut workspace.clone(), shared, None)
+    }
+
+    pub(crate) fn compile_with_scripts<'a>(
+        workspace: &mut Workspace,
+        shared: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
+        scripts: Option<&ValueSources<'_>>,
     ) -> Result<Self> {
         if workspace.files.is_empty() {
             return Ok(Self::default());
@@ -1064,8 +1224,8 @@ impl Compiled {
                 .iter()
                 .map(|(id, group, name, operand)| (*group, *name, (*id, operand))),
         );
-        for file in &workspace.files {
-            if !valid_name(&file.name) || !names.insert((&file.group, &file.name)) {
+        for file in &mut workspace.files {
+            if !valid_name(&file.name) || !names.insert((file.group.clone(), file.name.clone())) {
                 return Err(Error::bad(format!(
                     "规则文件名为空、无效或重复 {0:?}",
                     file.name
@@ -1113,6 +1273,7 @@ impl Compiled {
                     rules.push((n + 1, raw));
                 }
             }
+            let mut bindings = script_files::Bindings::new();
             for (line, raw) in rules {
                 let source = Source {
                     file: file.name.clone(),
@@ -1121,14 +1282,26 @@ impl Compiled {
                     text: raw.to_owned(),
                 };
                 let mut keys = HashSet::new();
-                let (mut parsed, patterns, editable_status) =
-                    match Line::parse(source, &embedded, &values, &mut keys) {
-                        Ok(parsed) => parsed,
-                        Err(error) => {
-                            report(line, error.message)?;
-                            continue;
-                        }
-                    };
+                let mut line_bindings = script_files::Bindings::new();
+                let (mut parsed, patterns, editable_status) = match Line::parse(
+                    source,
+                    &embedded,
+                    &values,
+                    &mut keys,
+                    scripts.map(|sources| (sources, &file.script_bindings, &mut line_bindings)),
+                ) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        report(line, error.message)?;
+                        continue;
+                    }
+                };
+                keys.extend(
+                    line_bindings
+                        .iter()
+                        .map(|(name, id)| (name.clone(), id.clone())),
+                );
+                bindings.extend(line_bindings);
                 if !keys.is_empty() {
                     references.push((parsed.source.clone(), keys));
                 }
@@ -1142,13 +1315,22 @@ impl Compiled {
                     .actions
                     .iter()
                     .map(|action| action.name().to_owned())
+                    .chain(
+                        parsed
+                            .script
+                            .iter()
+                            .flat_map(Rule::script_operations)
+                            .map(str::to_owned),
+                    )
                     .collect();
                 parsed.actions.retain(|action| {
-                    !workspace
-                        .disabled_kinds
-                        .contains(&file_kind.unwrap_or_else(|| action.kind()))
+                    let kind = file_kind.unwrap_or_else(|| action.kind());
+                    !workspace.disabled_kinds.contains(&kind)
+                        && !file.disabled_kinds.contains(&kind)
                 });
-                let enabled = workspace.enabled && file.enabled && !parsed.actions.is_empty();
+                let enabled = workspace.enabled
+                    && file.enabled
+                    && (!parsed.actions.is_empty() || parsed.script.is_some());
                 rule_lines.push(RuleFileLine {
                     source: parsed.source.clone(),
                     patterns,
@@ -1164,6 +1346,7 @@ impl Compiled {
                     lines.push(parsed);
                 }
             }
+            file.script_bindings = bindings;
             diagnostics[first_diagnostic..].sort_by_key(|item| item.line);
         }
         // Stable within each priority level, including actions on the same line.
@@ -1232,6 +1415,14 @@ impl Compiled {
             })
     }
 
+    pub(crate) fn matching_scripts(&self, url: &Url, method: &str) -> Vec<Rule> {
+        self.lines
+            .iter()
+            .filter(|line| line.matches(url, method))
+            .filter_map(|line| line.script.clone())
+            .collect()
+    }
+
     pub(crate) fn resolve(&self, request: &RequestData) -> Resolved {
         let mut result = Resolved::default();
         if self.lines.is_empty() {
@@ -1251,6 +1442,13 @@ impl Compiled {
             let mut request_hit = false;
             let mut response_hit = false;
             let source = result.sources.len();
+            if let Some(script) = &line.script {
+                request_hit = script
+                    .script_operations()
+                    .any(|operation| operation == "reqScript");
+                response_hit = true;
+                result.scripts.push(script.clone());
+            }
             for action in &line.actions {
                 match action {
                     Action::Host(target) if result.host.is_none() => {
@@ -1293,12 +1491,12 @@ impl Compiled {
                         response_hit = true;
                     }
                     Action::Status(code) if result.direct.is_none() => {
-                        result.direct = Some((*code, String::new()));
+                        result.direct = Some(Direct::Status(*code));
                         result.direct_source = Some(source);
                         request_hit = true;
                     }
                     Action::File { body, key } if result.direct.is_none() => {
-                        result.direct = Some((200, body.to_string()));
+                        result.direct = Some(Direct::Text(body.clone()));
                         result.direct_source = Some(source);
                         file_type = Some(
                             key.as_deref()
@@ -1308,9 +1506,27 @@ impl Compiled {
                         );
                         request_hit = true;
                     }
+                    Action::LocalFile(path) if result.direct.is_none() => {
+                        result.direct = Some(Direct::Local(path.clone()));
+                        result.direct_source = Some(source);
+                        file_type = Some(
+                            path.to_str()
+                                .and_then(mime_type)
+                                .unwrap_or("application/octet-stream"),
+                        );
+                        request_hit = true;
+                    }
                     Action::ReplaceStatus(code) if result.replace_status.is_none() => {
                         result.replace_status = Some(*code);
                         result.status_source = Some(source);
+                        response_hit = true;
+                    }
+                    Action::RequestDelay(delay) if result.request_delay.is_none() => {
+                        result.request_delay = Some(*delay);
+                        request_hit = true;
+                    }
+                    Action::ResponseDelay(delay) if result.response_delay.is_none() => {
+                        result.response_delay = Some(*delay);
                         response_hit = true;
                     }
                     _ => {}
@@ -1332,7 +1548,13 @@ impl Compiled {
             result
                 .response_header_sources
                 .insert("content-type".into(), source);
-            entry.insert(Value::String(format!("{mime}; charset=utf-8")));
+            entry.insert(Value::String(
+                if matches!(result.direct, Some(Direct::Local(_))) {
+                    mime.to_owned()
+                } else {
+                    format!("{mime}; charset=utf-8")
+                },
+            ));
         }
         result
     }
@@ -1384,6 +1606,11 @@ impl Line {
         local: &BTreeMap<String, Operand>,
         values: &BTreeMap<String, Option<(&str, &Operand)>>,
         referenced_keys: &mut HashSet<(String, String)>,
+        mut scripts: Option<(
+            &ValueSources<'_>,
+            &script_files::Bindings,
+            &mut script_files::Bindings,
+        )>,
     ) -> Result<(Self, Vec<String>, Option<RuleFileStatus>)> {
         let mut tokens = rule_tokens(&source.text);
         let first = tokens.next().unwrap_or("");
@@ -1414,6 +1641,8 @@ impl Line {
         let mut important = false;
         let mut status_count = 0;
         let mut editable_status = None;
+        let mut request_script: Option<ScriptAction> = None;
+        let mut response_script: Option<ScriptAction> = None;
         for token in tokens {
             if reversed && pattern_token(token) {
                 patterns.push(Pattern::parse(token)?);
@@ -1429,19 +1658,51 @@ impl Line {
                 continue;
             }
             if token.starts_with("http://") || token.starts_with("https://") {
-                actions.push(Action::Redirect(wire::parse_url(token)?));
+                actions.push(Action::Redirect(RedirectTarget::Url(wire::parse_url(
+                    token,
+                )?)));
+                continue;
+            }
+            let explicit_file = token.strip_prefix("file://");
+            if let Some(path) =
+                local_file_path(explicit_file.unwrap_or(token), explicit_file.is_some())
+            {
+                actions.push(Action::LocalFile(path));
                 continue;
             }
             if windows_file_path(token) {
-                return Err(Error::bad(
-                    "当前不读取外部文件路径，请改用 file://{Value} 或内联值",
-                ));
+                return Err(Error::bad("外部文件路径需要使用本机绝对路径"));
+            }
+            let authority = token.strip_prefix("//").unwrap_or(token);
+            if !authority.contains(['/', '\\', '?', '#'])
+                && (authority.contains('.') || authority.split(':').next() == Some("localhost"))
+            {
+                actions.push(Action::Redirect(RedirectTarget::Authority(
+                    HostTarget::parse(authority)?,
+                )));
+                continue;
             }
             let (name, raw) = token.split_once("://").ok_or_else(|| {
                 Error::bad(format!("不支持的操作 {token}，含空格的内容请放入 Values"))
             })?;
             if name == "url" || !SUPPORTED_OPERATIONS.contains(&name) {
                 return Err(Error::bad(format!("不支持的操作 {name}://")));
+            }
+            if matches!(name, "reqScript" | "resScript") {
+                let action = if name == "reqScript" {
+                    &mut request_script
+                } else {
+                    &mut response_script
+                };
+                if action.is_some() {
+                    return Err(Error::bad(format!("每行只能写一个 {name}")));
+                }
+                let (sources, saved, bindings) =
+                    scripts.as_mut().ok_or_else(|| Error::bad("找不到脚本"))?;
+                *action = Some(script_files::resolve_operand(
+                    name, raw, saved, bindings, sources,
+                )?);
+                continue;
             }
             if name == "lineProps" {
                 if raw != "important" {
@@ -1588,6 +1849,18 @@ impl Line {
                     body: value.text.clone(),
                     key: key.map(str::to_owned),
                 },
+                "reqDelay" | "resDelay" => {
+                    let milliseconds = value
+                        .text
+                        .parse::<u32>()
+                        .map_err(|_| Error::bad(format!("{name} 需要非负整数毫秒数")))?;
+                    let delay = Duration::from_millis(milliseconds.into());
+                    if name == "reqDelay" {
+                        Action::RequestDelay(delay)
+                    } else {
+                        Action::ResponseDelay(delay)
+                    }
+                }
                 "statusCode" | "replaceStatus" => {
                     let status = value
                         .text
@@ -1623,7 +1896,9 @@ impl Line {
             && actions.iter().any(|a| !matches!(a,Action::Host(_))) {
             return Err(Error::bad("ws、wss、tunnel 匹配目前仅支持 host 路由操作"));
         }
-        if actions.is_empty() {
+        let script = (request_script.is_some() || response_script.is_some())
+            .then(|| Rule::script_actions(&source.file, request_script, response_script));
+        if actions.is_empty() && script.is_none() {
             return Err(Error::bad("缺少规则操作"));
         }
         Ok((
@@ -1631,6 +1906,7 @@ impl Line {
                 source,
                 patterns,
                 actions,
+                script,
                 include,
                 exclude,
                 important,
@@ -1838,8 +2114,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn winning_lines_and_stages_respect_file_order_method_and_priority() {
+    #[tokio::test]
+    async fn winning_lines_and_stages_respect_file_order_method_and_priority() {
         let mut ws = workspace(
             "# file one\nexample.com file://{mock.json} includeFilter://m:get excludeFilter://m:post\n* reqHeaders://x-first=1 resHeaders://x-both=first\n* reqHeaders://x-first=ignored\n* replaceStatus://201\n* replaceStatus://202\n",
         );
@@ -1847,7 +2123,7 @@ mod tests {
         ws.files.push(RuleFile { name: "Next".into(), text: "* resHeaders://x-both=important&x-last=yes lineProps://important\n* statusCode://404\n* reqHeaders://x-first=last&x-next=yes".into(), ..RuleFile::default() });
         let compiled = Compiled::compile(&ws, values).unwrap();
         let mut resolved = compiled.resolve(&request("https://example.com/items", "GET"));
-        assert_eq!(resolved.direct, Some((200, r#"{"ok":true}"#.into())));
+        assert_eq!(resolved.direct, Some(Direct::Text(r#"{"ok":true}"#.into())));
         assert_eq!(resolved.replace_status, Some(201));
         assert_eq!(resolved.request_headers["x-first"], "1");
         assert_eq!(resolved.request_headers["x-next"], "yes");
@@ -1882,7 +2158,11 @@ mod tests {
         let mut headers = Headers::from([("x-first".into(), Value::String("1".into()))]);
         resolved.rewrite_headers(false, &mut headers, &mut changes);
         assert_eq!(headers["x-next"], "yes");
-        let mut response = resolved.take_direct(&mut changes).unwrap();
+        let mut response = resolved
+            .take_direct(&mut changes, 1024)
+            .await
+            .unwrap()
+            .unwrap();
         resolved.rewrite_headers(true, &mut response.headers, &mut changes);
         resolved.rewrite_status(&mut response, &mut changes);
         assert_eq!(response.status, 201);
@@ -1931,7 +2211,7 @@ mod tests {
             compiled
                 .resolve(&request("https://example.com", "POST"))
                 .direct,
-            Some((404, String::new()))
+            Some(Direct::Status(404))
         );
         ws.files[1].enabled = false;
         assert!(
@@ -1962,7 +2242,7 @@ mod tests {
             .resolve(&request("http://example.com", "GET"));
         assert_eq!(
             result.direct,
-            Some((200, "hello world\n second line".into()))
+            Some(Direct::Text("hello world\n second line".into()))
         );
         assert_eq!(result.response_headers["x-test"], "yes");
     }
@@ -2030,6 +2310,108 @@ mod tests {
     }
 
     #[test]
+    fn bare_domain_target_keeps_the_request_scheme_path_and_query() {
+        let compiled = Compiled::compile(
+            &workspace("source.test staging.test\nsource.test:8443 //staging.test:9443 lineProps://important"),
+            [],
+        )
+        .unwrap();
+        for (incoming, expected, host) in [
+            (
+                "https://source.test/items/sub?a=%2F",
+                "https://staging.test/items/sub?a=%2F",
+                "staging.test",
+            ),
+            (
+                "http://source.test:8080/items",
+                "http://staging.test:8080/items",
+                "staging.test:8080",
+            ),
+            (
+                "https://source.test:8443/items",
+                "https://staging.test:9443/items",
+                "staging.test:9443",
+            ),
+        ] {
+            let mut request = request(incoming, "GET");
+            let resolved = compiled.resolve(&request);
+            assert!(resolved.rewrite_url(&mut request, &mut Vec::new()).unwrap());
+            assert_eq!(request.url, expected);
+            assert_eq!(request.headers["host"], host);
+        }
+    }
+
+    #[tokio::test]
+    async fn absolute_mock_files_are_read_after_a_match_with_original_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("中文 mock.json");
+        let bare = format!(r#"api.test/bare "{}""#, file.display());
+        let explicit = format!("api.test/explicit {}", Url::from_file_path(&file).unwrap());
+        let compiled = Compiled::compile(&workspace(&format!("{bare}\n{explicit}")), []).unwrap();
+        let load = |route| compiled.resolve(&request(route, "GET"));
+        let mut changes = Vec::new();
+        let mut matching = load("http://api.test/bare");
+        let error = matching.take_direct(&mut changes, 10).await.unwrap_err();
+        assert_eq!(error.status, 404);
+        assert!(error.message.contains("Demo:1"));
+
+        for (route, body) in [
+            ("http://api.test/bare", [0xff, 0]),
+            ("http://api.test/explicit", [0x89, 0]),
+        ] {
+            std::fs::write(&file, body).unwrap();
+            let mut matching = load(route);
+            assert_eq!(
+                matching.response_headers["content-type"],
+                "application/json"
+            );
+            let response = matching
+                .take_direct(&mut changes, 10)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(response.binary_body.as_deref(), Some(body.as_slice()));
+        }
+
+        let matching = load("http://unrelated.test/bare");
+        assert!(matching.direct.is_none());
+        let mut matching = load("http://api.test/bare");
+        assert_eq!(
+            matching
+                .take_direct(&mut changes, 1)
+                .await
+                .unwrap_err()
+                .status,
+            413
+        );
+        assert!(matches!(
+            local_file_path(r"d:\\mock_data\25.1.6在线动站二期ab.json", false),
+            Some(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn post_status_mock_combines_values_body_and_delays() {
+        let compile = Compiled::compile(
+            &workspace("api.test/task includeFilter://m:Post resBody://{task.space_not_enough} statusCode://400 reqDelay://10 resDelay://20"),
+            [("space", "task", "space_not_enough", r#"{"error":"no space"}"#)],
+        )
+        .unwrap();
+        let get = compile.resolve(&request("http://api.test/task", "GET"));
+        assert!(get.direct.is_none());
+        assert!(get.request_delay.is_none());
+        assert!(get.response_delay.is_none());
+        let mut changes = Vec::new();
+        let mut post = compile.resolve(&request("http://api.test/task", "POST"));
+        assert_eq!(post.request_delay, Some(Duration::from_millis(10)));
+        assert_eq!(post.response_delay, Some(Duration::from_millis(20)));
+        let mut response = post.take_direct(&mut changes, 1024).await.unwrap().unwrap();
+        assert!(post.rewrite_body(&mut response, &mut changes));
+        assert_eq!(response.status, 400);
+        assert_eq!(response.body.as_deref(), Some(r#"{"error":"no space"}"#));
+    }
+
+    #[test]
     fn tunnel_and_websocket_host_routes_respect_method_scheme_path_and_priority() {
         let input = "host://127.0.0.2:8999 tunnel://api.test:443 includeFilter://m:CONNECT\napi.test/api 127.0.0.3 lineProps://important\nwss://api.test/chat 127.0.0.4 lineProps://important\napi.test 127.0.0.1\napi.test 127.0.0.10";
         let compiled = Compiled::compile(&workspace(input), []).unwrap();
@@ -2070,7 +2452,8 @@ mod tests {
             "host://127.0.0.1",
             "* host://{shared}",
             "* host://https://upstream.test",
-            "* file:///tmp/test",
+            "* file://relative/test",
+            "* file:////host/share/test",
             "* file://https://example.com/data",
             "* file://{missing}",
             "* reqHeaders://Connection=close",
@@ -2081,6 +2464,8 @@ mod tests {
             "example.com:99999 statusCode://200",
             "^example.com/* statusCode://200",
             "* statusCode://900",
+            "* reqDelay://-1",
+            "* resDelay://1.5",
             "* reqHeaders://x=1 includeFilter://b:needle",
             "* statusCode://200 lineProps://other",
             "``` unclosed\nvalue",
