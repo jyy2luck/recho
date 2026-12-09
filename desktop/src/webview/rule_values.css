@@ -1,6 +1,5 @@
 .rule-value-toolbar { justify-content: flex-end; margin: 0; }
-.rule-workspace-row > button:has(.rule-value-kind) { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 5px; }
-.rule-value-kind { font-size: 16px; }
+.rule-value-kind { flex: none; margin-inline-start: -1px; font-size: 16px; }
 .rule-plain-editor { font-family: ui-monospace, monospace; font-size: inherit; font-variant-ligatures: normal; tab-size: inherit; }
 .rule-plain-editor.rule-value-text { font-family: inherit; }
 .rule-plain-editor textarea { white-space: pre-wrap; -webkit-text-fill-color: currentColor; }

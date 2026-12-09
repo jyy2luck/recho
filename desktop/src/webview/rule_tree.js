@@ -1330,14 +1330,13 @@ function drawRuleTree(view) {
       });
       row.append(checkbox);
     }
-    row.append(marker);
     view.ruleRows.set(key, {marker, checkbox});
     ruleRowDraft(view, key, !previous || !sameRuleText(previous, entry));
     const button = workspaceButton('', () => {
       if (!view.busy && view.selected !== key) selectRuleText(view, key);
     });
     if (part === 'values') button.append(valueKindIcon(entry));
-    button.append(make('span', entry.name, 'rule-row-title'));
+    button.append(make('span', entry.name, 'rule-row-title'), marker);
     button.dataset.ruleKey = key;
     button.setAttribute('aria-pressed', String(key === view.selected));
     button.title = entry.name;
