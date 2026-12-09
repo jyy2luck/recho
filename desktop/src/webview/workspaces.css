@@ -122,7 +122,8 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 }
 .rule-menu-arrow { float: inline-end; margin-inline-start: 16px; }
 #shell-dialog:has(.rule-help) { width: min(760px, 85vw); }
-.rule-help { max-inline-size: 68ch; margin-inline: auto; line-height: 1.6; overflow-wrap: anywhere; }
+#shell-dialog-content:has(> .rule-help) { padding-inline: 12px; }
+.rule-help { line-height: 1.6; overflow-wrap: anywhere; }
 .rule-help h1 { margin: 0 0 12px; font-size: 18px; }
 #shell-dialog .rule-help h2 { margin: 20px 0 8px; }
 .rule-help p, .rule-help ul { margin-block: 0 12px; }
