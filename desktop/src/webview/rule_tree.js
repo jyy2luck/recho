@@ -458,9 +458,13 @@ function remapRuleTreeOrder(view, keys) {
 function writeRuleTree(view, entries, done, failed) {
   const expected = view.data[view.part];
   if (JSON.stringify(entries) === JSON.stringify(expected)) return done();
+  submitRuleTree(view, {type: 'save_tree', expected, entries}, done, failed);
+}
+
+function submitRuleTree(view, action, done, failed) {
   const source = view.editor.querySelector('[data-rule-source]');
   if (source) source.readOnly = true;
-  ruleData(view, {type: 'save_tree', part: view.part, expected, entries}, data => {
+  ruleData(view, {...action, part: view.part}, data => {
     updateRuleTreeData(view, data);
     done();
   }, error => {
@@ -513,18 +517,23 @@ function moveRuleTreeNode(view, key, group, target, after = false, rename) {
     ? ruleFolderKey(mapPath(item.path)) : keyChanges.get(item.key) ?? item.key);
   const current = view.data[part];
   const currentByKey = new Map(current.map(entry => [ruleTextKey(part, entry), entry]));
+  const positions = new Map(current.map((entry, index) => [entry, index]));
   const moving = current.filter(entry => movedEntries.has(ruleTextKey(part, entry)));
   const keys = new Set(moving.map(entry => ruleTextKey(part, moveEntry(entry))));
-  let saved = current.map(entry => movedEntries.has(ruleTextKey(part, entry)) ? moveEntry(entry) : entry);
+  let saved = current;
   if (!rename && moving.length) {
     const first = ordered.findIndex(id => keys.has(id));
     const next = ordered.slice(first + 1).find(id => !keys.has(id) && currentByKey.has(id));
     const previous = ordered.slice(0, first).findLast(id => currentByKey.has(id));
-    saved = saved.filter(entry => !keys.has(ruleTextKey(part, entry)));
+    saved = current.filter(entry => !movedEntries.has(ruleTextKey(part, entry)));
     const anchor = saved.findIndex(entry => ruleTextKey(part, entry) === (next ?? previous));
-    saved.splice(anchor < 0 ? saved.length : anchor + Number(!next), 0, ...moving.map(moveEntry));
+    saved.splice(anchor < 0 ? saved.length : anchor + Number(!next), 0, ...moving);
   }
-  writeRuleTree(view, saved, () => {
+  const order = saved.map(entry => {
+    const nextGroup = movedEntries.has(ruleTextKey(part, entry)) ? moveEntry(entry).group : null;
+    return [positions.get(entry), nextGroup === (entry.group || '') ? null : nextGroup];
+  });
+  function moved() {
     const stored = new Map(view.data[part].map(entry => [ruleTextKey(part, entry), entry]));
     for (const [id, item] of movedEntries) {
       if (!ruleDrafts.has(id)) continue;
@@ -539,7 +548,9 @@ function moveRuleTreeNode(view, key, group, target, after = false, rename) {
     if (path && path !== destination && view.closedGroups.delete(path)) view.closedGroups.add(destination);
     openRuleTreePath(view, group);
     refreshRuleTree(view, keyChanges.get(view.selected) ?? view.selected);
-  });
+  }
+  if (order.every(([previous, group], index) => previous === index && group === null)) moved();
+  else submitRuleTree(view, {type: 'reorder_tree', expected: view.data.treeRevision, order}, moved);
 }
 
 function saveRuleFolder(view, path) {

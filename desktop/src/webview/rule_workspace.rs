@@ -5,6 +5,7 @@ use recho_core::native::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const RULES: &str = "/rules";
@@ -32,6 +33,18 @@ impl Part {
 
     fn script_workspace(self) -> bool {
         matches!(self, Self::ScriptRules | Self::Scripts)
+    }
+
+    fn text_tree(self) -> bool {
+        matches!(self, Self::Files | Self::Values)
+    }
+
+    fn add_tree_revision(self, data: &mut Value) {
+        if self.text_tree() {
+            let entries = serde_json::to_vec(&data[self.endpoint().1])
+                .expect("serializing Value cannot fail");
+            data["treeRevision"] = json!(format!("{:x}", Sha256::digest(entries)));
+        }
     }
 
     fn group_field(self) -> &'static str {
@@ -154,6 +167,11 @@ pub(super) enum Action {
         part: Part,
         expected: Vec<Value>,
         entries: Vec<Value>,
+    },
+    ReorderTree {
+        part: Part,
+        expected: String,
+        order: Vec<(usize, Option<String>)>,
     },
     RewriteKind {
         kind: String,
@@ -377,7 +395,7 @@ pub(super) async fn run(
             expected,
             entries,
         } => {
-            if !matches!(part, Part::Files | Part::Values) {
+            if !part.text_tree() {
                 return Err("此工作区不支持文件树操作".into());
             }
             let current = load(engine, part).await?;
@@ -386,6 +404,39 @@ pub(super) async fn run(
                 return Err("列表已变更，请刷新后重试".into());
             }
             write(engine, part, current, entries).await
+        }
+        Action::ReorderTree {
+            part,
+            expected,
+            order,
+        } => {
+            if !part.text_tree() {
+                return Err("此工作区不支持文件树操作".into());
+            }
+            let current = load(engine, part).await?;
+            if current["treeRevision"].as_str() != Some(&expected) {
+                return Err("列表已变更，请刷新后重试".into());
+            }
+            let (_, list) = part.endpoint();
+            let entries = current[list].as_array().ok_or("工作区数据无效")?;
+            if entries.len() != order.len() {
+                return Err("文件树排序无效".into());
+            }
+            let mut entries = entries.iter().cloned().map(Some).collect::<Vec<_>>();
+            let reordered = order
+                .into_iter()
+                .map(|(index, group)| {
+                    let mut entry = entries
+                        .get_mut(index)
+                        .and_then(Option::take)
+                        .ok_or("文件树排序无效")?;
+                    if let Some(group) = group {
+                        entry["group"] = json!(group);
+                    }
+                    Ok(entry)
+                })
+                .collect::<Result<Vec<_>, &str>>()?;
+            write(engine, part, current, reordered).await
         }
         Action::RewriteKind {
             kind,
@@ -772,6 +823,7 @@ async fn load(engine: &DesktopEngine, part: Part) -> Result<Value, String> {
             add_rule_behaviors(&mut data);
         }
     }
+    part.add_tree_revision(&mut data);
     Ok(data)
 }
 
@@ -888,6 +940,7 @@ async fn write(
         saved["features"] = features.clone();
         add_rule_behaviors(&mut saved);
     }
+    part.add_tree_revision(&mut saved);
     Ok(saved)
 }
 
@@ -1161,6 +1214,69 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(deleted["files"], json!([]));
+        engine.stop().await;
+    }
+
+    #[tokio::test]
+    async fn reorders_large_values_using_positions_and_folder_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(directory.path().to_path_buf(), Some(0))
+            .await
+            .unwrap();
+        let mut transfer = Transfer::default();
+        let text = "x".repeat(300 * 1024);
+        engine
+            .request(
+                "PUT",
+                VALUES,
+                json!({"expected": [], "values": [
+                    {"id":"large", "name":"Large", "kind":"text", "text":text},
+                    {"id":"small", "name":"Small", "kind":"text", "text":""}
+                ]}),
+            )
+            .await
+            .unwrap();
+        let current = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::Load { part: Part::Values },
+        ))
+        .await
+        .unwrap();
+        let expected = current["treeRevision"].as_str().unwrap().to_owned();
+        for (revision, order) in [
+            ("stale".to_owned(), vec![(1, None), (0, None)]),
+            (expected.clone(), vec![(0, None), (0, None)]),
+        ] {
+            assert!(
+                Box::pin(run(
+                    &engine,
+                    &mut transfer,
+                    Action::ReorderTree {
+                        part: Part::Values,
+                        expected: revision,
+                        order
+                    },
+                ))
+                .await
+                .is_err()
+            );
+        }
+        let result = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::ReorderTree {
+                part: Part::Values,
+                expected,
+                order: vec![(1, None), (0, Some("Parent/Folder".into()))],
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(result["values"][0]["id"], "small");
+        assert_eq!(result["values"][1]["group"], "Parent/Folder");
+        assert_eq!(result["values"][1]["text"], text);
+        assert_ne!(result["treeRevision"], current["treeRevision"]);
         engine.stop().await;
     }
 }
