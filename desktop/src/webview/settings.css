@@ -268,3 +268,17 @@
   max-height: calc(100dvh - 8px);
   overflow: auto;
 }
+
+#shell-dialog:has(.search-preset-import) { width: min(500px, 85vw); }
+#shell-dialog:has(.search-preset-import) > form > :is(header, footer),
+#shell-dialog-content:has(> .search-preset-import) { padding-inline: 18px; }
+.search-preset-import { display: block; width: 100%; max-height: 100%; resize: none; }
+#shell-dialog[data-resized] .search-preset-import { height: 100%; }
+#shell-dialog:has(.search-preset-import) #shell-confirm {
+  border-color: var(--focus);
+  background: var(--focus);
+  color: var(--surface);
+}
+#shell-dialog:has(.search-preset-import) #shell-confirm:is(:hover, :active) {
+  background: color-mix(in srgb, var(--focus), var(--surface) 12%);
+}

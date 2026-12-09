@@ -108,7 +108,8 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
 
   function importPreset() {
     const entry = document.createElement('textarea');
-    entry.rows = 8;
+    entry.className = 'search-preset-import';
+    entry.rows = 6;
     entry.setAttribute('aria-label', '搜索条件分享内容');
     entry.placeholder = '粘贴分享的搜索条件';
     close();
