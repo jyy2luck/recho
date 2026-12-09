@@ -1,6 +1,6 @@
 # 脚本规则
 
-在「脚本」子标签新建 Python 或 JavaScript 脚本并保存，再到「规则」子标签填写匹配条件和执行动作。
+在「规则」工作区的 Values 列表选择「新建脚本」，选择 Python 或 JavaScript 并保存，再到 Rules 填写匹配条件和执行动作。
 
 | 动作 | 执行时机 |
 | --- | --- |
@@ -17,4 +17,4 @@ api.example.com/search reqScript://{A.check} resScript://{A.format}
 
 Python 使用 `onRequest(context, request)` 和 `onResponse(context, response)`。JavaScript 直接读取和修改当前阶段的 `request` 或 `response` 对象。脚本页顶部可打开脚本控制台和 Python 环境设置。
 
-按 `Ctrl+S` 或 `Cmd+S` 保存当前项。双击规则可保存并启用，双击脚本可保存代码。在顶部开启「启用脚本」后，已启用的规则才会执行。
+按 `Ctrl+S` 或 `Cmd+S` 保存当前项。双击规则可保存并启用，双击脚本可保存代码。项目勾选后会执行其中已匹配的重写和脚本动作。

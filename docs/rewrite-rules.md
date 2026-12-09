@@ -1,6 +1,6 @@
 # 重写规则速查
 
-打开「重写」，选择操作类型。**Rules** 用来写匹配条件和动作，**Values** 用来保存可复用的正文或配置。每个文档可以写多行，`#` 开头的行是注释。启用 Rules 文档后才会应用其中的规则。
+打开「规则」。**Rules** 用来写匹配条件和动作，**Values** 用来保存可复用的正文、配置和脚本。每个文档可以写多行，`#` 开头的行是注释。勾选规则列表里的项目即可启用。
 
 每行以域名或 URL 开头，后面跟一个或多个动作。域名可以带路径，`*` 匹配所有域名。`includeFilter://m:POST` 只匹配 POST，`excludeFilter://m:POST` 排除 POST。
 
@@ -9,11 +9,13 @@ api.test/items reqBody://{request.json} includeFilter://m:POST
 api.test/items resBody://{response.json}
 ```
 
-`{request.json}` 引用 Values 根目录里的同名条目。五个类型共享 Values。用 `{A.a}` 引用 A 文件夹里的 `a`，用 `{B.a}` 引用 B 文件夹里的同名条目。嵌套文件夹可写成 `{A.测试.a}`。简单内容可以直接写成 `(hello)`。
+`{request.json}` 引用 Values 根目录里的同名条目。用 `{A.a}` 引用 A 文件夹里的 `a`，用 `{B.a}` 引用 B 文件夹里的同名条目。嵌套文件夹可写成 `{A.测试.a}`。简单内容可以直接写成 `(hello)`。
 
 当根目录同时有名为 `A.a` 的 Value 时，`{A.a}` 优先引用根目录条目。用 `{/A/a}` 可明确引用 A 文件夹里的 `a`。
 
-脚本的请求前与响应后动作见 [脚本规则](script-rules.md)。
+编辑器顶部的快捷按钮插入可组合的语法片段。方法过滤和直接返回状态码可点箭头或长按选值，再点击按钮插入。键入语法前缀会显示候选，可用方向键选择，回车或 Tab 确认。
+
+请求前与响应后的脚本动作可以写在同一行。 [脚本规则](script-rules.md)
 
 ## 五类常用写法
 
@@ -27,7 +29,13 @@ api.test/items resBody://{response.json}
 
 将域名或路径指到指定 IP，写成 `127.0.0.1:18771 api.test/items` 或 `api.test/items host://127.0.0.1:18771`。这种写法保留原 URL 和 Host。目标端口可省略，省略时使用请求端口。直接填写目标 URL 时，末尾 `/*` 会附上原请求路径和查询参数，例如 `api.test http://127.0.0.1:18771/test/*`。
 
+同一个 IP 可以匹配多个域名，例如 `127.0.0.1 a.example.test b.example.test`。直接填写目标域名 `api.test staging.test` 时，代理使用目标域名并沿用请求的协议、路径和查询参数。
+
 `file://{response.json}` 和 `statusCode://404` 可以由代理直接返回响应。`replaceStatus://404` 则修改上游实际返回的状态码。`method://PATCH` 可以改写转发给上游的请求方法。
+
+命中 `api.test/items D:\mock_data\response.json` 或 `api.test/items file://D:\mock_data\response.json` 时，代理读取本机文件并直接返回。带空格的绝对路径可用双引号。找不到文件时返回 404。
+
+`api.test/items includeFilter://m:POST resBody://{response.json} statusCode://400` 只对 POST 直接返回 400 和指定正文。用 `reqDelay://1000` 延迟发送请求，用 `resDelay://2000` 延迟发回响应，单位为毫秒。
 
 ## 修改正文、头部和参数
 
@@ -42,4 +50,4 @@ api.test/items resBody://{response.json}
 
 ## 本机示例
 
-从「重写」导入示例，启用其中的五个规则文档。示例的上游使用 `127.0.0.1:18771`，目标域名使用 `rewrite.test`。修改示例中的端口即可连接自己的本机回显服务。[五类规则样例](../engine/fixtures/rewrite-rules.json)
+从「规则」导入示例，启用其中的五个规则文档。示例的上游使用 `127.0.0.1:18771`，目标域名使用 `rewrite.test`。修改示例中的端口即可连接自己的本机回显服务。 [五类规则样例](../engine/fixtures/rewrite-rules.json)
