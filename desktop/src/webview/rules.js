@@ -162,20 +162,22 @@ ruleModal.addEventListener('close', () => {
   showNextBreakpoint();
 });
 
+function switchRuleTab(view, part, category = 'rules') {
+  if (view.part === part && view.category === category) return;
+  withRuleConfirmation(view, () => {
+    view.selections.set(view.part, view.selected);
+    renderRules(view.target, {part, category, selections: view.selections, changed: view.changed});
+  });
+}
+
 function drawRules(view) {
   const {part, category, rewriteKind, toolbar, actions, items, search} = view;
   toolbar.replaceChildren();
-  const switchTab = (nextPart, nextCategory = 'rules') => {
-    if (part === nextPart && category === nextCategory) return;
-    withRuleConfirmation(view, () => {
-      view.selections.set(part, view.selected);
-      renderRules(view.target, {part: nextPart, category: nextCategory, selections: view.selections, changed: view.changed});
-    });
-  };
+  const switchTab = (nextPart, nextCategory) => switchRuleTab(view, nextPart, nextCategory);
   if (category !== 'breakpoint') {
     const parts = make('div', '', 'workspace-toolbar rewrite-tabs');
     parts.setAttribute('aria-label', '规则工作区');
-    for (const [key, label] of [['files', 'Rules'], ['values', 'Values']]) {
+    for (const [key, label] of [['files', 'Rules'], ['values', 'Values'], ['templates', '模板管理']]) {
       const tab = workspaceButton(label, () => switchTab(key));
       tab.setAttribute('aria-pressed', String(part === key));
       parts.append(tab);

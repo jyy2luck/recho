@@ -80,10 +80,7 @@ function openScriptTemplateMenu(view, event) {
   if (view.part === 'files') {
     options.push(['将当前规则保存为模板…', () => saveCurrentScriptTemplate(view), !view.selected]);
   }
-  if (view.part !== 'templates') options.push(['管理模板', () => {
-    view.selections.set(view.part, view.selected);
-    renderRules(view.target, {part: 'templates', selections: view.selections, changed: view.changed});
-  }]);
+  if (view.part !== 'templates') options.push(['管理模板', () => switchRuleTab(view, 'templates')]);
   ruleTreeMenu(view, event, options);
 }
 
