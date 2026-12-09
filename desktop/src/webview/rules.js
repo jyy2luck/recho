@@ -27,7 +27,7 @@ const ruleViews = new Set();
 function ruleRequest(action, callback) {
   const request = ++ruleSequence;
   ruleCallbacks.set(request, callback);
-  if (action.type === 'save_script_templates') send({...action, request});
+  if (['save_script_templates', 'save_rule_trash'].includes(action.type)) send({...action, request});
   else send({type: 'rule_workspace', request, action});
 }
 
@@ -42,7 +42,7 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
     if (!view.toolbar.isConnected) return;
     view.error.textContent = error || data?.error || '';
     if (!error) {
-      if (!data?.error && ['save', 'move', 'save_tree', 'regroup', 'rewrite_kind', 'use_script_template'].includes(action.type)) view.changed = true;
+      if (!data?.error && ['save', 'move', 'save_tree', 'rewrite_kind', 'use_script_template'].includes(action.type)) view.changed = true;
       callback(data);
     }
   });

@@ -149,11 +149,6 @@ pub(super) enum Action {
         key: String,
         down: bool,
     },
-    Regroup {
-        part: Part,
-        from: String,
-        to: Option<String>,
-    },
     SaveTree {
         part: Part,
         expected: Vec<Value>,
@@ -353,28 +348,6 @@ pub(super) async fn run(
                 entries.swap(index, destination);
             }
             Ok(part.editor_data(write(engine, part, current, entries).await?))
-        }
-        Action::Regroup { part, from, to } => {
-            if matches!(part, Part::Rules)
-                || from.trim().is_empty()
-                || to.as_ref().is_some_and(|to| to.trim().is_empty())
-            {
-                return Err("文件夹路径无效".into());
-            }
-            let current = load(engine, part).await?;
-            let (_, list) = part.endpoint();
-            let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
-            let saved = if regroup(
-                entries.iter_mut().filter(|entry| part.includes(entry)),
-                part.group_field(),
-                &from,
-                to.as_deref(),
-            ) {
-                write(engine, part, current, entries).await?
-            } else {
-                current
-            };
-            Ok(part.editor_data(saved))
         }
         Action::SaveTree {
             part,
@@ -810,36 +783,6 @@ fn is_legacy_script(rule: &Value) -> bool {
         })
 }
 
-fn regroup<'a>(
-    entries: impl IntoIterator<Item = &'a mut Value>,
-    group_field: &str,
-    from: &str,
-    to: Option<&str>,
-) -> bool {
-    let mut changed = false;
-    for entry in entries {
-        let Some(group) = entry[group_field].as_str() else {
-            continue;
-        };
-        let Some(suffix) = group.strip_prefix(from) else {
-            continue;
-        };
-        if !suffix.is_empty() && !suffix.starts_with('/') {
-            continue;
-        }
-        let next = to.map_or_else(String::new, |to| format!("{to}{suffix}"));
-        if next != group {
-            if group_field == "folder" && next.is_empty() {
-                entry.as_object_mut().unwrap().remove(group_field);
-            } else {
-                entry[group_field] = json!(next);
-            }
-            changed = true;
-        }
-    }
-    changed
-}
-
 fn replace_entry(
     entries: &mut Vec<Value>,
     part: Part,
@@ -926,24 +869,6 @@ mod tests {
             json!({"line": 2, "column": 12, "reason": "key must be a string"})
         );
         assert!(value_json_error("{\"x\": 2}").is_null());
-    }
-
-    #[test]
-    fn regroup_rewrites_only_matching_folder_paths() {
-        let mut entries = [
-            json!({"name":"Outer","group":"Folder"}),
-            json!({"name":"Child","group":"Folder/Nested"}),
-            json!({"name":"Sibling","group":"Folder2"}),
-        ];
-        assert!(regroup(&mut entries, "group", "Folder", Some("Renamed")));
-        assert_eq!(entries[0]["group"], "Renamed");
-        assert_eq!(entries[1]["group"], "Renamed/Nested");
-        assert_eq!(entries[2]["group"], "Folder2");
-        assert!(!regroup(&mut entries, "group", "Folder", None));
-        assert!(regroup(&mut entries, "group", "Renamed", None));
-        assert_eq!(entries[0]["group"], "");
-        assert_eq!(entries[1]["group"], "");
-        assert_eq!(entries[2]["group"], "Folder2");
     }
 
     #[test]

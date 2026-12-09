@@ -176,6 +176,7 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 [data-rule-drop="inside"] { box-shadow: inset 0 0 0 1px var(--focus); background: var(--selected); }
 [data-rule-drop="before"] { box-shadow: inset 0 2px var(--focus); }
 [data-rule-drop="after"] { box-shadow: inset 0 -2px var(--focus); }
+.rule-trash { max-height: 35%; overflow: auto; }
 .rule-text-workspace .rule-workspace-editor,
 .rule-text-editor,
 .rule-text-editor > label:has(textarea) {
