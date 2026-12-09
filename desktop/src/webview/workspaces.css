@@ -170,7 +170,7 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
   gap: 6px;
 }
 .rule-text-workspace .rule-workspace-sidebar { position: relative; display: flex; flex-direction: column; min-height: 0; padding-right: 0; border-right: 0; }
-.rule-text-workspace .rule-workspace-items { flex: 1; min-height: 0; max-height: none; }
+.rule-text-workspace .rule-workspace-items { flex: 1; min-height: 0; max-height: none; padding-inline-end: 8px; }
 .rule-tree-divider { cursor: ew-resize; touch-action: none; border-radius: 4px; background: linear-gradient(var(--line), var(--line)) center / 1px 100% no-repeat; }
 .rule-tree-divider:is(:hover, :active, :focus-visible) { background-color: var(--selected); }
 .rule-text-workspace .rule-tree-folder { margin-bottom: 0; }
