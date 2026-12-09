@@ -346,6 +346,23 @@ pub(super) async fn run(
                     data["hasLegacyScripts"] = json!(rules.iter().any(is_legacy_script));
                 }
             }
+            if matches!(part, Part::Files | Part::ScriptRules) {
+                let values = engine.request("GET", VALUES, Value::Null).await?;
+                data["valueCompletions"] = Value::Array(
+                    values["values"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|entry| {
+                            json!({
+                                "group": entry["group"],
+                                "name": entry["name"],
+                                "kind": entry["kind"],
+                            })
+                        })
+                        .collect(),
+                );
+            }
             Ok(part.editor_data(data))
         }
         Action::RewriteHelp => Ok(json!({

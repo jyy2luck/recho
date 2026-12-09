@@ -207,7 +207,7 @@ function selectRuleText(view, key) {
     const operations = part === 'files' ? ruleOperations : scriptRuleOperations;
     decorateRuleSource(source, undefined, operations);
     if (part === 'files') form.prepend(ruleSnippetToolbar(view, source));
-    attachRuleCompletion(source, form);
+    attachRuleCompletion(source, form, operations, view.data?.valueCompletions ?? []);
     for (const diagnostic of (view.data?.diagnostics ?? []).filter(item =>
       item.file === previous?.name && (item.group || '') === (previous?.group || ''))) {
       diagnostics.append(workspaceButton('第 ' + diagnostic.line + ' 行 · ' + diagnostic.message, () => focusRuleLine(source, diagnostic.line)));
@@ -258,7 +258,7 @@ function selectRuleText(view, key) {
 
 function updateRuleTreeData(view, data) {
   view.data = {features: view.data?.features, hasLegacyRewrites: view.data?.hasLegacyRewrites,
-    hasLegacyScripts: view.data?.hasLegacyScripts, ...data};
+    hasLegacyScripts: view.data?.hasLegacyScripts, valueCompletions: view.data?.valueCompletions, ...data};
 }
 
 function saveRuleText(view, key, enable = false) {
@@ -900,10 +900,6 @@ function ruleMenuButton(view, label, choices) {
   return menu;
 }
 
-const ruleSnippetChoices = new Map();
-const ruleMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
-const ruleStatusCodes = [200, 400, 401, 403, 404, 429, 500, 503];
-
 function insertRuleSnippet(source, snippet) {
   const end = source.selectionEnd;
   const before = source.value[end - 1];
@@ -913,46 +909,6 @@ function insertRuleSnippet(source, snippet) {
   source.focus();
   source.setRangeText(left + snippet + right, end, end, 'end');
   source.dispatchEvent(new Event('input', {bubbles: true}));
-}
-
-function ruleSnippetSplit(view, label, choices, insert, initial = choices[0][0]) {
-  const split = make('span', '', 'rule-snippet-split');
-  let selected = ruleSnippetChoices.get(label) ?? choices.find(choice => choice[0] === initial);
-  let held = false;
-  let timer;
-  const primary = workspaceButton(label, event => {
-    if (!held || event.detail === 0) insert(selected[1]);
-    held = false;
-  });
-  const updateLabel = () => {
-    primary.textContent = label + ' ' + selected[0];
-    primary.title = selected[1];
-  };
-  const menu = workspaceButton('▾', event => open(event));
-  menu.setAttribute('aria-label', '选择' + label);
-  menu.setAttribute('aria-haspopup', 'menu');
-  function open(event, anchor) {
-    ruleTreeMenu(view, event, choices.map(choice => [String(choice[0]), () => {
-      selected = choice;
-      ruleSnippetChoices.set(label, selected);
-      updateLabel();
-      primary.focus({preventScroll: true});
-    }]), anchor);
-  }
-  primary.addEventListener('pointerdown', event => {
-    if (event.button !== 0) return;
-    held = false;
-    timer = setTimeout(() => {
-      held = true;
-      if (primary.isConnected) open(null, primary);
-    }, 450);
-  });
-  for (const name of ['pointerup', 'pointerleave', 'pointercancel']) {
-    primary.addEventListener(name, () => clearTimeout(timer));
-  }
-  updateLabel();
-  split.append(primary, menu);
-  return split;
 }
 
 function ruleSnippetToolbar(view, source) {
@@ -991,8 +947,8 @@ function ruleSnippetToolbar(view, source) {
       ['请求延迟', 'reqDelay://1000'],
       ['响应延迟', 'resDelay://2000'],
     ]),
-    ruleSnippetSplit(view, '方法过滤', ruleMethods.map(method => [method, 'includeFilter://m:' + method]), insert),
-    ruleSnippetSplit(view, '直接返回', ruleStatusCodes.map(code => [code, 'statusCode://' + code]), insert, 403),
+    menu('方法过滤', ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map(method => [method, 'includeFilter://m:' + method])),
+    menu('直接返回', ['200', '400', '401', '403', '404', '429', '500', '503'].map(code => [code, 'statusCode://' + code])),
     menu('更多', [
       ['排除指定方法', 'excludeFilter://m:OPTIONS'],
       ['替换请求头片段', 'headerReplace://req.accept:html=plain'],
@@ -1008,26 +964,71 @@ function ruleSnippetToolbar(view, source) {
 function ruleCompletionPrefix(text, caret) {
   const lines = text.slice(0, caret).split('\n');
   const line = lines.pop();
-  const match = line.match(/^(?!\s*#)(.*\s)([A-Za-z]+)$/);
-  if (!match || !match[1].trim() || /(?:^|\s)#/.test(match[1])) return null;
+  const reference = line.match(/^(.*\s)([A-Za-z]+):\/\/\{([^{}]*)$/);
+  const match = reference ?? line.match(/^(.*\s)([A-Za-z]+)$/);
+  if (!match || !match[1].trim() ||
+    /(?:^|\s)#/.test(match[1].replace(/(:\/\/)\{[^{}]*\}(?=\s|$)/g, '$1{}'))) return null;
   let embedded = false;
   for (const preceding of lines) {
     const trimmed = preceding.trim();
     if (embedded ? trimmed === '```' : trimmed.startsWith('```')) embedded = !embedded;
   }
   if (embedded || line.trimStart().startsWith('```')) return null;
+  if (reference) {
+    const [, , operation, prefix] = reference;
+    const suffix = text.slice(caret).match(/^[^{}\r\n]*\}(?=\s|$)/)?.[0] ?? '';
+    return {line, row: lines.length, start: caret - prefix.length - 1,
+      end: caret + suffix.length, prefix: prefix.toLowerCase(), operation};
+  }
   const suffix = text.slice(caret).match(/^[A-Za-z]+(?=\s|$)/)?.[0] ?? '';
   if (!suffix && text[caret] && !/\s/.test(text[caret])) return null;
   return {line, row: lines.length, start: caret - match[2].length,
     end: caret + suffix.length, prefix: match[2].toLowerCase()};
 }
 
-function attachRuleCompletion(source, form) {
+function ruleValueChoices(values, {operation, prefix}) {
+  const script = operation === 'reqScript' || operation === 'resScript';
+  let folder = '';
+  for (const {group} of values) {
+    if (!group) continue;
+    let path = '';
+    for (const segment of group.toLowerCase().split('/')) {
+      path += segment + '.';
+      if (!prefix.startsWith(path)) break;
+      if (path.length > folder.length) folder = path;
+    }
+  }
+  const names = values.filter(({kind}) => Object.hasOwn(scriptFileKinds, kind) === script).map(({group, name}) => ({
+    group,
+    qualified: group ? group.replaceAll('/', '.') + '.' + name : name,
+    absolute: '/' + (group ? group + '/' : '') + name,
+  }));
+  const qualifiedCounts = new Map();
+  const absoluteCounts = new Map();
+  for (const {qualified, absolute} of names) {
+    qualifiedCounts.set(qualified, (qualifiedCounts.get(qualified) ?? 0) + 1);
+    absoluteCounts.set(absolute, (absoluteCounts.get(absolute) ?? 0) + 1);
+  }
+  const absoluteSearch = prefix.startsWith('/');
+  return names.flatMap(({group, qualified, absolute}) => {
+    const key = absoluteSearch ? absolute : qualified;
+    if (!key.toLowerCase().startsWith(prefix)) return [];
+    if (folder && (!group || !(group.replaceAll('/', '.').toLowerCase() + '.').startsWith(folder))) return [];
+    const useAbsolute = absoluteSearch || qualified.startsWith('/') || (group && qualifiedCounts.get(qualified) > 1);
+    const name = useAbsolute ? absolute : qualified;
+    if ((useAbsolute && absoluteCounts.get(absolute) !== 1) ||
+      (!group && absoluteCounts.get(absolute) > 1 && qualifiedCounts.get(qualified) > 1) ||
+      /[{}\r\n]/.test(name)) return [];
+    return ['{' + name + '}'];
+  });
+}
+
+function attachRuleCompletion(source, form, operations, values) {
   const menu = make('div', '', 'menu-items rule-completion');
   menu.hidden = true;
   menu.id = 'rule-completion-' + ruleId();
   menu.setAttribute('role', 'listbox');
-  menu.setAttribute('aria-label', '规则语法补全');
+  menu.setAttribute('aria-label', '规则补全');
   source.setAttribute('aria-controls', menu.id);
   source.setAttribute('aria-autocomplete', 'list');
   const measure = make('span', '', 'rule-completion-measure');
@@ -1070,7 +1071,7 @@ function attachRuleCompletion(source, form) {
     menu.style.top = Math.max(4, below ? top + lineHeight : top - origin.height) - origin.top + 'px';
   }
   function accept() {
-    const replacement = choices[index] + '://';
+    const replacement = choices[index];
     const range = match;
     close();
     source.setRangeText(replacement, range.start, range.end, 'end');
@@ -1080,11 +1081,18 @@ function attachRuleCompletion(source, form) {
     if (event?.isComposing || source.readOnly || document.activeElement !== source ||
       source.selectionStart !== source.selectionEnd) return close();
     match = ruleCompletionPrefix(source.value, source.selectionStart);
-    choices = match ? ruleOperations.filter(name => name.toLowerCase().startsWith(match.prefix)) : [];
+    choices = [];
+    if (match?.operation) {
+      if (operations.includes(match.operation) && !['includeFilter', 'excludeFilter', 'lineProps'].includes(match.operation)) {
+        choices = ruleValueChoices(values, match);
+      }
+    } else if (match) {
+      choices = operations.filter(name => name.toLowerCase().startsWith(match.prefix)).map(name => name + '://');
+    }
     if (!choices.length) return close();
     index = 0;
     menu.replaceChildren(...choices.map((name, item) => {
-      const option = workspaceButton(name + '://', () => { index = item; accept(); });
+      const option = workspaceButton(name, () => { index = item; accept(); });
       option.id = menu.id + '-' + item;
       option.tabIndex = -1;
       option.setAttribute('role', 'option');

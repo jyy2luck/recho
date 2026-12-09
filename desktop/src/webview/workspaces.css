@@ -265,19 +265,19 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-text-errors button { color: var(--danger); }
 .rule-snippets { flex: none; gap: 4px; margin: 0 0 4px; }
 .rule-snippets button { min-height: 24px; padding: 3px 6px; }
-.rule-snippet-split { display: inline-flex; }
-.rule-snippet-split button:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
-.rule-snippet-split button:last-child { border-inline-start-width: 0; border-start-start-radius: 0; border-end-start-radius: 0; }
 .rule-completion {
   position: fixed;
   z-index: 12;
   min-width: 148px;
+  max-width: calc(100vw - 8px);
   max-height: min(230px, 40vh);
   overflow: auto;
 }
 .rule-completion button {
   padding: 3px 8px;
   font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .rule-completion button[aria-selected="true"] { background: var(--selected); color: var(--text); }
 .rule-completion button[aria-selected]::before,
