@@ -339,8 +339,9 @@ dialog { max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); overflo
 }
 #status-bar #window-resize { width: 20px; height: 20px; padding: 0; }
 #shell-dialog { width: min(600px, 85vw); background: var(--side); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 0; }
+#shell-dialog[open] { display: flex; flex-direction: column; }
 #shell-dialog::backdrop { background: #0006; }
-#shell-dialog > form { display: flex; flex-direction: column; height: 100%; }
+#shell-dialog > form { display: flex; flex-direction: column; flex: auto; min-height: 0; }
 #shell-dialog > form > :is(header, footer) { display: flex; flex: none; justify-content: space-between; align-items: center; padding: 8px 12px; background: var(--chrome); }
 :is(.settings-dialog > header, #shell-dialog > form > header) { cursor: move; touch-action: none; user-select: none; }
 #shell-dialog > form > footer { justify-content: flex-end; gap: 6px; padding-inline-end: 22px; }
