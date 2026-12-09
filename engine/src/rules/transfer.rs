@@ -544,17 +544,16 @@ impl Rules {
             let existing_sources = ValueSources::new(&validated, &saved.values);
             let imported_sources = ValueSources::new(&validated, &[]);
             for rule in &mut rules {
-                let sources = if new_rule_ids.contains(&rule.id) {
-                    &imported_sources
+                if new_rule_ids.contains(&rule.id) {
+                    rule.resolve(&imported_sources)?;
                 } else {
-                    &existing_sources
-                };
-                rule.resolve(sources)?;
+                    rule.resolve_saved(&existing_sources)?;
+                }
             }
         }
         let compiled = if can_import {
             let compiled = compile_files(&mut files, &values)?;
-            compiled.reject_new_diagnostics(&saved.compiled, |group, name| {
+            compiled.reject_new_diagnostics(&saved.compiled, false, |group, name| {
                 !imported_files.contains(&(group.to_owned(), name.to_owned()))
             })?;
             Some(compiled)

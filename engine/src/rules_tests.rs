@@ -206,8 +206,6 @@ fn invalid_values_and_references_leave_saved_rules_and_values_intact() {
     let mut edited = values.clone();
     edited[0]["kind"] = json!("json");
     assert!(rules.set_values(edited, &values).is_err());
-    assert!(rules.set_values(json!([values[1]]), &values).is_err());
-    assert!(rules.set_values(json!([values[0]]), &values).is_err());
     for invalid in [
         json!({"id":"new","name":"Bad JSON","kind":"json","text":"{"}),
         json!({"id":"new","name":"Bad JavaScript","kind":"javascript","text":"if ("}),
@@ -224,8 +222,11 @@ fn invalid_values_and_references_leave_saved_rules_and_values_intact() {
     assert_eq!(rules.get_values()["values"], values);
     assert_eq!(fs::read(&path).unwrap(), snapshot);
 
-    rules.set(json!([])).unwrap();
     rules.set_values(json!([]), &values).unwrap();
+    let reopened = Rules::open(directory.path(), 1000, 20);
+    assert!(reopened.get()["valueErrors"][disabled["id"].as_str().unwrap()].is_string());
+    assert_eq!(reopened.get()["rules"], before["rules"]);
+    reopened.set(json!([])).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
         json!({"rules":[]})
@@ -861,7 +862,6 @@ async fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
             .message
             .contains("同名")
     );
-    assert!(rules.set_values(json!([]), &changed).is_err());
     assert_eq!(
         rules
             .set_files(json!({"files":[],"enabled":true,"expected":empty}))
@@ -893,11 +893,20 @@ async fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
             .is_none()
     );
     assert_eq!(disabled.get_values()["values"], changed);
-    // Disabled files still need their shared names when switched back on.
-    disabled.set(json!([])).unwrap();
-    let error = disabled.set_values(json!([]), &changed).unwrap_err();
-    assert!(error.message.contains("Demo:2"), "{error}");
-    assert_eq!(disabled.get_values()["values"], changed);
+    disabled.set_values(json!([]), &changed).unwrap();
+    let reloaded = Rules::open(dir.path(), 1000, 20);
+    assert_eq!(reloaded.get_values()["values"], json!([]));
+    assert_eq!(reloaded.get_files()["diagnostics"][0]["line"], 2);
+    assert!(
+        reloaded.get_files()["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("{reply.txt}")
+    );
+    assert!(reloaded.matching(&request()).is_empty());
+    reloaded.set_values(changed, &json!([])).unwrap();
+    assert!(reloaded.get_files().get("diagnostics").is_none());
+    assert_eq!(reloaded.matching(&request()).len(), 1);
 }
 
 #[tokio::test]
@@ -1029,14 +1038,15 @@ fn text_value_usage_refers_to_shared_names_even_in_disabled_files() {
         rules.set_values(values.clone(), &values).unwrap()["valueReferences"],
         references
     );
-    assert!(rules.set_values(json!([]), &values).is_err());
+    let deleted = rules.set_values(json!([]), &values).unwrap();
+    assert_eq!(deleted["diagnostics"][0]["line"], 2);
+    assert!(deleted.get("valueReferences").is_none());
     rules
         .set_files(
             json!({"enabled":true,"files":[],"expected":{"enabled":false,"files":reply["files"]}}),
         )
         .unwrap();
     assert!(rules.get_values().get("valueReferences").is_none());
-    rules.set_values(json!([]), &values).unwrap();
 }
 
 #[test]

@@ -307,7 +307,7 @@ impl<'a> ValueSources<'a> {
         let (kind, text) = self
             .entries
             .get(id)
-            .ok_or_else(|| Error::bad(format!("{field} references missing Value {id:?}")))?;
+            .ok_or_else(|| Error::missing_value(format!("{field} 找不到 Value {id:?}")))?;
         if self.changed_kinds.contains(id) {
             return Err(Error::bad(format!(
                 "Cannot change the kind of Value {id:?} while {field} references it"
@@ -798,12 +798,26 @@ pub struct Rule {
     script_bindings: BTreeMap<String, String>,
     #[serde(skip)]
     compiled_scripts: Arc<[script_files::ScriptLine]>,
+    #[serde(skip)]
+    value_error: Option<String>,
 }
 impl Rule {
+    fn resolve_saved(&mut self, values: &ValueSources<'_>) -> Result<()> {
+        self.value_error = match self.resolve(values) {
+            Ok(()) => None,
+            Err(error) if error.missing_value => Some(error.message),
+            Err(error) => return Err(error),
+        };
+        if self.value_error.is_some() {
+            self.compiled_scripts = Arc::default();
+        }
+        Ok(())
+    }
+
     fn resolve(&mut self, values: &ValueSources<'_>) -> Result<()> {
         if let Some(text) = &self.script_text {
             let (lines, bindings) = script_files::compile(text, &self.script_bindings, values)
-                .map_err(|error| Error::bad(format!("脚本规则 {:?} {error}", self.name)))?;
+                .map_err(|error| error.context(format_args!("脚本规则 {:?} ", self.name)))?;
             self.compiled_scripts = lines.into();
             self.script_bindings = bindings;
         }
@@ -813,7 +827,7 @@ impl Rule {
         ] {
             if let Some(action) = action {
                 action.resolve(values).map_err(|error| {
-                    Error::bad(format!("Rule {:?} {phase}: {error}", self.name))
+                    error.context(format_args!("Rule {:?} {phase}: ", self.name))
                 })?;
             }
         }
@@ -828,7 +842,7 @@ impl Rule {
                 values.resolve(id, "bodyValue", BODY_VALUE_KINDS)
             })
             .transpose()
-            .map_err(|error| Error::bad(format!("Rule {:?} mock: {error}", self.name)))?;
+            .map_err(|error| error.context(format_args!("Rule {:?} mock: ", self.name)))?;
         Ok(())
     }
     fn mock_response(&self) -> Result<Option<ResponseData>> {
@@ -882,6 +896,7 @@ impl Rule {
     fn matches(&self, req: &RequestData) -> bool {
         self.script_text.is_none()
             && self.enabled
+            && self.value_error.is_none()
             && (self.r#match.method == "*" || self.r#match.method == req.method)
             && wildcard(&self.r#match.url, &req.url)
             && !self
@@ -929,6 +944,7 @@ impl Rule {
             script_text: None,
             script_bindings: BTreeMap::new(),
             compiled_scripts: Arc::default(),
+            value_error: None,
         }
     }
 
@@ -1165,7 +1181,12 @@ impl Saved {
     }
 
     fn rules_reply(&self) -> Value {
-        json!({"rules": self.rules, "error": self.error})
+        let value_errors: BTreeMap<_, _> = self
+            .rules
+            .iter()
+            .filter_map(|rule| rule.value_error.as_ref().map(|error| (&rule.id, error)))
+            .collect();
+        json!({"rules": self.rules, "error": self.error, "valueErrors": value_errors})
     }
 
     fn values_reply(&self) -> Value {
@@ -1231,7 +1252,7 @@ impl Rules {
             let mut rules = validate(data["rules"].clone())?;
             let sources = ValueSources::new(&values, &[]);
             for rule in &mut rules {
-                rule.resolve(&sources)?;
+                rule.resolve_saved(&sources)?;
             }
             let mut files = Workspace {
                 files: data
@@ -1488,7 +1509,15 @@ impl Rules {
         }
         let sources = ValueSources::new(&saved.values, &[]);
         for rule in &mut rules {
-            rule.resolve(&sources)?;
+            if saved
+                .rules
+                .iter()
+                .any(|previous| previous.id == rule.id && previous.value_error.is_some())
+            {
+                rule.resolve_saved(&sources)?;
+            } else {
+                rule.resolve(&sources)?;
+            }
         }
         self.store(&rules, &saved.values, &saved.files)?;
         saved.rules = rules;
@@ -1511,11 +1540,21 @@ impl Rules {
         let sources = ValueSources::new(&values, &saved.values);
         let mut rules = saved.rules.clone();
         for rule in &mut rules {
-            rule.resolve(&sources)?;
+            rule.resolve_saved(&sources)?;
         }
         let mut files = saved.files.clone();
         let compiled = compile_files(&mut files, &values)?;
-        compiled.reject_new_diagnostics(&saved.compiled, |_, _| true)?;
+        let previous: BTreeMap<_, _> = saved
+            .values
+            .iter()
+            .map(|value| (&value.id, value))
+            .collect();
+        let only_removed_or_moved = values.iter().all(|value| {
+            previous.get(&value.id).is_some_and(|old| {
+                old.name == value.name && old.kind == value.kind && old.text == value.text
+            })
+        });
+        compiled.reject_new_diagnostics(&saved.compiled, only_removed_or_moved, |_, _| true)?;
         self.store(&rules, &values, &files)?;
         saved.compiled = compiled;
         saved.files = files;

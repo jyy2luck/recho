@@ -40,6 +40,7 @@ fn deserialize_binary<'de, D: serde::Deserializer<'de>>(
 pub struct Error {
     pub status: u16,
     pub message: String,
+    pub(crate) missing_value: bool,
 }
 
 impl Error {
@@ -47,10 +48,21 @@ impl Error {
         Self {
             status,
             message: message.to_string(),
+            missing_value: false,
         }
     }
     pub fn bad(message: impl fmt::Display) -> Self {
         Self::new(400, message)
+    }
+    pub(crate) fn missing_value(message: impl fmt::Display) -> Self {
+        Self {
+            missing_value: true,
+            ..Self::bad(message)
+        }
+    }
+    pub(crate) fn context(mut self, context: impl fmt::Display) -> Self {
+        self.message = format!("{context}{}", self.message);
+        self
     }
     pub fn upstream(message: impl fmt::Display) -> Self {
         Self::new(502, message)

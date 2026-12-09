@@ -616,6 +616,8 @@ function editRule(view, previous = null, context = {}) {
     }
   });
   const fields = localRuleFields(form, entry, view);
+  const valueError = view.data?.valueErrors?.[entry.id];
+  if (valueError) form.prepend(make('p', valueError, 'workspace-error'));
   const {name, read} = fields;
   footer.append(workspaceButton('JSON 编辑', event => fields.toggle(event.currentTarget)));
   footer.append(workspaceButton('复制分享规则', () => {

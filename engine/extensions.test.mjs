@@ -328,13 +328,22 @@ test('shared Values update rewritten and local responses without editing their r
   const updated = [{ ...values[0], name: 'renamed.json', text: '{"message":"second"}' }, values[1]];
   assert.equal((await api('/rules/values', 'PUT', { values: updated, expected: values })).status, 200);
   assert.equal((await api('/rules/values', 'PUT', { values, expected: values })).status, 409);
-  assert.equal((await api('/rules/values', 'PUT', { values: [values[1]], expected: updated })).status, 400);
   await check(engine.proxyPort, 'second');
+  assert.equal((await api('/rules/values', 'PUT', { values: [values[1]], expected: updated })).status, 200);
+  assert.match((await api('/rules')).value.valueErrors.rewrite, /shared/);
   const reopened = await restart();
-  assert.deepEqual((await api('/rules/values')).value.values, updated);
+  assert.deepEqual((await api('/rules/values')).value.values, [values[1]]);
   assert.deepEqual((await api('/rules')).value.rules, saved);
+  assert.match((await api('/rules')).value.valueErrors.mock, /shared/);
+  const missing = await fetch('http://127.0.0.1:' + reopened.proxyPort, {
+    path: base + '/mock', headers: { host: authority },
+  });
+  assert.equal(missing.status, 200);
+  assert.equal(await missing.text(), 'upstream');
+  assert.equal((await api('/rules/values', 'PUT', { values: updated, expected: [values[1]] })).status, 200);
+  assert.deepEqual((await api('/rules')).value.valueErrors, {});
   await check(reopened.proxyPort, 'second');
-  assert.equal(upstreamHits, 3);
+  assert.equal(upstreamHits, 4);
 });
 
 test('MCP capture-list filters persist, preserve traffic and do not retroactively filter captures', async t => {

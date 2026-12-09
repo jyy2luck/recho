@@ -180,6 +180,8 @@ pub struct RuleFileDiagnostic {
     pub group: String,
     pub line: usize,
     pub message: String,
+    #[serde(skip)]
+    missing_value: bool,
 }
 
 #[derive(Debug, Default)]
@@ -478,7 +480,7 @@ pub(crate) struct Compiled {
     lines: Vec<Line>,
     pub(crate) rule_lines: Vec<RuleFileLine>,
     pub(crate) diagnostics: Vec<RuleFileDiagnostic>,
-    // Include inactive files so a shared Value cannot be removed from underneath them.
+    // Include inactive files so the editor can show their shared references.
     references: Vec<(Source, HashSet<(String, String)>)>,
 }
 
@@ -1232,15 +1234,16 @@ impl Compiled {
                 )));
             }
             let first_diagnostic = diagnostics.len();
-            let mut report = |line: usize, message: String| {
-                if file.enabled {
-                    return Err(Error::bad(format!("{}:{line} {message}", file.name)));
+            let mut report = |line: usize, error: Error| {
+                if file.enabled && !error.missing_value {
+                    return Err(error.context(format_args!("{}:{line} ", file.name)));
                 }
                 diagnostics.push(RuleFileDiagnostic {
                     file: file.name.clone(),
                     group: file.group.clone(),
                     line,
-                    message,
+                    message: error.message,
+                    missing_value: error.missing_value,
                 });
                 Ok(())
             };
@@ -1253,7 +1256,7 @@ impl Compiled {
                     let name = name.trim();
                     let valid = valid_key(name) && !embedded.contains_key(name);
                     if !valid {
-                        report(n + 1, "无效或重复的内嵌值名称".into())?;
+                        report(n + 1, Error::bad("无效或重复的内嵌值名称"))?;
                     }
                     let mut body = Vec::new();
                     let closed = loop {
@@ -1261,7 +1264,7 @@ impl Compiled {
                             Some((_, end)) if end.trim() == "```" => break true,
                             Some((_, body_line)) => body.push(body_line),
                             None => {
-                                report(n + 1, "内嵌值缺少结束标记".into())?;
+                                report(n + 1, Error::bad("内嵌值缺少结束标记"))?;
                                 break false;
                             }
                         }
@@ -1292,7 +1295,21 @@ impl Compiled {
                 ) {
                     Ok(parsed) => parsed,
                     Err(error) => {
-                        report(line, error.message)?;
+                        // Retain script identities so restoring a Value can repair this line.
+                        for (operation, operand) in rule_tokens(raw)
+                            .skip(1)
+                            .filter_map(|token| token.split_once("://"))
+                        {
+                            if matches!(operation, "reqScript" | "resScript")
+                                && let Some(name) = operand
+                                    .strip_prefix('{')
+                                    .and_then(|name| name.strip_suffix('}'))
+                                && let Some(id) = file.script_bindings.get(name)
+                            {
+                                bindings.insert(name.to_owned(), id.clone());
+                            }
+                        }
+                        report(line, error)?;
                         continue;
                     }
                 };
@@ -1362,6 +1379,7 @@ impl Compiled {
     pub(crate) fn reject_new_diagnostics(
         &self,
         previous: &Self,
+        allow_missing_values: bool,
         retained_file: impl Fn(&str, &str) -> bool,
     ) -> Result<()> {
         let previous: HashSet<_> = previous
@@ -1371,6 +1389,7 @@ impl Compiled {
             .collect();
         if let Some(item) = self.diagnostics.iter().find(|item| {
             retained_file(&item.group, &item.file)
+                && !(allow_missing_values && item.missing_value)
                 && !previous.contains(&(item.group.as_str(), item.file.as_str(), item.line))
         }) {
             return Err(Error::bad(format!(
@@ -1742,7 +1761,9 @@ impl Line {
                     None => {
                         let (id, value) = *values
                             .get(key)
-                            .ok_or_else(|| Error::bad(format!("找不到 Values 或内嵌值 {{{key}}}")))?
+                            .ok_or_else(|| {
+                                Error::missing_value(format!("找不到 Values 或内嵌值 {{{key}}}"))
+                            })?
                             .as_ref()
                             .ok_or_else(|| {
                                 Error::bad(format!(
@@ -2455,7 +2476,6 @@ mod tests {
             "* file://relative/test",
             "* file:////host/share/test",
             "* file://https://example.com/data",
-            "* file://{missing}",
             "* reqHeaders://Connection=close",
             "* resHeaders://(Content-Length=500)",
             "* resHeaders://transfer-encoding=chunked",
@@ -2473,6 +2493,16 @@ mod tests {
             let error = Compiled::compile(&workspace(&format!("# rule\n{text}")), []).unwrap_err();
             assert!(error.message.contains("Demo:2"), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn missing_values_skip_only_their_line_in_enabled_files() {
+        let compiled =
+            Compiled::compile(&workspace("* file://{missing}\n* replaceStatus://204"), []).unwrap();
+        assert_eq!(compiled.diagnostics[0].line, 1);
+        assert!(compiled.diagnostics[0].message.contains("{missing}"));
+        assert!(compiled.rule_lines[0].enabled);
+        assert_eq!(compiled.rule_lines[0].source.line, 2);
     }
 
     #[test]

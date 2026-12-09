@@ -215,7 +215,13 @@ function selectRuleText(view, key) {
       diagnostics.append(workspaceButton(path + ':' + reference.line, () => openRuleSource(reference)));
     }
   }
-  if (diagnostics.childElementCount) form.append(diagnostics);
+  if (diagnostics.childElementCount) {
+    if (part !== 'values') {
+      diagnostics.classList.add('rule-text-errors');
+      diagnostics.setAttribute('role', 'alert');
+    }
+    form.append(diagnostics);
+  }
   source.addEventListener('input', () => {
     const current = ruleTreeEntries(view).get(key);
     if (!current) return;

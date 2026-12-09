@@ -119,7 +119,7 @@ pub(super) fn compile(
             continue;
         };
         let line = parse_line(pattern, tokens, saved, &mut bindings, values)
-            .map_err(|error| Error::bad(format!("第 {} 行：{error}", index + 1)))?;
+            .map_err(|error| error.context(format_args!("第 {} 行：", index + 1)))?;
         compiled.push(line);
     }
     Ok((compiled, bindings))
@@ -196,10 +196,18 @@ pub(crate) fn resolve_operand(
                     "多个脚本匹配 {{{name}}}，请使用唯一名称"
                 )));
             }
-            None => return Err(Error::bad(format!("找不到脚本 {{{name}}}"))),
+            None => return Err(Error::missing_value(format!("找不到脚本 Value {{{name}}}"))),
         }
     };
-    let source = values.resolve(&id, operation, &[ValueKind::Python, ValueKind::Javascript])?;
+    let source = values
+        .resolve(&id, operation, &[ValueKind::Python, ValueKind::Javascript])
+        .map_err(|error| {
+            if error.missing_value {
+                Error::missing_value(format!("找不到脚本 Value {{{name}}}"))
+            } else {
+                error
+            }
+        })?;
     let mut resolved = Action::default();
     if values.entries[&id.as_str()].0 == ValueKind::Python {
         resolved.resolved.python = Some(source);
@@ -245,7 +253,13 @@ mod tests {
         moved[0]["group"] = json!("Other/Sub");
         moved[0]["text"] = json!("request.headers['x-checked'] = 'second';");
         rules.set_values(moved.clone(), &scripts).unwrap();
-        assert!(rules.set_values(json!([moved[1]]), &moved).is_err());
+        rules.set_values(json!([moved[1]]), &moved).unwrap();
+        assert!(
+            rules.get()["valueErrors"]
+                .as_object()
+                .is_some_and(|errors| !errors.is_empty())
+        );
+        rules.set_values(moved.clone(), &json!([moved[1]])).unwrap();
         let reopened = Rules::open(directory.path(), 1_000, 1_000);
         assert_eq!(reopened.get(), saved);
         for (selected, expected) in [
