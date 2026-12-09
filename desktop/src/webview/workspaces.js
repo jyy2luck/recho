@@ -88,7 +88,7 @@ function openHighlightEditor({conditions = {}, color = '蓝色', onSave}) {
       value.hidden = Boolean(values);
       selected.hidden = !values;
       sensitive.hidden = Boolean(values);
-      deep.hidden = !['All', 'RequestBody', 'ResponseBody'].includes(field.value);
+      deep.firstElementChild.disabled = field.value !== 'All';
       for (const option of operator.options) option.disabled = Boolean(values) && !['Contains', 'NotContains'].includes(option.value);
       if (operator.selectedOptions[0]?.disabled) operator.value = operator.value.startsWith('Not') ? 'NotContains' : 'Contains';
       selected.replaceChildren();
@@ -116,7 +116,7 @@ function openHighlightEditor({conditions = {}, color = '蓝色', onSave}) {
       ...(!selected.hidden ? {values: Array.from(selected.selectedOptions, option => option.value)} : {}),
       enabled: enabled.firstElementChild.checked,
       sensitive: !sensitive.hidden && sensitive.firstElementChild.checked,
-      deep: !deep.hidden && deep.firstElementChild.checked,
+      deep: !deep.firstElementChild.disabled && deep.firstElementChild.checked,
     }));
     add.disabled = rows.size >= 32;
   }

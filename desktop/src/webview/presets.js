@@ -20,13 +20,24 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
   let selected;
   let pendingRename;
 
+  function activeGroupKey({any, items}) {
+    const keys = [];
+    for (const item of items) {
+      if (item.group) {
+        const group = activeGroupKey(item.group);
+        if (group) keys.push(group);
+      } else if (item.enabled !== false && (item.values?.length || item.value)) {
+        keys.push([
+          item.field ?? 'All', item.operator ?? 'Contains', item.values?.length ? item.values : item.value,
+          Boolean(item.sensitive), Boolean(item.deep),
+        ]);
+      }
+    }
+    return keys.length ? [keys.length > 1 && any, keys] : null;
+  }
+
   function key(conditions) {
-    const items = (conditions.items ?? []).filter(item => item.enabled !== false && (item.values?.length || item.value));
-    return JSON.stringify(items.map((item, index) => [
-      item.field ?? 'All', item.operator ?? 'Contains', item.values?.length ? item.values : item.value,
-      Boolean(item.sensitive), Boolean(item.deep),
-      index ? item.relation ?? (conditions.any ? 'Or' : 'And') : null,
-    ]));
+    return JSON.stringify(activeGroupKey(groupedConditions(conditions)));
   }
 
   function refreshSelection() {
@@ -111,7 +122,7 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
 
   function render() {
     const conditions = getConditions();
-    const active = conditions.items.some(item => item.enabled !== false && (item.values?.length || item.value));
+    const active = conditions.items.length > 0;
     menu.replaceChildren(
       menuButton('保存当前搜索…', () => editName(), loading || !active),
       menuButton('导入搜索条件…', importPreset, loading),

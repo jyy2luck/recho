@@ -96,7 +96,7 @@ impl Field {
     }
 
     pub fn supports_deep(self) -> bool {
-        matches!(self, Self::All | Self::RequestBody | Self::ResponseBody)
+        self == Self::All
     }
 
     pub fn operators(self) -> &'static [Operator] {
@@ -162,6 +162,8 @@ pub enum Relation {
 pub struct Condition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation: Option<Relation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<ConditionSet>,
     pub field: Field,
     pub operator: Operator,
     pub value: String,
@@ -175,6 +177,7 @@ impl Default for Condition {
     fn default() -> Self {
         Self {
             relation: None,
+            group: None,
             field: Field::All,
             operator: Operator::Contains,
             value: String::new(),
@@ -210,10 +213,13 @@ impl Condition {
 
     fn active(&self) -> bool {
         self.enabled
-            && match self.choices() {
-                Some(values) => values.iter().any(|value| !value.is_empty()),
-                None => !self.value.is_empty(),
-            }
+            && self.group.as_ref().map_or_else(
+                || match self.choices() {
+                    Some(values) => values.iter().any(|value| !value.is_empty()),
+                    None => !self.value.is_empty(),
+                },
+                ConditionSet::active,
+            )
     }
 
     fn choices(&self) -> Option<&[String]> {
@@ -232,6 +238,20 @@ pub struct ConditionSet {
 impl ConditionSet {
     pub fn active(&self) -> bool {
         self.items.iter().any(Condition::active)
+    }
+    pub fn leaves(&self) -> Vec<&Condition> {
+        fn collect<'a>(set: &'a ConditionSet, leaves: &mut Vec<&'a Condition>) {
+            for item in &set.items {
+                if let Some(group) = &item.group {
+                    collect(group, leaves);
+                } else {
+                    leaves.push(item);
+                }
+            }
+        }
+        let mut leaves = Vec::new();
+        collect(self, &mut leaves);
+        leaves
     }
     fn compile(&self) -> Result<Vec<Matcher<'_>>> {
         self.items
@@ -299,11 +319,20 @@ fn content_type(headers: &str) -> &str {
 
 struct Matcher<'a> {
     condition: &'a Condition,
+    children: Vec<Matcher<'a>>,
     value: String,
     pattern: Option<regex::Regex>,
 }
 impl<'a> Matcher<'a> {
     fn new(condition: &'a Condition) -> Result<Self> {
+        if let Some(group) = &condition.group {
+            return Ok(Self {
+                condition,
+                children: group.compile()?,
+                value: String::new(),
+                pattern: None,
+            });
+        }
         let value = if condition.sensitive {
             condition.value.clone()
         } else {
@@ -335,12 +364,16 @@ impl<'a> Matcher<'a> {
         .transpose()?;
         Ok(Self {
             condition,
+            children: Vec::new(),
             value,
             pattern,
         })
     }
 
     fn matches(&self, session: &Session, highlight: &str, bodies: &BodySearch<'_>) -> bool {
+        if let Some(group) = &self.condition.group {
+            return matches_set(&self.children, group.any, session, highlight, bodies);
+        }
         let field = self.condition.field;
         let status = session.status.to_string();
         if let Some(values) = self.condition.choices() {
@@ -403,7 +436,7 @@ impl<'a> Matcher<'a> {
                     session.client_ip.as_deref().unwrap_or(""),
                     &session.notes,
                 ];
-                if self.condition.deep {
+                if field.supports_deep() && self.condition.deep {
                     fields.extend([bodies.text(session, false), bodies.text(session, true)]);
                     fields.extend(session.script_logs.iter().map(String::as_str));
                 }
@@ -552,6 +585,38 @@ mod tests {
         assert!(!conditions.history_matcher().unwrap()(&session, &bodies));
         conditions.any = true;
         assert!(conditions.history_matcher().unwrap()(&session, &bodies));
+    }
+
+    #[test]
+    fn nested_conditions_apply_explicit_groups_and_skip_inactive_branches() {
+        let conditions: ConditionSet = serde_json::from_value(json!({
+            "items": [
+                {"group": {"any": true, "items": [
+                    {"field": "Method", "value": "GET"},
+                    {"group": {"items": [
+                        {"field": "Method", "value": "POST"},
+                        {"field": "Url", "value": "/sync"}
+                    ]}},
+                    {"group": {"items": [{"value": "any", "enabled": false}]}}
+                ]}},
+                {"field": "Status", "value": "200"}
+            ]
+        }))
+        .unwrap();
+        let bodies = BodySearch::new(&|_| None);
+        let matches = conditions.history_matcher().unwrap();
+        let mut session = Session {
+            method: "GET".into(),
+            status: 404,
+            ..Session::default()
+        };
+        assert!(!matches(&session, &bodies));
+        session.status = 200;
+        assert!(matches(&session, &bodies));
+        session.method = "POST".into();
+        assert!(!matches(&session, &bodies));
+        session.url = "https://example.test/sync".into();
+        assert!(matches(&session, &bodies));
     }
 
     #[tokio::test]

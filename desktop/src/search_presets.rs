@@ -132,10 +132,11 @@ fn validate(preset: &Preset) -> Result<(), String> {
         return Err("搜索名称须为 1 到 80 个字符，且不能包含控制字符。".into());
     }
     let conditions = &preset.conditions;
-    if !conditions.active() || conditions.items.len() > MAX_CONDITIONS {
+    let leaves = conditions.leaves();
+    if !conditions.active() || leaves.len() > MAX_CONDITIONS {
         return Err(format!("搜索须有有效条件，最多支持 {MAX_CONDITIONS} 行。"));
     }
-    for item in &conditions.items {
+    for item in leaves {
         let choices = item.field.choices();
         if !item.field.operators().contains(&item.operator)
             || item.value.chars().count() > MAX_VALUE_CHARS

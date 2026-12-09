@@ -617,17 +617,83 @@ function conditionToggle(name, label, checked = false) {
   container.prepend(input);
   return container;
 }
-function addCondition(item = {}) {
-  const list = byId('condition-list');
-  const first = !list.children.length;
-  const line = make('div', '', 'condition');
-  if (!first) {
-    const relation = selectOptions([['And', 'AND'], ['Or', 'OR']], item.relation);
-    relation.name = 'relation';
-    relation.setAttribute('aria-label', '条件关系');
-    relation.title = 'AND 优先于 OR';
-    line.append(relation);
+function conditionMenu(label, title, choices) {
+  const control = workspaceButton(label, event => {
+    const panel = byId('conditions');
+    ruleTreeMenu({ target: panel, items: panel }, event, choices());
+  });
+  control.title = title;
+  control.setAttribute('aria-label', title);
+  control.setAttribute('aria-haspopup', 'menu');
+  return control;
+}
+function conditionHasValue(item) {
+  return item.enabled !== false && (item.group ? item.group.items.some(conditionHasValue) : Boolean(item.values?.length || item.value));
+}
+function groupedConditions(conditions) {
+  const source = conditions?.items ?? [];
+  const fallback = conditions?.any ? 'Or' : 'And';
+  const relations = source.slice(1).map(item => item.relation ?? fallback);
+  const items = source.map(({ relation, ...item }) => item.group ? { ...item, group: groupedConditions(item.group) } : item);
+  if (!relations.includes('And') || !relations.includes('Or')) {
+    return { any: (relations[0] ?? fallback) === 'Or', items };
   }
+  // In the flat editor, only an active row can start an OR branch.
+  const branches = [[]];
+  let sawActive = false;
+  items.forEach((item, index) => {
+    const active = conditionHasValue(item);
+    if (active && sawActive && relations[index - 1] === 'Or') branches.push([]);
+    branches.at(-1).push(item);
+    sawActive ||= active;
+  });
+  if (branches.length === 1) return { any: false, items };
+  return { any: true, items: branches.map(branch => branch.length === 1 ? branch[0] : { group: { any: false, items: branch } }) };
+}
+const maxConditionRows = 32;
+function conditionLimit(selector) {
+  return byId('condition-list').querySelectorAll(selector).length >= maxConditionRows;
+}
+function addConditionGroup(parent, conditions, depth = 0) {
+  const group = make('div', '', 'condition-group');
+  group.dataset.depth = depth;
+  group.style.setProperty('--condition-depth', depth);
+  parent.append(group);
+  const header = make('div', '', 'condition-group-header');
+  const mode = selectOptions([['And', '全部满足 (AND)'], ['Or', '任一满足 (OR)']], conditions.any ? 'Or' : 'And');
+  mode.setAttribute('aria-label', '分组匹配方式');
+  const add = conditionMenu('+ ▾', '添加条件或条件组', () => [
+    ['添加条件', () => {
+      addCondition(group).focus();
+      applyFilters();
+    }, conditionLimit('.condition')],
+    ['添加条件组', () => {
+      const child = addConditionGroup(group, { any: false, items: [] }, depth + 1);
+      if (conditionLimit('.condition')) child.querySelector('select').focus();
+      else addCondition(child).focus();
+      updateConditionLimit();
+      applyFilters();
+    }, conditionLimit('.condition-group:not([data-depth="0"])')],
+  ]);
+  add.classList.add('condition-add');
+  header.append(mode, add);
+  if (depth) header.append(conditionMenu('…', '条件组操作', () => [
+    ['删除条件组', () => {
+      group.remove();
+      updateConditionLimit();
+      parent.querySelector('.condition-add').focus();
+      applyFilters();
+    }],
+  ]));
+  group.append(header);
+  for (const item of conditions.items) {
+    if (item.group) addConditionGroup(group, item.group, depth + 1);
+    else addCondition(group, item);
+  }
+  return group;
+}
+function addCondition(group, item = {}) {
+  const line = make('div', '', 'condition');
   const field = selectOptions(conditionFields, item.field);
   field.name = 'field';
   field.setAttribute('aria-label', '字段');
@@ -645,45 +711,78 @@ function addCondition(item = {}) {
   }
   value.setAttribute('aria-label', '匹配内容');
   const deep = conditionToggle('deep', '深入', item.deep);
+  const deepInput = deep.firstElementChild;
   function updateField() {
-    deep.hidden = !['All', 'RequestBody', 'ResponseBody'].includes(field.value);
-    if (deep.hidden) deep.firstElementChild.checked = false;
+    deepInput.disabled = field.value !== 'All';
+    if (deepInput.disabled) deepInput.checked = false;
   }
   field.addEventListener('input', updateField);
   updateField();
-  const edit = button(first ? '+' : '−', first ? 'add-condition' : 'remove-condition');
-  edit.title = first ? '添加条件' : '删除条件';
-  edit.setAttribute('aria-label', edit.title);
-  line.append(conditionToggle('enabled', '启用', item.enabled ?? true), field, operator, value, conditionToggle('sensitive', '区分大小写', item.sensitive), deep, edit);
-  list.append(line);
+  const edit = conditionMenu('…', '条件操作', () => {
+    const owner = line.parentElement;
+    const next = line.nextElementSibling;
+    return [
+      ['与下一条成组', () => {
+        const child = addConditionGroup(owner, { any: false, items: [] }, Number(owner.dataset.depth) + 1);
+        line.before(child);
+        child.append(line, next);
+        child.querySelector('select').focus();
+        updateConditionLimit();
+        applyFilters();
+      }, !next?.matches('.condition') || conditionLimit('.condition-group:not([data-depth="0"])')],
+      ['删除条件', () => {
+        line.remove();
+        updateConditionLimit();
+        owner.querySelector('.condition-add').focus();
+        applyFilters();
+      }],
+    ];
+  });
+  const enable = conditionToggle('enabled', '', item.enabled ?? true);
+  enable.title = '启用条件';
+  enable.firstElementChild.setAttribute('aria-label', enable.title);
+  line.append(enable, field, operator, value, conditionToggle('sensitive', '区分大小写', item.sensitive), deep, edit);
+  group.append(line);
   updateConditionLimit();
   return value;
 }
 function updateConditionLimit() {
   const list = byId('condition-list');
-  list.querySelector('[data-action="add-condition"]').disabled = list.children.length >= 32;
+  const groups = [...list.querySelectorAll('.condition-group')];
+  list.style.setProperty('--condition-gutter', `${(Math.max(0, ...groups.map(group => Number(group.dataset.depth))) + 1) * 12}px`);
+  const full = conditionLimit('.condition') && groups.length > maxConditionRows;
+  for (const button of list.querySelectorAll('.condition-add')) button.disabled = full;
 }
 function captureConditions(activeOnly = false) {
-  const items = [];
-  for (const row of byId('condition-list').children) {
-    const field = name => row.querySelector(`[name="${name}"]`);
-    const enabled = field('enabled').checked;
-    if (activeOnly && (!enabled || !field('value').value)) continue;
-    items.push({
-      field: field('field').value, operator: field('operator').value, value: field('value').value,
-      ...(field('value').dataset.values ? {values: JSON.parse(field('value').dataset.values)} : {}),
-      relation: field('relation')?.value,
-      enabled, sensitive: field('sensitive').checked, deep: field('deep').checked,
-    });
+  function readGroup(group) {
+    const items = [];
+    for (const row of Array.from(group.children).slice(1)) {
+      if (row.matches('.condition-group')) {
+        const child = readGroup(row);
+        if (!activeOnly || child.items.length) items.push({ group: child });
+      } else {
+        const field = name => row.querySelector(`[name="${name}"]`);
+        const value = field('value');
+        const item = {
+          field: field('field').value, operator: field('operator').value, value: value.value,
+          ...(value.dataset.values ? { values: JSON.parse(value.dataset.values) } : {}),
+          enabled: field('enabled').checked, sensitive: field('sensitive').checked, deep: field('deep').checked,
+        };
+        if (!activeOnly || conditionHasValue(item)) items.push(item);
+      }
+    }
+    return { any: group.firstElementChild.firstElementChild.value === 'Or', items };
   }
-  return { items };
+  const root = byId('condition-list').firstElementChild;
+  return root ? readGroup(root) : { any: false, items: [] };
 }
 function restoreConditions(conditions) {
-  byId('condition-list').replaceChildren();
-  const items = conditions?.items?.length ? conditions.items : [{}];
-  for (const item of items) {
-    addCondition({ ...item, relation: item.relation ?? (conditions?.any ? 'Or' : 'And') });
-  }
+  const list = byId('condition-list');
+  list.replaceChildren();
+  const grouped = groupedConditions(conditions);
+  if (!grouped.items.length) grouped.items.push({});
+  addConditionGroup(list, grouped);
+  updateConditionLimit();
 }
 function applyConditions(conditions) {
   restoreConditions(conditions);
@@ -1508,14 +1607,6 @@ function action(name, value, target, event) {
       byId('conditions').hidden = !byId('conditions').hidden;
       target.setAttribute('aria-pressed', !byId('conditions').hidden);
       return;
-    case 'add-condition':
-      addCondition().focus();
-      return;
-    case 'remove-condition':
-      target.closest('.condition').remove();
-      updateConditionLimit();
-      byId('condition-list').querySelector('[data-action="add-condition"]').focus();
-      return applyFilters();
     case 'path-request': return captures.openRequest(value);
     case 'clear-facet':
       (value === 'paths' ? ensureGroup(activeGroup).paths : facetFilters[value]).clear();

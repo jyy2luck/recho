@@ -313,11 +313,28 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .filter-group { display: flex; gap: 2px; padding-right: 7px; margin-right: 3px; border-right: 1px solid var(--line); }
 .filter-group:last-child { border: 0; }
 #conditions { max-height: min(35vh, 240px); overflow: auto; padding: 7px 10px; background: var(--side); border-block: 1px solid var(--line); }
-#condition-list { display: grid; gap: 4px; min-width: max-content; }
-.condition { display: flex; align-items: center; gap: 5px; }
-.condition input[name="value"] { min-width: 100px; width: 0; flex: 1; }
+#condition-list { width: min(100%, 1000px); min-width: calc(565px + var(--condition-gutter, 12px)); }
+.condition-group { position: relative; display: grid; gap: 4px; }
+.condition-group:has(> :nth-child(2))::before {
+  content: '';
+  position: absolute;
+  inset-block: 29px 0;
+  inset-inline-start: calc(var(--condition-depth) * 12px + 4px);
+  border-inline-start: 1px solid var(--line);
+  pointer-events: none;
+}
+.condition-group-header { display: flex; align-items: center; gap: 5px; padding-inline-start: calc(var(--condition-depth) * 12px); }
+.condition {
+  display: grid;
+  grid-template-columns: var(--condition-gutter) 20px 112px 132px minmax(100px, 1fr) max-content max-content 28px;
+  align-items: center;
+  gap: 5px;
+}
+.condition > :first-child { grid-column: 2; }
+.condition select { min-width: 0; }
 .condition label { display: flex; gap: 2px; align-items: center; white-space: nowrap; }
-.condition > button { flex: none; width: 28px; font-size: 16px; }
+.condition label:has(input:disabled), .workspace-highlight-row label:has(input:disabled) { color: var(--muted); }
+.condition > button { width: 28px; }
 #capture-split { display: grid; grid-template-columns: minmax(0, 1fr) var(--pane-divider-width); flex: 1; min-height: 0; }
 #capture-split.with-detail { grid-template-columns: minmax(0, 1fr) var(--pane-divider-width) var(--detail-width); }
 #history-pagination { display: flex; gap: 8px; align-items: center; padding: 4px 10px; border-top: 1px solid var(--line); }

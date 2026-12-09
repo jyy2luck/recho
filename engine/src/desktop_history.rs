@@ -420,7 +420,7 @@ impl History {
         let active_conditions = conditions.active();
         let active_filter = active_conditions || quick.active();
         let matches = conditions.history_matcher()?;
-        let requires_preview = conditions.items.iter().any(|condition| {
+        let requires_preview = conditions.leaves().into_iter().any(|condition| {
             condition.enabled
                 && !condition.value.is_empty()
                 && (matches!(condition.field, Field::RequestBody | Field::ResponseBody)
