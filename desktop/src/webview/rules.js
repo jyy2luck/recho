@@ -38,11 +38,11 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
   ruleRequest(action, (data, error) => {
     view.busy = false;
     view.target.removeAttribute('aria-busy');
-    finished();
+    finished(error || data?.error);
     if (!view.toolbar.isConnected) return;
     view.error.textContent = error || data?.error || '';
     if (!error) {
-      if (!data?.error && ['save', 'move', 'regroup', 'rewrite_kind', 'use_script_template'].includes(action.type)) view.changed = true;
+      if (!data?.error && ['save', 'move', 'save_tree', 'regroup', 'rewrite_kind', 'use_script_template'].includes(action.type)) view.changed = true;
       callback(data);
     }
   });
@@ -152,9 +152,7 @@ ruleModal.addEventListener('close', () => {
       const workspace = [...ruleViews].find(view => view.target === byId('workspace-page'));
       if (closed.changed && workspace && workspace.part !== 'rules' && !workspace.busy) {
         loadRules(workspace, () => {
-          const source = workspace.editor.querySelector('[data-rule-source]');
-          const item = ruleTreeEntries(workspace).get(workspace.selected);
-          if (source && source.value !== item?.entry.text) selectRuleText(workspace, workspace.selected);
+          if (workspace.part !== 'templates') refreshRuleTree(workspace);
         });
       }
     }

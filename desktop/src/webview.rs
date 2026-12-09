@@ -75,6 +75,10 @@ enum HostCommand {
         part: RuleFolderPart,
         folders: Vec<String>,
     },
+    RuleTreeOrder {
+        part: String,
+        order: Vec<String>,
+    },
     SaveScriptTemplates {
         request: u64,
         library: script_templates::Library,
@@ -141,6 +145,7 @@ struct RuleFolders {
 struct RuleWorkspace {
     drafts: BTreeMap<String, RuleDraft>,
     folders: RuleFolders,
+    tree_order: BTreeMap<String, Vec<String>>,
     templates: script_templates::Library,
 }
 
@@ -641,6 +646,10 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                     request, data: None,
                     error: result.err().map(|error| format!("无法保存模板：{error}")),
                 });
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::RuleTreeOrder { part, order })) => {
+                rule_workspace.tree_order.insert(part, order);
+                save_rule_workspace(&rule_workspace);
             }
             Event::UserEvent(UiEvent::Host(HostCommand::SearchPresets {
                 action,

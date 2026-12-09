@@ -154,6 +154,11 @@ pub(super) enum Action {
         from: String,
         to: Option<String>,
     },
+    SaveTree {
+        part: Part,
+        expected: Vec<Value>,
+        entries: Vec<Value>,
+    },
     RewriteKind {
         kind: String,
         enabled: bool,
@@ -370,6 +375,21 @@ pub(super) async fn run(
                 current
             };
             Ok(part.editor_data(saved))
+        }
+        Action::SaveTree {
+            part,
+            expected,
+            entries,
+        } => {
+            if !matches!(part, Part::Files | Part::Values) {
+                return Err("此工作区不支持文件树操作".into());
+            }
+            let current = load(engine, part).await?;
+            let (_, list) = part.endpoint();
+            if current[list].as_array() != Some(&expected) {
+                return Err("列表已变更，请刷新后重试".into());
+            }
+            write(engine, part, current, entries).await
         }
         Action::RewriteKind {
             kind,
@@ -1123,25 +1143,41 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(loaded["hasLegacyRewrites"], true);
+        let previous = loaded["files"].as_array().unwrap().clone();
+        let mut moved = previous[0].clone();
+        moved["group"] = json!("Parent/Moved");
         let regrouped = Box::pin(run(
             &engine,
             &mut transfer,
-            Action::Regroup {
+            Action::SaveTree {
                 part: Part::Files,
-                from: "Local".into(),
-                to: Some("Parent/Moved".into()),
+                expected: previous.clone(),
+                entries: vec![moved],
             },
         ))
         .await
         .unwrap();
         assert_eq!(regrouped["files"][0]["group"], "Parent/Moved");
+        assert!(
+            Box::pin(run(
+                &engine,
+                &mut transfer,
+                Action::SaveTree {
+                    part: Part::Files,
+                    expected: previous,
+                    entries: vec![]
+                },
+            ))
+            .await
+            .is_err()
+        );
         let deleted = Box::pin(run(
             &engine,
             &mut transfer,
-            Action::Save {
+            Action::SaveTree {
                 part: Part::Files,
-                previous: Some(regrouped["files"][0].clone()),
-                entry: None,
+                expected: regrouped["files"].as_array().unwrap().clone(),
+                entries: vec![],
             },
         ))
         .await
