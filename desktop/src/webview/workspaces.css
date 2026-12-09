@@ -20,7 +20,7 @@
 .workspace-table tbody tr:nth-child(even) { background: var(--stripe); }
 .workspace-table tbody tr.workspace-row-selected { background: var(--selected); }
 .workspace-table button.workspace-row-name { border-color: transparent; background: transparent; padding: 1px 0; text-align: left; overflow-wrap: anywhere; }
-.workspace-table button.workspace-row-name:hover { text-decoration: underline; }
+.workspace-table button.workspace-row-name:enabled:hover { border-color: var(--focus); background: var(--hover); text-decoration: underline; }
 
 .workspace-network { width: min(800px, 100%); min-height: min(410px, 59vh); display: grid; grid-template-columns: 125px minmax(0, 1fr); }
 .workspace-network-nav { display: grid; align-content: start; gap: 4px; border-right: 1px solid var(--line); padding-right: 8px; }
@@ -192,7 +192,6 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-workspace-row > button[data-rule-key][aria-pressed="false"] {
   --hover: color-mix(in srgb, var(--selected) 55%, var(--surface));
 }
-.rule-workspace-row > button[data-rule-key]:is(:hover, :active) { border-color: transparent; }
 @media (forced-colors: active) {
   .rule-workspace-row > button[data-rule-key][aria-pressed="true"] { border-color: Highlight; }
 }

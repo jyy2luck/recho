@@ -76,6 +76,8 @@ button[aria-pressed="true"], button[aria-selected="true"] { background: var(--se
 [data-status-tone="error"] { --status-color: var(--danger); }
 [data-status-tone] { color: var(--status-color, var(--muted)); }
 :focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
+summary { border-radius: 5px; }
+summary:hover:not(:focus-visible) { outline: 1px solid var(--focus); outline-offset: -1px; }
 input, textarea { min-width: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); padding: 5px 8px; }
 select:not([multiple]):is(:not([size]), [size="1"]) {
   padding-inline-end: 24px;
@@ -136,7 +138,8 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 #window-bar #menus { border-bottom: 0; }
 #window-drag { flex: 1; min-width: 24px; display: grid; place-items: center; color: var(--muted); user-select: none; cursor: default; }
 #window-controls { display: flex; }
-#window-controls button { width: 46px; height: 100%; border: 0; border-radius: 0; background: transparent; }
+#window-controls button { width: 46px; height: 100%; border-color: transparent; border-radius: 0; background: transparent; }
+#window-controls button:enabled:hover { border-color: var(--focus); background: var(--hover); }
 #window-controls button[data-action="exit"]:hover { background: #c42b1c; color: white; }
 #menus details { position: relative; }
 #menus summary { list-style: none; min-width: 47px; padding: 5px 9px; border: 1px solid transparent; border-radius: 5px; text-align: center; font-size: 15px; }
@@ -146,7 +149,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .menu-items::-webkit-scrollbar { display: none; }
 #menus .menu-items { max-height: calc(100dvh - 40px); overflow: auto; }
 .menu-items button { position: relative; display: block; width: 100%; min-height: 28px; padding: 4px 22px 4px 28px; border-color: transparent; text-align: start; background: transparent; white-space: nowrap; }
-.menu-items button:enabled:is(:hover, :active) { border-color: transparent; background: color-mix(in srgb, currentColor 8%, transparent); }
+.menu-items button:enabled:is(:hover, :active) { border-color: var(--focus); background: var(--hover); }
 .menu-items button:is([aria-pressed], [aria-selected])::before {
   content: ''; position: absolute; inset-inline-start: 8px; top: 50%; width: 12px; height: 12px;
   border: 1px solid var(--muted); border-radius: 3px; transform: translateY(-50%);
@@ -157,7 +160,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 }
 .select-menu { inset: 0 auto auto 0; z-index: 20; margin: 0; color: var(--text); overflow: auto; }
 .select-menu button { overflow: hidden; text-overflow: ellipsis; }
-.select-menu button[data-active] { outline: 1px solid var(--muted); outline-offset: -1px; }
+.select-menu button[data-active]:not(:hover) { outline: 1px solid var(--muted); outline-offset: -1px; }
 .menu-items hr { border: 0; border-top: 1px solid var(--line); margin: 4px; }
 #workbench { display: grid; grid-template-columns: 40px var(--sidebar-width) var(--pane-divider-width) minmax(0, 1fr); min-height: 0; }
 #workbench.sidebar-collapsed { grid-template-columns: 40px var(--pane-divider-width) minmax(0, 1fr); }
@@ -171,7 +174,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
   background: var(--chrome);
   border-right: 1px solid var(--line);
 }
-#rail button { padding: 0; min-height: 34px; border-color: transparent; background: transparent; }
+:where(#rail) button { padding: 0; min-height: 34px; border-color: transparent; background: transparent; }
 #rail button[aria-pressed="true"] {
   color: var(--focus);
   background: var(--selected);
@@ -294,7 +297,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 #quick-filters, .filter-actions { display: flex; align-items: center; gap: 3px; }
 #quick-filters { flex: 1; flex-wrap: wrap; }
 .filter-actions { flex: none; }
-#quick-filters button { background: transparent; border-color: transparent; min-height: 24px; padding: 2px 6px; }
+:where(#quick-filters) button { background: transparent; border-color: transparent; min-height: 24px; padding: 2px 6px; }
 #quick-filters button[aria-pressed="false"]:hover,
 .detail-tabs button[aria-selected="false"]:hover { background: var(--chrome); }
 #quick-filters button[aria-pressed="true"],

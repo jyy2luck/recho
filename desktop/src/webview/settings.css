@@ -81,7 +81,7 @@
 .mcp-code pre { margin-bottom: 0; overflow-x: auto; user-select: text; }
 .network-row-menu { position: fixed; display: grid; min-width: 92px; padding: 4px; z-index: 5; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
 .network-row-menu[hidden], .workspace-matcher label[hidden] { display: none; }
-.network-row-menu button { text-align: start; border: 0; }
+.network-row-menu button { text-align: start; border-color: transparent; }
 
 :root[data-theme="purple"][data-mode="dark"] {
   --surface: #191620;

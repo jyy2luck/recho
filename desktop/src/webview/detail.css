@@ -37,7 +37,7 @@
   border-color: var(--line);
 }
 .detail-url-area:hover #detail-copy-url, #detail-copy-url:focus-visible { opacity: 1; pointer-events: auto; }
-#detail-copy-url:hover { background: var(--hover); }
+#detail-copy-url:enabled:hover { border-color: var(--focus); background: var(--hover); }
 .detail-url-scheme { color: var(--success); }
 .detail-url-host { color: var(--focus); }
 .detail-url-path { color: var(--key); }
