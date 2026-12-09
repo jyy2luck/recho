@@ -348,7 +348,7 @@ function ruleRowDelete(view, title, remove) {
     actions.replaceChildren(open);
     view.closeRuleDelete = null;
   }
-  const open = workspaceButton('删除', () => {
+  const open = workspaceButton('', () => {
     if (view.busy) return;
     view.closeRuleDelete?.();
     view.closeRuleDelete = close;
@@ -363,6 +363,10 @@ function ruleRowDelete(view, title, remove) {
     open.focus();
     remove();
   });
+  open.classList.add('icon-button');
+  const icon = make('i', '\ue872');
+  icon.setAttribute('aria-hidden', 'true');
+  open.append(icon);
   open.setAttribute('aria-label', '删除「' + title + '」');
   open.title = open.getAttribute('aria-label');
   yes.setAttribute('aria-label', '将「' + title + '」移到回收站');
@@ -1257,7 +1261,9 @@ function drawRuleTree(view) {
     deletion.addEventListener('click', event => event.stopPropagation());
     summary.append(deletion);
     folder.append(summary);
-    if (!drawChildren(folder, path) && query && !path.toLowerCase().includes(query)) return;
+    const children = make('div', '', 'rule-tree-children');
+    if (drawChildren(children, path)) folder.append(children);
+    else if (query && !path.toLowerCase().includes(query)) return;
     folder.open = Boolean(query) || !view.closedGroups.has(path);
     folder.addEventListener('toggle', () => {
       if (query || !folder.isConnected) return;
