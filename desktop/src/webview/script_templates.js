@@ -98,7 +98,7 @@ function saveCurrentScriptTemplate(view) {
       if (scriptTemplates.entries.some(entry => !entry.group && entry.name === name)) return '顶层已有同名模板';
       const entry = {id: ruleId(), name, group: '', content};
       saveScriptTemplates(view, {...scriptTemplates, entries: [...scriptTemplates.entries, entry]});
-    }, undefined, '保存', undefined, [content.line, content.script_name + ' (' + scriptFileKinds[content.kind] + ')']);
+    }, undefined, '保存', [content.line, content.script_name + ' (' + scriptFileKinds[content.kind] + ')']);
   });
 }
 

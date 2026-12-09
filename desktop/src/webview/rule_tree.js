@@ -143,11 +143,13 @@ function addRuleText(view, context) {
   if (view.busy || !view.data) return;
   const {part} = view;
   if (!context.copy && !context.migrate && !context.url && context.name === undefined) {
-    ruleTreePrompt(view, ruleTreeNames[part][0] + '名称', '', (name, kind) => {
+    const languages = part === 'values' && context.kind === 'python' ? scriptFileKinds : null;
+    const label = (languages ? '脚本' : ruleTreeNames[part][0]) + '名称';
+    createRuleTreeRow(view, context.group || '', label, (name, kind) => {
       if (!name) return '请输入名称';
       if (ruleNameTaken(view, name, context.group)) return '当前文件夹已存在同名条目';
       addRuleText(view, {...context, name, kind: kind ?? context.kind});
-    }, undefined, '新建', part === 'values' && context.kind === 'python' ? scriptFileKinds : undefined);
+    }, languages);
     return;
   }
   let entry = newRuleTextEntry(view, context);
@@ -683,7 +685,74 @@ function showRuleTrash(view) {
   close.focus();
 }
 
-function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确定', languageChoices, preview) {
+function createRuleTreeRow(view, group, label, apply, languages) {
+  view.treePrompt?.remove();
+  const trigger = document.activeElement;
+  const form = make('form', '', 'rule-tree-create');
+  const row = make('div', '', 'rule-tree-create-row');
+  const input = make('input');
+  input.type = 'text';
+  input.placeholder = label;
+  input.setAttribute('aria-label', label);
+  row.append(input);
+  const language = languages && selectOptions(Object.entries(languages), 'python');
+  if (language) {
+    language.setAttribute('aria-label', '语言');
+    row.append(language);
+  }
+  const submit = make('button');
+  submit.type = 'submit';
+  const cancel = workspaceButton('', () => {
+    view.treeCreation = null;
+    drawRuleTree(view);
+    const toolbarButton = [...view.actions.children].find(button => button.textContent === trigger?.textContent);
+    const folder = [...view.items.querySelectorAll('[data-folder]')].find(row => row.dataset.folder === group);
+    (toolbarButton ?? folder ?? view.actions.firstElementChild)?.focus({preventScroll: true});
+  });
+  for (const [button, glyph, name] of [[submit, '\ue5ca', '新建'], [cancel, '\ue5cd', '取消']]) {
+    button.className = 'icon-button';
+    button.title = name;
+    button.setAttribute('aria-label', name);
+    const icon = make('i', glyph);
+    icon.setAttribute('aria-hidden', 'true');
+    button.append(icon);
+  }
+  row.append(submit, cancel);
+  const error = make('div', '', 'rule-tree-create-error');
+  error.setAttribute('role', 'alert');
+  form.append(row, error);
+  const creation = {group, form};
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (view.busy) return;
+    view.treeCreation = null;
+    const message = apply(input.value.trim(), language?.value);
+    if (!message) return;
+    view.treeCreation = creation;
+    input.setAttribute('aria-invalid', 'true');
+    error.textContent = message;
+    form.scrollIntoView({block: 'nearest'});
+    input.focus({preventScroll: true});
+  });
+  input.addEventListener('input', () => {
+    input.removeAttribute('aria-invalid');
+    error.textContent = '';
+  });
+  form.addEventListener('keydown', event => {
+    if (event.isComposing || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancel.click();
+  });
+  view.treeCreation = creation;
+  openRuleTreePath(view, group);
+  drawRuleTree(view);
+  form.scrollIntoView({block: 'nearest'});
+  input.focus({preventScroll: true});
+}
+
+function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确定', preview) {
   view.treePrompt?.remove();
   const form = make('form', '', 'workspace-editor rule-tree-prompt');
   let control;
@@ -696,7 +765,6 @@ function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确�
     control = networkInput(form, label, value);
     control.required = true;
   } else form.append(make('p', label));
-  const language = languageChoices && networkInput(form, '语言', 'python', languageChoices);
   for (const text of preview ?? []) form.append(make('p', text, 'script-template-prompt-preview'));
   const buttons = make('div', '', 'workspace-toolbar');
   const submit = make('button', submitLabel);
@@ -708,7 +776,7 @@ function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确�
     event.preventDefault();
     if (view.busy) return;
     const next = choices ? control.value : control?.value.trim();
-    const error = apply(next, language?.value);
+    const error = apply(next);
     if (typeof error === 'string' && control) {
       control.setCustomValidity(error);
       control.reportValidity();
@@ -775,6 +843,7 @@ function renameRuleTreeRow(view, anchor, label, name, apply) {
 }
 
 function nameRuleFolder(view, parent, path = '', anchor = null) {
+  if (view.busy || !view.data) return;
   function apply(name) {
     if (!name || /[\\\/]/.test(name) || name === '.' || name === '..') return '请输入有效的文件夹名称';
     const next = parent ? parent + '/' + name : name;
@@ -790,7 +859,7 @@ function nameRuleFolder(view, parent, path = '', anchor = null) {
     }
   }
   if (anchor) renameRuleTreeRow(view, anchor, '重命名文件夹', path.split('/').at(-1), apply);
-  else ruleTreePrompt(view, '文件夹名称', '', apply);
+  else createRuleTreeRow(view, parent, '文件夹名称', apply);
 }
 
 function renameRuleText(view, key, entry, anchor) {
@@ -1258,6 +1327,9 @@ function drawRuleTree(view) {
   }
   if (view.busy && !view.data) return;
   const tree = ruleTreeNodes(view, entries);
+  if (view.treeCreation?.group && !tree.nodes.has(ruleFolderKey(view.treeCreation.group))) view.treeCreation = null;
+  const creation = view.treeCreation;
+  const focused = creation?.form.contains(document.activeElement) ? document.activeElement : null;
   const scroll = items.scrollTop;
   items.replaceChildren();
   attachRuleTreeDrag(view, tree);
@@ -1369,6 +1441,10 @@ function drawRuleTree(view) {
       container.append(row);
       visible = true;
     }
+    if (creation?.group === group) {
+      container.append(creation.form);
+      visible = true;
+    }
     return visible;
   }
   const hasRows = drawChildren(items, '');
@@ -1377,6 +1453,7 @@ function drawRuleTree(view) {
     items.append(make('p', empty, 'muted workspace-empty'));
   }
   items.scrollTop = scroll;
+  focused?.focus({preventScroll: true});
   if (!view.selected && !view.editor.firstChild) selectRuleText(view, null);
   view.editor.querySelector('.rule-no-selection')?.toggleAttribute('hidden', !hasRows);
 }
