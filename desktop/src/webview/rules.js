@@ -55,7 +55,7 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
 
 function renderRules(target, {category = 'rules', part = category === 'breakpoint' ? 'rules' : 'files', rewriteKind = 'replaceRequest', capture, source, selections = new Map(), changed = false} = {}) {
   const toolbar = make('header', '', 'workspace-toolbar');
-  const error = make('p', '', 'workspace-error');
+  const error = make('p', '', 'workspace-error rule-workspace-error');
   error.setAttribute('role', 'alert');
   const area = make('div', '', 'rule-workspace-split');
   const sidebar = make('aside', '', 'rule-workspace-sidebar');
