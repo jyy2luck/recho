@@ -189,7 +189,7 @@ function selectRuleText(view, key) {
     button.setAttribute('aria-pressed', String(button.dataset.ruleKey === view.selected));
   }
   if (!item) {
-    editor.append(make('p', '选择' + ruleTreeNames[part][0] + '以编辑', 'muted'));
+    editor.append(make('p', '选择' + ruleTreeNames[part][0] + '以编辑', 'muted rule-no-selection'));
     return;
   }
   const {previous, entry} = item;
@@ -224,6 +224,15 @@ function selectRuleText(view, key) {
     }
     form.append(diagnostics);
   }
+  const header = make('header', '', 'rule-editor-header');
+  const name = make('strong', entry.name, 'rule-editor-name');
+  const location = make('span', entry.group || '根目录', 'muted rule-editor-location');
+  const draftStatus = make('span', '', 'rule-editor-draft');
+  name.title = name.textContent;
+  location.title = location.textContent;
+  draftStatus.setAttribute('role', 'status');
+  draftStatus.textContent = previous && sameRuleText(previous, entry) ? '' : '未保存';
+  header.append(name, draftStatus, location);
   source.addEventListener('input', () => {
     const current = ruleTreeEntries(view).get(key);
     if (!current) return;
@@ -231,6 +240,7 @@ function selectRuleText(view, key) {
     const dirty = !current.previous || !sameRuleText(current.previous, entry);
     cacheRuleDraft(key, dirty ? {part, previous: current.previous, entry} : null);
     ruleRowDraft(view, key, dirty);
+    draftStatus.textContent = dirty ? '未保存' : '';
   });
   source.addEventListener('keydown', event => {
     if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
@@ -238,7 +248,7 @@ function selectRuleText(view, key) {
     event.stopPropagation();
     if (!event.repeat && !event.isComposing) saveRuleText(view, key);
   });
-  editor.append(form);
+  editor.append(header, form);
   editor.ruleSave = () => {
     if (document.activeElement === source) saveRuleText(view, key);
   };
@@ -324,13 +334,17 @@ function changeRuleText(view, key, changes) {
 function ruleRowDraft(view, key, dirty) {
   const row = view.ruleRows?.get(key);
   if (!row) return;
-  row.marker.hidden = !dirty;
-  if (row.checkbox) row.checkbox.hidden = dirty;
+  row.marker.classList.toggle('rule-row-draft-visible', dirty);
+  if (row.checkbox) {
+    row.checkbox.disabled = dirty;
+    row.checkbox.title = dirty ? '保存后可更改启用状态' : row.checkbox.getAttribute('aria-label');
+  }
 }
 
 function ruleRowDelete(view, title, remove) {
   const actions = make('span', '', 'rule-row-delete');
   function close() {
+    actions.classList.remove('rule-row-delete-confirming');
     actions.replaceChildren(open);
     view.closeRuleDelete = null;
   }
@@ -338,11 +352,12 @@ function ruleRowDelete(view, title, remove) {
     if (view.busy) return;
     view.closeRuleDelete?.();
     view.closeRuleDelete = close;
+    actions.classList.add('rule-row-delete-confirming');
     actions.replaceChildren(yes, no);
     no.focus();
   });
-  const no = workspaceButton('否', () => { close(); open.focus(); });
-  const yes = workspaceButton('是', () => {
+  const no = workspaceButton('取消', () => { close(); open.focus(); });
+  const yes = workspaceButton('移到回收站', () => {
     if (view.busy) return;
     close();
     open.focus();
@@ -350,8 +365,8 @@ function ruleRowDelete(view, title, remove) {
   });
   open.setAttribute('aria-label', '删除「' + title + '」');
   open.title = open.getAttribute('aria-label');
-  yes.setAttribute('aria-label', '是，删除「' + title + '」');
-  no.setAttribute('aria-label', '否，保留「' + title + '」');
+  yes.setAttribute('aria-label', '将「' + title + '」移到回收站');
+  no.setAttribute('aria-label', '取消移到回收站');
   actions.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !no.isConnected) return;
     event.preventDefault();
@@ -1111,7 +1126,7 @@ function attachRuleTreeDrag(view, tree) {
     if (!items.contains(hit)) return;
     const element = hit.closest('[data-tree-node]');
     const node = tree.nodes.get(element?.dataset.treeNode);
-    if (!node) return {group: ''};
+    if (!node) return {element: items, group: ''};
     if (node.key === drag.source.key) return;
     const {top, height} = element.getBoundingClientRect();
     const offset = (y - top) / height;
@@ -1123,7 +1138,7 @@ function attachRuleTreeDrag(view, tree) {
   function paint() {
     const place = destination(drag.x, drag.y);
     if (!place?.element) return clearMark();
-    const side = place.inside ? 'inside' : place.after ? 'after' : 'before';
+    const side = place.element === items ? 'root' : place.inside ? 'inside' : place.after ? 'after' : 'before';
     if (mark?.element === place.element && mark.side === side) return;
     clearMark();
     mark = {...place, side};
@@ -1203,7 +1218,12 @@ function drawRuleTree(view) {
   const entries = ruleTreeEntries(view);
   const query = view.search.value.trim().toLowerCase();
   const isRule = part === 'files' || part === 'script_rules';
-  const activeGroup = entries.get(view.selected)?.entry.group || '';
+  const selected = entries.get(view.selected)?.entry;
+  const activeGroup = selected?.group || '';
+  const editorName = view.editor.querySelector('.rule-editor-name');
+  if (selected && editorName && editorName.textContent !== selected.name) {
+    editorName.textContent = editorName.title = selected.name;
+  }
   closeRuleTreeMenu?.();
   view.closeRuleDelete?.();
   view.cancelTreeRename?.();
@@ -1281,11 +1301,12 @@ function drawRuleTree(view) {
     if (isRule) {
       checkbox = make('input');
       checkbox.type = 'checkbox';
-      checkbox.checked = previous?.enabled !== false;
+      const enabledBefore = Boolean(previous && previous.enabled !== false);
+      checkbox.checked = enabledBefore;
       checkbox.setAttribute('aria-label', '启用 ' + entry.name);
       checkbox.addEventListener('change', () => {
         const enabled = checkbox.checked;
-        checkbox.checked = previous?.enabled !== false;
+        checkbox.checked = enabledBefore;
         if (!ruleDrafts.has(key)) changeRuleText(view, key, {enabled});
       });
       row.append(checkbox);
@@ -1329,7 +1350,12 @@ function drawRuleTree(view) {
     }
     return visible;
   }
-  drawChildren(items, '');
+  const hasRows = drawChildren(items, '');
+  if (!hasRows) {
+    const empty = query ? '没有符合搜索条件的条目' : '暂无' + ruleTreeNames[part][0];
+    items.append(make('p', empty, 'muted workspace-empty'));
+  }
   items.scrollTop = scroll;
   if (!view.selected && !view.editor.firstChild) selectRuleText(view, null);
+  view.editor.querySelector('.rule-no-selection')?.toggleAttribute('hidden', !hasRows);
 }

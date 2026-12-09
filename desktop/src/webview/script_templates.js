@@ -129,15 +129,20 @@ function changeLocalTemplate(view, entry, changes) {
 function drawScriptTemplates(view) {
   const {actions, items, editor, search} = view;
   const {groups, entries} = scriptTemplates;
-  const selected = [...builtInScriptTemplates, ...entries].find(entry => entry.id === view.selected);
   const query = search.value.trim().toLowerCase();
+  const matches = entry => !query || entry.name.toLowerCase().includes(query) || entry.group?.toLowerCase().includes(query);
+  const builtIn = builtInScriptTemplates.filter(matches);
+  const local = entries.filter(matches);
+  const selected = [...builtIn, ...local].find(entry => entry.id === view.selected);
+  const topLevel = local.filter(entry => !entry.group);
+  const visibleGroups = groups.filter(group => !query || group.toLowerCase().includes(query) || local.some(entry => entry.group === group));
+  const hasMatches = builtIn.length > 0 || topLevel.length > 0 || visibleGroups.length > 0;
   const scroll = items.scrollTop;
   actions.replaceChildren(workspaceButton('新建分组', () => nameTemplateGroup(view)));
   items.replaceChildren();
   editor.replaceChildren();
   function rows(container, entries) {
     for (const entry of entries) {
-      if (query && !entry.name.toLowerCase().includes(query) && !entry.group?.toLowerCase().includes(query)) continue;
       const row = make('div', '', 'rule-workspace-row');
       const button = workspaceButton('', () => {
         view.selected = entry.id;
@@ -151,13 +156,14 @@ function drawScriptTemplates(view) {
       container.append(row);
     }
   }
-  items.append(make('div', '内置模板', 'script-template-heading muted'));
-  rows(items, builtInScriptTemplates);
-  items.append(make('div', '本地模板', 'script-template-heading muted'));
-  rows(items, entries.filter(entry => !entry.group));
-  for (const group of groups) {
+  if (builtIn.length) {
+    items.append(make('div', '内置模板', 'script-template-heading muted'));
+    rows(items, builtIn);
+  }
+  if (!query || topLevel.length || visibleGroups.length) items.append(make('div', '本地模板', 'script-template-heading muted'));
+  rows(items, topLevel);
+  for (const group of visibleGroups) {
     const members = entries.filter(entry => entry.group === group);
-    if (query && !group.toLowerCase().includes(query) && !members.some(entry => entry.name.toLowerCase().includes(query))) continue;
     const folder = make('details', '', 'rule-tree-folder script-template-group');
     folder.open = Boolean(query) || !view.closedGroups.has(group);
     const summary = make('summary', '');
@@ -182,12 +188,13 @@ function drawScriptTemplates(view) {
       if (folder.open) view.closedGroups.delete(group);
       else view.closedGroups.add(group);
     });
-    rows(folder, members);
+    rows(folder, members.filter(matches));
     items.append(folder);
   }
+  if (!hasMatches) items.append(make('p', '没有匹配的模板', 'script-template-heading muted'));
   items.scrollTop = scroll;
   if (!selected) {
-    editor.append(make('p', '选择模板以预览', 'muted'));
+    if (hasMatches) editor.append(make('p', '选择模板以预览', 'muted'));
     return;
   }
   const toolbar = make('div', '', 'workspace-toolbar script-template-preview-tools');

@@ -1,3 +1,4 @@
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 use recho_core::native::{
     DesktopEngine, MAX_RULE_TRANSFER_BYTES, ScriptTemplateContent, capture_script_template,
     parse_header_lines, template_rule_line,
@@ -281,6 +282,20 @@ fn value_json_error(text: &str) -> Value {
     json!({"line": line, "column": column, "reason": reason})
 }
 
+fn rule_help_html(markdown: &str) -> String {
+    let events =
+        Parser::new_ext(markdown, Options::ENABLE_TABLES).filter_map(|event| match event {
+            Event::Html(text) | Event::InlineHtml(text) => Some(Event::Text(text)),
+            // The help dialog keeps cross-references readable without navigating the workbench.
+            Event::Start(Tag::Link { .. } | Tag::Image { .. })
+            | Event::End(TagEnd::Link | TagEnd::Image) => None,
+            _ => Some(event),
+        });
+    let mut output = String::new();
+    html::push_html(&mut output, events);
+    output
+}
+
 pub(super) async fn run(
     engine: &DesktopEngine,
     transfer: &mut Transfer,
@@ -310,8 +325,12 @@ pub(super) async fn run(
             }
             Ok(part.editor_data(data))
         }
-        Action::RewriteHelp => Ok(json!({"text": include_str!("../../../docs/rewrite-rules.md")})),
-        Action::ScriptHelp => Ok(json!({"text": include_str!("../../../docs/script-rules.md")})),
+        Action::RewriteHelp => Ok(json!({
+            "html": rule_help_html(include_str!("../../../docs/rewrite-rules.md"))
+        })),
+        Action::ScriptHelp => Ok(json!({
+            "html": rule_help_html(include_str!("../../../docs/script-rules.md"))
+        })),
         Action::Save {
             part,
             previous,
@@ -880,6 +899,21 @@ fn breakpoint_path(id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_help_formats_markdown_without_navigation_or_raw_html() {
+        for markdown in [
+            include_str!("../../../docs/rewrite-rules.md"),
+            include_str!("../../../docs/script-rules.md"),
+        ] {
+            let markup = rule_help_html(markdown);
+            assert!(markup.contains("<h1>"));
+            assert!(markup.contains("<table>"));
+            assert!(markup.contains("<pre><code"));
+            assert!(!markup.contains("<a "));
+        }
+        assert!(rule_help_html("<span>示例</span>").contains("&lt;span&gt;"));
+    }
 
     #[test]
     fn value_json_error_reports_editor_position_after_unicode() {

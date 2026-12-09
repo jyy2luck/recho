@@ -63,6 +63,7 @@
 .rule-workspace-split { display: grid; grid-template-columns: minmax(11rem, 25%) minmax(0, 1fr); gap: 14px; align-items: start; }
 .rewrite-tabs, .rule-workspace-tools { flex-basis: 100%; }
 .rewrite-tabs { padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.rewrite-tabs button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--focus); }
 .rule-text-controls > .rule-workspace-tools { flex-basis: auto; margin: 0 0 0 auto; }
 .rule-text-controls > label { display: flex; align-items: center; gap: 4px; }
 input.rule-kind-switch[type="checkbox"] {
@@ -112,15 +113,18 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .script-template-prompt-preview { margin: 0; overflow-wrap: anywhere; }
 .rule-tree-menu { max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow: auto; }
 .rule-menu-arrow { float: inline-end; margin-inline-start: 16px; }
-#shell-dialog-content:has(> .rewrite-help), .rewrite-help, .rewrite-help label {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-#shell-dialog-content:has(> .rewrite-help) { overflow: hidden; }
-.rewrite-help, .rewrite-help label { flex: 1; }
-.rewrite-help label { align-items: stretch; }
-.rewrite-help textarea { flex: auto; min-height: 0; resize: none; }
+#shell-dialog:has(.rule-help) { width: min(760px, 85vw); }
+.rule-help { max-inline-size: 68ch; margin-inline: auto; line-height: 1.6; overflow-wrap: anywhere; }
+.rule-help h1 { margin: 0 0 12px; font-size: 18px; }
+#shell-dialog .rule-help h2 { margin: 20px 0 8px; }
+.rule-help p, .rule-help ul { margin-block: 0 12px; }
+.rule-help ul { padding-inline-start: 24px; }
+.rule-help li + li { margin-block-start: 4px; }
+.rule-help pre { margin-block: 0 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--code); white-space: pre-wrap; }
+.rule-help code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
+.rule-help table { inline-size: 100%; margin-block: 0 12px; border-collapse: collapse; }
+.rule-help th, .rule-help td { padding: 4px 8px; border: 1px solid var(--line); text-align: start; vertical-align: top; }
+.rule-help th { background: var(--chrome); }
 .rule-workspace-sidebar { display: grid; min-width: 0; gap: 8px; padding-right: 12px; border-right: 1px solid var(--line); }
 .rule-workspace-sidebar > input { width: 100%; min-width: 0; }
 .rule-workspace-items { overflow: auto; max-height: 65vh; }
@@ -129,13 +133,21 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-workspace-row { display: flex; align-items: flex-start; gap: 4px; padding: 1px 0 1px 4px; }
 .rule-workspace-row input[type="checkbox"] { margin-top: 7px; }
 .rule-workspace-row > button { display: grid; min-width: 0; flex: 1; text-align: left; border-color: transparent; background: transparent; }
-.rule-workspace-row > button[aria-pressed="true"] { background: var(--selected); }
+.rule-workspace-row > button[aria-pressed="true"] { background: var(--selected); box-shadow: inset 2px 0 var(--focus); }
+@media (forced-colors: active) {
+  .rewrite-tabs button[aria-pressed="true"],
+  .rule-workspace-row > button[aria-pressed="true"] { border-color: Highlight; }
+}
 .rule-workspace-row :is(.rule-row-title, small) { overflow-wrap: anywhere; }
 .rule-workspace-row small { color: var(--muted); }
 .rule-row-delete { display: flex; flex: none; justify-content: flex-end; min-width: 50px; gap: 2px; }
 .rule-row-delete button { padding-inline: 4px; }
 .rule-row-delete button:first-child:not(:only-child) { color: var(--danger); }
-.rule-row-draft { flex: none; width: 13px; margin: 5px 3px 0 4px; line-height: 16px; text-align: center; color: var(--warning); }
+.rule-workspace-row:has(> .rule-row-delete-confirming),
+.rule-tree-directory > summary:has(> .rule-row-delete-confirming) { flex-wrap: wrap; }
+.rule-row-delete-confirming { flex-basis: 100%; flex-wrap: wrap; white-space: normal; }
+.rule-row-draft { flex: none; width: 13px; margin: 5px 0 0; line-height: 16px; text-align: center; color: var(--warning); visibility: hidden; }
+.rule-row-draft-visible { visibility: visible; }
 .rule-workspace-editor { display: grid; gap: 8px; min-width: 0; }
 .rule-workspace-editor fieldset { min-width: 0; }
 .rule-workspace-editor textarea { font-family: ui-monospace, monospace; }
@@ -157,7 +169,7 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
   align-items: stretch;
   gap: 6px;
 }
-.rule-text-workspace .rule-workspace-sidebar { display: flex; flex-direction: column; min-height: 0; padding-right: 0; border-right: 0; }
+.rule-text-workspace .rule-workspace-sidebar { position: relative; display: flex; flex-direction: column; min-height: 0; padding-right: 0; border-right: 0; }
 .rule-text-workspace .rule-workspace-items { flex: 1; min-height: 0; max-height: none; }
 .rule-tree-divider { cursor: ew-resize; touch-action: none; border-radius: 4px; background: linear-gradient(var(--line), var(--line)) center / 1px 100% no-repeat; }
 .rule-tree-divider:is(:hover, :active, :focus-visible) { background-color: var(--selected); }
@@ -177,6 +189,18 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 [data-rule-drop="inside"] { box-shadow: inset 0 0 0 1px var(--focus); background: var(--selected); }
 [data-rule-drop="before"] { box-shadow: inset 0 2px var(--focus); }
 [data-rule-drop="after"] { box-shadow: inset 0 -2px var(--focus); }
+[data-rule-drop="root"] { outline: 1px solid var(--focus); outline-offset: -1px; background: var(--selected); }
+.rule-workspace-sidebar:has(> [data-rule-drop="root"])::after {
+  content: '移到根目录末尾';
+  position: absolute;
+  inset-inline-end: 8px;
+  inset-block-end: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--focus);
+  border-radius: 5px;
+  background: var(--surface);
+  pointer-events: none;
+}
 .rule-trash { max-height: 35%; overflow: auto; }
 .rule-text-workspace .rule-workspace-editor,
 .rule-text-editor,
@@ -190,6 +214,17 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-text-editor > label:has(textarea),
 .rule-text-editor .rule-source-editor,
 .rule-text-editor textarea { flex: 1; }
+.rule-editor-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  padding: 4px 0 8px;
+  border-block-end: 1px solid var(--line);
+}
+.rule-editor-name, .rule-editor-location { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rule-editor-location { grid-column: 1 / -1; }
+.rule-editor-draft { color: var(--warning); }
+.rule-transfer-status { margin: 0; }
 .rule-text-editor > label:has(textarea) { align-items: stretch; }
 .rule-text-editor .rule-source-panel { min-height: 0; }
 .rule-text-editor textarea { width: 100%; height: 100%; min-height: 0; resize: none; }

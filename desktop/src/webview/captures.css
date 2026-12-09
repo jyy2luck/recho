@@ -145,8 +145,6 @@
 .capture-app-icon { margin-right: 5px; color: var(--muted); font-size: 14px; }
 .capture-app-android { color: var(--success); }
 .capture-interceptor-icon { margin-right: 5px; color: var(--muted); font-size: 15px; }
-.capture-status-ok { color: var(--success, #18783d); }
-.capture-status-error { color: var(--danger, #b42318); }
 
 #capture-empty {
   position: absolute;

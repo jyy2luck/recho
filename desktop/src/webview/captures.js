@@ -60,6 +60,12 @@ function capturePath(value) {
   try { return new URL(value).pathname; } catch { return ''; }
 }
 
+function captureStatusTone({status, error}) {
+  if (error || status >= 400) return 'error';
+  if (status >= 300) return 'redirect';
+  return status >= 200 ? 'success' : 'neutral';
+}
+
 function captureRowState(record) {
   if (record.error || record.status >= 400) return 'failed';
   return record.pending ? 'pending' : 'completed';
@@ -521,7 +527,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
         cell.prepend(icon);
       }
       if (field === 'status' && record.status) {
-        cell.className = record.error || record.status >= 400 ? "capture-status-error" : "capture-status-ok";
+        cell.dataset.statusTone = captureStatusTone(record);
       }
       row.append(cell);
     }

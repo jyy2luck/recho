@@ -139,6 +139,11 @@ function initializeLibrary() {
       if (!compare && item.folder) row.append(make('small', item.folder, 'muted'));
       list.append(row);
     }
+    const hasEntries = list.childElementCount > 0;
+    if (!hasEntries) {
+      const empty = compare ? '暂无对比记录' : folder ? '此文件夹暂无书签' : '暂无书签';
+      list.append(make('p', empty, 'muted workspace-empty'));
+    }
     const output = compare ? model.diff : preview;
     if (output) {
       if (output.partial) detail.append(make('p', '包含不完整正文，仅显示已保存内容。', 'library-partial'));
@@ -156,7 +161,7 @@ function initializeLibrary() {
         text.append(lines);
         detail.append(text);
       } else detail.append(make('pre', output.text));
-    } else detail.append(make('p', compare ? '选择两条记录逐行对比。' : '选择书签查看已保存的请求和响应。', 'muted'));
+    } else if (hasEntries) detail.append(make('p', compare ? '选择两条记录逐行对比。' : '选择书签查看已保存的请求和响应。', 'muted'));
   }
 
   function receive(message) {

@@ -63,6 +63,7 @@
 
 .detail-response-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding-right: 8px;
@@ -71,17 +72,16 @@
 .detail-response-heading .detail-heading { margin-right: auto; }
 
 .detail-badge {
-  --badge: var(--success);
+  --badge: var(--status-color, var(--muted));
   border-radius: 8px;
   padding: 2px 6px;
   background: color-mix(in srgb, var(--badge) 13%, var(--surface));
   color: var(--badge);
-  font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
-.detail-badge[data-error="true"] { --badge: var(--danger); }
 #detail-status-rule { color: var(--focus); }
 #detail-response-actions { position: relative; }
 #detail-response-actions summary { list-style: none; border: 1px solid transparent; border-radius: 5px; }
@@ -103,10 +103,6 @@
   min-height: 32px;
   border-color: transparent;
   background: transparent;
-}
-
-.detail-tabs button[aria-selected="true"] {
-  background: var(--selected);
 }
 
 .detail-response-metrics {

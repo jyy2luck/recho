@@ -346,6 +346,7 @@ function initializeRecords({send, dialog}) {
     const url = state.controls.url = bound(state, urlbar, raw ? '服务器 URL' : '请求 URL', 'url');
     url.placeholder = 'https://example.com/';
     const sendButton = state.controls.send = workspaceButton('发送', () => transmit(state));
+    sendButton.classList.add('button-primary');
     const cancel = state.controls.cancel = workspaceButton('取消发送', () => cancelRequest(state));
     url.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) transmit(state); });
     if (!raw) {
@@ -725,8 +726,13 @@ function initializeRecords({send, dialog}) {
     controls.status.classList.toggle('workspace-error', Boolean(state.failed));
     if (controls.send) controls.send.disabled = !!(state.loading || state.sending || state.curlImport || state.volatile || state.draft.bodyIncomplete);
     if (controls.cancel) controls.cancel.hidden = !state.sending;
-    if (controls.connect) controls.connect.textContent = state.socket ? '断开' : '连接';
-    if (controls.socketSend) controls.socketSend.disabled = state.socket !== 'connected';
+    if (controls.connect) {
+      const connected = state.socket === 'connected';
+      controls.connect.textContent = state.socket ? '断开' : '连接';
+      controls.connect.classList.toggle('button-primary', !state.socket);
+      controls.socketSend.disabled = !connected;
+      controls.socketSend.classList.toggle('button-primary', connected);
+    }
     if (controls.grpcStart) controls.grpcStart.disabled = !!state.grpc || !state.schema || !state.draft.grpcMethod;
     for (const control of controls.grpcStream ?? []) control.hidden = !state.grpc?.streaming;
     if (controls.grpcCancel) controls.grpcCancel.hidden = !state.grpc;
@@ -803,6 +809,7 @@ function initializeRecords({send, dialog}) {
       }));
       controls.grpcStream = [workspaceButton('发送消息', () => grpcCall(state, 'send')), workspaceButton('结束请求流', () => grpcCall(state, 'finish'))];
       controls.grpcCancel = workspaceButton('取消调用', () => grpcCall(state, 'cancel'));
+      controls.grpcStart.classList.add('button-primary');
       actions.append(workspaceButton('加载本地规范', () => load(false)), workspaceButton('服务反射', () => load(true)),
         controls.grpcStart, ...controls.grpcStream, controls.grpcCancel);
     }

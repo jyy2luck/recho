@@ -928,7 +928,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     protocol.hidden = !row.protocol;
     status.textContent = row.status || "";
     status.hidden = !row.status;
-    status.dataset.error = Boolean(row.error) || row.status >= 400;
+    status.dataset.statusTone = captureStatusTone(row);
     responseTime.textContent = `${row.duration_ms} ms`;
     responseSize.textContent = `${row.response_bytes} bytes`;
     for (const panel of panels) {

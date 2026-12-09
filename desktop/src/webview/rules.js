@@ -1141,10 +1141,12 @@ function openScriptHelp() {
 function openRuleHelp(type, title) {
   ruleRequest({type}, (data, error) => {
     if (error) return report(error, true);
-    const root = make('div', '', 'workspace-editor rewrite-help');
-    const content = ruleArea(root, '规则语法与示例', data.text, 22);
-    content.readOnly = true;
-    dialog(title, root);
+    const content = make('article', '', 'rule-help');
+    content.tabIndex = 0;
+    content.autofocus = true;
+    // The host renders the bundled Markdown and escapes raw HTML.
+    content.innerHTML = data.html;
+    dialog(title, content);
   });
 }
 
@@ -1266,16 +1268,19 @@ function exportRules(values, folder) {
 function openRuleTransfer({view, folder} = {}) {
   const root = make('fieldset', '', 'workspace-editor');
   const sources = make('div', '', 'workspace-toolbar');
-  const state = make('p', '', 'workspace-error');
+  const state = make('p', '', 'muted rule-transfer-status');
+  state.setAttribute('role', 'status');
   const results = make('div');
   let files = {};
   let preview;
   let choices = {};
   function request(action, callback) {
     root.disabled = true;
+    state.classList.remove('workspace-error');
     state.textContent = '正在处理…';
     ruleRequest(action, (data, error) => {
       root.disabled = false;
+      state.classList.toggle('workspace-error', Boolean(error));
       state.textContent = error ?? '';
       if (!error && root.isConnected) callback(data);
     });
@@ -1313,6 +1318,8 @@ function openRuleTransfer({view, folder} = {}) {
         if (control.value) choices[item.key] = control.value;
         else delete choices[item.key];
         commit.disabled = true;
+        state.classList.remove('workspace-error');
+        state.textContent = '冲突选择已更改，请重新预览导入。';
       });
       if (item.affected?.length) results.append(make('p', '受影响 · ' + item.affected.join('、'), 'muted'));
     }
@@ -1336,7 +1343,7 @@ function openRuleTransfer({view, folder} = {}) {
   const label = view?.part === 'values' ? '导入 Values' : '导入规则与 Values';
   const hint = view?.part === 'values' ? '支持 Recho (.json) 和 Whistle Values (.txt)。' :
     '支持 Recho (.json) 和 Whistle (.txt)，可同时导入规则与 Values。';
-  root.append(make('p', hint, 'muted'), sources, state, results, inspect, commit);
+  root.append(make('p', hint, 'muted'), sources, results, state, inspect, commit);
   dialog(folder ? label + '到「' + folder + '」' : label, root);
   request({type: 'clear_import'}, draw);
 }

@@ -236,7 +236,7 @@ function copyText(text) {
 document.addEventListener('contextmenu', event => {
   if (!event.target.isContentEditable && !event.target.closest('input, textarea')) event.preventDefault();
 });
-function dialog(title, content, confirm, label = '确定') {
+function dialog(title, content, confirm, label = '确定', {danger = false} = {}) {
   const modal = byId('shell-dialog');
   if (modal.open) modal.close();
   byId('shell-dialog-title').textContent = title;
@@ -244,6 +244,7 @@ function dialog(title, content, confirm, label = '确定') {
   const submit = byId('shell-confirm');
   submit.hidden = !confirm;
   submit.textContent = label;
+  submit.classList.toggle('button-danger', danger);
   modal.returnValue = '';
   confirmDialog = confirm;
   modal.showModal();
@@ -1332,7 +1333,7 @@ function confirmHistoryDeletion(message) {
   const scope = message.dates.length ? `（${message.dates.join('、')}）` : '';
   const extra = message.active ? ' 列表中仍打开的匹配记录也会被移除。' : '';
   const modal = byId('shell-dialog');
-  dialog('删除历史记录', make('p', `确定删除 ${message.count} 条历史记录${scope}？${extra}`), () => {}, '删除');
+  dialog('删除历史记录', make('p', `确定删除 ${message.count} 条历史记录${scope}？${extra}`), () => {}, '删除', {danger: true});
   modal.addEventListener('close', () => {
     const accepted = modal.returnValue === 'confirm';
     send({ type: 'confirm_history_delete', token: message.token, accepted });
