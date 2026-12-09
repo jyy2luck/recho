@@ -223,9 +223,13 @@ pub(super) enum Action {
         #[serde(default)]
         choices: BTreeMap<String, String>,
         expected: Option<String>,
+        folder: Option<String>,
+        #[serde(default)]
+        values_only: bool,
     },
     Export {
         values: bool,
+        folder: Option<String>,
     },
 }
 
@@ -548,8 +552,17 @@ pub(super) async fn run(
             }
             Ok(transfer.names())
         }
-        Action::Import { choices, expected } => {
+        Action::Import {
+            choices,
+            expected,
+            folder,
+            values_only,
+        } => {
             let mut payload = json!({"choices": choices});
+            if let Some(folder) = folder {
+                payload["folder"] = json!(folder);
+                payload["valuesOnly"] = json!(values_only);
+            }
             if let Some(file) = &transfer.rules {
                 payload["rulesText"] = json!(file.text);
             }
@@ -568,7 +581,7 @@ pub(super) async fn run(
             }
             Ok(result)
         }
-        Action::Export { values } => {
+        Action::Export { values, folder } => {
             let name = if values {
                 "recho-values.json"
             } else {
@@ -585,7 +598,13 @@ pub(super) async fn run(
             } else {
                 "/rules/export"
             };
-            let bundle = engine.request("GET", endpoint, Value::Null).await?;
+            let bundle = if let Some(folder) = folder {
+                engine
+                    .request("POST", endpoint, json!({"folder":folder}))
+                    .await?
+            } else {
+                engine.request("GET", endpoint, Value::Null).await?
+            };
             let bytes = serde_json::to_vec_pretty(&bundle).map_err(|error| error.to_string())?;
             if bytes.len() > MAX_RULE_TRANSFER_BYTES {
                 return Err("导出文件超过可重新导入的 64 MiB 上限".into());

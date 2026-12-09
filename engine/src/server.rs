@@ -1992,7 +1992,13 @@ impl Engine {
                 }
                 ("GET", "/rules") => Ok(json_reply(200, self.rules.get())),
                 ("GET", path @ ("/rules/export" | "/rules/export/values")) => {
-                    Ok(json_reply(200, self.rules.export_bundle(path.ends_with("/values"))?))
+                    Ok(json_reply(200, self.rules.export_bundle(path.ends_with("/values"), None)?))
+                }
+                ("POST", path @ ("/rules/export" | "/rules/export/values")) => {
+                    let input = self.read_json(&mut request).await?;
+                    let folder = input["folder"].as_str().filter(|folder| !folder.is_empty())
+                        .ok_or_else(|| Error::bad("请选择要导出的文件夹"))?;
+                    Ok(json_reply(200, self.rules.export_bundle(path.ends_with("/values"), Some(folder))?))
                 }
                 ("POST", path @ ("/rules/import/preview" | "/rules/import")) => {
                     let commit = path == "/rules/import";

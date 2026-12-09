@@ -523,6 +523,33 @@ function moveRuleTreeNode(view, key, group, target, after = false, rename) {
   });
 }
 
+function saveRuleFolder(view, path) {
+  const {part} = view;
+  const current = view.data[part];
+  const saved = new Map(current.map(entry => [ruleTextKey(part, entry), entry]));
+  const drafts = [...ruleDrafts].filter(([, draft]) => draft.part === part && inRuleFolder(draft.entry.group || '', path));
+  const keys = new Map();
+  for (const [key, {previous, entry}] of drafts) {
+    if (previous && JSON.stringify(previous) !== JSON.stringify(saved.get(key))) return '条目已变更，请刷新后保存';
+    const next = ruleTextKey(part, entry);
+    if (next !== key && saved.has(next) || ruleNameTaken(view, entry.name, entry.group, key)) return '当前文件夹已有同名条目';
+    saved.set(key, entry);
+    keys.set(key, next);
+  }
+  if (!drafts.length) return;
+  const {children} = ruleTreeNodes(view);
+  const unsaved = new Set(drafts.filter(([, draft]) => !draft.previous).map(([key]) => key));
+  const entries = placeNewRuleEntries(part, current.map(entry => saved.get(ruleTextKey(part, entry))),
+    flattenRuleTree(children).map(node => keys.get(node.key) ?? node.key),
+    [...saved].filter(([key]) => unsaved.has(key)).map(([, entry]) => entry));
+  writeRuleTree(view, entries, () => {
+    for (const [key] of drafts) cacheRuleDraft(key, null);
+    remapRuleTreeOrder(view, keys);
+    refreshRuleTree(view, keys.get(view.selected) ?? view.selected);
+    report('已保存');
+  });
+}
+
 function placeNewRuleEntries(part, entries, order, added) {
   const pending = new Map(added.map(entry => [ruleTextKey(part, entry), entry]));
   let index = entries.length;
@@ -763,29 +790,61 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
     if (focus && anchor.isConnected) anchor.focus({preventScroll: true});
   }
   closeRuleTreeMenu = close;
-  const buttons = options.map(([label, action, disabled]) => {
-    const button = workspaceButton(label, () => { close(true); action(); });
-    button.setAttribute('role', 'menuitem');
-    button.disabled = Boolean(disabled);
-    menu.append(button);
-    return button;
-  }).filter(button => !button.disabled);
+  let buttons;
+  let parentLabel;
   const owner = view.target.closest('dialog') ?? document.body;
   owner.append(menu);
   menu.style.left = menu.style.top = '0px';
-  const origin = menu.getBoundingClientRect();
   const bounds = anchor.getBoundingClientRect();
   const usePointer = event?.type === 'contextmenu';
   const x = (usePointer && event.clientX) || bounds.left;
   const y = (usePointer && event.clientY) || bounds.bottom;
-  menu.style.left = Math.max(4, Math.min(x, innerWidth - origin.width - 4)) - origin.left + 'px';
-  menu.style.top = Math.max(4, Math.min(y, innerHeight - origin.height - 4)) - origin.top + 'px';
-  buttons[0]?.focus({preventScroll: true});
+  function draw(choices, focusLabel) {
+    menu.replaceChildren();
+    buttons = choices.map(([label, action, disabled]) => {
+      const nested = Array.isArray(action);
+      const button = workspaceButton(label, () => {
+        if (nested) {
+          parentLabel = label;
+          draw([['返回', back], ...action]);
+        } else if (action === back) back();
+        else { close(true); action(); }
+      });
+      if (nested) {
+        button.setAttribute('aria-haspopup', 'menu');
+        const arrow = make('span', '›', 'rule-menu-arrow');
+        arrow.setAttribute('aria-hidden', 'true');
+        button.append(arrow);
+      }
+      button.setAttribute('role', 'menuitem');
+      button.disabled = Boolean(disabled);
+      menu.append(button);
+      return button;
+    }).filter(button => !button.disabled);
+    menu.style.left = menu.style.top = '0px';
+    const origin = menu.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(x, innerWidth - origin.width - 4)) - origin.left + 'px';
+    menu.style.top = Math.max(4, Math.min(y, innerHeight - origin.height - 4)) - origin.top + 'px';
+    (buttons.find(button => button.firstChild?.textContent === focusLabel) ?? buttons[0])?.focus({preventScroll: true});
+  }
+  function back() {
+    const label = parentLabel;
+    parentLabel = undefined;
+    draw(options, label);
+  }
+  draw(options);
   menu.addEventListener('keydown', event => {
     if (event.key === 'Escape' || event.key === 'Tab') {
       if (event.key === 'Escape') event.preventDefault();
       event.stopPropagation();
-      close(true);
+      if (parentLabel && event.key === 'Escape') back();
+      else close(true);
+    } else if (event.key === 'ArrowRight' && document.activeElement.hasAttribute('aria-haspopup')) {
+      event.preventDefault();
+      document.activeElement.click();
+    } else if (event.key === 'ArrowLeft' && parentLabel) {
+      event.preventDefault();
+      back();
     } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
       const index = buttons.indexOf(document.activeElement) + (event.key === 'ArrowUp' ? -1 : 1);
@@ -1186,11 +1245,22 @@ function drawRuleTree(view) {
       else view.closedGroups.add(path);
     });
     summary.addEventListener('contextmenu', event => {
+      const create = part === 'values' ? [
+        ['普通内容', () => addRuleText(view, {group: path})],
+        ['脚本', () => addRuleText(view, {group: path, kind: 'python'})],
+      ] : [[ruleTreeNames[part][0], () => addRuleText(view, {group: path})]];
+      const dirty = [...ruleDrafts.values()].some(draft => draft.part === part && inRuleFolder(draft.entry.group || '', path));
       ruleTreeMenu(view, event, [
-        ['在此' + ruleTreeNames[part][1], () => addRuleText(view, {group: path})],
-        ['新建子文件夹…', () => nameRuleFolder(view, path)],
-        ['重命名文件夹…', () => nameRuleFolder(view, parent, path, summary)],
-        ['删除文件夹…', () => open.click()],
+        ['操作', ruleTreeMoveActions(view, node)],
+        ['保存', () => {
+          const error = saveRuleFolder(view, path);
+          if (error) view.error.textContent = error;
+        }, !dirty],
+        ['新建', [...create, ['文件夹', () => nameRuleFolder(view, path)]]],
+        ['重命名', () => nameRuleFolder(view, parent, path, summary)],
+        ['删除', () => open.click()],
+        ['导入', () => openRuleTransfer({view, folder: path})],
+        ['导出', () => exportRules(part === 'values', path)],
         ['回收站', () => showRuleTrash(view)],
       ]);
     });

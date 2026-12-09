@@ -1256,14 +1256,14 @@ function openScriptRuntime() {
   });
 }
 
-function exportRules(values) {
-  ruleRequest({type: 'export', values}, (data, error) => {
+function exportRules(values, folder) {
+  ruleRequest({type: 'export', values, folder}, (data, error) => {
     if (error) report(error, true);
     else if (data.name) report('已导出 ' + data.name);
   });
 }
 
-function openRuleTransfer() {
+function openRuleTransfer({view, folder} = {}) {
   const root = make('fieldset', '', 'workspace-editor');
   const sources = make('div', '', 'workspace-toolbar');
   const state = make('p', '', 'workspace-error');
@@ -1282,7 +1282,9 @@ function openRuleTransfer() {
   }
   function draw() {
     sources.replaceChildren();
-    for (const [part, label] of [['rules', '规则文件或 Recho 导出包'], ['values', 'Values 文件']]) {
+    const sourcesToPick = view?.part === 'values' ? [['values', 'Values 文件']] :
+      [['rules', '规则文件或 Recho 导出包'], ['values', 'Values 文件']];
+    for (const [part, label] of sourcesToPick) {
       sources.append(workspaceButton(files[part] || label + '…', () => request({type: 'pick_import', values: part === 'values'}, data => {
         files = data;
         preview = undefined;
@@ -1317,16 +1319,25 @@ function openRuleTransfer() {
     for (const item of preview.diagnostics ?? []) results.append(make('p', item.file + ':' + item.line + ' ' + item.message, 'muted'));
     updateCommit();
   }
-  const inspect = workspaceButton('预览导入', () => request({type: 'import', choices}, data => { preview = data; draw(); }));
-  const commit = workspaceButton('导入', () => request({type: 'import', choices, expected: preview.expected}, data => {
+  const destination = {folder, values_only: view?.part === 'values'};
+  const inspect = workspaceButton('预览导入', () => request({type: 'import', choices, ...destination}, data => { preview = data; draw(); }));
+  const commit = workspaceButton('导入', () => request({type: 'import', choices, ...destination, expected: preview.expected}, data => {
     byId('shell-dialog').close();
     report('已导入规则与 Values');
     const rulesPage = [...ruleViews].find(view => view.target === byId('workspace-page'));
-    if (rulesPage && !rulesPage.dirty) loadRules(rulesPage);
-    if (data.firstFile) openRuleSource({file: data.firstFile, group: data.firstFileGroup, line: 1});
+    if (rulesPage && !rulesPage.dirty) loadRules(rulesPage, () => {
+      if (folder && rulesPage.part !== 'templates' && rulesPage.part !== 'rules') {
+        openRuleTreePath(rulesPage, folder);
+        refreshRuleTree(rulesPage);
+      }
+    });
+    if (data.firstFile && !folder) openRuleSource({file: data.firstFile, group: data.firstFileGroup, line: 1});
   }));
-  root.append(make('p', '支持 Recho (.json) 和 Whistle (.txt)，可同时导入规则与 Values。', 'muted'), sources, state, results, inspect, commit);
-  dialog('导入规则与 Values', root);
+  const label = view?.part === 'values' ? '导入 Values' : '导入规则与 Values';
+  const hint = view?.part === 'values' ? '支持 Recho (.json) 和 Whistle Values (.txt)。' :
+    '支持 Recho (.json) 和 Whistle (.txt)，可同时导入规则与 Values。';
+  root.append(make('p', hint, 'muted'), sources, state, results, inspect, commit);
+  dialog(folder ? label + '到「' + folder + '」' : label, root);
   request({type: 'clear_import'}, draw);
 }
 

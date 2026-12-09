@@ -185,6 +185,23 @@ fn legacy_rules(mut bundle: Bundle) -> Result<Bundle> {
     Ok(bundle)
 }
 
+fn relative_group<'a>(group: &'a str, folder: &str) -> Option<&'a str> {
+    let relative = group.strip_prefix(folder)?;
+    if relative.is_empty() {
+        Some(relative)
+    } else {
+        relative.strip_prefix('/')
+    }
+}
+
+fn join_group(folder: &str, group: &str) -> String {
+    if group.is_empty() {
+        folder.to_owned()
+    } else {
+        format!("{folder}/{group}")
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Import {
@@ -193,6 +210,9 @@ struct Import {
     #[serde(default)]
     choices: BTreeMap<String, Choice>,
     expected: Option<String>,
+    folder: Option<String>,
+    #[serde(default)]
+    values_only: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, Hash)]
@@ -287,10 +307,59 @@ fn remap_rule_values(rule: &mut Rule, ids: &BTreeMap<String, String>) {
 }
 
 impl Rules {
-    pub fn export_bundle(&self, values_only: bool) -> Result<Value> {
+    pub fn export_bundle(&self, values_only: bool, folder: Option<&str>) -> Result<Value> {
         let saved = self.saved.lock().unwrap();
         if let Some(error) = &saved.error {
             return Err(Error::new(409, error));
+        }
+        if let Some(folder) = folder {
+            if values_only {
+                let values: Vec<_> = saved
+                    .values
+                    .iter()
+                    .filter_map(|value| {
+                        let relative = relative_group(&value.group, folder)?;
+                        let mut value = value.clone();
+                        value.group = relative.to_owned();
+                        Some(value)
+                    })
+                    .collect();
+                return Ok(json!({"format":VALUES_FORMAT, "version":VERSION, "values":values}));
+            }
+            let files: Vec<_> = saved
+                .files
+                .files
+                .iter()
+                .filter_map(|file| {
+                    let relative = relative_group(&file.group, folder)?;
+                    let mut file = file.clone();
+                    file.group = relative.to_owned();
+                    if !saved.files.enabled {
+                        file.enabled = false;
+                    }
+                    file.disabled_kinds
+                        .extend(saved.files.disabled_kinds.iter().copied());
+                    Some(file)
+                })
+                .collect();
+            let sources = saved.compiled.add_source_details(json!({}));
+            let values: Vec<_> = saved
+                .values
+                .iter()
+                .filter(|value| {
+                    sources["valueReferencesById"][&value.id]
+                        .as_array()
+                        .is_some_and(|references| {
+                            references.iter().any(|source| {
+                                relative_group(source["group"].as_str().unwrap_or(""), folder)
+                                    .is_some()
+                            })
+                        })
+                })
+                .collect();
+            return Ok(
+                json!({"format":RULES_FORMAT, "version":VERSION, "files":files, "values":values}),
+            );
         }
         if values_only {
             return Ok(json!({
@@ -327,13 +396,29 @@ impl Rules {
             .map(|text| parse_bundle(text, false))
             .transpose()?
             .unwrap_or_default();
-        let values_bundle = input
+        let mut values_bundle = input
             .values_text
             .as_deref()
             .map(|text| parse_bundle(text, true))
             .transpose()?
             .unwrap_or_default();
         let mut incoming_rules = validate(Value::Array(std::mem::take(&mut bundle.rules)))?;
+        if let Some(folder) = &input.folder {
+            if folder.is_empty() || (input.values_only && input.rules_text.is_some()) {
+                return Err(Error::bad("导入目标无效"));
+            }
+            for file in &mut bundle.files {
+                file.group = join_group(folder, &file.group);
+            }
+            for rule in &mut incoming_rules {
+                rule.folder = Some(join_group(folder, rule.folder.as_deref().unwrap_or("")));
+            }
+            if input.values_only {
+                for value in &mut values_bundle.values {
+                    value.group = join_group(folder, &value.group);
+                }
+            }
+        }
         let bundle_names: HashSet<_> = bundle
             .values
             .iter()
@@ -369,6 +454,8 @@ impl Rules {
         input.rules_text.hash(&mut hash);
         input.values_text.hash(&mut hash);
         input.choices.hash(&mut hash);
+        input.folder.hash(&mut hash);
+        input.values_only.hash(&mut hash);
         let expected = format!("{:016x}", hash.finish());
         if commit && input.expected.as_deref() != Some(&expected) {
             return Err(Error::new(409, "工作区或导入文件已变化，请重新预览"));
@@ -391,7 +478,11 @@ impl Rules {
                     return Err(Error::bad(format!("重复的导入 Value ID {:?}", value.id)));
                 }
                 let by_id = (!whistle)
-                    .then(|| saved.values.iter().position(|item| item.id == value.id))
+                    .then(|| {
+                        saved.values.iter().position(|item| {
+                            item.id == value.id && (!input.values_only || item.group == value.group)
+                        })
+                    })
                     .flatten();
                 let mut by_name = saved
                     .values
@@ -443,6 +534,9 @@ impl Rules {
                         value_count += 1;
                     }
                 } else {
+                    if input.values_only && saved.values.iter().any(|item| item.id == value.id) {
+                        value.id = Uuid::new_v4().to_string();
+                    }
                     values.push(value);
                     value_count += 1;
                 }
@@ -649,6 +743,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folder_transfer_scopes_rules_and_their_values_and_remaps_paths() {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let rules = Rules::open(source.path(), 1000, 1000);
+        rules.set_values(json!([
+            {"id":"body","name":"body","kind":"text","text":"included"},
+            {"id":"other","name":"unrelated","kind":"text","group":"Group2","text":"private"}
+        ]), &json!([])).unwrap();
+        rules
+            .set_files(json!({"files":[
+            {"name":"Inside","group":"Group/Child","text":"* file://{body}"},
+            {"name":"Outside","group":"Group2","text":"* replaceStatus://403"}
+        ],"enabled":true,"expected":{"files":[],"enabled":true}}))
+            .unwrap();
+        let exported = rules.export_bundle(false, Some("Group")).unwrap();
+        assert_eq!(exported["files"].as_array().unwrap().len(), 1);
+        assert_eq!(exported["files"][0]["group"], "Child");
+        assert_eq!(exported["values"].as_array().unwrap().len(), 1);
+        assert_eq!(exported["values"][0]["id"], "body");
+        let copy = Rules::open(target.path(), 1000, 1000);
+        let mut import = json!({"folder":"Destination","rulesText":exported.to_string()});
+        let preview = copy.import_bundle(import.clone(), false).unwrap();
+        import["expected"] = preview["expected"].clone();
+        assert!(copy.import_bundle(json!({"folder":"Changed","rulesText":import["rulesText"],"expected":import["expected"]}), true).is_err());
+        copy.import_bundle(import, true).unwrap();
+        assert_eq!(copy.get_files()["files"][0]["group"], "Destination/Child");
+        assert!(copy.get_files().get("diagnostics").is_none());
+        let values = rules.export_bundle(true, Some("Group2")).unwrap();
+        let mut value_import =
+            json!({"folder":"Copy","valuesOnly":true,"valuesText":values.to_string()});
+        let preview = rules.import_bundle(value_import.clone(), false).unwrap();
+        value_import["expected"] = preview["expected"].clone();
+        rules.import_bundle(value_import, true).unwrap();
+        let values = rules.get_values();
+        assert_eq!(values["values"][1]["group"], "Group2");
+        assert_eq!(values["values"][2]["group"], "Copy");
+        assert_ne!(values["values"][1]["id"], values["values"][2]["id"]);
+    }
+
+    #[test]
     fn whistle_preserves_text_order_and_disabled_files_with_diagnostics() {
         let directory = tempfile::tempdir().unwrap();
         let rules = Rules::open(directory.path(), 100, 100);
@@ -666,7 +800,7 @@ mod tests {
         rules.import_bundle(input, true).unwrap();
 
         let reopened = Rules::open(directory.path(), 100, 100);
-        let exported = reopened.export_bundle(false).unwrap();
+        let exported = reopened.export_bundle(false, None).unwrap();
         assert_eq!(exported["files"][1]["name"], "one");
         assert_eq!(exported["files"][2]["name"], "two");
         assert_eq!(exported["files"][2]["group"], "Group");
@@ -684,7 +818,7 @@ mod tests {
         let mut native = json!({"rulesText": exported.to_string()});
         native["expected"] = copy.import_bundle(native.clone(), false).unwrap()["expected"].clone();
         copy.import_bundle(native, true).unwrap();
-        assert_eq!(copy.export_bundle(false).unwrap(), exported);
+        assert_eq!(copy.export_bundle(false, None).unwrap(), exported);
     }
 
     #[test]
