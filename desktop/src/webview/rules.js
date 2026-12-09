@@ -798,7 +798,7 @@ function scriptRuleActions(guided, entry, view) {
   (controls.find(({key}) => ruleCategory({[key]: entry[key]}, 'script')) ?? controls[0]).tab.click();
   const consolePanel = make('section', '', 'rule-script-console');
   consolePanel.append(make('strong', '脚本控制台'));
-  appendScriptLogs(consolePanel, entry.id);
+  appendScriptLogs(consolePanel, {rule_id: entry.id});
   const layout = make('div', '', 'rule-script-layout');
   layout.append(editors, consolePanel);
   if (view?.selected === entry.id) {
@@ -1224,31 +1224,49 @@ function saveActiveRule() {
   return true;
 }
 
-function appendScriptLogs(root, ruleId) {
+function appendScriptLogs(root, filter = {}) {
   const status = make('p', '正在读取…', 'muted');
-  const logs = make('pre', '', 'rule-preview');
+  const logs = make('div', '', 'rule-preview rule-script-output');
+  logs.tabIndex = 0;
+  logs.setAttribute('aria-label', '脚本日志');
+  logs.hidden = true;
   let timer;
   let pending;
-  const visible = () => root.isConnected && !root.closest('dialog:not([open])');
+  let since = 0;
+  let hasLogs = false;
+  const visible = () => root.isConnected && !root.closest('#workspace-page[hidden], dialog:not([open])');
   function refresh() {
     if (!visible() || pending) return;
     pending = true;
     clearTimeout(timer);
-    ruleRequest({type: 'script_logs'}, (data, error) => {
+    ruleRequest({type: 'script_logs', ...filter, since}, (data, error) => {
       pending = false;
       if (!visible()) return;
-      const entries = (data?.logs ?? []).filter(log => !ruleId || log.ruleId === ruleId);
-      status.textContent = error ?? (entries.length ? '' : '暂无脚本日志');
-      const text = entries.map(log => [log.timestamp, log.phase, log.url, log.text].join(' ')).join('\n');
-      if (text !== logs.textContent) {
+      if (data?.logs) {
+        const entries = data.logs;
+        hasLogs = entries.length > 0;
         const tail = logs.scrollTop + logs.clientHeight >= logs.scrollHeight - 2;
-        logs.textContent = text;
+        logs.hidden = !hasLogs;
+        logs.replaceChildren(...entries.map(log => {
+          const time = new Date(log.timestamp).toLocaleTimeString();
+          const phase = log.phase === 'response' ? '响应' : '请求';
+          const message = make('div', '', 'rule-script-output-entry');
+          message.append(
+            make('div', `${time} · ${phase} · ${log.url}`, 'muted'),
+            make('pre', log.text, log.error ? 'rule-script-output-error' : ''),
+          );
+          return message;
+        }));
         if (tail) logs.scrollTop = logs.scrollHeight;
       }
-      timer = setTimeout(refresh, 1500);
+      since = data?.revision ?? since;
+      status.textContent = error ?? (hasLogs ? '' : '暂无脚本日志');
+      status.hidden = !status.textContent;
+      timer = setTimeout(refresh, filter.value_id ? 250 : 1500);
     });
   }
-  root.append(workspaceButton('刷新', refresh), status, logs);
+  if (!filter.value_id) root.append(workspaceButton('刷新', refresh));
+  root.append(status, logs);
   queueMicrotask(refresh);
 }
 

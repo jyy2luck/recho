@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::Utc;
-use rquickjs::{Context, Runtime};
+use rquickjs::{Context, Runtime, function::Func};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -23,6 +23,7 @@ pub use edits::preview as preview_edit;
 pub use script_files::{ScriptTemplateContent, capture_script_template, template_rule_line};
 
 use crate::{
+    script_console::ScriptLog,
     storage::atomic_write,
     whistle::{Compiled, Resolved, RewriteKind, RuleFile, Workspace},
     wire::{
@@ -235,7 +236,7 @@ fn validate_values(input: Value) -> Result<Vec<RuleValue>> {
             ValueKind::Json => serde_json::from_str::<Value>(&value.text)
                 .map(|_| ())
                 .map_err(Error::bad),
-            ValueKind::Javascript => javascript(&value.text, None, None, true, 100).map(|_| ()),
+            ValueKind::Javascript => javascript(&value.text, None, None, None, 100).map(|_| ()),
             ValueKind::Python => crate::python::validate(&value.text),
         };
         result.map_err(|error| Error::bad(format!("Value {:?}: {error}", value.name)))?;
@@ -329,6 +330,7 @@ struct ResolvedValues {
     body: Option<Arc<str>>,
     script: Option<Arc<str>>,
     python: Option<Arc<str>>,
+    script_id: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -399,6 +401,7 @@ impl Action {
                 .as_deref()
                 .map(|id| values.resolve(id, "pythonValue", &[ValueKind::Python]))
                 .transpose()?,
+            script_id: None,
         };
         Ok(())
     }
@@ -543,7 +546,7 @@ impl Action {
             }
         }
         if let Some(source) = &self.script {
-            javascript(source, None, None, true, 100)?;
+            javascript(source, None, None, None, 100)?;
         }
         Ok(())
     }
@@ -1092,30 +1095,58 @@ fn javascript(
     source: &str,
     request: Option<&RequestData>,
     response: Option<&ResponseData>,
-    compile: bool,
+    log: Option<&ScriptLog>,
     timeout: u64,
 ) -> Result<Value> {
     let runtime = Runtime::new().map_err(Error::bad)?;
-    // The engine has no host bindings; limits contain accidents in trusted local scripts.
+    // Resource limits contain accidents in trusted local scripts.
     runtime.set_memory_limit(32 * 1024 * 1024);
     runtime.set_max_stack_size(512 * 1024);
     let deadline = Instant::now() + Duration::from_millis(timeout);
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
     let context = Context::full(&runtime).map_err(Error::bad)?;
     context.with(|ctx| {
-        let code = if compile {
-            format!("new Function({}); 'null'", serde_json::to_string(&format!("\"use strict\";\n{source}"))?)
-        } else {
+        let code = if let Some(log) = log {
+            let log = log.clone();
+            ctx.globals().set("__recho_console", Func::from(move |text: String| log.write(text.as_bytes())))
+                .map_err(Error::bad)?;
+            ctx.eval::<(), _>(r#"
+                (() => {
+                    const write = globalThis.__recho_console;
+                    delete globalThis.__recho_console;
+                    const print = (...items) => write(items.map(item => {
+                        if (typeof item === 'object' && item !== null) {
+                            try { return JSON.stringify(item); } catch {}
+                        }
+                        return String(item);
+                    }).join(' ').slice(0, 65536) + '\n');
+                    globalThis.console = {log: print, info: print, warn: print, error: print, debug: print};
+                })()
+            "#).map_err(Error::bad)?;
             format!("\"use strict\";\nglobalThis.request = {}; globalThis.response = {};\nconst noCodegen = function() {{ throw new Error('Code generation from strings disallowed'); }}; Function.prototype.constructor = noCodegen; globalThis.Function = noCodegen; globalThis.eval = noCodegen;\n{source}\n;JSON.stringify({{request, response}})", serde_json::to_string(&request)?, serde_json::to_string(&response)?)
+        } else {
+            format!("new Function({}); 'null'", serde_json::to_string(&format!("\"use strict\";\n{source}"))?)
         };
         let result: rquickjs::Result<String> = ctx.eval(code);
         match result {
             Ok(encoded) => Ok(serde_json::from_str(&encoded)?),
             Err(error) => {
-                if Instant::now() >= deadline { return Err(Error::bad(format!("Script execution timed out after {timeout} ms"))); }
+                if Instant::now() >= deadline {
+                    let message = format!("Script execution timed out after {timeout} ms");
+                    if let Some(log) = log { log.fail(&message); }
+                    return Err(Error::bad(message));
+                }
                 let exception = ctx.catch();
-                let message = if let Some(exception) = exception.into_exception() { exception.message().unwrap_or_else(|| error.to_string()) } else { error.to_string() };
-                Err(Error::bad(format!("JavaScript: {message}")))
+                let (message, stack) = if let Some(exception) = exception.as_exception() {
+                    (exception.message().unwrap_or_else(|| error.to_string()), exception.stack())
+                } else {
+                    (exception.as_string().and_then(|text| text.to_string().ok()).unwrap_or_else(|| error.to_string()), None)
+                };
+                let message = format!("JavaScript: {message}");
+                if let Some(log) = log {
+                    log.fail(&format!("{message}\n{}", stack.unwrap_or_default()));
+                }
+                Err(Error::bad(message))
             }
         }
     })
@@ -1993,6 +2024,10 @@ impl Rules {
                     let (updated, _, context) = crate::python::execute_for_rule(
                         Some(crate::python::RuleHook {
                             id: &rule.id,
+                            value_id: change
+                                .python_value
+                                .as_deref()
+                                .or(change.resolved.script_id.as_deref()),
                             reuse: reuse.then_some(&self.python_workers),
                         }),
                         &executable,
@@ -2008,13 +2043,20 @@ impl Rules {
                 }
                 if let Some(source) = change.script() {
                     let current = scripted.as_ref().unwrap_or(&req);
+                    let log = ScriptLog::new(
+                        &current.url,
+                        "request",
+                        Some(&rule.id),
+                        change
+                            .script_value
+                            .as_deref()
+                            .or(change.resolved.script_id.as_deref()),
+                    );
+                    let result =
+                        javascript(source, Some(current), None, Some(&log), self.script_ms)?;
                     scripted = Some(
-                        serde_json::from_value::<RequestData>(
-                            javascript(source, Some(current), None, false, self.script_ms)?
-                                ["request"]
-                                .clone(),
-                        )?
-                        .validate()?,
+                        serde_json::from_value::<RequestData>(result["request"].clone())?
+                            .validate()?,
                     );
                 }
                 if let Some(updated) = scripted {
@@ -2111,6 +2153,10 @@ impl Rules {
                 let (_, updated, context) = crate::python::execute_for_rule(
                     Some(crate::python::RuleHook {
                         id: &rule.id,
+                        value_id: change
+                            .python_value
+                            .as_deref()
+                            .or(change.resolved.script_id.as_deref()),
                         reuse: reuse.then_some(&self.python_workers),
                     }),
                     &executable,
@@ -2132,10 +2178,18 @@ impl Rules {
             }
             if let Some(source) = change.script() {
                 let current = scripted.as_ref().unwrap_or(&res);
-                let updated = serde_json::from_value::<ResponseData>(
-                    javascript(source, Some(req), Some(current), false, self.script_ms)?["response"]
-                        .clone(),
-                )?;
+                let log = ScriptLog::new(
+                    &req.url,
+                    "response",
+                    Some(&rule.id),
+                    change
+                        .script_value
+                        .as_deref()
+                        .or(change.resolved.script_id.as_deref()),
+                );
+                let result =
+                    javascript(source, Some(req), Some(current), Some(&log), self.script_ms)?;
+                let updated = serde_json::from_value::<ResponseData>(result["response"].clone())?;
                 scripted = Some(if upgrading {
                     updated.validate_for_upgrade()?
                 } else {

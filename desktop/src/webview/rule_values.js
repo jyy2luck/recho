@@ -38,6 +38,14 @@ const valueJsonReasons = {
 function decorateValueSource(view, form, source, entry) {
   if (Object.hasOwn(scriptFileKinds, entry.kind)) {
     decorateRuleSource(source, entry.kind);
+    const field = source.closest('label');
+    const split = make('div', '', 'rule-value-script-split');
+    const consolePanel = make('section', '', 'rule-script-console rule-value-script-console');
+    consolePanel.setAttribute('aria-label', '脚本控制台');
+    consolePanel.append(make('strong', '脚本控制台'));
+    appendScriptLogs(consolePanel, {value_id: entry.id});
+    field.replaceWith(split);
+    split.append(field, consolePanel);
     return;
   }
   decorateRuleSource(source, 'text');

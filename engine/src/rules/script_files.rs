@@ -214,6 +214,7 @@ pub(crate) fn resolve_operand(
     } else {
         resolved.resolved.script = Some(source);
     }
+    resolved.resolved.script_id = Some(id.clone());
     bindings.insert(name.to_owned(), id);
     Ok(resolved)
 }
@@ -229,10 +230,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let rules = Rules::open(directory.path(), 1_000, 1_000);
         let scripts = json!([
-            {"id":"req","group":"My Folder","name":"check","kind":"javascript",
-             "text":"request.headers['x-checked'] = 'first';"},
-            {"id":"res","group":"B","name":"check","kind":"python",
-             "text":"def onResponse(context, response):\n    response.headers['x-format'] = response.request.headers['x-checked']\n    return response\n"}
+            {"id":"text-console-req","group":"My Folder","name":"check","kind":"javascript",
+             "text":"request.headers['x-checked'] = 'first'; console.log('first');"},
+            {"id":"text-console-res","group":"B","name":"check","kind":"python",
+             "text":"def onResponse(context, response):\n    response.headers['x-format'] = response.request.headers['x-checked']\n    print(response.headers['x-format'])\n    return response\n"}
         ]);
         rules.set_values(scripts.clone(), &json!([])).unwrap();
         let text = "api.test/v1 reqScript://{My Folder.check} resScript://{B.check} includeFilter://m:GET # comment";
@@ -241,7 +242,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             saved["rules"][0]["scriptBindings"],
-            json!({"My Folder.check":"req","B.check":"res"})
+            json!({"My Folder.check":"text-console-req","B.check":"text-console-res"})
         );
         let request: RequestData = serde_json::from_value(json!({
             "method":"GET", "url":"https://api.test/v1/item", "headers":{}
@@ -251,7 +252,7 @@ mod tests {
         let mut moved = scripts.clone();
         moved[0]["name"] = json!("renamed");
         moved[0]["group"] = json!("Other/Sub");
-        moved[0]["text"] = json!("request.headers['x-checked'] = 'second';");
+        moved[0]["text"] = json!("request.headers['x-checked'] = 'second'; console.log('second');");
         rules.set_values(moved.clone(), &scripts).unwrap();
         rules.set_values(json!([moved[1]]), &moved).unwrap();
         assert!(
@@ -279,6 +280,34 @@ mod tests {
                 .unwrap();
             assert_eq!(output.headers["x-format"], expected);
         }
+        for (value_id, phase) in [
+            ("text-console-req", "request"),
+            ("text-console-res", "response"),
+        ] {
+            let logs = crate::script_console::logs(Some("text"), Some(value_id), None);
+            let logs = logs["logs"].as_array().unwrap();
+            assert_eq!(logs.len(), 2);
+            assert!(logs.iter().all(|log| log["phase"] == phase));
+            assert_eq!(logs[0]["text"], "first\n");
+            assert_eq!(logs[1]["text"], "second\n");
+        }
+        let mut broken = moved.clone();
+        broken[0]["text"] =
+            json!("function example() { throw new Error('JS console failure'); } example();");
+        reopened.set_values(broken, &moved).unwrap();
+        let selected = reopened.matching(&request);
+        assert!(
+            reopened
+                .apply_request(request.clone(), &selected)
+                .await
+                .is_err()
+        );
+        let logs = crate::script_console::logs(Some("text"), Some("text-console-req"), None);
+        let error = &logs["logs"][2];
+        assert_eq!(error["error"], true);
+        let stack = error["text"].as_str().unwrap();
+        assert!(stack.contains("JS console failure"));
+        assert!(stack.contains("at example"));
         let request = RequestData {
             method: "POST".into(),
             ..request

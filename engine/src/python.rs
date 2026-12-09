@@ -1,9 +1,11 @@
-use crate::wire::{Error, RequestData, ResponseData, Result};
+use crate::{
+    script_console::{CONSOLE_LIMIT, ERROR_LIMIT, ScriptLog, TRUNCATED},
+    wire::{Error, RequestData, ResponseData, Result},
+};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
     process::Stdio,
-    sync::{Arc, Mutex, Once, OnceLock},
+    sync::{Arc, Mutex, Once},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -12,9 +14,7 @@ use tokio::{
     sync::Semaphore,
 };
 
-static LOGS: OnceLock<Mutex<VecDeque<Value>>> = OnceLock::new();
 const OUTPUT_LIMIT: usize = 40 * 1024 * 1024;
-const CONSOLE_LIMIT: usize = 64 * 1024;
 const WORKER_IDLE: Duration = Duration::from_secs(2);
 const WORKER_MAX_CALLS: usize = 256;
 
@@ -49,6 +49,7 @@ struct Worker {
 #[derive(Clone, Copy)]
 pub(crate) struct RuleHook<'a> {
     pub id: &'a str,
+    pub value_id: Option<&'a str>,
     pub reuse: Option<&'a WorkerPool>,
 }
 
@@ -80,6 +81,7 @@ impl WorkerPool {
         phase: &'static str,
         source: &str,
         payload: impl FnOnce() -> Result<Vec<u8>>,
+        log: &ScriptLog,
     ) -> Result<(u8, Vec<u8>, String)> {
         let _slot = self.available.acquire().await.map_err(Error::bad)?;
         self.reaper.call_once(|| {
@@ -138,17 +140,24 @@ impl WorkerPool {
         };
         worker.input.write_all(&payload).await?;
         worker.input.write_all(b"\n").await?;
-        let mut header = [0u8; 10];
-        worker.output.read_exact(&mut header).await?;
-        let output_len = u32::from_le_bytes(header[1..5].try_into().unwrap()) as usize;
-        let console_len = u32::from_le_bytes(header[5..9].try_into().unwrap()) as usize;
-        if output_len > OUTPUT_LIMIT || console_len > CONSOLE_LIMIT || header[0] > 2 {
-            return Err(Error::bad("Invalid Python worker response"));
-        }
-        let mut output = vec![0; output_len];
-        worker.output.read_exact(&mut output).await?;
-        let mut errors = vec![0; console_len];
-        worker.output.read_exact(&mut errors).await?;
+        let mut header = [0u8; 6];
+        let mut errors = Vec::new();
+        let output = loop {
+            worker.output.read_exact(&mut header).await?;
+            let len = u32::from_le_bytes(header[1..5].try_into().unwrap()) as usize;
+            if header[0] == 3 && len > 0 && len <= CONSOLE_LIMIT - errors.len() {
+                let start = errors.len();
+                errors.resize(start + len, 0);
+                worker.output.read_exact(&mut errors[start..]).await?;
+                log.write(&errors[start..]);
+            } else if header[0] <= 2 && len <= OUTPUT_LIMIT {
+                let mut output = vec![0; len];
+                worker.output.read_exact(&mut output).await?;
+                break output;
+            } else {
+                return Err(Error::bad("Invalid Python worker response"));
+            }
+        };
         worker.calls += 1;
         if header[0] == 0 && worker.calls < WORKER_MAX_CALLS {
             worker.last_used = Instant::now();
@@ -157,7 +166,11 @@ impl WorkerPool {
                 idle.push(worker);
             }
         }
-        Ok((header[0], output, console(&errors, header[9] != 0)))
+        let truncated = header[5] != 0;
+        if truncated {
+            log.write(TRUNCATED.as_bytes());
+        }
+        Ok((header[0], output, console(&errors, truncated)))
     }
 }
 
@@ -168,24 +181,6 @@ pub fn default_executable() -> &'static str {
         "/usr/bin/python3"
     }
 }
-fn log(url: &str, phase: &str, text: &str, rule_id: Option<&str>) {
-    if text.is_empty() {
-        return;
-    }
-    let mut logs = LOGS
-        .get_or_init(|| Mutex::new(VecDeque::new()))
-        .lock()
-        .unwrap();
-    logs.push_back(
-        json!({"timestamp":chrono::Utc::now().to_rfc3339(),"url":url,"phase":phase,"text":text,"ruleId":rule_id}),
-    );
-    while logs.len() > 200 {
-        logs.pop_front();
-    }
-}
-pub fn logs() -> Value {
-    json!({"logs":LOGS.get_or_init(|| Mutex::new(VecDeque::new())).lock().unwrap().iter().cloned().collect::<Vec<_>>()})
-}
 pub fn validate(source: &str) -> Result<()> {
     if source.trim().is_empty() || source.len() > 1024 * 1024 {
         return Err(Error::bad("Python source must contain 1–1048576 bytes"));
@@ -195,6 +190,7 @@ pub fn validate(source: &str) -> Result<()> {
 async fn collect(
     mut pipe: impl AsyncRead + Unpin,
     limit: usize,
+    log: Option<&ScriptLog>,
 ) -> std::io::Result<(Vec<u8>, bool)> {
     let mut result = Vec::new();
     let mut truncated = false;
@@ -206,6 +202,9 @@ async fn collect(
         }
         let retain = count.min(limit.saturating_sub(result.len()));
         result.extend_from_slice(&buffer[..retain]);
+        if let Some(log) = log {
+            log.write(&buffer[..retain]);
+        }
         truncated |= retain < count;
     }
 }
@@ -230,7 +229,7 @@ fn start(executable: &str, reuse: bool) -> Result<Child> {
 fn console(errors: &[u8], truncated: bool) -> String {
     let mut errors = String::from_utf8_lossy(errors).into_owned();
     if truncated {
-        errors.push_str("\n[Console truncated at 64 KiB]");
+        errors.push_str(TRUNCATED);
     }
     errors
 }
@@ -275,25 +274,36 @@ pub(crate) async fn execute_for_rule(
             shared,
         })?)
     };
-    let rule_id = rule.map(|rule| rule.id);
     let phase = if response.is_some() {
         "response"
     } else {
         "request"
     };
+    let log = ScriptLog::new(
+        &request.url,
+        phase,
+        rule.map(|rule| rule.id),
+        rule.and_then(|rule| rule.value_id),
+    );
+    let mut failure = None;
     let result = tokio::time::timeout(Duration::from_millis(timeout.max(1)), async {
         let (output, errors) = if let Some(RuleHook {
             id,
             reuse: Some(pool),
+            ..
         }) = rule
         {
             let (status, output, errors) = pool
-                .exchange(executable, id, phase, source, payload)
+                .exchange(executable, id, phase, source, payload, &log)
                 .await?;
-            log(&request.url, phase, &errors, rule_id);
             match status {
                 0 => (output, errors),
-                1 => return Err(Error::bad(format!("Python hook failed: {errors}"))),
+                1 => {
+                    let traceback = String::from_utf8_lossy(&output);
+                    let error = Error::bad(format!("Python hook failed: {errors}{traceback}"));
+                    failure = Some(traceback.into_owned());
+                    return Err(error);
+                }
                 _ => return Err(Error::new(413, "Python hook output exceeds 40 MiB")),
             }
         } else {
@@ -310,18 +320,27 @@ pub(crate) async fn execute_for_rule(
             };
             let (write, output, errors, status) = tokio::join!(
                 write,
-                collect(output, OUTPUT_LIMIT),
-                collect(errors, CONSOLE_LIMIT),
+                collect(output, OUTPUT_LIMIT, None),
+                collect(errors, CONSOLE_LIMIT, Some(&log)),
                 child.wait()
             );
             let (errors, truncated) = errors?;
+            if truncated {
+                log.write(TRUNCATED.as_bytes());
+            }
             let errors = console(&errors, truncated);
-            log(&request.url, phase, &errors, rule_id);
+            let (output, truncated) = output?;
             if !status?.success() {
-                return Err(Error::bad(format!("Python hook failed: {errors}")));
+                let start = output.len().saturating_sub(ERROR_LIMIT);
+                if !output.is_empty() {
+                    failure = Some(String::from_utf8_lossy(&output[start..]).into_owned());
+                }
+                return Err(Error::bad(format!(
+                    "Python hook failed: {errors}{}",
+                    failure.as_deref().unwrap_or("")
+                )));
             }
             write?;
-            let (output, truncated) = output?;
             if truncated {
                 return Err(Error::new(413, "Python hook output exceeds 40 MiB"));
             }
@@ -346,10 +365,14 @@ pub(crate) async fn execute_for_rule(
     })
     .await;
     match result {
-        Ok(result) => result,
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(error)) => {
+            log.fail(failure.as_deref().unwrap_or(&error.message));
+            Err(error)
+        }
         Err(_) => {
             let message = format!("Python hook timed out after {timeout} ms");
-            log(&request.url, phase, &message, rule_id);
+            log.fail(&message);
             Err(Error::new(504, message))
         }
     }
@@ -358,6 +381,65 @@ pub(crate) async fn execute_for_rule(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn python_logs_are_visible_before_the_hook_exits() {
+        let directory = tempfile::tempdir().unwrap();
+        for reuse in [false, true] {
+            let release = directory.path().join(reuse.to_string());
+            let path = serde_json::to_string(release.to_str().unwrap()).unwrap();
+            let value_id = format!("stream-test-{reuse}");
+            let script_id = value_id.clone();
+            let pending = tokio::spawn(async move {
+                let pool = WorkerPool::default();
+                let source = format!(
+                    "import os, time\nprint('调试输出')\nwhile not os.path.exists({path}): time.sleep(0.01)\nprint('x' * 80_000)\nraise ValueError('stream failure')"
+                );
+                execute_for_rule(
+                    Some(RuleHook {
+                        id: "stream-test",
+                        value_id: Some(&script_id),
+                        reuse: reuse.then_some(&pool),
+                    }),
+                    "",
+                    &source,
+                    &RequestData {
+                        method: "GET".into(),
+                        url: "http://example.test/live".into(),
+                        headers: Default::default(),
+                        body: None,
+                        binary_body: None,
+                    },
+                    None,
+                    &Value::Null,
+                    5000,
+                )
+                .await
+            });
+            tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    let logs = crate::script_console::logs(None, Some(&value_id), None);
+                    if logs["logs"][0]["text"] == "调试输出\n" {
+                        assert_eq!(logs["logs"][0]["ruleId"], "stream-test");
+                        assert_eq!(logs["logs"][0]["phase"], "request");
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(!pending.is_finished());
+            std::fs::write(release, []).unwrap();
+            assert!(pending.await.unwrap().is_err());
+            let logs = crate::script_console::logs(None, Some(&value_id), None);
+            assert_eq!(logs["logs"][0]["error"], true);
+            let output = logs["logs"][0]["text"].as_str().unwrap();
+            assert!(output.starts_with("调试输出\n"));
+            assert!(output.contains("[Console truncated at 64 KiB]\nTraceback"));
+            assert!(output.contains("ValueError: stream failure"));
+        }
+    }
 
     #[tokio::test]
     async fn reused_worker_refreshes_namespace_and_retires_after_errors() {
@@ -382,6 +464,7 @@ def onRequest(context, request):
                 execute_for_rule(
                     Some(RuleHook {
                         id: "worker-test",
+                        value_id: None,
                         reuse: Some(pool),
                     }),
                     "",
@@ -476,7 +559,11 @@ def onRequest(context, request):
             serde_json::from_str::<Value>(response.body.as_ref().unwrap()).unwrap()["x"],
             "1"
         );
-        assert!(logs().to_string().contains("shared-ok"));
+        assert!(
+            crate::script_console::logs(None, None, None)
+                .to_string()
+                .contains("shared-ok")
+        );
     }
     #[tokio::test]
     async fn python_timeout_drop_and_traceback_are_errors() {

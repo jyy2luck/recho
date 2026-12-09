@@ -2056,7 +2056,15 @@ impl Engine {
                     }).await.map_err(Error::bad)??;
                     Ok(json_reply(200, result))
                 }
-                ("GET", "/script-logs") => Ok(json_reply(200, crate::python::logs())),
+                ("GET", "/script-logs") => {
+                    let query: std::collections::HashMap<_, _> =
+                        url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).collect();
+                    Ok(json_reply(200, crate::script_console::logs(
+                        query.get("ruleId").map(|id| id.as_ref()),
+                        query.get("valueId").map(|id| id.as_ref()),
+                        query.get("since").and_then(|revision| revision.parse().ok()),
+                    )))
+                }
                 ("POST", "/rewrite/preview") => {
                     let input = self.read_json(&mut request).await?;
                     Ok(json_reply(200, crate::rules::preview_edit(input)?))

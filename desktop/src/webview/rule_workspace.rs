@@ -211,7 +211,11 @@ pub(super) enum Action {
         message: Option<BreakpointEdit>,
         drop: bool,
     },
-    ScriptLogs,
+    ScriptLogs {
+        rule_id: Option<String>,
+        value_id: Option<String>,
+        since: u64,
+    },
     ScriptRuntime {
         executable: Option<String>,
         expected: Option<String>,
@@ -591,7 +595,22 @@ pub(super) async fn run(
             }
             engine.request("POST", &path, body).await
         }
-        Action::ScriptLogs => engine.request("GET", "/script-logs", Value::Null).await,
+        Action::ScriptLogs {
+            rule_id,
+            value_id,
+            since,
+        } => {
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            query.append_pair("since", &since.to_string());
+            if let Some(id) = rule_id {
+                query.append_pair("ruleId", &id);
+            }
+            if let Some(id) = value_id {
+                query.append_pair("valueId", &id);
+            }
+            let path = format!("/script-logs?{}", query.finish());
+            engine.request("GET", &path, Value::Null).await
+        }
         Action::ScriptRuntime {
             executable,
             expected,

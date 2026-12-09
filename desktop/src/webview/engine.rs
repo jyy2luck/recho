@@ -1013,6 +1013,15 @@ async fn run(
                     publish(Message::RecordWorkspace { request, data, error });
                     Ok(())
                 }
+                Some(Command::RuleWorkspace { request, action: action @ rule_workspace::Action::ScriptLogs { .. } }) => {
+                    let result = rule_workspace::run(&engine, &mut rule_workspace::Transfer::default(), action).await;
+                    let (data, error) = match result {
+                        Ok(data) => (Some(data), None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    publish(Message::RuleWorkspace { request, data, error });
+                    Ok(())
+                }
                 Some(Command::RuleWorkspace { request, action }) => {
                     if let Some(mut transfer) = transfer.take() {
                         let engine = &engine;

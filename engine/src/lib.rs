@@ -13,6 +13,7 @@ mod protocol_client;
 mod python;
 mod raw_client;
 mod rules;
+mod script_console;
 mod server;
 mod settings;
 mod storage;

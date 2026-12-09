@@ -646,7 +646,7 @@ async fn capture_python_rules_beyond_free_quota_keep_their_own_console_output() 
         .apply_response_flow(&req, response(), &selected, &mut shared, &mut changes)
         .await
         .unwrap();
-    let logs = crate::python::logs();
+    let logs = crate::script_console::logs(None, None, None);
     assert_eq!(changes.len(), 8);
     assert!(changes.iter().enumerate().all(|(index, change)| {
         change.script && change.response == (index >= 4) && change.parts == [RulePart::Headers]
@@ -673,6 +673,7 @@ async fn capture_python_rules_beyond_free_quota_keep_their_own_console_output() 
         crate::python::execute_for_rule(
             Some(crate::python::RuleHook {
                 id: "console-local-error",
+                value_id: None,
                 reuse: None,
             }),
             crate::python::default_executable(),
@@ -685,7 +686,7 @@ async fn capture_python_rules_beyond_free_quota_keep_their_own_console_output() 
         .await
         .is_err()
     );
-    let logs = crate::python::logs();
+    let logs = crate::script_console::logs(Some("console-local-error"), None, None);
     let error = logs["logs"]
         .as_array()
         .unwrap()

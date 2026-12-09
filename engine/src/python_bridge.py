@@ -282,16 +282,26 @@ class Console(io.TextIOBase):
     encoding = 'utf-8'
     limit = 64 * 1024
 
-    def __init__(self):
-        self.data = bytearray()
+    def __init__(self, outgoing):
+        self.outgoing = outgoing
+        self.size = 0
         self.truncated = False
 
     def write(self, text):
-        limit = self.limit - len(self.data)
+        limit = self.limit - self.size
         chunk = text[:limit].encode('utf-8', errors='replace')
-        self.data.extend(chunk[:limit])
         self.truncated |= len(chunk) > limit or len(text) > limit
+        chunk = chunk[:limit]
+        if chunk:
+            self.size += len(chunk)
+            self.outgoing.write(struct.pack('<BI?', 3, len(chunk), False))
+            self.outgoing.write(chunk)
+            self.outgoing.flush()
         return len(text)
+
+
+def exception_output():
+    return traceback.format_exc().encode('utf-8', errors='replace')[-16 * 1024:]
 
 
 def worker():
@@ -303,7 +313,7 @@ def worker():
         for fd in (0, 1, 2):
             os.dup2(null.fileno(), fd)
     for line in incoming:
-        console = Console()
+        console = Console(outgoing)
         status = 0
         with contextlib.redirect_stderr(console):
             try:
@@ -311,11 +321,9 @@ def worker():
                 if len(result) > 40 * 1024 * 1024:
                     status, result = 2, b''
             except BaseException:
-                traceback.print_exc()
-                status, result = 1, b''
-        outgoing.write(struct.pack('<BII?', status, len(result), len(console.data), console.truncated))
+                status, result = 1, exception_output()
+        outgoing.write(struct.pack('<BI?', status, len(result), console.truncated))
         outgoing.write(result)
-        outgoing.write(console.data)
         outgoing.flush()
         if status:
             return
@@ -329,5 +337,5 @@ if __name__ == '__main__':
         else:
             json.dump(invoke(json.load(sys.stdin)), sys.stdout, ensure_ascii=False, allow_nan=False)
     except BaseException:
-        traceback.print_exc(file=sys.stderr)
+        sys.stdout.buffer.write(exception_output())
         sys.exit(1)
