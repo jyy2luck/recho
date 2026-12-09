@@ -40,6 +40,8 @@ function decorateValueSource(view, form, source, entry) {
     decorateRuleSource(source, entry.kind);
     return;
   }
+  decorateRuleSource(source, 'text');
+  const editor = source.closest('.rule-plain-editor');
 
   const toolbar = make('div', '', 'workspace-toolbar rule-value-toolbar');
   const language = selectOptions([['text', 'TXT'], ['json', 'JSON']], entry.kind || 'text');
@@ -72,7 +74,7 @@ function decorateValueSource(view, form, source, entry) {
   });
   function updateLanguage() {
     format.disabled = language.value !== 'json';
-    source.classList.toggle('rule-value-text', language.value === 'text');
+    editor.classList.toggle('rule-value-text', language.value === 'text');
   }
   language.addEventListener('change', () => {
     const key = view.selected;

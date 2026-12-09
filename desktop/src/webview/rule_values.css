@@ -1,6 +1,25 @@
 .rule-value-toolbar { justify-content: flex-end; margin: 0; }
 .rule-workspace-row > button:has(.rule-value-kind) { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 5px; }
 .rule-value-kind { font-size: 16px; }
-.rule-text-editor textarea.rule-value-text { font-family: inherit; }
+.rule-plain-editor { font-family: ui-monospace, monospace; font-size: inherit; font-variant-ligatures: normal; tab-size: inherit; }
+.rule-plain-editor.rule-value-text { font-family: inherit; }
+.rule-plain-editor textarea { white-space: pre-wrap; -webkit-text-fill-color: currentColor; }
+.rule-plain-editor .rule-source-gutter > span { inset-inline-start: 100%; inset-inline-end: auto; }
+.rule-plain-editor [data-line] {
+  display: block;
+  position: relative;
+  min-height: 1lh;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  visibility: hidden;
+}
+.rule-plain-editor [data-line]::before {
+  content: attr(data-line);
+  position: absolute;
+  inset: 0 calc(100% + 16px) auto auto;
+  font-variant-numeric: tabular-nums;
+  visibility: visible;
+}
 .rule-value-diagnostic { color: var(--danger); }
 .rule-value-diagnostic:empty { display: none; }

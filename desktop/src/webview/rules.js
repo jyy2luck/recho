@@ -431,28 +431,38 @@ function highlightScriptLine(line, syntax, delimiter, content) {
 }
 
 function decorateRuleSource(source, language, operations = ruleOperations) {
+  const plain = language === 'text';
   const syntax = scriptSyntax[language];
   const field = source.parentElement;
   const editor = make('span', '', 'rule-source-editor');
+  if (plain) editor.classList.add('rule-plain-editor');
   if (syntax) editor.classList.add('rule-code-editor');
   const gutter = make('span', '', 'rule-source-gutter');
   const numbers = make('span');
   const panel = make('span', '', 'rule-source-panel');
-  const overlay = make('span', '', 'rule-source-overlay');
-  const content = make('span');
+  const overlay = plain ? null : make('span', '', 'rule-source-overlay');
+  const content = overlay && make('span');
   gutter.setAttribute('aria-hidden', 'true');
-  overlay.setAttribute('aria-hidden', 'true');
   gutter.append(numbers);
-  overlay.append(content);
-  panel.append(overlay, source);
+  if (overlay) {
+    overlay.setAttribute('aria-hidden', 'true');
+    overlay.append(content);
+    panel.append(overlay);
+    source.wrap = 'off';
+  }
+  panel.append(source);
   editor.append(gutter, panel);
   field.classList.add('rule-source-field');
   field.append(editor);
-  source.wrap = 'off';
 
   let lines, styles, renderedStart, renderedEnd;
   function render() {
     const {clientWidth, clientHeight, scrollTop, scrollLeft} = source;
+    if (plain) {
+      numbers.style.width = `${clientWidth}px`;
+      numbers.style.transform = `translateY(${-scrollTop}px)`;
+      return;
+    }
     if (!clientHeight) return;
     const style = getComputedStyle(source);
     const lineHeight = parseFloat(style.lineHeight);
@@ -480,7 +490,26 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
   }
 
   function update() {
+    const previous = lines ?? [];
     lines = source.value.split('\n');
+    editor.style.setProperty('--rule-line-digits', `${String(lines.length).length}ch`);
+    if (plain) {
+      // Match the textarea's wrapping so each number stays on its logical line.
+      while (numbers.childElementCount > lines.length) numbers.lastElementChild.remove();
+      const rows = document.createDocumentFragment();
+      for (const [index, line] of lines.entries()) {
+        if (index < previous.length) {
+          if (previous[index] !== line) numbers.children[index].textContent = line;
+          continue;
+        }
+        const row = make('span', line);
+        row.dataset.line = index + 1;
+        rows.append(row);
+      }
+      numbers.append(rows);
+      render();
+      return;
+    }
     let embedded = false;
     let delimiter = '';
     styles = lines.map(line => {
@@ -495,7 +524,6 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
       }
       return embedded ? 'rule-operand' : '';
     });
-    editor.style.setProperty('--rule-line-digits', `${String(lines.length).length}ch`);
     renderedStart = undefined;
     render();
   }
