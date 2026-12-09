@@ -809,6 +809,7 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
   event?.stopPropagation();
   closeRuleTreeMenu?.();
   if (view.busy) return;
+  const folder = anchor.matches('summary[data-folder]') ? anchor : null;
   const menu = make('div', '', 'menu-items capture-tab-menu rule-tree-menu');
   menu.setAttribute('role', 'menu');
   const listeners = new AbortController();
@@ -816,10 +817,12 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
   function close(focus = false) {
     listeners.abort();
     menu.remove();
+    folder?.removeAttribute('data-rule-menu-open');
     closeRuleTreeMenu = null;
     if (focus && anchor.isConnected) anchor.focus({preventScroll: true});
   }
   closeRuleTreeMenu = close;
+  folder?.setAttribute('data-rule-menu-open', '');
   let buttons;
   let parentLabel;
   const owner = view.target.closest('dialog') ?? document.body;
