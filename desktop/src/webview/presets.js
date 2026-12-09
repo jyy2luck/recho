@@ -9,16 +9,21 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
   const caption = document.createElement('span');
   toggle.append(icon, caption);
   const menu = document.createElement('div');
-  menu.className = 'menu-items';
-  menu.style.cssText = 'z-index:10;inset:100% 0 auto auto;overflow:auto;min-width:200px;max-width:360px';
+  menu.className = 'menu-items search-preset-menu';
   menu.hidden = true;
-  container.append(toggle, menu);
+  const submenu = document.createElement('div');
+  submenu.className = 'menu-items search-preset-submenu';
+  submenu.id = 'search-preset-actions';
+  submenu.setAttribute('role', 'menu');
+  submenu.hidden = true;
+  container.append(toggle, menu, submenu);
   document.querySelector('[data-action="conditions"]').before(container);
   let entries = {};
   let loading = false;
   let requested = false;
   let selected;
   let pendingRename;
+  let submenuTrigger;
 
   function activeGroupKey({any, items}) {
     const keys = [];
@@ -49,8 +54,18 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
   }
 
   function close() {
+    closeSubmenu();
     menu.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
+  }
+
+  function closeSubmenu(restoreFocus = false) {
+    const trigger = submenuTrigger;
+    if (!trigger) return;
+    submenuTrigger = undefined;
+    submenu.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) trigger.focus({preventScroll: true});
   }
 
   function request(action, data) {
@@ -104,23 +119,46 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
     entry.focus();
   }
 
-  function managePreset(name) {
-    const actions = document.createElement('div');
-    actions.className = 'preference-list';
-    actions.append(
+  function managePreset(name, trigger) {
+    if (trigger === submenuTrigger) {
+      closeSubmenu(true);
+      return;
+    }
+    closeSubmenu();
+    const actions = [
       menuButton('重命名', () => editName(name)),
-      menuButton('复制分享内容', () => request('copy', {name})),
+      menuButton('复制分享内容', () => {
+        close();
+        toggle.focus();
+        request('copy', {name});
+      }),
       menuButton('删除已保存搜索…', () => {
         const confirmation = document.createElement('p');
         confirmation.textContent = `删除「${name}」？`;
-        dialog('删除已保存搜索', confirmation, () => request('remove', {name}), '删除');
+        close();
+        dialog('删除已保存搜索', confirmation, () => request('remove', {name}), '删除', {danger: true});
       }),
-    );
-    close();
-    dialog(name, actions);
+    ];
+    for (const action of actions) action.setAttribute('role', 'menuitem');
+    submenu.replaceChildren(...actions);
+    submenu.setAttribute('aria-labelledby', trigger.id);
+    submenuTrigger = trigger;
+    trigger.setAttribute('aria-expanded', 'true');
+    submenu.hidden = false;
+
+    const row = trigger.parentElement.getBoundingClientRect();
+    const bounds = submenu.getBoundingClientRect();
+    const parent = menu.getBoundingClientRect();
+    const right = parent.right + 4;
+    const left = parent.left - bounds.width - 4;
+    const x = right + bounds.width <= innerWidth - 4 ? right : left;
+    submenu.style.left = `${Math.max(4, Math.min(x, innerWidth - bounds.width - 4))}px`;
+    submenu.style.top = `${Math.max(4, Math.min(row.top, innerHeight - bounds.height - 4))}px`;
+    actions[0].focus({preventScroll: true});
   }
 
   function render() {
+    closeSubmenu();
     const conditions = getConditions();
     const active = conditions.items.length > 0;
     menu.replaceChildren(
@@ -133,22 +171,26 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
       refreshSelection();
       close();
     }));
-    if (Object.keys(entries).length) menu.append(document.createElement('hr'));
+    let index = 0;
     for (const [name, preset] of Object.entries(entries)) {
       const row = document.createElement('div');
-      row.style.cssText = 'display:flex;gap:4px';
+      row.className = 'search-preset-row';
       const choice = menuButton(name, () => {
         selected = name;
         applyConditions(preset);
         refreshSelection();
         close();
       });
-      choice.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis';
+      choice.className = 'search-preset-link';
       choice.title = name;
       choice.setAttribute('aria-pressed', selected === name && key(preset) === key(conditions));
-      const manage = menuButton('…', () => managePreset(name), loading);
-      manage.style.cssText = 'width:auto;flex:none';
+      const manage = menuButton('›', event => managePreset(name, event.currentTarget), loading);
+      manage.className = 'search-preset-more';
+      manage.id = `search-preset-more-${index++}`;
       manage.setAttribute('aria-label', `管理 ${name}`);
+      manage.setAttribute('aria-haspopup', 'menu');
+      manage.setAttribute('aria-controls', submenu.id);
+      manage.setAttribute('aria-expanded', 'false');
       row.append(choice, manage);
       menu.append(row);
     }
@@ -165,10 +207,35 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
     menu.hidden = false;
     toggle.setAttribute('aria-expanded', 'true');
   });
-  document.addEventListener('pointerdown', event => { if (!menu.hidden && !container.contains(event.target)) close(); }, true);
+  document.addEventListener('pointerdown', event => {
+    if (!container.contains(event.target)) close();
+    else if (event.target !== submenuTrigger && !submenu.contains(event.target)) closeSubmenu();
+  }, true);
+  menu.addEventListener('scroll', () => closeSubmenu(submenu.contains(document.activeElement)));
   window.addEventListener('resize', close);
   container.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !menu.hidden) { close(); toggle.focus(); }
+    if (menu.hidden) return;
+    if (!submenu.hidden && (event.key === 'Escape' || event.key === 'ArrowLeft')) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSubmenu(true);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      toggle.focus();
+    } else if (event.key === 'ArrowRight' && event.target.matches('.search-preset-more:enabled')) {
+      event.preventDefault();
+      event.target.click();
+    } else if (submenu.contains(event.target) && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      const actions = Array.from(submenu.children);
+      const offset = event.key === 'ArrowUp' ? -1 : 1;
+      actions[(actions.indexOf(event.target) + offset + actions.length) % actions.length].focus();
+    }
+  });
+  container.addEventListener('focusout', event => {
+    if (event.relatedTarget && !container.contains(event.relatedTarget)) close();
   });
   refreshSelection();
 

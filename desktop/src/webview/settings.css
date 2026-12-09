@@ -242,3 +242,29 @@
   --warning: #7e5108;
   --key: #325a85;
 }
+
+.search-preset-menu {
+  z-index: 10;
+  inset: 100% 0 auto auto;
+  overflow: auto;
+  min-width: min(200px, calc(100vw - 8px));
+  max-width: min(360px, calc(100vw - 8px));
+}
+.search-preset-row { display: flex; border-radius: 5px; }
+.search-preset-row:is(:hover, :focus-within, :has(> [aria-expanded="true"])) {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+  background: var(--hover);
+}
+.search-preset-row > button:enabled:is(:hover, :active) { border-color: transparent; background: transparent; }
+.search-preset-row > .search-preset-link { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.search-preset-row > .search-preset-more { flex: none; width: 28px; padding-inline: 0; text-align: center; }
+.search-preset-submenu {
+  position: fixed;
+  z-index: 11;
+  inset: 0 auto auto 0;
+  min-width: min(180px, calc(100vw - 8px));
+  max-width: calc(100vw - 8px);
+  max-height: calc(100dvh - 8px);
+  overflow: auto;
+}
