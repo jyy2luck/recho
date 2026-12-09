@@ -79,11 +79,6 @@ enum HostCommand {
         part: String,
         order: Vec<String>,
     },
-    SaveRuleTrash {
-        request: u64,
-        id: String,
-        item: Option<serde_json::Value>,
-    },
     SaveScriptTemplates {
         request: u64,
         library: script_templates::Library,
@@ -151,6 +146,8 @@ struct RuleWorkspace {
     drafts: BTreeMap<String, RuleDraft>,
     folders: RuleFolders,
     tree_order: BTreeMap<String, Vec<String>>,
+    // Preserve entries from the previous recycle bin when rewriting the workspace.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     trash: BTreeMap<String, serde_json::Value>,
     templates: script_templates::Library,
 }
@@ -656,26 +653,6 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
             Event::UserEvent(UiEvent::Host(HostCommand::RuleTreeOrder { part, order })) => {
                 rule_workspace.tree_order.insert(part, order);
                 save_rule_workspace(&rule_workspace);
-            }
-            Event::UserEvent(UiEvent::Host(HostCommand::SaveRuleTrash { request, id, item })) => {
-                let previous = rule_workspace.trash.remove(&id);
-                if let Some(item) = item {
-                    rule_workspace.trash.insert(id.clone(), item);
-                }
-                let result = match &rule_workspace_error {
-                    Some(error) => Err(error.clone()),
-                    None => rule_workspace.save(&rule_workspace_path),
-                };
-                if result.is_err() {
-                    rule_workspace.trash.remove(&id);
-                    if let Some(previous) = previous {
-                        rule_workspace.trash.insert(id, previous);
-                    }
-                }
-                deliver(&webview, &Message::RuleWorkspace {
-                    request, data: None,
-                    error: result.err().map(|error| format!("无法保存回收站：{error}")),
-                });
             }
             Event::UserEvent(UiEvent::Host(HostCommand::SearchPresets {
                 action,

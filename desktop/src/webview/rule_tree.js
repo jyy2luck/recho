@@ -1,7 +1,6 @@
 const ruleDrafts = new Map(Object.entries(startupRuleWorkspace.drafts ?? {}));
 const ruleFolders = {files: [], values: [], script_rules: [], scripts: [], ...startupRuleWorkspace.folders};
 const ruleTreeOrders = startupRuleWorkspace.tree_order ?? {};
-const ruleTrash = new Map(Object.entries(startupRuleWorkspace.trash ?? {}));
 const scriptFileKinds = {python: 'Python', javascript: 'JavaScript'};
 const scriptRuleOperations = ['reqScript', 'resScript', 'includeFilter', 'excludeFilter'];
 const ruleTreeNames = {
@@ -346,7 +345,6 @@ function ruleRowDraft(view, key, dirty) {
 function ruleRowDelete(view, title, remove) {
   const actions = make('span', '', 'rule-row-delete');
   function close() {
-    actions.classList.remove('rule-row-delete-confirming');
     actions.replaceChildren(open);
     view.closeRuleDelete = null;
   }
@@ -354,25 +352,28 @@ function ruleRowDelete(view, title, remove) {
     if (view.busy) return;
     view.closeRuleDelete?.();
     view.closeRuleDelete = close;
-    actions.classList.add('rule-row-delete-confirming');
     actions.replaceChildren(yes, no);
     no.focus();
   });
-  const no = workspaceButton('取消', () => { close(); open.focus(); });
-  const yes = workspaceButton('移到回收站', () => {
+  const no = workspaceButton('', () => { close(); open.focus(); });
+  const yes = workspaceButton('', () => {
     if (view.busy) return;
     close();
     open.focus();
     remove();
   });
-  open.classList.add('icon-button');
-  const icon = make('i', '\ue872');
-  icon.setAttribute('aria-hidden', 'true');
-  open.append(icon);
-  open.setAttribute('aria-label', '删除「' + title + '」');
-  open.title = open.getAttribute('aria-label');
-  yes.setAttribute('aria-label', '将「' + title + '」移到回收站');
-  no.setAttribute('aria-label', '取消移到回收站');
+  for (const [button, glyph, label] of [
+    [open, '\ue872', '删除「' + title + '」'],
+    [yes, '\ue5ca', '永久删除「' + title + '」'],
+    [no, '\ue5cd', '取消删除'],
+  ]) {
+    button.classList.add('icon-button');
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    const icon = make('i', glyph);
+    icon.setAttribute('aria-hidden', 'true');
+    button.append(icon);
+  }
   actions.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !no.isConnected) return;
     event.preventDefault();
@@ -457,22 +458,19 @@ function remapRuleTreeOrder(view, keys) {
   }
 }
 
-function writeRuleTree(view, entries, done, failed) {
+function writeRuleTree(view, entries, done) {
   const expected = view.data[view.part];
   if (JSON.stringify(entries) === JSON.stringify(expected)) return done();
-  submitRuleTree(view, {type: 'save_tree', expected, entries}, done, failed);
+  submitRuleTree(view, {type: 'save_tree', expected, entries}, done);
 }
 
-function submitRuleTree(view, action, done, failed) {
+function submitRuleTree(view, action, done) {
   const source = view.editor.querySelector('[data-rule-source]');
   if (source) source.readOnly = true;
   ruleData(view, {...action, part: view.part}, data => {
     updateRuleTreeData(view, data);
     done();
-  }, error => {
-    if (source) source.readOnly = false;
-    if (error) failed?.();
-  });
+  }, () => { if (source) source.readOnly = false; });
 }
 
 function refreshRuleTree(view, key = view.selected) {
@@ -597,7 +595,7 @@ function placeNewRuleEntries(part, entries, order, added) {
   return entries.concat([...pending.values()]);
 }
 
-function deleteRuleTreeNode(view, key, title) {
+function deleteRuleTreeNode(view, key) {
   if (view.busy) return;
   const {part} = view;
   const entries = ruleTreeEntries(view);
@@ -608,81 +606,19 @@ function deleteRuleTreeNode(view, key, title) {
   const folders = node.path ? paths.filter(path => inRuleFolder(path, node.path)) : [];
   const removed = new Set(node.path ? [...folders.map(ruleFolderKey), ...[...entries].filter(([, item]) =>
     inRuleFolder(item.entry.group || '', node.path)).map(([id]) => id)] : [key]);
-  const current = view.data[part];
   const order = flattenRuleTree(children).map(item => item.key);
-  const item = {part, title, path: node.path, order, folders, removed: [...removed],
-    entries: current.filter(entry => removed.has(ruleTextKey(part, entry))),
-    drafts: [...ruleDrafts].filter(([id]) => removed.has(id)),
-  };
-  const id = Date.now() + '-' + ruleId();
-  const source = view.editor.querySelector('[data-rule-source]');
-  if (source) source.readOnly = true;
-  ruleData(view, {type: 'save_rule_trash', id, item}, () => {
-    ruleTrash.set(id, item);
-    writeRuleTree(view, current.filter(entry => !removed.has(ruleTextKey(part, entry))), () => {
-      for (const [key] of item.drafts) cacheRuleDraft(key, null);
-      saveRuleFolders(view, paths.filter(path => !folders.includes(path)));
-      saveRuleTreeOrder(view, order.filter(key => !removed.has(key)));
-      refreshRuleTree(view, removed.has(view.selected) ? null : view.selected);
-      report('已移到回收站');
-    }, () => ruleRequest({type: 'save_rule_trash', id}, (_data, error) => {
-      if (!error) ruleTrash.delete(id);
-    }));
-  }, () => { if (source) source.readOnly = false; });
-}
-
-function restoreRuleTreeNode(view, id, item) {
-  const {part} = view;
-  const entries = ruleTreeEntries(view);
-  if (item.path && ruleFolderPaths(view, entries).has(item.path) ||
-      [...item.entries, ...item.drafts.map(([, draft]) => draft.entry)].some(entry =>
-        ruleNameTaken(view, entry.name, entry.group) || entries.has(ruleTextKey(part, entry)))) {
-    view.error.textContent = '原位置已有同名条目，请重命名或移走后再恢复';
-    return;
+  const positions = view.data[part].flatMap((entry, index) => removed.has(ruleTextKey(part, entry)) ? [index] : []);
+  function deleted() {
+    for (const key of removed) cacheRuleDraft(key, null);
+    saveRuleFolders(view, paths.filter(path => !removed.has(ruleFolderKey(path))));
+    saveRuleTreeOrder(view, order.filter(key => !removed.has(key)));
+    const focused = view.items.contains(document.activeElement);
+    refreshRuleTree(view, removed.has(view.selected) ? null : view.selected);
+    if (focused) (view.items.querySelector('[data-rule-key][aria-pressed="true"]') ?? view.search).focus({preventScroll: true});
+    report('已删除');
   }
-  const order = flattenRuleTree(ruleTreeNodes(view, entries).children).map(node => node.key);
-  const removed = new Set(item.removed);
-  let index = order.length;
-  for (const key of item.order.toReversed()) {
-    if (removed.has(key)) order.splice(index, 0, key);
-    else if (order.includes(key)) index = order.indexOf(key);
-  }
-  writeRuleTree(view, placeNewRuleEntries(part, [...view.data[part]], order, item.entries), () => {
-    const saved = new Map(view.data[part].map(entry => [ruleTextKey(part, entry), entry]));
-    for (const [key, draft] of item.drafts) cacheRuleDraft(key, {...draft, previous: saved.get(key) ?? null});
-    saveRuleFolders(view, [...ruleFolders[part], ...item.folders]);
-    saveRuleTreeOrder(view, order);
-    openRuleTreePath(view, item.path ?? item.entries[0]?.group ?? item.drafts[0]?.[1].entry.group);
-    refreshRuleTree(view);
-    ruleData(view, {type: 'save_rule_trash', id}, () => {
-      ruleTrash.delete(id);
-      drawRuleTree(view);
-      showRuleTrash(view);
-      report('已恢复');
-    });
-  });
-}
-
-function showRuleTrash(view) {
-  if (view.busy) return;
-  view.treePrompt?.remove();
-  const panel = make('div', '', 'workspace-editor rule-tree-prompt rule-trash');
-  const close = workspaceButton('关闭', () => panel.remove());
-  const title = make('div', '', 'workspace-toolbar');
-  title.append(make('strong', '回收站'), close);
-  panel.append(title);
-  for (const [id, item] of [...ruleTrash].reverse()) {
-    if (item.part !== view.part) continue;
-    const row = make('div', '', 'workspace-toolbar');
-    row.append(make('span', item.path ?? item.title), workspaceButton('恢复', () => {
-      if (!view.busy) restoreRuleTreeNode(view, id, item);
-    }));
-    panel.append(row);
-  }
-  if (panel.childElementCount === 1) panel.append(make('p', '回收站为空', 'muted'));
-  view.actions.after(panel);
-  view.treePrompt = panel;
-  close.focus();
+  if (positions.length) submitRuleTree(view, {type: 'delete_tree', expected: view.data.treeRevision, positions}, deleted);
+  else deleted();
 }
 
 function createRuleTreeRow(view, group, label, apply, languages) {
@@ -1322,9 +1258,6 @@ function drawRuleTree(view) {
       [workspaceButton(ruleTreeNames[part][1], () => addRuleText(view, {group: activeGroup}))]),
     workspaceButton('新建文件夹', () => nameRuleFolder(view, ''))
   );
-  if ([...ruleTrash.values()].some(item => item.part === part)) {
-    actions.append(workspaceButton('回收站', () => showRuleTrash(view)));
-  }
   if (view.busy && !view.data) return;
   const tree = ruleTreeNodes(view, entries);
   if (view.treeCreation?.group && !tree.nodes.has(ruleFolderKey(view.treeCreation.group))) view.treeCreation = null;
@@ -1345,7 +1278,7 @@ function drawRuleTree(view) {
     summary.dataset.folder = path;
     summary.dataset.treeNode = key;
     summary.dataset.ruleDrag = '';
-    const {actions: deletion, open} = ruleRowDelete(view, name + '及其所有内容', () => deleteRuleTreeNode(view, key, name));
+    const {actions: deletion, open} = ruleRowDelete(view, name + '及其所有内容', () => deleteRuleTreeNode(view, key));
     deletion.addEventListener('click', event => event.stopPropagation());
     summary.append(deletion);
     folder.append(summary);
@@ -1375,7 +1308,6 @@ function drawRuleTree(view) {
         ['删除', () => open.click()],
         ['导入', () => openRuleTransfer({view, folder: path})],
         ['导出', () => exportRules(part === 'values', path)],
-        ['回收站', () => showRuleTrash(view)],
       ]);
     });
     return folder;
@@ -1417,7 +1349,7 @@ function drawRuleTree(view) {
     button.title = entry.name;
     button.dataset.ruleDrag = '';
     button.addEventListener('dblclick', () => saveRuleText(view, key, true));
-    const {actions: deletion, open} = ruleRowDelete(view, entry.name, () => deleteRuleTreeNode(view, key, entry.name));
+    const {actions: deletion, open} = ruleRowDelete(view, entry.name, () => deleteRuleTreeNode(view, key));
     button.addEventListener('contextmenu', event => {
       const current = ruleTreeEntries(view).get(key)?.entry;
       if (!current) return;

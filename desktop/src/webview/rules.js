@@ -26,7 +26,7 @@ const ruleViews = new Set();
 
 function ruleRequest(action, callback) {
   const request = ++ruleSequence;
-  const message = ['save_script_templates', 'save_rule_trash'].includes(action.type)
+  const message = action.type === 'save_script_templates'
     ? {...action, request} : {type: 'rule_workspace', request, action};
   if (new TextEncoder().encode(JSON.stringify(message)).length > 512 * 1024) {
     queueMicrotask(() => callback(null, '规则工作区请求超过 512 KiB 传输上限'));
@@ -47,7 +47,7 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
     if (!view.toolbar.isConnected) return;
     view.error.textContent = error || data?.error || '';
     if (!error) {
-      if (!data?.error && ['save', 'move', 'save_tree', 'reorder_tree', 'rewrite_kind', 'use_script_template'].includes(action.type)) view.changed = true;
+      if (!data?.error && ['save', 'move', 'save_tree', 'reorder_tree', 'delete_tree', 'rewrite_kind', 'use_script_template'].includes(action.type)) view.changed = true;
       callback(data);
     }
   });

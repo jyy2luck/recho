@@ -150,11 +150,7 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-workspace-row :is(.rule-row-title, small) { overflow-wrap: anywhere; }
 .rule-workspace-row small { color: var(--muted); }
 .rule-row-delete { display: flex; flex: none; align-self: center; justify-content: flex-end; gap: 2px; }
-.rule-row-delete-confirming button { padding-inline: 4px; }
 .rule-row-delete button:first-child:not(:only-child) { color: var(--danger); }
-.rule-workspace-row:has(> .rule-row-delete-confirming),
-.rule-tree-directory > summary:has(> .rule-row-delete-confirming) { flex-wrap: wrap; }
-.rule-row-delete-confirming { flex-basis: 100%; flex-wrap: wrap; white-space: normal; }
 .rule-row-draft { display: none; flex: none; color: var(--warning); }
 .rule-row-draft-visible { display: inline; }
 .rule-workspace-editor { display: grid; gap: 8px; min-width: 0; }
@@ -231,7 +227,6 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
   background: var(--surface);
   pointer-events: none;
 }
-.rule-trash { max-height: 35%; overflow: auto; }
 .rule-text-workspace .rule-workspace-editor,
 .rule-text-editor,
 .rule-text-editor > label:has(textarea) {

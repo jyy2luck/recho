@@ -6,7 +6,7 @@ use recho_core::native::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const RULES: &str = "/rules";
 const FILES: &str = "/rule-files";
@@ -172,6 +172,11 @@ pub(super) enum Action {
         part: Part,
         expected: String,
         order: Vec<(usize, Option<String>)>,
+    },
+    DeleteTree {
+        part: Part,
+        expected: String,
+        positions: Vec<usize>,
     },
     RewriteKind {
         kind: String,
@@ -437,6 +442,33 @@ pub(super) async fn run(
                 })
                 .collect::<Result<Vec<_>, &str>>()?;
             write(engine, part, current, reordered).await
+        }
+        Action::DeleteTree {
+            part,
+            expected,
+            positions,
+        } => {
+            if !part.text_tree() {
+                return Err("此工作区不支持文件树操作".into());
+            }
+            let current = load(engine, part).await?;
+            if current["treeRevision"].as_str() != Some(&expected) {
+                return Err("列表已变更，请刷新后重试".into());
+            }
+            let entries = current[part.endpoint().1]
+                .as_array()
+                .ok_or("工作区数据无效")?;
+            let positions = positions.into_iter().collect::<BTreeSet<_>>();
+            if positions.last().is_none_or(|index| *index >= entries.len()) {
+                return Err("要删除的条目无效".into());
+            }
+            let kept = entries
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !positions.contains(index))
+                .map(|(_, entry)| entry.clone())
+                .collect();
+            write(engine, part, current, kept).await
         }
         Action::RewriteKind {
             kind,
@@ -1218,7 +1250,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reorders_large_values_using_positions_and_folder_changes() {
+    async fn reorders_and_deletes_large_values_using_positions() {
         let directory = tempfile::tempdir().unwrap();
         let engine = DesktopEngine::start(directory.path().to_path_buf(), Some(0))
             .await
@@ -1277,6 +1309,37 @@ mod tests {
         assert_eq!(result["values"][1]["group"], "Parent/Folder");
         assert_eq!(result["values"][1]["text"], text);
         assert_ne!(result["treeRevision"], current["treeRevision"]);
+        let revision = result["treeRevision"].as_str().unwrap();
+        for (expected, positions) in [
+            (current["treeRevision"].as_str().unwrap(), vec![0]),
+            (revision, vec![2]),
+        ] {
+            assert!(
+                Box::pin(run(
+                    &engine,
+                    &mut transfer,
+                    Action::DeleteTree {
+                        part: Part::Values,
+                        expected: expected.into(),
+                        positions,
+                    },
+                ))
+                .await
+                .is_err()
+            );
+        }
+        let deleted = Box::pin(run(
+            &engine,
+            &mut transfer,
+            Action::DeleteTree {
+                part: Part::Values,
+                expected: revision.into(),
+                positions: vec![0],
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(deleted["values"], json!([result["values"][1]]));
         engine.stop().await;
     }
 }
