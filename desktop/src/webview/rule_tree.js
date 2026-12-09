@@ -1,6 +1,5 @@
 const ruleDrafts = new Map(Object.entries(startupRuleWorkspace.drafts ?? {}));
 const ruleFolders = {files: [], values: [], script_rules: [], scripts: [], ...startupRuleWorkspace.folders};
-const ruleValueKinds = {text: '文本', json: 'JSON', javascript: 'JavaScript', python: 'Python'};
 const scriptFileKinds = {python: 'Python', javascript: 'JavaScript'};
 const scriptRuleOperations = ['reqScript', 'resScript', 'includeFilter', 'excludeFilter'];
 const ruleTreeNames = {
@@ -44,6 +43,41 @@ function cacheRuleDraft(key, draft) {
 
 function reconcileRuleDrafts(view) {
   const {part, data} = view;
+  const oldPart = {files: 'script_rules', values: 'scripts'}[part];
+  if (oldPart && !data?.error && Array.isArray(data?.[part])) {
+    if (ruleFolders[oldPart].length) {
+      saveRuleFolders(view, [...ruleFolders[part], ...ruleFolders[oldPart]]);
+      saveRuleFolders({part: oldPart}, []);
+    }
+    for (const [key, draft] of [...ruleDrafts]) {
+      if (draft.part !== oldPart) continue;
+      const origin = draft.previous;
+      const {id, name, group, text} = draft.entry;
+      const base = origin?.name.trim().replace(/\p{Cc}/gu, '') || '脚本规则';
+      const stored = origin && data[part].findLast(entry => part === 'values' ? entry.id === id :
+        entry.text === origin.text && (entry.group || '') === (origin.group || '') &&
+        (entry.name === base || (entry.name.startsWith(base + ' ') && /^\d+$/.test(entry.name.slice(base.length + 1)))));
+      const entry = part === 'values' ? {...draft.entry} : {
+        name: stored && name === origin?.name ? stored.name : name,
+        group,
+        text,
+        enabled: stored?.enabled ?? false,
+      };
+      let nextKey = stored && ruleTextKey(part, stored);
+      if (!nextKey || ruleDrafts.has(nextKey)) {
+        const original = entry.name;
+        for (let suffix = 1; ruleNameTaken(view, entry.name, entry.group); suffix++) {
+          entry.name = original + '（旧草稿 ' + suffix + '）';
+        }
+        if (part === 'values' && stored) entry.id = ruleId();
+        nextKey = JSON.stringify([part, ruleId(), 'draft']);
+        cacheRuleDraft(nextKey, {part, previous: null, entry});
+      } else {
+        cacheRuleDraft(nextKey, {part, previous: stored, entry: {...stored, ...entry}});
+      }
+      cacheRuleDraft(key, null);
+    }
+  }
   const saved = new Map((data?.[part] ?? []).map(entry => [ruleTextKey(part, entry), entry]));
   for (const [key, draft] of [...ruleDrafts]) {
     if (draft.part !== part) continue;
@@ -86,7 +120,7 @@ function newRuleTextEntry(view, context) {
   const id = ruleId();
   switch (view.part) {
     case 'files':
-      return {...defaultRuleFile(view.rewriteKind, context), enabled: false};
+      return defaultRuleFile(context);
     case 'script_rules': {
       const pattern = context.url ? '$' + context.url.replace(/\s/g, encodeURIComponent) : 'api.example.com/search';
       const method = /^[A-Z]+$/i.test(context.method ?? '') ? ' includeFilter://m:' + context.method : '';
@@ -99,19 +133,19 @@ function newRuleTextEntry(view, context) {
       return {id, name: '新建脚本', group, kind, text};
     }
     default:
-      return {id, name: '新建 Value', group, kind: 'text', text: ''};
+      return newValueEntry(id, group, context.kind);
   }
 }
 
 function addRuleText(view, context) {
   if (view.busy || !view.data) return;
   const {part} = view;
-  if (!context.copy && !context.migrate && context.name === undefined) {
+  if (!context.copy && !context.migrate && !context.url && context.name === undefined) {
     ruleTreePrompt(view, ruleTreeNames[part][0] + '名称', '', (name, kind) => {
       if (!name) return '请输入名称';
       if (ruleNameTaken(view, name, context.group)) return '当前文件夹已存在同名条目';
-      addRuleText(view, {...context, name, kind});
-    }, undefined, '新建', part === 'scripts' ? scriptFileKinds : undefined);
+      addRuleText(view, {...context, name, kind: kind ?? context.kind});
+    }, undefined, '新建', part === 'values' && context.kind === 'python' ? scriptFileKinds : undefined);
     return;
   }
   let entry = newRuleTextEntry(view, context);
@@ -135,7 +169,9 @@ function addRuleText(view, context) {
   cacheRuleDraft(key, {part, previous: null, entry});
   view.search.value = '';
   openRuleTreePath(view, entry.group);
-  selectRuleText(view, key)?.focus();
+  const source = selectRuleText(view, key);
+  source?.focus();
+  if (source && context.url) source.setSelectionRange(source.value.length, source.value.length);
   drawRuleTree(view);
 }
 
@@ -158,25 +194,17 @@ function selectRuleText(view, key) {
   const form = make('div', '', 'workspace-editor rule-text-editor');
   const label = ruleTreeNames[part][0] + '内容';
   const source = ruleArea(form, label, entry.text);
-  if (part === 'values' && entry.kind === 'text') source.style.fontFamily = 'inherit';
   source.dataset.ruleSource = '';
   source.setAttribute('aria-label', label);
   source.closest('label').firstChild.remove();
   source.closest('label').classList.add('rule-source-field');
   const diagnostics = make('div', '', 'rule-text-diagnostics');
-  if (part === 'scripts') decorateRuleSource(source, entry.kind);
+  if (part === 'values') decorateValueSource(view, form, source, entry);
   if (part === 'files' || part === 'script_rules') {
     const operations = part === 'files' ? ruleOperations : scriptRuleOperations;
     decorateRuleSource(source, undefined, operations);
-    source.addEventListener('keydown', event => {
-      if (event.key !== 'Tab' || event.shiftKey || source.readOnly) return;
-      const prefix = source.value.slice(0, source.selectionStart).match(/(?:^|\s)([A-Za-z]+)$/)?.[1];
-      const operation = prefix && operations.find(operation => operation.toLowerCase().startsWith(prefix.toLowerCase()));
-      if (!operation) return;
-      event.preventDefault();
-      source.setRangeText(operation + '://', source.selectionStart - prefix.length, source.selectionEnd, 'end');
-      source.dispatchEvent(new Event('input', {bubbles: true}));
-    });
+    if (part === 'files') form.prepend(ruleSnippetToolbar(view, source));
+    attachRuleCompletion(source, form);
     for (const diagnostic of (view.data?.diagnostics ?? []).filter(item =>
       item.file === previous?.name && (item.group || '') === (previous?.group || ''))) {
       diagnostics.append(workspaceButton('第 ' + diagnostic.line + ' 行 · ' + diagnostic.message, () => focusRuleLine(source, diagnostic.line)));
@@ -527,12 +555,11 @@ function renameRuleText(view, key, entry, anchor) {
 
 let closeRuleTreeMenu;
 
-function ruleTreeMenu(view, event, options) {
-  event.preventDefault();
-  event.stopPropagation();
+function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
+  event?.preventDefault();
+  event?.stopPropagation();
   closeRuleTreeMenu?.();
   if (view.busy) return;
-  const anchor = event.currentTarget;
   const menu = make('div', '', 'menu-items capture-tab-menu rule-tree-menu');
   menu.setAttribute('role', 'menu');
   const listeners = new AbortController();
@@ -556,8 +583,9 @@ function ruleTreeMenu(view, event, options) {
   menu.style.left = menu.style.top = '0px';
   const origin = menu.getBoundingClientRect();
   const bounds = anchor.getBoundingClientRect();
-  const x = event.clientX || bounds.left;
-  const y = event.clientY || bounds.bottom;
+  const usePointer = event?.type === 'contextmenu';
+  const x = (usePointer && event.clientX) || bounds.left;
+  const y = (usePointer && event.clientY) || bounds.bottom;
   menu.style.left = Math.max(4, Math.min(x, innerWidth - origin.width - 4)) - origin.left + 'px';
   menu.style.top = Math.max(4, Math.min(y, innerHeight - origin.height - 4)) - origin.top + 'px';
   buttons[0]?.focus({preventScroll: true});
@@ -577,19 +605,244 @@ function ruleTreeMenu(view, event, options) {
   window.addEventListener('resize', () => close(), {signal});
 }
 
+function ruleMenuButton(view, label, choices) {
+  const menu = workspaceButton(label + ' ▾', event => ruleTreeMenu(view, event, choices));
+  menu.setAttribute('aria-haspopup', 'menu');
+  return menu;
+}
+
+const ruleSnippetChoices = new Map();
+const ruleMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+const ruleStatusCodes = [200, 400, 401, 403, 404, 429, 500, 503];
+
+function insertRuleSnippet(source, snippet) {
+  const end = source.selectionEnd;
+  const before = source.value[end - 1];
+  const after = source.value[end];
+  const left = before && !/\s/.test(before) ? ' ' : '';
+  const right = after && !/\s/.test(after) ? ' ' : '';
+  source.focus();
+  source.setRangeText(left + snippet + right, end, end, 'end');
+  source.dispatchEvent(new Event('input', {bubbles: true}));
+}
+
+function ruleSnippetSplit(view, label, choices, insert, initial = choices[0][0]) {
+  const split = make('span', '', 'rule-snippet-split');
+  let selected = ruleSnippetChoices.get(label) ?? choices.find(choice => choice[0] === initial);
+  let held = false;
+  let timer;
+  const primary = workspaceButton(label, event => {
+    if (!held || event.detail === 0) insert(selected[1]);
+    held = false;
+  });
+  const updateLabel = () => {
+    primary.textContent = label + ' ' + selected[0];
+    primary.title = selected[1];
+  };
+  const menu = workspaceButton('▾', event => open(event));
+  menu.setAttribute('aria-label', '选择' + label);
+  menu.setAttribute('aria-haspopup', 'menu');
+  function open(event, anchor) {
+    ruleTreeMenu(view, event, choices.map(choice => [String(choice[0]), () => {
+      selected = choice;
+      ruleSnippetChoices.set(label, selected);
+      updateLabel();
+      primary.focus({preventScroll: true});
+    }]), anchor);
+  }
+  primary.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    held = false;
+    timer = setTimeout(() => {
+      held = true;
+      if (primary.isConnected) open(null, primary);
+    }, 450);
+  });
+  for (const name of ['pointerup', 'pointerleave', 'pointercancel']) {
+    primary.addEventListener(name, () => clearTimeout(timer));
+  }
+  updateLabel();
+  split.append(primary, menu);
+  return split;
+}
+
+function ruleSnippetToolbar(view, source) {
+  const toolbar = make('div', '', 'workspace-toolbar rule-snippets');
+  toolbar.setAttribute('role', 'group');
+  toolbar.setAttribute('aria-label', '插入规则语法');
+  const insert = text => {
+    if (!view.busy) insertRuleSnippet(source, text);
+  };
+  const button = (label, text) => workspaceButton(label, () => insert(text));
+  const menu = (label, choices) => ruleMenuButton(view, label,
+    choices.map(([name, text]) => [name, () => insert(text)]));
+  toolbar.append(
+    button('替换请求', 'reqBody://{new-request-body}'),
+    button('替换响应', 'resBody://{new-response-body}'),
+    button('重定向 URL', 'https://test.example.com/'),
+    menu('修改请求', [
+      ['设置请求头', 'reqHeaders://x-debug=1'],
+      ['设置查询参数', 'urlParams://scene=test'],
+      ['改写请求方法', 'method://PATCH'],
+      ['替换正文片段', 'reqReplace://old=new'],
+      ['合并 JSON 字段', 'reqMerge://{request-patch.json}'],
+    ]),
+    menu('修改响应', [
+      ['设置响应头', 'resHeaders://content-type=application/json'],
+      ['修改响应状态码', 'replaceStatus://403'],
+      ['替换正文片段', 'resReplace://old=new'],
+      ['合并 JSON 字段', 'resMerge://{response-patch.json}'],
+    ]),
+    button('修改请求脚本', 'reqScript://{A.check}'),
+    button('修改响应脚本', 'resScript://{A.format}'),
+    button('指向 IP', 'host://127.0.0.1'),
+    button('本地文件响应', navigator.userAgent.includes('Windows')
+      ? 'file://D:\\mock_data\\response.json' : 'file:///Users/me/mock_data/response.json'),
+    menu('延迟', [
+      ['请求延迟', 'reqDelay://1000'],
+      ['响应延迟', 'resDelay://2000'],
+    ]),
+    ruleSnippetSplit(view, '方法过滤', ruleMethods.map(method => [method, 'includeFilter://m:' + method]), insert),
+    ruleSnippetSplit(view, '直接返回', ruleStatusCodes.map(code => [code, 'statusCode://' + code]), insert, 403),
+    menu('更多', [
+      ['排除指定方法', 'excludeFilter://m:OPTIONS'],
+      ['替换请求头片段', 'headerReplace://req.accept:html=plain'],
+      ['替换响应头片段', 'headerReplace://res.content-type:html=plain'],
+      ['删除请求头', 'delete://reqHeaders.x-debug'],
+      ['删除响应头', 'delete://resHeaders.x-debug'],
+      ['优先匹配', 'lineProps://important'],
+    ]),
+  );
+  return toolbar;
+}
+
+function ruleCompletionPrefix(text, caret) {
+  const lines = text.slice(0, caret).split('\n');
+  const line = lines.pop();
+  const match = line.match(/^(?!\s*#)(.*\s)([A-Za-z]+)$/);
+  if (!match || !match[1].trim() || /(?:^|\s)#/.test(match[1])) return null;
+  let embedded = false;
+  for (const preceding of lines) {
+    const trimmed = preceding.trim();
+    if (embedded ? trimmed === '```' : trimmed.startsWith('```')) embedded = !embedded;
+  }
+  if (embedded || line.trimStart().startsWith('```')) return null;
+  const suffix = text.slice(caret).match(/^[A-Za-z]+(?=\s|$)/)?.[0] ?? '';
+  if (!suffix && text[caret] && !/\s/.test(text[caret])) return null;
+  return {line, row: lines.length, start: caret - match[2].length,
+    end: caret + suffix.length, prefix: match[2].toLowerCase()};
+}
+
+function attachRuleCompletion(source, form) {
+  const menu = make('div', '', 'menu-items rule-completion');
+  menu.hidden = true;
+  menu.id = 'rule-completion-' + ruleId();
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', '规则语法补全');
+  source.setAttribute('aria-controls', menu.id);
+  source.setAttribute('aria-autocomplete', 'list');
+  const measure = make('span', '', 'rule-completion-measure');
+  measure.setAttribute('aria-hidden', 'true');
+  source.parentElement.append(measure);
+  form.append(menu);
+  let match;
+  let choices = [];
+  let index = 0;
+  function close() {
+    menu.hidden = true;
+    source.removeAttribute('aria-activedescendant');
+  }
+  function displayActive() {
+    const rows = [...menu.children];
+    rows.forEach((row, item) => row.setAttribute('aria-selected', String(item === index)));
+    const active = rows[index];
+    source.setAttribute('aria-activedescendant', active.id);
+    if (active.offsetTop < menu.scrollTop) menu.scrollTop = active.offsetTop;
+    else if (active.offsetTop + active.offsetHeight > menu.scrollTop + menu.clientHeight) {
+      menu.scrollTop = active.offsetTop + active.offsetHeight - menu.clientHeight;
+    }
+  }
+  function position() {
+    if (menu.hidden) return;
+    measure.textContent = match.line;
+    const style = getComputedStyle(source);
+    const bounds = source.getBoundingClientRect();
+    const left = bounds.left + parseFloat(style.paddingLeft) + measure.getBoundingClientRect().width - source.scrollLeft;
+    const lineHeight = parseFloat(style.lineHeight);
+    const top = bounds.top + parseFloat(style.paddingTop) + match.row * lineHeight - source.scrollTop;
+    if (top + lineHeight < bounds.top || top > bounds.bottom || left < bounds.left || left > bounds.right) {
+      close();
+      return;
+    }
+    menu.style.left = menu.style.top = '0px';
+    const origin = menu.getBoundingClientRect();
+    const below = top + lineHeight + origin.height <= innerHeight - 4;
+    menu.style.left = Math.max(4, Math.min(left, innerWidth - origin.width - 4)) - origin.left + 'px';
+    menu.style.top = Math.max(4, below ? top + lineHeight : top - origin.height) - origin.top + 'px';
+  }
+  function accept() {
+    const replacement = choices[index] + '://';
+    const range = match;
+    close();
+    source.setRangeText(replacement, range.start, range.end, 'end');
+    source.dispatchEvent(new Event('input', {bubbles: true}));
+  }
+  function update(event) {
+    if (event?.isComposing || source.readOnly || document.activeElement !== source ||
+      source.selectionStart !== source.selectionEnd) return close();
+    match = ruleCompletionPrefix(source.value, source.selectionStart);
+    choices = match ? ruleOperations.filter(name => name.toLowerCase().startsWith(match.prefix)) : [];
+    if (!choices.length) return close();
+    index = 0;
+    menu.replaceChildren(...choices.map((name, item) => {
+      const option = workspaceButton(name + '://', () => { index = item; accept(); });
+      option.id = menu.id + '-' + item;
+      option.tabIndex = -1;
+      option.setAttribute('role', 'option');
+      return option;
+    }));
+    menu.scrollTop = 0;
+    menu.hidden = false;
+    position();
+    if (!menu.hidden) displayActive();
+  }
+  menu.addEventListener('pointerdown', event => event.preventDefault());
+  source.addEventListener('input', update);
+  source.addEventListener('compositionend', update);
+  source.addEventListener('click', update);
+  source.addEventListener('blur', close);
+  source.addEventListener('scroll', position);
+  source.addEventListener('keydown', event => {
+    if (menu.hidden || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key) || event.key === 'Tab' && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Escape') close();
+      else if (event.key === 'Enter' || event.key === 'Tab') accept();
+      else {
+        index = (index + choices.length + (event.key === 'ArrowDown' ? 1 : -1)) % choices.length;
+        displayActive();
+      }
+    } else if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+      close();
+    }
+  });
+}
+
 function drawRuleTree(view) {
   const {part, items, actions} = view;
   const entries = ruleTreeEntries(view);
   const query = view.search.value.trim().toLowerCase();
   const isFile = part === 'files';
   const isRule = isFile || part === 'script_rules';
-  const create = ruleTreeNames[part][1];
+  const activeGroup = entries.get(view.selected)?.entry.group || '';
   closeRuleTreeMenu?.();
   view.closeRuleDelete?.();
   view.cancelTreeRename?.();
   view.ruleRows = new Map();
   actions.replaceChildren(
-    workspaceButton(create, () => addRuleText(view, {group: ruleTreeEntries(view).get(view.selected)?.entry.group || ''})),
+    ...(part === 'values' ? valueCreateButtons(view, activeGroup) :
+      [workspaceButton(ruleTreeNames[part][1], () => addRuleText(view, {group: activeGroup}))]),
     workspaceButton('新建文件夹', () => nameRuleFolder(view, ''))
   );
   if (view.busy && !view.data) return;
@@ -663,23 +916,8 @@ function drawRuleTree(view) {
     });
     return group;
   }
-  const lineActions = new Map();
-  if (isFile) for (const line of view.data?.lines ?? []) {
-    const identity = ruleTextIdentity(part, {group: line.group, name: line.file});
-    if (!lineActions.has(identity)) lineActions.set(identity, new Set());
-    const kinds = line.kinds ?? Object.keys(rewriteOperations).filter(kind =>
-      line.actions.some(action => rewriteOperations[kind].includes(action)));
-    for (const kind of kinds) lineActions.get(identity).add(kind);
-  }
   const top = document.createDocumentFragment();
   for (const [key, {entry, previous}] of entries) {
-    if (isFile && key !== view.selected) {
-      const available = lineActions.get(ruleTextIdentity(part, previous ?? entry));
-      const matches = entry.kind ? entry.kind === view.rewriteKind : available?.size
-        ? available.has(view.rewriteKind)
-        : view.rewriteKind === 'replaceRequest';
-      if (!matches) continue;
-    }
     if (query && !entry.name.toLowerCase().includes(query) && !entry.group?.toLowerCase().includes(query)) continue;
     const row = make('div', '', 'rule-workspace-row');
     const marker = make('span', '*', 'rule-row-draft');
@@ -705,8 +943,8 @@ function drawRuleTree(view) {
     const button = workspaceButton('', () => {
       if (!view.busy && view.selected !== key) selectRuleText(view, key);
     });
+    if (part === 'values') button.append(valueKindIcon(entry));
     button.append(make('span', entry.name, 'rule-row-title'));
-    if (part === 'scripts') button.append(make('small', scriptFileKinds[entry.kind], 'script-row-language'));
     button.dataset.ruleKey = key;
     button.setAttribute('aria-pressed', String(key === view.selected));
     button.title = entry.name;
@@ -730,9 +968,7 @@ function drawRuleTree(view) {
         ['移动到…', () => ruleTreePrompt(view, '移动到', current.group || '', next => moveRuleText(view, key, next),
           [...ruleFolderPaths(view)].map(path => [path, path || '根目录']))],
       ];
-      if (part === 'values') options.push(['Value 类型…', () => ruleTreePrompt(view, 'Value 类型', current.kind,
-        kind => changeRuleText(view, key, {kind}), Object.entries(ruleValueKinds))]);
-      else if (isRule && previous) for (const [label, down] of [['上移', false], ['下移', true]]) {
+      if (isRule && previous) for (const [label, down] of [['上移', false], ['下移', true]]) {
         const files = view.data[part];
         const identity = ruleTextIdentity(part, previous);
         const index = files.findIndex(file => ruleTextIdentity(part, file) === identity);

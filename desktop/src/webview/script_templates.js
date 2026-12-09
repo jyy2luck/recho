@@ -51,11 +51,11 @@ let scriptTemplates = startupRuleWorkspace.templates ?? {groups: [], entries: []
 
 function useScriptTemplate(view, {name, content}) {
   const reserved = [...ruleDrafts.values()].filter(draft =>
-    ['script_rules', 'scripts', 'values'].includes(draft.part) && !draft.entry.group).map(draft => draft.entry.name);
-  ruleData(view, {type: 'use_script_template', name, content, reserved}, ({id}) => {
-    view.selections.set(`${view.rewriteKind}:${view.part}`, view.selected);
-    view.selections.set(`${view.rewriteKind}:script_rules`, ruleTextKey('script_rules', {id}));
-    renderRules(view.target, {category: view.category, part: 'script_rules', selections: view.selections, changed: true});
+    ['files', 'values'].includes(draft.part) && !draft.entry.group).map(draft => draft.entry.name);
+  ruleData(view, {type: 'use_script_template', name, content, reserved}, ({file}) => {
+    view.selections.set(view.part, view.selected);
+    view.selections.set('files', ruleTextKey('files', file));
+    renderRules(view.target, {selections: view.selections, changed: true});
     report('已加载模板');
   });
 }
@@ -77,9 +77,13 @@ function openScriptTemplateMenu(view, event) {
     const label = entry.group ? entry.group + ' / ' + entry.name : entry.name;
     options.push([label, () => useScriptTemplate(view, entry)]);
   }
-  if (view.part === 'script_rules') {
+  if (view.part === 'files') {
     options.push(['将当前规则保存为模板…', () => saveCurrentScriptTemplate(view), !view.selected]);
   }
+  if (view.part !== 'templates') options.push(['管理模板', () => {
+    view.selections.set(view.part, view.selected);
+    renderRules(view.target, {part: 'templates', selections: view.selections, changed: view.changed});
+  }]);
   ruleTreeMenu(view, event, options);
 }
 
@@ -90,7 +94,8 @@ function saveCurrentScriptTemplate(view) {
   const start = source.value.slice(0, source.selectionStart).lastIndexOf('\n') + 1;
   const end = source.value.indexOf('\n', source.selectionStart);
   const line = source.value.slice(start, end < 0 ? undefined : end).trim();
-  ruleData(view, {type: 'capture_script_template', id: item.entry.id, line}, content => {
+  const {name, group = ''} = item.entry;
+  ruleData(view, {type: 'capture_script_template', name, group, line}, content => {
     ruleTreePrompt(view, '模板名称', item.entry.name, name => {
       if (!name) return '请输入名称';
       if (scriptTemplates.entries.some(entry => !entry.group && entry.name === name)) return '顶层已有同名模板';

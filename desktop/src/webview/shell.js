@@ -1,7 +1,7 @@
 const byId = id => document.getElementById(id);
-const pageNames = { capture: '工作台', collections: '集合', environments: '环境变量', history: '历史', rewrite: '重写', script: '脚本', tools: '调试工具' };
+const pageNames = { capture: '工作台', collections: '集合', environments: '环境变量', history: '历史', rules: '规则', tools: '调试工具' };
 const toolGroups = [
-  ['调试', [['highlights', '自动高亮'], ['rewrite', '重写'], ['breakpoint', '断点'], ['script', '脚本'], ['report_server', '报告服务器']]],
+  ['调试', [['highlights', '自动高亮'], ['rule-workspace', '规则'], ['breakpoint', '断点'], ['report_server', '报告服务器']]],
   ['代理', [['ssl', 'SSL 配置'], ['upstream_tls', '上游 TLS 证书'], ['access', '访问控制'], ['upstream', '二级代理'], ['gateway', '网关'], ['mirror', '镜像'], ['reverse', '反向代理'], ['network_condition', '网络环境']]],
   ['本地工具', [['proxy_terminal', '代理终端'], ['codec', '编码与格式化'], ['mcp', 'MCP'], ['tokens', '访问令牌'], ['certificate', '安装 CA 证书']]],
 ];
@@ -465,7 +465,7 @@ resizeWith(detailResize, () => byId('detail').clientWidth, width => {
 detailResize.addEventListener('dblclick', () => captures.fitColumns());
 function updateSidebarVisibility() {
   const workbench = byId('workbench');
-  workbench.classList.toggle('no-sidebar', page === 'rewrite' || page === 'script');
+  workbench.classList.toggle('no-sidebar', page === 'rules');
   workbench.classList.toggle('sidebar-collapsed', !sidebarVisible);
   updatePaneToggle('sidebar-toggle', '侧边栏', sidebarVisible);
   for (const control of document.querySelectorAll('[data-action="sidebar"]:not(#sidebar-toggle)')) control.setAttribute('aria-pressed', sidebarVisible);
@@ -483,7 +483,7 @@ function renderWorkbenchTabs() {
   root.replaceChildren();
   records.renderTabs?.(root);
   root.hidden = !root.childElementCount;
-  byId('workbench-tab-row').hidden = page === 'rewrite' || page === 'script';
+  byId('workbench-tab-row').hidden = page === 'rules';
 }
 function renderMenus() {
   const menus = [
@@ -1253,7 +1253,7 @@ function updateActions() {
   }
   saveModeButton.disabled = !status?.port;
   byId('history-retention').disabled = !status || history.deleting;
-  byId('status-count').hidden = page === 'rewrite' || page === 'script';
+  byId('status-count').hidden = page === 'rules';
   const evictions = byId('capture-evictions');
   evictions.hidden = page !== 'capture' || !status?.capture_evictions;
   if (!evictions.hidden) evictions.textContent = `实时缓冲区已满，已移出 ${status.capture_evictions} 条记录`;
@@ -1357,6 +1357,7 @@ function navigate(next, reset = false, discardRuleDraft = false) {
     return;
   }
   if (ruleView) ruleViews.delete(ruleView);
+  closeRuleTreeMenu?.();
   closeSelectMenu();
   records.unmount();
   rememberGroup();

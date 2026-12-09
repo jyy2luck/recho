@@ -187,6 +187,33 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .script-template-preview > label:first-child .rule-source-editor { flex: none; height: 36px; }
 .script-template-preview > label:last-child { min-height: 120px; }
 .rule-text-diagnostics { max-height: 35%; overflow: auto; }
+.rule-snippets { flex: none; gap: 4px; margin: 0 0 4px; }
+.rule-snippets button { min-height: 24px; padding: 3px 6px; }
+.rule-snippet-split { display: inline-flex; }
+.rule-snippet-split button:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
+.rule-snippet-split button:last-child { border-inline-start-width: 0; border-start-start-radius: 0; border-end-start-radius: 0; }
+.rule-completion {
+  position: fixed;
+  z-index: 12;
+  min-width: 148px;
+  max-height: min(230px, 40vh);
+  overflow: auto;
+}
+.rule-completion button {
+  padding: 3px 8px;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+.rule-completion button[aria-selected="true"] { background: var(--selected); color: var(--text); }
+.rule-completion button[aria-selected]::before,
+.rule-completion button[aria-selected]::after { content: none; }
+.rule-completion-measure {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: max-content;
+  white-space: pre;
+  visibility: hidden;
+  pointer-events: none;
+}
 .workspace-editor .rule-source-field { grid-template-columns: minmax(0, 1fr); }
 .rule-source-editor {
   display: grid;

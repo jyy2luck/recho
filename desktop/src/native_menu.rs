@@ -314,9 +314,8 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     add(&debug, "镜像", "", Action::Network(NetworkSection::Mirror));
     add(&debug, "网关", "", Action::Network(NetworkSection::Gateway));
     sep(&debug);
-    add(&debug, "重写", "", Action::Rules(RuleCategory::Rewrite));
+    add(&debug, "规则", "", Action::RulesWorkspace);
     add(&debug, "断点", "", Action::Rules(RuleCategory::Breakpoint));
-    add(&debug, "脚本", "", Action::Rules(RuleCategory::Script));
     add(&debug, "自动高亮", "", Action::Highlights);
     sep(&debug);
     add(

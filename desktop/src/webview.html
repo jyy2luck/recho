@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
   <title>recho</title>
-  <style>{fonts}{shell_css}{captures_css}{detail_css}{settings_css}{workspaces_css}</style>
+  <style>{fonts}{shell_css}{captures_css}{detail_css}{settings_css}{workspaces_css}{rule_values_css}</style>
 </head>
 <body>
   <header id="window-bar" {native_menu}>
@@ -23,8 +23,7 @@
       <button data-page="collections" title="集合 (F2)"><i>&#xe53b;</i></button>
       <button data-page="environments" title="环境变量 (F3)"><i>&#xe24a;</i></button>
       <button data-page="history" title="历史 (F4)"><i>&#xe889;</i></button>
-      <button data-page="rewrite" title="重写"><i>&#xe241;</i></button>
-      <button data-page="script" title="脚本"><i>&#xe86f;</i></button>
+      <button data-page="rules" title="规则"><i>&#xe241;</i></button>
       <button data-page="tools" title="调试工具"><i>&#xe869;</i></button>
       <span class="spacer"></span>
       <button data-action="connection" title="连接设置"><i>&#xe8b8;</i></button>
@@ -135,6 +134,7 @@ const captureIntervals = {capture_intervals};
 {script_templates_js}
 {rules_js}
 {rule_tree_js}
+{rule_values_js}
 {records_js}
 {presets_js}
 {shell_js}

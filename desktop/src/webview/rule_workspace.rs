@@ -133,6 +133,9 @@ impl Feature {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Action {
+    ValueJsonError {
+        text: String,
+    },
     Load {
         part: Part,
     },
@@ -157,7 +160,12 @@ pub(super) enum Action {
         expected: bool,
     },
     CaptureScriptTemplate {
+        #[serde(default)]
         id: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        group: String,
         line: String,
     },
     UseScriptTemplate {
@@ -243,12 +251,39 @@ pub(super) struct Transfer {
     values: Option<crate::rules_ui::transfer::ImportFile>,
 }
 
+fn value_json_error(text: &str) -> Value {
+    let Err(error) = serde_json::from_str::<Value>(text) else {
+        return Value::Null;
+    };
+    let line = error.line().max(1);
+    let byte_column = if error.is_eof() {
+        error.column()
+    } else {
+        error.column().saturating_sub(1)
+    };
+    let column = text
+        .split('\n')
+        .nth(line - 1)
+        .unwrap_or_default()
+        .char_indices()
+        .take_while(|(offset, _)| *offset < byte_column)
+        .map(|(_, character)| character.len_utf16())
+        .sum::<usize>()
+        + 1;
+    let message = error.to_string();
+    let reason = message
+        .split_once(" at line ")
+        .map_or(message.as_str(), |(reason, _)| reason);
+    json!({"line": line, "column": column, "reason": reason})
+}
+
 pub(super) async fn run(
     engine: &DesktopEngine,
     transfer: &mut Transfer,
     action: Action,
 ) -> Result<Value, String> {
     match action {
+        Action::ValueJsonError { text } => Ok(value_json_error(&text)),
         Action::Load { part } => {
             let mut data = load(engine, part).await?;
             if part.script_workspace() {
@@ -262,13 +297,12 @@ pub(super) async fn run(
                         .as_array()
                         .is_some_and(|rules| rules.iter().any(is_legacy_script))
                 );
-            } else if !matches!(part, Part::Rules) {
+            } else if matches!(part, Part::Files) {
                 let rules = engine.request("GET", RULES, Value::Null).await?;
-                data["hasLegacyRewrites"] = json!(
-                    rules["rules"]
-                        .as_array()
-                        .is_some_and(|rules| rules.iter().any(is_legacy_rewrite))
-                );
+                if let Some(rules) = rules["rules"].as_array() {
+                    data["hasLegacyRewrites"] = json!(rules.iter().any(is_legacy_rewrite));
+                    data["hasLegacyScripts"] = json!(rules.iter().any(is_legacy_script));
+                }
             }
             Ok(part.editor_data(data))
         }
@@ -350,14 +384,29 @@ pub(super) async fn run(
                 )
                 .await
         }
-        Action::CaptureScriptTemplate { id, line } => {
-            let rules = engine.request("GET", RULES, Value::Null).await?;
+        Action::CaptureScriptTemplate {
+            id,
+            name,
+            group,
+            line,
+        } => {
             let values = engine.request("GET", VALUES, Value::Null).await?;
-            let bindings = rules["rules"]
+            let (data, list) = if name.is_empty() {
+                (engine.request("GET", RULES, Value::Null).await?, "rules")
+            } else {
+                (load(engine, Part::Files).await?, "files")
+            };
+            let bindings = data[list]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|rule| rule["id"] == id)
+                .find(|entry| match list {
+                    "rules" => entry["id"] == id,
+                    _ => {
+                        entry["name"] == name
+                            && entry["group"].as_str().unwrap_or_default() == group
+                    }
+                })
                 .and_then(|rule| rule.get("scriptBindings"))
                 .cloned();
             Ok(json!(capture_script_template(
@@ -561,18 +610,18 @@ async fn use_script_template(
     reserved: &[String],
 ) -> Result<Value, String> {
     let values = engine.request("GET", VALUES, Value::Null).await?;
-    let rules = engine.request("GET", RULES, Value::Null).await?;
+    let files = load(engine, Part::Files).await?;
     let names = values["values"]
         .as_array()
         .ok_or("无法读取脚本列表")?
         .iter()
         .filter(|entry| entry["group"].as_str().unwrap_or_default().is_empty())
         .chain(
-            rules["rules"]
+            files["files"]
                 .as_array()
                 .ok_or("无法读取规则列表")?
                 .iter()
-                .filter(|entry| entry["folder"].as_str().unwrap_or_default().is_empty()),
+                .filter(|entry| entry["group"].as_str().unwrap_or_default().is_empty()),
         )
         .filter_map(|entry| entry["name"].as_str())
         .chain(reserved.iter().map(String::as_str))
@@ -587,13 +636,13 @@ async fn use_script_template(
         name = format!("{} {suffix}", base.trim());
         suffix += 1;
     }
-    let rule_id = uuid::Uuid::new_v4().to_string();
     let script_id = uuid::Uuid::new_v4().to_string();
+    let file = json!({"name":name, "enabled":false,
+        "text":format!("{}\n", template_rule_line(&content.line, &name)),
+        "scriptBindings":{name.clone():script_id}});
     let bundle = json!({
         "format":"recho-rules", "version":1,
-        "rules":[{"id":rule_id, "name":name, "enabled":false, "match":{"url":"*"},
-            "scriptText":format!("{}\n", template_rule_line(&content.line, &name)),
-            "scriptBindings":{name.clone():script_id}}],
+        "files":[file],
         "values":[{"id":script_id, "name":name, "kind":content.kind, "text":content.text}],
     });
     let mut input = json!({"rulesText":bundle.to_string()});
@@ -601,14 +650,14 @@ async fn use_script_template(
         .request("POST", "/rules/import/preview", input.clone())
         .await?;
     if preview["canImport"] != true
-        || preview["counts"]["rules"] != 1
+        || preview["counts"]["files"] != 1
         || preview["counts"]["values"] != 1
     {
         return Err("工作区已变更，请重新使用模板".into());
     }
     input["expected"] = preview["expected"].clone();
     engine.request("POST", "/rules/import", input).await?;
-    Ok(json!({"id":rule_id}))
+    Ok(json!({"file":file}))
 }
 
 async fn transfer_network_rules(
@@ -674,9 +723,15 @@ impl Transfer {
 }
 
 async fn load(engine: &DesktopEngine, part: Part) -> Result<Value, String> {
-    let mut data = engine
-        .request("GET", part.endpoint().0, Value::Null)
-        .await?;
+    let mut data = if matches!(part, Part::Files) {
+        engine
+            .request("POST", "/rule-files/initialize", Value::Null)
+            .await?
+    } else {
+        engine
+            .request("GET", part.endpoint().0, Value::Null)
+            .await?
+    };
     if matches!(part, Part::Rules) || part.script_workspace() {
         let settings = engine.request("GET", "/settings", Value::Null).await?;
         data["features"] = json!({
@@ -845,6 +900,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn value_json_error_reports_editor_position_after_unicode() {
+        assert_eq!(
+            value_json_error("{\n  \"🙂\": 1, x: 2\n}"),
+            json!({"line": 2, "column": 12, "reason": "key must be a string"})
+        );
+        assert!(value_json_error("{\"x\": 2}").is_null());
+    }
+
+    #[test]
     fn regroup_rewrites_only_matching_folder_paths() {
         let mut entries = [
             json!({"name":"Outer","group":"Folder"}),
@@ -948,6 +1012,8 @@ mod tests {
 
         let template = Box::pin(run(&engine, &mut transfer, Action::CaptureScriptTemplate {
             id: "text-rule".into(),
+            name: String::new(),
+            group: String::new(),
             line: "example.test reqScript://{A.check} includeFilter://m:GET # reqScript://{A.check}".into(),
         })).await.unwrap();
         let content: ScriptTemplateContent = serde_json::from_value(template).unwrap();
@@ -965,17 +1031,17 @@ mod tests {
             ))
             .await
             .unwrap();
-            let rules = engine.request("GET", RULES, Value::Null).await.unwrap();
-            let rule = rules["rules"]
+            let rules = engine.request("GET", FILES, Value::Null).await.unwrap();
+            let rule = rules["files"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|rule| rule["id"] == result["id"])
+                .find(|rule| rule["name"] == result["file"]["name"])
                 .unwrap();
             assert_eq!(rule["name"], name);
             assert_eq!(rule["enabled"], false);
             assert_eq!(
-                rule["scriptText"],
+                rule["text"],
                 format!(
                     "example.test reqScript://{{{name}}} includeFilter://m:GET # reqScript://{{A.check}}\n"
                 )
