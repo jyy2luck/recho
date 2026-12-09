@@ -312,17 +312,23 @@ function drawScriptTemplates(view) {
     if (hasMatches) editor.append(make('p', '选择模板以预览', 'muted'));
     return;
   }
-  const toolbar = make('div', '', 'workspace-toolbar script-template-preview-tools');
-  toolbar.append(make('strong', selected.name), workspaceButton('使用模板', () => useScriptTemplate(view, selected)));
+  const toolbar = make('header', '', 'rule-editor-header script-template-preview-tools');
+  const name = make('strong', selected.name, 'rule-editor-name');
+  name.title = selected.name;
+  const use = workspaceButton('使用模板', () => useScriptTemplate(view, selected));
+  use.classList.add('button-primary');
+  toolbar.append(name, use);
   if (selected.group !== undefined) {
-    toolbar.append(
-      workspaceButton('重命名', () => ruleTreePrompt(view, '模板名称', selected.name,
-        name => changeLocalTemplate(view, selected, {name}))),
-      workspaceButton('移动到…', () => ruleTreePrompt(view, '移动到', selected.group,
-        group => changeLocalTemplate(view, selected, {group}), [['', '顶层'], ...groups.map(group => [group, group])])),
-      workspaceButton('删除', () => ruleTreePrompt(view, '删除模板「' + selected.name + '」？', null, () =>
-        saveScriptTemplates(view, {groups, entries: entries.filter(entry => entry !== selected)}, null), undefined, '删除')),
-    );
+    const actions = ruleMenuButton(view, '更多', [
+      ['重命名', () => ruleTreePrompt(view, '模板名称', selected.name,
+        name => changeLocalTemplate(view, selected, {name}))],
+      ['移动到…', () => ruleTreePrompt(view, '移动到', selected.group,
+        group => changeLocalTemplate(view, selected, {group}), [['', '顶层'], ...groups.map(group => [group, group])])],
+      ['删除', () => ruleTreePrompt(view, '删除模板「' + selected.name + '」？', null, () =>
+        saveScriptTemplates(view, {groups, entries: entries.filter(entry => entry !== selected)}, null), undefined, '删除')],
+    ]);
+    actions.classList.add('script-template-actions');
+    toolbar.append(actions);
   }
   const {content} = selected;
   const preview = make('div', '', 'workspace-editor rule-text-editor script-template-preview');

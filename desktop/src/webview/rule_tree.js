@@ -206,7 +206,6 @@ function selectRuleText(view, key) {
   if (part === 'files' || part === 'script_rules') {
     const operations = part === 'files' ? ruleOperations : scriptRuleOperations;
     decorateRuleSource(source, undefined, operations);
-    if (part === 'files') form.prepend(ruleSnippetToolbar(view, source));
     attachRuleCompletion(source, form, operations, view.data?.valueCompletions ?? []);
     for (const diagnostic of (view.data?.diagnostics ?? []).filter(item =>
       item.file === previous?.name && (item.group || '') === (previous?.group || ''))) {
@@ -226,14 +225,19 @@ function selectRuleText(view, key) {
     form.append(diagnostics);
   }
   const header = make('header', '', 'rule-editor-header');
+  const path = make('div', '', 'rule-editor-path');
   const name = make('strong', entry.name, 'rule-editor-name');
-  const location = make('span', entry.group || '根目录', 'muted rule-editor-location');
+  const location = make('span', entry.group ? entry.group.split('/').join(' / ') : '根目录', 'muted rule-editor-location');
+  const separator = make('span', '/', 'muted');
+  separator.setAttribute('aria-hidden', 'true');
   const draftStatus = make('span', '', 'rule-editor-draft');
   name.title = name.textContent;
   location.title = location.textContent;
   draftStatus.setAttribute('role', 'status');
   draftStatus.textContent = previous && sameRuleText(previous, entry) ? '' : '未保存';
-  header.append(name, draftStatus, location);
+  path.append(location, separator, name, draftStatus);
+  header.append(path);
+  if (part === 'files') header.append(ruleSnippetToolbar(view, source));
   source.addEventListener('input', () => {
     const current = ruleTreeEntries(view).get(key);
     if (!current) return;
@@ -726,7 +730,7 @@ function ruleTreePrompt(view, label, value, apply, choices, submitLabel = '确�
     form.remove();
   });
   view.treePrompt = form;
-  view.actions.after(form);
+  view.items.before(form);
   if (control) {
     control.focus();
     if (!choices) control.select();
@@ -1254,18 +1258,26 @@ function drawRuleTree(view) {
   const selected = entries.get(view.selected)?.entry;
   const activeGroup = selected?.group || '';
   const editorName = view.editor.querySelector('.rule-editor-name');
+  const editorLocation = view.editor.querySelector('.rule-editor-location');
   if (selected && editorName && editorName.textContent !== selected.name) {
     editorName.textContent = editorName.title = selected.name;
+  }
+  if (selected && editorLocation) {
+    editorLocation.textContent = editorLocation.title = activeGroup ? activeGroup.split('/').join(' / ') : '根目录';
   }
   closeRuleTreeMenu?.();
   view.closeRuleDelete?.();
   view.cancelTreeRename?.();
   view.ruleRows = new Map();
-  actions.replaceChildren(
-    ...(part === 'values' ? valueCreateButtons(view, activeGroup) :
-      [workspaceButton(ruleTreeNames[part][1], () => addRuleText(view, {group: activeGroup}))]),
-    workspaceButton('新建文件夹', () => nameRuleFolder(view, ''))
-  );
+  const newFolder = () => nameRuleFolder(view, '');
+  if (part === 'values') {
+    actions.replaceChildren(...valueCreateButtons(view, activeGroup), workspaceButton('新建文件夹', newFolder));
+  } else {
+    actions.replaceChildren(ruleMenuButton(view, '新建', [
+      [ruleTreeNames[part][1], () => addRuleText(view, {group: activeGroup})],
+      ['新建文件夹', newFolder],
+    ]));
+  }
   if (view.busy && !view.data) return;
   const tree = ruleTreeNodes(view, entries);
   if (view.treeCreation?.group && !tree.nodes.has(ruleFolderKey(view.treeCreation.group))) view.treeCreation = null;

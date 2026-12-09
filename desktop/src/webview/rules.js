@@ -54,7 +54,7 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
 }
 
 function renderRules(target, {category = 'rules', part = category === 'breakpoint' ? 'rules' : 'files', rewriteKind = 'replaceRequest', capture, source, selections = new Map(), changed = false} = {}) {
-  const toolbar = make('header', '', 'workspace-toolbar');
+  const toolbar = make('header', '', 'workspace-toolbar rule-workspace-toolbar');
   const error = make('p', '', 'workspace-error rule-workspace-error');
   error.setAttribute('role', 'alert');
   const area = make('div', '', 'rule-workspace-split');
@@ -66,7 +66,9 @@ function renderRules(target, {category = 'rules', part = category === 'breakpoin
   search.type = 'search';
   search.placeholder = {values: '搜索 Values', scripts: '搜索脚本', templates: '搜索模板'}[part] || '搜索规则';
   search.setAttribute('aria-label', search.placeholder);
-  sidebar.append(search, actions, items);
+  const sidebarControls = make('div', '', 'rule-sidebar-controls');
+  sidebarControls.append(search, actions);
+  sidebar.append(sidebarControls, items);
   if (part === 'rules') area.append(sidebar, editor);
   else {
     area.classList.add('rule-text-workspace');
@@ -214,7 +216,12 @@ function drawRules(view) {
     toolbar.append(tools);
     return drawScriptTemplates(view);
   }
-  tools.append(workspaceButton('导入', () => withRuleConfirmation(view, openRuleTransfer)),
+  const importRules = () => withRuleConfirmation(view, openRuleTransfer);
+  tools.append(part === 'values' ? workspaceButton('导入', importRules) : ruleMenuButton(view, '导入', [
+    ['从文件导入…', importRules],
+    ['导入分享规则…', () => withRuleConfirmation(view, () => importSharedRule(view))],
+  ]));
+  tools.append(
     workspaceButton(part === 'values' ? '导出 Values' : '导出规则', () => exportRules(part === 'values')),
     workspaceButton('刷新', () => {
       withRuleConfirmation(view, () => {
@@ -228,8 +235,8 @@ function drawRules(view) {
           if (part !== 'rules' && view.selected) selectRuleText(view, view.selected);
         });
       });
-    }));
-  if (part !== 'values') tools.append(workspaceButton('导入分享规则', () => withRuleConfirmation(view, () => importSharedRule(view))));
+    }),
+  );
   toolbar.append(tools);
 
   if (part !== 'rules') return drawRuleTree(view);
@@ -1144,7 +1151,7 @@ function showRuleSource(view, source) {
   }));
   if (!ruleDrafts.has(key)) {
     view.sourceAction = row;
-    view.actions.after(row);
+    view.items.before(row);
   }
 }
 
