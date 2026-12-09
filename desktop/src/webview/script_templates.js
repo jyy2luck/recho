@@ -38,13 +38,128 @@ def onResponse(context, response):
 };
 
 const builtInScriptTemplates = [
-  ['request', 'Python 请求示例', 'reqScript'],
-  ['response', 'Python 响应示例', 'resScript'],
-].map(([phase, name, operation]) => ({
-  id: 'builtin-' + phase, name,
+  ['request', 'Python 请求示例', 'reqScript', pythonScriptStarter.request],
+  ['response', 'Python 响应示例', 'resScript', pythonScriptStarter.response],
+  ['aes-encrypt', 'AES 加密', 'reqScript', `// 示例采用 AES-CBC 和 PKCS#7。按目标接口的约定替换示例密钥和 IV。
+const key = "1234567812345678";
+const iv = "1234567812345678";
+
+const body = request.bodyBase64 ?? request.body;
+if (body) {
+    request.body = rechoCrypto.aesCbcEncrypt(key, iv, body, request.bodyBase64 !== undefined);
+    delete request.bodyBase64;
+    request.headers["content-type"] = "text/plain; charset=us-ascii";
+    delete request.headers["content-encoding"];
+}
+`, {kind: 'javascript'}],
+  ['aes-decrypt', 'AES 解密', 'resScript', `// 按目标接口的约定替换示例密钥、IV 和解密后的正文类型。
+const key = "1234567812345678";
+const iv = "1234567812345678";
+const contentType = "application/octet-stream";
+
+const body = response.bodyBase64 ?? response.body;
+if (body) {
+    response.bodyBase64 = rechoCrypto.aesCbcDecrypt(key, iv, body, response.bodyBase64 !== undefined);
+    delete response.body;
+    response.headers["content-type"] = contentType;
+    delete response.headers["content-encoding"];
+}
+`, {kind: 'javascript'}],
+  ['oss-sign', '阿里云 OSS 签名', 'reqScript', String.raw`import base64
+import hmac
+from email.utils import formatdate
+from urllib.parse import unquote
+
+ACCESS_KEY_ID = "YOUR_ACCESS_KEY_ID"
+ACCESS_KEY_SECRET = "YOUR_ACCESS_KEY_SECRET"
+
+
+def onRequest(context, request):
+    # shortcut: 使用 OSS V1 签名读取对象。签名子资源或 x-oss-* 头时补充规范化字段。
+    bucket = context.host.split(".", 1)[0]
+    date = formatdate(usegmt=True)
+    resource = f"/{bucket}{unquote(request.path)}"
+    fields = [request.method, request.headers.get("Content-MD5", ""),
+              request.headers.get("Content-Type", ""), date, resource]
+    digest = hmac.digest(ACCESS_KEY_SECRET.encode(), "\n".join(fields).encode(), "sha1")
+    signature = base64.b64encode(digest).decode("ascii")
+    request.headers["Date"] = date
+    request.headers["Authorization"] = f"OSS {ACCESS_KEY_ID}:{signature}"
+    return request
+`, {pattern: 'https://bucket.oss-cn-hangzhou.aliyuncs.com', filter: ' includeFilter://m:GET'}],
+  ['aws-sign', 'AWS 签名', 'reqScript', String.raw`import hashlib
+import hmac
+from datetime import datetime, timezone
+from urllib.parse import quote_from_bytes, unquote_to_bytes, urlsplit
+
+# 示例使用 AWS Signature V4 签名 S3 请求。
+ACCESS_KEY = "YOUR_ACCESS_KEY"
+SECRET_KEY = "YOUR_SECRET_KEY"
+REGION = "us-east-1"
+
+
+def encode(component):
+    return quote_from_bytes(unquote_to_bytes(component), safe="-_.~")
+
+
+def onRequest(context, request):
+    if request.body.isMultipart:
+        raise ValueError("请先提供要签名的原始 multipart 字节")
+    body = request.body.payload if request.body.isBinary else str(request.body).encode("utf-8")
+    payload_hash = hashlib.sha256(body).hexdigest()
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    request.headers["X-Amz-Date"] = timestamp
+    request.headers["X-Amz-Content-Sha256"] = payload_hash
+
+    path = "/".join(encode(segment) for segment in request.path.split("/"))
+    query = []
+    for pair in filter(None, request.queries.wire().split("&")):
+        name, _, value = pair.partition("=")
+        query.append((encode(name), encode(value)))
+    canonical_query = "&".join(f"{name}={value}" for name, value in sorted(query))
+
+    authority = urlsplit(request.url).netloc.rsplit("@", 1)[-1]
+    headers = {"host": [request.headers.get("Host", authority)]}
+    for header in request.headers:
+        name, _, value = header.partition(":")
+        name = name.lower()
+        if name in ("content-md5", "content-type") or name.startswith("x-amz-"):
+            headers.setdefault(name, []).append(" ".join(value.split()))
+    names = sorted(headers)
+    signed_headers = ";".join(names)
+    canonical_headers = "".join(f"{name}:{','.join(headers[name])}\n" for name in names)
+    canonical_request = "\n".join([request.method, path, canonical_query, canonical_headers,
+                                   signed_headers, payload_hash])
+
+    algorithm = "AWS4-HMAC-SHA256"
+    date = timestamp[:8]
+    scope = f"{date}/{REGION}/s3/aws4_request"
+    request_hash = hashlib.sha256(canonical_request.encode()).hexdigest()
+    string_to_sign = "\n".join([algorithm, timestamp, scope, request_hash])
+    key = ("AWS4" + SECRET_KEY).encode()
+    for part in (date, REGION, "s3", "aws4_request"):
+        key = hmac.digest(key, part.encode(), "sha256")
+    signature = hmac.new(key, string_to_sign.encode(), "sha256").hexdigest()
+    request.headers["Authorization"] = (
+        f"{algorithm} Credential={ACCESS_KEY}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
+    )
+    return request
+`, {pattern: 'https://bucket.s3.us-east-1.amazonaws.com'}],
+  ['query-md5', '请求参数 MD5 签名', 'reqScript', String.raw`import hashlib
+from recho import HttpQueries
+
+
+def onRequest(context, request):
+    # 对参数键和值排序后做 URL 编码。按服务端的签名约定调整拼接方式。
+    query = HttpQueries(sorted(request.queries)).concat(encode=True)
+    request.headers["signature"] = hashlib.md5(query.encode("utf-8")).hexdigest()
+    return request
+`],
+].map(([id, name, operation, text, {pattern = 'api.example.com/search', filter = '', kind = 'python'} = {}]) => ({
+  id: 'builtin-' + id, name,
   content: {
-    line: `api.example.com/search ${operation}://{${name}}`,
-    script_name: name, kind: 'python', text: pythonScriptStarter[phase],
+    line: `${pattern} ${operation}://{${name}}${filter}`,
+    script_name: name, kind, text,
   },
 }));
 let scriptTemplates = startupRuleWorkspace.templates ?? {groups: [], entries: []};

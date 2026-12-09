@@ -9,8 +9,10 @@ name = "recho_core"
 crate-type = ["rlib"]
 
 [dependencies]
+aes = "0.8"
 bytes = "1"
 base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
 cookie_store = { version = "0.22", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 flate2 = "1"

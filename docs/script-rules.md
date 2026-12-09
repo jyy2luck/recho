@@ -17,4 +17,6 @@ api.example.com/search reqScript://{A.check} resScript://{A.format}
 
 Python 使用 `onRequest(context, request)` 和 `onResponse(context, response)`。JavaScript 直接读取和修改当前阶段的 `request` 或 `response` 对象。脚本页顶部可打开脚本控制台和 Python 环境设置。
 
+JavaScript 脚本中的文本正文使用 `body`，二进制正文使用 Base64 编码的 `bodyBase64`。切换正文类型时，先删除原字段。模板库的「AES 加密」和「AES 解密」使用 Recho 内置的 AES-CBC 和 PKCS#7。
+
 按 `Ctrl+S` 或 `Cmd+S` 保存当前项。双击规则可保存并启用，双击脚本可保存代码。项目勾选后会执行其中已匹配的重写和脚本动作。

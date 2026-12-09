@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+mod crypto;
 #[path = "rule_edits.rs"]
 mod edits;
 pub(crate) mod script_files;
@@ -1107,6 +1108,7 @@ fn javascript(
     let context = Context::full(&runtime).map_err(Error::bad)?;
     context.with(|ctx| {
         let code = if let Some(log) = log {
+            crypto::install(&ctx).map_err(Error::bad)?;
             let log = log.clone();
             ctx.globals().set("__recho_console", Func::from(move |text: String| log.write(text.as_bytes())))
                 .map_err(Error::bad)?;
@@ -1981,11 +1983,6 @@ impl Rules {
                     binary_body: rewrites_body.then(|| req.binary_body.clone()).flatten(),
                 });
                 change.rewrite(&mut req.headers, &mut req.body, &mut req.binary_body)?;
-                if req.binary_body.is_some() && change.script().is_some() {
-                    return Err(Error::bad(
-                        "JavaScript body editing requires UTF-8 text; Python supports binary data",
-                    ));
-                }
                 if !redirected && change.redirect.is_some() {
                     Self::redirect(&mut req, change)?;
                     redirected = true;
@@ -2124,11 +2121,6 @@ impl Rules {
                 binary_body: rewrites_body.then(|| res.binary_body.clone()).flatten(),
             });
             change.rewrite(&mut res.headers, &mut res.body, &mut res.binary_body)?;
-            if res.binary_body.is_some() && change.script().is_some() {
-                return Err(Error::bad(
-                    "JavaScript body editing requires UTF-8 text; Python supports binary data",
-                ));
-            }
             if let Some(status) = change.status {
                 res.status = status;
             }
