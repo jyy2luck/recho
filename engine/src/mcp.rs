@@ -470,8 +470,29 @@ fn tools() -> Value {
         ),
         (
             "rule_create",
-            "Create a rule using the documented local rule JSON schema",
+            "Create a structured rule in the Rules tab using the documented local rule JSON schema",
             schema(json!({"rule":object}), &["rule"]),
+            false,
+            false,
+        ),
+        (
+            "rule_workspace_create",
+            "Create a text rule in Rules, script or content entries in Values, or both atomically. Use reqScript://{name} and resScript://{name} to reference script Values.",
+            schema(
+                json!({
+                    "file": {
+                        "type":"object", "required":["name","text"], "additionalProperties":false,
+                        "properties":{"name":string,"group":string,"text":string,"enabled":{"type":"boolean","default":false}}
+                    },
+                    "values": {
+                        "type":"array", "items":{
+                            "type":"object", "required":["name","kind","text"], "additionalProperties":false,
+                            "properties":{"name":string,"group":string,"text":string,"kind":{"type":"string","enum":["python","javascript","text","json"]}}
+                        }
+                    }
+                }),
+                &[],
+            ),
             false,
             false,
         ),
@@ -878,6 +899,7 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             "string" => value.is_string(),
             "boolean" => value.is_boolean(),
             "object" => value.is_object(),
+            "array" => value.is_array(),
             "integer" => value.is_u64(),
             _ => false,
         };
@@ -1102,6 +1124,56 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
         }
         "http_request" => api(directory, "POST", "/request", Some(args.clone())).await,
         "rules_list" => api(directory, "GET", "/rules", None).await,
+        "rule_workspace_create" => {
+            let mut files = Vec::new();
+            if let Some(file) = args.get("file") {
+                let mut file = file.clone();
+                file.as_object_mut()
+                    .ok_or_else(|| Error::bad("file must be an object"))?
+                    .entry("enabled")
+                    .or_insert(json!(false));
+                files.push(file);
+            }
+            let mut values = Vec::new();
+            for value in args["values"].as_array().into_iter().flatten() {
+                let mut value = value.clone();
+                value
+                    .as_object_mut()
+                    .ok_or_else(|| Error::bad("Value entry must be an object"))?
+                    .insert("id".into(), json!(uuid::Uuid::new_v4().to_string()));
+                values.push(value);
+            }
+            if files.is_empty() && values.is_empty() {
+                return Err(Error::bad("Provide a rule file or at least one Value"));
+            }
+            let mut input = json!({
+                "rulesText": json!({"format":"recho-rules", "version":1, "files":files,"values":values}).to_string()
+            });
+            let preview = api(
+                directory,
+                "POST",
+                "/rules/import/preview",
+                Some(input.clone()),
+            )
+            .await?;
+            if preview["canImport"] != true {
+                return Err(Error::new(
+                    409,
+                    format!("Rule workspace conflict: {}", preview["conflicts"]),
+                ));
+            }
+            if preview["diagnostics"]
+                .as_array()
+                .is_some_and(|errors| !errors.is_empty())
+            {
+                return Err(Error::bad(format!(
+                    "Invalid rule text: {}",
+                    preview["diagnostics"]
+                )));
+            }
+            input["expected"] = preview["expected"].clone();
+            api(directory, "POST", "/rules/import", Some(input)).await
+        }
         "rule_create" | "rule_update" | "rule_delete" => {
             let current = api(directory, "GET", "/rules", None).await?;
             if let Some(error) = current["error"].as_str() {
@@ -1220,6 +1292,7 @@ impl Scope {
                     | "http_request"
                     | "rules_list"
                     | "rule_create"
+                    | "rule_workspace_create"
                     | "rule_update"
                     | "settings_get"
                     | "breakpoints_list"

@@ -586,6 +586,32 @@ test('MCP stdio authenticates through the shared endpoint and rejects stale rule
   assert.ok((await send('tools/list', {})).result.tools.some(v => v.name === 'rule_update'));
   const rule = { id: 'mcp-rule', name: 'local-mcp', match: { url: 'http://mcp.test/*' }, mock: { body: 'mcp-response' } };
   assert.equal((await call('rule_create', { rule })).isError, false);
+  const script = {
+    id: 'mcp-script', name: 'Structured script', enabled: false,
+    match: { url: 'http://mcp.test/v?/item*', exclude: ['http://mcp.test/v2/*'] },
+    response: { script: 'response.headers["x-test"] = "yes";' }
+  };
+  assert.equal((await call('capture_script_create', { rule: script })).isError, false);
+  const native = {
+    file: { name: 'MCP text rule', text: '* reqScript://{MCP source}' },
+    values: [{ name: 'MCP source', kind: 'javascript', text: 'request.headers["x-test"] = "yes";' }]
+  };
+  const invalid = { ...native, file: { ...native.file, text: '* reqScript://{unknown}' } };
+  assert.equal((await call('rule_workspace_create', invalid)).isError, true);
+  assert.equal((await api('/rules/values')).value.values.length, 0);
+  assert.equal((await call('rule_workspace_create', native)).isError, false);
+  const workspace = (await api('/rule-workspace')).value;
+  assert.equal(workspace.files.find(file => file.name === native.file.name).enabled, false);
+  const projected = workspace.files.find(file => file.ruleId === script.id);
+  assert.equal(projected.enabled, false);
+  assert.deepEqual(JSON.parse(projected.text).match.exclude, script.match.exclude);
+  const files = workspace.files.map(file => file.ruleId === script.id ? { ...file, group: 'Scripts' } : file);
+  const expected = { files: workspace.files, enabled: workspace.enabled, disabledKinds: workspace.disabledKinds ?? [] };
+  assert.equal((await api('/rule-workspace', 'PUT', { files, enabled: workspace.enabled, expected })).status, 200);
+  assert.equal((await api('/rule-workspace', 'PUT', { files, enabled: workspace.enabled, expected })).status, 409);
+  const stored = JSON.parse((await call('capture_script_get_by_id', { id: script.id })).content[0].text);
+  assert.equal(stored.folder, 'Scripts');
+  assert.deepEqual(stored.response, script.response);
   const request = await call('http_request', { url: 'http://mcp.test/ok' });
   assert.equal(request.isError, false); assert.equal(JSON.parse(request.content[0].text).responseBody, 'mcp-response');
   assert.equal((await call('rule_update', { id: 'mcp-rule', original: { ...rule, name: 'stale' }, rule })).isError, true);

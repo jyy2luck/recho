@@ -2010,6 +2010,19 @@ impl Engine {
                 }
                 ("GET", "/rule-files") => Ok(json_reply(200, self.rules.get_files())),
                 ("POST", "/rule-files/initialize") => Ok(json_reply(200, self.rules.unify_files()?)),
+                ("GET", "/rule-workspace") => {
+                    let rules = self.rules.clone();
+                    let result = tokio::task::spawn_blocking(move || rules.get_workspace())
+                        .await.map_err(Error::bad)??;
+                    Ok(json_reply(200, result))
+                }
+                ("PUT", "/rule-workspace") => {
+                    let input = self.read_json(&mut request).await?;
+                    let rules = self.rules.clone();
+                    let result = tokio::task::spawn_blocking(move || rules.set_workspace(input))
+                        .await.map_err(Error::bad)??;
+                    Ok(json_reply(200, result))
+                }
                 ("PATCH", "/rule-files") => {
                     let input = self.read_json(&mut request).await?;
                     let rules = self.rules.clone();

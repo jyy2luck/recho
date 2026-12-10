@@ -64,7 +64,7 @@ function renderRules(target, {category = 'rules', part = category === 'breakpoin
   const editor = make('section', '', 'rule-workspace-editor');
   const search = make('input');
   search.type = 'search';
-  search.placeholder = {values: '搜索 Values', scripts: '搜索脚本', templates: '搜索模板'}[part] || '搜索规则';
+  search.placeholder = {values: '搜索 Values', templates: '搜索模板'}[part] || '搜索规则';
   search.setAttribute('aria-label', search.placeholder);
   const sidebarControls = make('div', '', 'rule-sidebar-controls');
   sidebarControls.append(search, actions);
@@ -72,7 +72,6 @@ function renderRules(target, {category = 'rules', part = category === 'breakpoin
   if (part === 'rules') area.append(sidebar, editor);
   else {
     area.classList.add('rule-text-workspace');
-    if (category === 'script') area.classList.add('script-workspace-split');
     area.append(sidebar, ruleTreeDivider(area, sidebar), editor);
   }
   target.replaceChildren(toolbar, error, area);
@@ -211,8 +210,6 @@ function drawRules(view) {
       ['脚本语法帮助', openScriptHelp],
       ['脚本控制台', openRuleLogs],
       ['Python 环境', openScriptRuntime],
-      ...(view.data?.hasLegacyRewrites ? [['管理旧重写', () => switchTab('rules', 'rewrite')]] : []),
-      ...(view.data?.hasLegacyScripts ? [['管理旧脚本', () => switchTab('rules', 'script')]] : []),
     ]));
   }
   if (part === 'templates') {
@@ -247,7 +244,7 @@ function drawRules(view) {
   const selected = list.find(entry => entry.id === view.selected);
   const selectedIndex = list.indexOf(selected);
   const query = search.value.trim().toLowerCase();
-  actions.replaceChildren(workspaceButton(category === 'script' ? '新建脚本' : '新建规则', () => {
+  actions.replaceChildren(workspaceButton('新建规则', () => {
     withRuleConfirmation(view, () => createRule(view, {group: selected?.group || selected?.folder || ''}));
   }));
   if (selected) {
@@ -597,10 +594,7 @@ function defaultLocalRule(category, capture) {
     entry.name = (ruleFeatures[category] ?? '规则') + ' ' + host;
   }
   if (category === 'breakpoint') entry.request = {breakpoint: true};
-  else if (category === 'script') {
-    entry.request = {python: pythonScriptStarter.request};
-    entry.response = {python: pythonScriptStarter.response};
-  } else if (capture?.rewriteKind) {
+  else if (capture?.rewriteKind) {
     const kind = capture.rewriteKind;
     const [, , phase] = rewriteKinds[kind];
     if (kind === 'redirect') entry.request = {redirect: ''};
@@ -645,11 +639,8 @@ function editRule(view, previous = null, context = {}) {
   view.selected = previous?.id;
   view.dirty = !previous && Boolean((context.url && !context.rewriteKind) || context.copy || context.imported);
   const footer = make('div', '', 'workspace-toolbar');
-  let autosave;
-  let draftRevision = 0;
   const save = workspaceButton('保存', () => {
     if (view.busy || !name.reportValidity()) return;
-    clearTimeout(autosave);
     try {
       saveRule(view, previous, read());
     } catch (error) {
@@ -670,36 +661,10 @@ function editRule(view, previous = null, context = {}) {
     } catch (error) { view.error.textContent = error.message; }
   }));
   name.required = true;
-  function saveScriptDraft() {
-    if (!form.isConnected || form.closest('dialog:not([open])') || !view.dirty || view.target.querySelector('.rule-confirm')) return;
-    if (view.busy) { autosave = setTimeout(saveScriptDraft, 1000); return; }
-    try {
-      const draft = read();
-      if (draft.name !== previous.name || draft.folder !== previous.folder || draft.enabled !== (previous.enabled !== false) ||
-          draft.match.url !== previous.match.url || draft.match.method !== (previous.match.method || '*') ||
-          JSON.stringify(draft.match.exclude ?? []) !== JSON.stringify(previous.match.exclude ?? [])) return;
-      const revision = draftRevision;
-      ruleData(view, {type: 'save', part, previous, entry: draft}, data => {
-        const stored = data.rules?.find(rule => rule.id === data.selected);
-        if (!stored || !form.isConnected) return;
-        previous = stored;
-        view.data = data;
-        view.dirty = draftRevision !== revision;
-        drawRules(view);
-      });
-    } catch (error) {
-      view.error.textContent = error.message;
-    }
-  }
-  form.addEventListener('input', event => {
-    ++draftRevision;
+  form.addEventListener('input', () => {
     view.dirty = true;
     const title = view.items.querySelector('[aria-pressed="true"] .rule-row-title');
     if (title) title.textContent = `${name.value.trim() || entry.name} *`;
-    clearTimeout(autosave);
-    if (category === 'script' && previous && event.target.matches('.rule-script-editor textarea')) {
-      autosave = setTimeout(saveScriptDraft, 1200);
-    }
   });
   footer.append(save, workspaceButton('取消', () => withRuleConfirmation(view, () => {
     view.selected = null;
@@ -728,7 +693,6 @@ function localRuleFields(form, entry, view) {
     actionFields.replaceChildren();
     const kind = (!view.category || view.category === 'rewrite') && rewriteKind(data);
     if (kind) return rewriteRuleActions(actionFields, data, kind);
-    if (view.category === 'script') return scriptRuleActions(actionFields, data, view);
     return genericRuleActions(actionFields, data);
   }
   let actions = drawActions(entry);
@@ -776,7 +740,7 @@ function localRuleFields(form, entry, view) {
   };
 }
 
-function scriptRuleActions(guided, entry, view) {
+function scriptRuleActions(guided, entry) {
   const section = make('div');
   const header = make('div', '', 'workspace-view-header');
   const tabs = workspaceTabList('脚本阶段');
@@ -815,9 +779,6 @@ function scriptRuleActions(guided, entry, view) {
   appendScriptLogs(consolePanel, {rule_id: entry.id});
   const layout = make('div', '', 'rule-script-layout');
   layout.append(editors, consolePanel);
-  if (view?.selected === entry.id) {
-    header.append(make('small', '已保存规则的代码编辑会自动保存', 'muted'));
-  }
   section.append(header, layout);
   guided.append(section);
   return {
@@ -825,6 +786,7 @@ function scriptRuleActions(guided, entry, view) {
       for (const {key, python, pythonValue, reuse, js, jsValue} of controls) {
         const next = {...data[key]};
         for (const [field, input] of [['python', python], ['pythonValue', pythonValue], ['script', js], ['scriptValue', jsValue]]) {
+          if (input.value === (next[field] ?? '')) continue;
           if (input.value.trim()) next[field] = field.endsWith('Value') ? input.value.trim() : input.value;
           else delete next[field];
         }

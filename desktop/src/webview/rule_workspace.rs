@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const RULES: &str = "/rules";
-const FILES: &str = "/rule-files";
+const FILES: &str = "/rule-workspace";
 const VALUES: &str = "/rules/values";
 
 #[derive(Clone, Copy, Deserialize)]
@@ -18,21 +18,15 @@ pub(super) enum Part {
     Rules,
     Files,
     Values,
-    ScriptRules,
-    Scripts,
 }
 
 impl Part {
     fn endpoint(self) -> (&'static str, &'static str) {
         match self {
-            Self::Rules | Self::ScriptRules => (RULES, "rules"),
+            Self::Rules => (RULES, "rules"),
             Self::Files => (FILES, "files"),
-            Self::Values | Self::Scripts => (VALUES, "values"),
+            Self::Values => (VALUES, "values"),
         }
-    }
-
-    fn script_workspace(self) -> bool {
-        matches!(self, Self::ScriptRules | Self::Scripts)
     }
 
     fn text_tree(self) -> bool {
@@ -48,73 +42,18 @@ impl Part {
     }
 
     fn group_field(self) -> &'static str {
-        if matches!(self, Self::Rules | Self::ScriptRules) {
+        if matches!(self, Self::Rules) {
             "folder"
         } else {
             "group"
         }
     }
 
-    fn includes(self, entry: &Value) -> bool {
-        match self {
-            Self::ScriptRules => entry["scriptText"].is_string(),
-            Self::Scripts => matches!(entry["kind"].as_str(), Some("javascript" | "python")),
-            _ => true,
-        }
-    }
-
-    fn editor_data(self, mut data: Value) -> Value {
-        let key = match self {
-            Self::ScriptRules => "script_rules",
-            Self::Scripts => "scripts",
-            _ => return data,
-        };
-        let entries = data[self.endpoint().1]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|entry| self.includes(entry))
-            .cloned()
-            .map(|mut entry| {
-                if matches!(self, Self::ScriptRules)
-                    && let Some(fields) = entry.as_object_mut()
-                {
-                    if let Some(folder) = fields.remove("folder") {
-                        fields.insert("group".into(), folder);
-                    }
-                    if let Some(source) = fields.remove("scriptText") {
-                        fields.insert("text".into(), source);
-                    }
-                }
-                entry
-            })
-            .collect::<Vec<_>>();
-        if let Some(data) = data.as_object_mut() {
-            data.remove(self.endpoint().1);
-            data.insert(key.into(), json!(entries));
-        }
-        data
-    }
-
-    fn stored_entry(self, mut entry: Value) -> Value {
-        if matches!(self, Self::ScriptRules)
-            && let Some(fields) = entry.as_object_mut()
-        {
-            if let Some(folder) = fields
-                .remove("group")
-                .filter(|folder| folder.as_str() != Some(""))
-            {
-                fields.insert("folder".into(), folder);
-            }
-            if let Some(text) = fields.remove("text") {
-                fields.insert("scriptText".into(), text);
-            }
-        }
-        entry
-    }
-
     fn key(self, entry: &Value) -> Option<String> {
         if matches!(self, Self::Files) {
+            if let Some(id) = entry["ruleId"].as_str() {
+                return Some(json!(["rule", id]).to_string());
+            }
             let name = entry["name"].as_str()?;
             return (!name.trim().is_empty())
                 .then(|| json!([entry["group"].as_str().unwrap_or(""), name]).to_string());
@@ -332,25 +271,7 @@ pub(super) async fn run(
         Action::ValueJsonError { text } => Ok(value_json_error(&text)),
         Action::Load { part } => {
             let mut data = load(engine, part).await?;
-            if part.script_workspace() {
-                let rules = if matches!(part, Part::ScriptRules) {
-                    data["rules"].clone()
-                } else {
-                    engine.request("GET", RULES, Value::Null).await?["rules"].clone()
-                };
-                data["hasLegacyScripts"] = json!(
-                    rules
-                        .as_array()
-                        .is_some_and(|rules| rules.iter().any(is_legacy_script))
-                );
-            } else if matches!(part, Part::Files) {
-                let rules = engine.request("GET", RULES, Value::Null).await?;
-                if let Some(rules) = rules["rules"].as_array() {
-                    data["hasLegacyRewrites"] = json!(rules.iter().any(is_legacy_rewrite));
-                    data["hasLegacyScripts"] = json!(rules.iter().any(is_legacy_script));
-                }
-            }
-            if matches!(part, Part::Files | Part::ScriptRules) {
+            if matches!(part, Part::Files) {
                 let values = engine.request("GET", VALUES, Value::Null).await?;
                 data["valueCompletions"] = Value::Array(
                     values["values"]
@@ -367,7 +288,7 @@ pub(super) async fn run(
                         .collect(),
                 );
             }
-            Ok(part.editor_data(data))
+            Ok(data)
         }
         Action::RewriteHelp => Ok(json!({
             "html": rule_help_html(include_str!("../../../docs/rewrite-rules.md"))
@@ -383,20 +304,10 @@ pub(super) async fn run(
             let current = load(engine, part).await?;
             let (_, list) = part.endpoint();
             let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
-            let previous = previous.map(|entry| part.stored_entry(entry));
-            let entry = entry.map(|entry| part.stored_entry(entry));
-            if part.script_workspace()
-                && previous
-                    .iter()
-                    .chain(entry.iter())
-                    .any(|entry| !part.includes(entry))
-            {
-                return Err("脚本条目类型无效".into());
-            }
             let selected = replace_entry(&mut entries, part, previous.as_ref(), entry)?;
             let mut saved = write(engine, part, current, entries).await?;
             saved["selected"] = selected;
-            Ok(part.editor_data(saved))
+            Ok(saved)
         }
         Action::Move { part, key, down } => {
             let current = load(engine, part).await?;
@@ -404,17 +315,17 @@ pub(super) async fn run(
             let mut entries = current[list].as_array().ok_or("工作区数据无效")?.clone();
             let index = entries
                 .iter()
-                .position(|entry| part.includes(entry) && part.key(entry).as_deref() == Some(&key))
+                .position(|entry| part.key(entry).as_deref() == Some(&key))
                 .ok_or("条目不存在")?;
             let destination = if down {
-                (index + 1..entries.len()).find(|next| part.includes(&entries[*next]))
+                (index + 1 < entries.len()).then_some(index + 1)
             } else {
-                (0..index).rev().find(|next| part.includes(&entries[*next]))
+                index.checked_sub(1)
             };
             if let Some(destination) = destination {
                 entries.swap(index, destination);
             }
-            Ok(part.editor_data(write(engine, part, current, entries).await?))
+            write(engine, part, current, entries).await
         }
         Action::SaveTree {
             part,
@@ -499,7 +410,7 @@ pub(super) async fn run(
             engine
                 .request(
                     "PATCH",
-                    FILES,
+                    "/rule-files",
                     json!({"kind": kind, "enabled": enabled, "expected": expected}),
                 )
                 .await
@@ -873,23 +784,15 @@ impl Transfer {
 }
 
 async fn load(engine: &DesktopEngine, part: Part) -> Result<Value, String> {
-    let mut data = if matches!(part, Part::Files) {
-        engine
-            .request("POST", "/rule-files/initialize", Value::Null)
-            .await?
-    } else {
-        engine
-            .request("GET", part.endpoint().0, Value::Null)
-            .await?
-    };
-    if matches!(part, Part::Rules) || part.script_workspace() {
+    let mut data = engine
+        .request("GET", part.endpoint().0, Value::Null)
+        .await?;
+    if matches!(part, Part::Rules) {
         let settings = engine.request("GET", "/settings", Value::Null).await?;
         data["features"] = json!({
             "rewrite":settings["rewriteEnabled"], "breakpoint":settings["breakpointEnabled"], "script":settings["scriptEnabled"],
         });
-        if matches!(part, Part::Rules) {
-            add_rule_behaviors(&mut data);
-        }
+        add_rule_behaviors(&mut data);
     }
     part.add_tree_revision(&mut data);
     Ok(data)
@@ -910,35 +813,6 @@ fn add_rule_behaviors(data: &mut Value) {
             })
             .collect(),
     );
-}
-
-fn is_legacy_rewrite(rule: &Value) -> bool {
-    !rule["mock"].is_null()
-        || !rule["mockBody"].is_null()
-        || ["request", "response"].into_iter().any(|phase| {
-            rule[phase].as_object().is_some_and(|action| {
-                action.keys().any(|key| {
-                    !matches!(
-                        key.as_str(),
-                        "breakpoint"
-                            | "python"
-                            | "script"
-                            | "pythonValue"
-                            | "scriptValue"
-                            | "pythonReuse"
-                    )
-                })
-            })
-        })
-}
-
-fn is_legacy_script(rule: &Value) -> bool {
-    rule["scriptText"].is_null()
-        && ["request", "response"].iter().any(|phase| {
-            ["python", "script", "pythonValue", "scriptValue"]
-                .iter()
-                .any(|key| !rule[*phase][*key].is_null())
-        })
 }
 
 fn replace_entry(
@@ -968,7 +842,8 @@ fn replace_entry(
         Some(index) != position
             && (part.key(current).as_deref() == Some(&key)
                 || !matches!(part, Part::Rules)
-                    && part.includes(current)
+                    && entry.get("ruleId").is_none()
+                    && current.get("ruleId").is_none()
                     && same_group(current)
                     && current["name"] == entry["name"])
     }) {
@@ -1046,15 +921,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_rewrite_detection_keeps_script_and_breakpoint_only_rules_separate() {
-        assert!(!is_legacy_rewrite(&json!({"request":{"breakpoint":true},
-            "response":{"pythonValue":"only-script","pythonReuse":true}})));
-        assert!(is_legacy_rewrite(&json!({"request":{"script":"script"},
-            "response":{"mode":"replace","body":"ok"}})));
-        assert!(is_legacy_rewrite(&json!({"mock":{"status":200}})));
-    }
-
-    #[test]
     fn stale_entries_do_not_overwrite_rules() {
         let mut entries = vec![json!({"name":"现有","text":"new"})];
         let previous = json!({"name":"现有","text":"old"});
@@ -1085,29 +951,28 @@ mod tests {
             &engine,
             &mut transfer,
             Action::Save {
-                part: Part::Scripts,
+                part: Part::Values,
                 previous: None,
                 entry: Some(script),
             },
         ))
         .await
         .unwrap();
-        assert_eq!(saved["scripts"][0]["group"], "A");
+        assert_eq!(saved["values"][0]["group"], "A");
         let text = "example.test reqScript://{A.check}";
-        let rule = json!({"id":"text-rule","name":"Check","group":"A",
-            "enabled":false,"match":{"url":"*"},"text":text});
+        let rule = json!({"name":"Check","group":"A","enabled":false,"text":text});
         let saved = Box::pin(run(
             &engine,
             &mut transfer,
             Action::Save {
-                part: Part::ScriptRules,
+                part: Part::Files,
                 previous: None,
                 entry: Some(rule),
             },
         ))
         .await
         .unwrap();
-        let mut rule = saved["script_rules"][0].clone();
+        let mut rule = saved["files"][0].clone();
         assert_eq!(rule["text"], text);
         assert_eq!(rule["scriptBindings"]["A.check"], "source");
         assert_eq!(rule["group"], "A");
@@ -1118,20 +983,20 @@ mod tests {
             &engine,
             &mut transfer,
             Action::Save {
-                part: Part::ScriptRules,
+                part: Part::Files,
                 previous: Some(previous),
                 entry: Some(rule),
             },
         ))
         .await
         .unwrap();
-        assert_eq!(saved["selected"], "text-rule");
-        assert_eq!(saved["script_rules"][0]["enabled"], true);
-        assert!(saved["script_rules"][0].get("group").is_none());
+        assert_eq!(saved["selected"], json!(["", "Check"]).to_string());
+        assert_eq!(saved["files"][0]["enabled"], true);
+        assert_eq!(saved["files"][0]["group"], "");
 
         let template = Box::pin(run(&engine, &mut transfer, Action::CaptureScriptTemplate {
-            id: "text-rule".into(),
-            name: String::new(),
+            id: String::new(),
+            name: "Check".into(),
             group: String::new(),
             line: "example.test reqScript://{A.check} includeFilter://m:GET # reqScript://{A.check}".into(),
         })).await.unwrap();
@@ -1241,8 +1106,8 @@ mod tests {
         ))
         .await
         .unwrap();
-        assert_eq!(loaded["hasLegacyRewrites"], true);
         let previous = loaded["files"].as_array().unwrap().clone();
+        assert_eq!(previous[1]["ruleId"], "summary");
         let mut moved = previous[0].clone();
         moved["group"] = json!("Parent/Moved");
         let regrouped = Box::pin(run(
@@ -1251,7 +1116,7 @@ mod tests {
             Action::SaveTree {
                 part: Part::Files,
                 expected: previous.clone(),
-                entries: vec![moved],
+                entries: vec![moved, previous[1].clone()],
             },
         ))
         .await

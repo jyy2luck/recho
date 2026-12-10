@@ -1213,6 +1213,37 @@ impl Saved {
         self.compiled.add_source_details(reply)
     }
 
+    fn workspace_files(&self) -> Value {
+        let mut files = self
+            .files
+            .files
+            .iter()
+            .map(|file| json!(file))
+            .collect::<Vec<_>>();
+        files.extend(self.rules.iter().map(|rule| {
+            let mut source = json!(rule);
+            let fields = source.as_object_mut().unwrap();
+            for key in ["id", "name", "folder", "enabled"] {
+                fields.remove(key);
+            }
+            json!({
+                "ruleId": rule.id,
+                "name": rule.name,
+                "group": rule.folder.as_deref().unwrap_or(""),
+                "enabled": rule.enabled,
+                "text": serde_json::to_string_pretty(&source).unwrap(),
+            })
+        }));
+        json!(files)
+    }
+
+    fn workspace_reply(&self) -> Value {
+        let mut reply = self.files_reply();
+        reply["files"] = self.workspace_files();
+        reply["valueErrors"] = self.rules_reply()["valueErrors"].clone();
+        reply
+    }
+
     fn rules_reply(&self) -> Value {
         let value_errors: BTreeMap<_, _> = self
             .rules
@@ -1347,6 +1378,88 @@ impl Rules {
         self.saved.lock().unwrap().files_reply()
     }
 
+    pub fn get_workspace(&self) -> Result<Value> {
+        self.unify_files()?;
+        Ok(self.saved.lock().unwrap().workspace_reply())
+    }
+
+    pub fn set_workspace(&self, input: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct Structured {
+            rule_id: String,
+            name: String,
+            #[serde(default)]
+            group: String,
+            enabled: bool,
+            text: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Entry {
+            Text(RuleFile),
+            Structured(Structured),
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Update {
+            files: Vec<Entry>,
+            enabled: bool,
+            expected: Value,
+        }
+        let Update {
+            files: entries,
+            enabled,
+            expected,
+        } = serde_json::from_value(input)?;
+        let mut saved = self.saved.lock().unwrap();
+        if let Some(error) = &saved.error {
+            return Err(Error::new(409, error));
+        }
+        if expected
+            != json!({
+                "files": saved.workspace_files(),
+                "enabled": saved.files.enabled,
+                "disabledKinds": saved.files.disabled_kinds,
+            })
+        {
+            return Err(Error::new(409, "规则已被其他编辑器修改，请重新加载后保存"));
+        }
+        let mut files = Workspace {
+            enabled,
+            disabled_kinds: saved.files.disabled_kinds.clone(),
+            ..Workspace::default()
+        };
+        let mut structured = Vec::new();
+        for entry in entries {
+            match entry {
+                Entry::Text(file) => files.files.push(file),
+                Entry::Structured(entry) => {
+                    let mut fields: serde_json::Map<String, Value> =
+                        serde_json::from_str(&entry.text)?;
+                    fields.insert("id".into(), json!(entry.rule_id));
+                    fields.insert("name".into(), json!(entry.name));
+                    fields.insert("enabled".into(), json!(entry.enabled));
+                    if entry.group.is_empty() {
+                        fields.remove("folder");
+                    } else {
+                        fields.insert("folder".into(), json!(entry.group));
+                    }
+                    structured.push(Value::Object(fields));
+                }
+            }
+        }
+        Self::clear_reenabled_kinds(&saved.files, &mut files.files);
+        let mut rules = validate(json!(structured))?;
+        Self::resolve_updates(&saved, &mut rules)?;
+        let compiled = compile_files(&mut files, &saved.values)?;
+        self.store(&rules, &saved.values, &files)?;
+        saved.rules = rules;
+        saved.files = files;
+        saved.compiled = compiled;
+        Ok(saved.workspace_reply())
+    }
+
     pub fn unify_files(&self) -> Result<Value> {
         let scripts_enabled = self.settings.lock().unwrap().script_enabled;
         let mut saved = self.saved.lock().unwrap();
@@ -1458,21 +1571,25 @@ impl Rules {
                 "规则文件已被其他编辑器修改，请重新加载后保存",
             ));
         }
-        for file in &mut files {
-            if file.enabled
-                && saved.files.files.iter().any(|previous| {
-                    previous.name == file.name && previous.group == file.group && !previous.enabled
-                })
-            {
-                file.disabled_kinds.clear();
-            }
-        }
+        Self::clear_reenabled_kinds(&saved.files, &mut files);
         let files = Workspace {
             files,
             enabled,
             disabled_kinds: saved.files.disabled_kinds.clone(),
         };
         self.save_files(&mut saved, files)
+    }
+
+    fn clear_reenabled_kinds(previous: &Workspace, files: &mut [RuleFile]) {
+        for file in files {
+            if file.enabled
+                && previous.files.iter().any(|previous| {
+                    previous.name == file.name && previous.group == file.group && !previous.enabled
+                })
+            {
+                file.disabled_kinds.clear();
+            }
+        }
     }
     pub fn set_rewrite_kind(&self, input: Value) -> Result<Value> {
         #[derive(Deserialize)]
@@ -1540,8 +1657,15 @@ impl Rules {
                 "Rules changed since they were loaded; reload before saving",
             ));
         }
+        Self::resolve_updates(&saved, &mut rules)?;
+        self.store(&rules, &saved.values, &saved.files)?;
+        saved.rules = rules;
+        saved.error = None;
+        Ok(saved.rules_reply())
+    }
+    fn resolve_updates(saved: &Saved, rules: &mut [Rule]) -> Result<()> {
         let sources = ValueSources::new(&saved.values, &[]);
-        for rule in &mut rules {
+        for rule in rules {
             if saved
                 .rules
                 .iter()
@@ -1552,10 +1676,7 @@ impl Rules {
                 rule.resolve(&sources)?;
             }
         }
-        self.store(&rules, &saved.values, &saved.files)?;
-        saved.rules = rules;
-        saved.error = None;
-        Ok(saved.rules_reply())
+        Ok(())
     }
     pub fn set_values(&self, input: Value, expected: &Value) -> Result<Value> {
         let values = validate_values(input)?;
