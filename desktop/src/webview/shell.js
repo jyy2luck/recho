@@ -478,7 +478,7 @@ byId('detail-position').addEventListener('change', () => {
   detailPosition[tabs.groups.length === 2 ? 'split' : 'single'] = byId('detail-position').value;
 });
 function updateSidebarVisibility() {
-  byId('workspace').classList.toggle('sidebar-collapsed', !sidebarVisible);
+  byId('workbench').classList.toggle('sidebar-collapsed', !sidebarVisible);
   updatePaneToggle('sidebar-toggle', '侧边栏', sidebarVisible);
   for (const control of document.querySelectorAll('[data-action="sidebar"]:not(#sidebar-toggle)')) control.setAttribute('aria-pressed', sidebarVisible);
   syncNativeMenu();

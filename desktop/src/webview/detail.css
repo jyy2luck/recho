@@ -38,8 +38,8 @@
   height: auto;
   min-height: 0;
 }
-[data-detail-position="bottom"] :is(#detail-toggle, #detail-toggle-secondary) i { transform: rotate(-90deg); }
-[data-detail-position="bottom"] :is(#detail-toggle, #detail-toggle-secondary)[aria-expanded="true"] i { transform: rotate(90deg); }
+[data-detail-position="bottom"] :is(#detail-toggle, #detail-toggle-secondary) i { transform: rotate(90deg); }
+[data-detail-position="bottom"] :is(#detail-toggle, #detail-toggle-secondary)[aria-expanded="true"] i { transform: rotate(-90deg); }
 [data-detail-position="bottom"] .detail-selection {
   grid-template-columns: minmax(0, var(--request-width, 48fr)) 8px minmax(0, var(--response-width, 52fr));
   grid-template-rows: auto minmax(0, 1fr);
