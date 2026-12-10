@@ -1,13 +1,11 @@
 let currentDocument;
 const byId = id => (id === 'workspace-page' && currentDocument) || document.getElementById(id);
-const pageNames = { capture: '工作区', collections: '集合', environments: '环境变量', history: '历史', rules: '规则', tools: '调试工具' };
+const pageNames = { capture: '工作区', collections: '集合', environments: '环境变量', history: '历史', rules: '规则', tools: '调试工具', settings: '设置' };
 const toolGroups = [
   ['调试', [['highlights', '自动高亮'], ['rule-workspace', '规则'], ['breakpoint', '断点'], ['report_server', '报告服务器']]],
   ['代理', [['ssl', 'SSL 配置'], ['upstream_tls', '上游 TLS 证书'], ['access', '访问控制'], ['upstream', '二级代理'], ['gateway', '网关'], ['mirror', '镜像'], ['reverse', '反向代理'], ['network_condition', '网络环境']]],
   ['本地工具', [['proxy_terminal', '代理终端'], ['codec', '编码与格式化'], ['mcp', 'MCP'], ['tokens', '访问令牌'], ['certificate', '安装 CA 证书']]],
 ];
-const themeColors = [['monochrome', '黑白'], ['green', '绿'], ['blue', '蓝'], ['purple', '紫色'], ['berry', '莓红'], ['orange', '橙']];
-const appearances = [['system', '跟随系统'], ['dark', '深'], ['light', '浅']];
 const quickGroups = [
   ['protocol', ['HTTP', 'HTTPS', 'WebSocket', 'SSE']],
   ['version', ['HTTP1', 'HTTP2', 'HTTP3']],
@@ -377,7 +375,10 @@ const captures = initializeCaptures({
 const detail = initializeDetail({ send, getRow: id => captures.getRow(id), copyText, onRuleSource: source => openRuleSource(source) });
 const certificates = initializeCertificates({ send, copyText });
 const mcp = initializeMcp();
-const settings = initializeSettings({ send, openCertificates: () => certificates.open() });
+const settings = initializeSettings({
+  send, openCertificates: () => certificates.open(), openPage: () => navigate('settings'),
+  saveTheme: setThemePreference,
+});
 const records = initializeRecords({ send, dialog, openTab: id => openWorkbenchTab('composer', id) });
 const library = initializeLibrary();
 const collections = initializeCollections();
@@ -412,9 +413,7 @@ if (byId('window-bar').hidden) {
   for (const modal of document.querySelectorAll('dialog')) nativeMenuObserver.observe(modal, { attributes: true, attributeFilter: ['open'] });
 }
 function applyTheme() {
-  settings.setTheme(theme.color);
-  settings.setAppearance(theme.appearance);
-  document.documentElement.dataset.appearance = theme.appearance;
+  settings.setTheme(theme);
 }
 function setThemePreference(key, value) {
   theme[key] = value;
@@ -634,7 +633,8 @@ function mountWorkspacePage(key, host) {
     tabPanels.set(key, panel);
     host.append(panel);
     if (kind === 'page') {
-      renderWorkspace(id, panel);
+      if (id === 'settings') settings.mount(panel);
+      else renderWorkspace(id, panel);
       if (id === 'collections' || id === 'environments') {
         const sidebar = make('aside', '', 'document-sidebar');
         sidebar.dataset.kind = id;
@@ -804,7 +804,7 @@ function renderMenus() {
   const menus = [
     ['文件', [...newTabItems, ['import-har', '导入 HAR / Charles…'], ['export-har', '导出所选 HAR…'], ['save-tab', '保存'], ['close-tab', '关闭标签'], ['exit', '退出']]],
     ['编辑', [['copy-url', '复制所选 URL']]],
-    ['视图', [...Object.entries(pageNames).map(([id, name]) => ['page', name, id]), ['sidebar', '显示侧边栏'], ['theme', '主题'], ['appearance', '外观']]],
+    ['视图', [...Object.entries(pageNames).map(([id, name]) => ['page', name, id]), ['sidebar', '显示侧边栏']]],
     ['工具', [['tools', '调试工具'], ['library', '书签与对比池'], ['mcp', 'MCP'], ['tokens', '访问令牌']]],
     ['调试', [['capture', '开始／停止调试'], ['archive', '归档捕获'], ['clear', '清空捕获'], ['archive-mode', '抓包保存'], ['capture-settings', '实时保留设置'], ...toolGroups[0][1], ...toolGroups[1][1]]],
     ['代理', [['connection', '连接设置'], ['system-proxy', '系统代理'], ['restore-proxy', '恢复系统代理'],
@@ -1795,21 +1795,6 @@ function captureSettings(mode = captureMode()) {
 function changeSave(mode, limit = status?.live_capture_limit ?? 1500, interval = status?.archive_interval ?? 10) {
   send({type: 'capture_settings', mode, limit, interval});
 }
-function choiceDialog(title, options, current, change) {
-  const list = make('div', '', 'preference-list');
-  for (const [id, name] of options) {
-    const label = make('label', name);
-    const input = make('input');
-    input.type = 'radio';
-    input.name = 'preference';
-    input.value = id;
-    input.checked = current === id;
-    input.addEventListener('change', () => change(id));
-    label.append(input);
-    list.append(label);
-  }
-  dialog(title, list);
-}
 function openRepeat(rows) {
   const fields = make('div', '', 'workspace-editor');
   const number = (label, initial, max) => {
@@ -1891,7 +1876,7 @@ function action(name, value, target, event) {
       return;
     }
     case 'inspector': return setInspector(!inspectorVisible);
-    case 'connection': return settings.open();
+    case 'connection': return settings.open('connection');
     case 'port': return settings.openPort();
     case 'copy-proxy': return copyText(status && `${status.host}:${status.port}`);
     case 'capture': if (status) send({ type: 'capture', running: !status.running }); return;
@@ -1942,8 +1927,6 @@ function action(name, value, target, event) {
         applyFilters();
       } });
     }
-    case 'theme': return choiceDialog('主题', themeColors, theme.color, value => setThemePreference('color', value));
-    case 'appearance': return choiceDialog('外观', appearances, theme.appearance, value => setThemePreference('appearance', value));
     case 'theme-color': return setThemePreference('color', value);
     case 'theme-appearance': return setThemePreference('appearance', value);
     case 'capture-mode': if (status) return changeSave(value); return;
@@ -1955,7 +1938,7 @@ function action(name, value, target, event) {
     case 'certificate-device': return certificates.open(value);
     case 'export-ca': return certificates.open('exports');
     case 'certificate-action': return certificates.export(value);
-    case 'about': return dialog('关于 recho', byId('about-content').content.cloneNode(true));
+    case 'about': return settings.open('about');
     case 'compare': return selectedAction(name, []);
     case 'bookmarks': case 'library': return library.open(false, value);
     case 'copy-url': case 'export-har': return selectedAction(name);
@@ -2249,6 +2232,20 @@ window.rechoReceive = message => {
         loadHistory();
       }
       secondaryTraffic?.receive(message);
+      break;
+    case 'cache_cleared':
+      if (message.error) break;
+      history.deleting = false;
+      history.selected.clear();
+      for (const [group, state] of groups) {
+        state.paths.clear();
+        receiveRows({type: 'rows', group, replace: true, rows: [], removed: []});
+      }
+      if (page === 'history') {
+        captures.clearSelection();
+        loadHistory();
+      }
+      secondaryTraffic?.receive({type: 'history_deleted'});
       break;
     case 'capture_matches':
       if (page === 'capture' && message.request === conditionRequest) {

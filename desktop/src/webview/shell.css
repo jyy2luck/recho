@@ -496,8 +496,6 @@ dialog { max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); overflo
 #shell-dialog h2 { margin: 0; font-size: 16px; }
 #shell-dialog-content { padding: 13px; flex: 1; min-height: 0; overflow: auto; }
 #shell-dialog:not([data-resized]) #shell-dialog-content { max-height: min(65dvh, calc(100dvh - 120px)); }
-.about-app { text-align: center; }
-.about-app img { display: block; margin-inline: auto; }
 .font-license { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .preference-list { display: grid; gap: 8px; }
 .preference-list label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

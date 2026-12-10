@@ -1,35 +1,93 @@
-  <dialog id="connection-settings" class="settings-dialog" aria-labelledby="connection-settings-title">
-    <header class="settings-heading">
-      <h2 id="connection-settings-title">连接设置</h2>
-      <form method="dialog"><button type="submit" aria-label="关闭">×</button></form>
-    </header>
-    <div class="settings-dialog-content">
-      <div class="settings-row">
-        <span id="settings-address">正在启动引擎…</span>
-        <button type="button" id="settings-port" disabled>修改端口号</button>
-        <button type="button" id="settings-copy-address" disabled>复制代理地址</button>
-        <button type="button" id="settings-copy-https-address" disabled>复制 HTTPS 代理 URL</button>
-      </div>
-      <div class="settings-section">
+  <div id="settings-page" hidden>
+    <section class="settings-group" aria-labelledby="settings-connection-title">
+      <h2 id="settings-connection-title" tabindex="-1">连接与代理</h2>
+      <div class="settings-group-content">
         <div class="settings-row">
-          <button type="button" id="settings-system-proxy" disabled>启用系统代理</button>
-          <span id="settings-proxy-state" class="settings-note" role="status"></span>
+          <span id="settings-address">正在启动引擎…</span>
+          <button type="button" id="settings-port" disabled>修改端口号</button>
+          <button type="button" id="settings-copy-address" disabled>复制代理地址</button>
+          <button type="button" id="settings-copy-https-address" disabled>复制 HTTPS 代理 URL</button>
         </div>
-        <fieldset id="settings-proxy-preferences" disabled>
-          <legend>系统代理协议</legend>
+        <div class="settings-group-content">
           <div class="settings-row">
-            <label><input type="checkbox" data-proxy="http" checked> HTTP</label>
-            <label><input type="checkbox" data-proxy="https" checked> HTTPS</label>
-            <label id="settings-socks-label"><input type="checkbox" data-proxy="socks" disabled> SOCKS5</label>
+            <button type="button" id="settings-system-proxy" disabled>启用系统代理</button>
+            <span id="settings-proxy-state" class="settings-note" role="status"></span>
           </div>
-          <label class="settings-auto"><input type="checkbox" data-proxy="auto"> 随调试启动启用系统代理</label>
+          <fieldset id="settings-proxy-preferences" disabled>
+            <legend>系统代理协议</legend>
+            <div class="settings-row">
+              <label><input type="checkbox" data-proxy="http" checked> HTTP</label>
+              <label><input type="checkbox" data-proxy="https" checked> HTTPS</label>
+              <label id="settings-socks-label"><input type="checkbox" data-proxy="socks" disabled> SOCKS5</label>
+            </div>
+            <label class="settings-auto"><input type="checkbox" data-proxy="auto"> 随调试启动启用系统代理</label>
+          </fieldset>
+        </div>
+        <div class="settings-group-content">
+          <p class="settings-note">HTTPS 代理连接和 HTTPS 流量解密需要在客户端信任本地 CA。</p>
+          <div><button type="button" id="settings-certificates">安装 CA 证书</button></div>
+        </div>
+        <p id="settings-error" class="settings-error" role="alert" hidden></p>
+      </div>
+    </section>
+    <section class="settings-group" aria-labelledby="settings-theme-title">
+      <h2 id="settings-theme-title" tabindex="-1">主题</h2>
+      <div class="settings-group-content">
+        <fieldset>
+          <legend>外观</legend>
+          <div class="settings-row">
+            <button type="button" data-appearance="system" aria-pressed="false">跟随系统</button>
+            <button type="button" data-appearance="light" aria-pressed="false">浅色</button>
+            <button type="button" data-appearance="dark" aria-pressed="false">深色</button>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>强调色</legend>
+          <div class="settings-row">
+            <button type="button" class="settings-swatch" data-color="monochrome" aria-label="黑白" title="黑白" aria-pressed="false"></button>
+            <button type="button" class="settings-swatch" data-color="green" aria-label="绿" title="绿" aria-pressed="false"></button>
+            <button type="button" class="settings-swatch" data-color="blue" aria-label="蓝" title="蓝" aria-pressed="false"></button>
+            <button type="button" class="settings-swatch" data-color="purple" aria-label="紫色" title="紫色" aria-pressed="false"></button>
+            <button type="button" class="settings-swatch" data-color="berry" aria-label="莓红" title="莓红" aria-pressed="false"></button>
+            <button type="button" class="settings-swatch" data-color="orange" aria-label="橙" title="橙" aria-pressed="false"></button>
+          </div>
         </fieldset>
       </div>
-      <p class="settings-note">HTTPS 代理连接和 HTTPS 流量解密需要在客户端信任本地 CA。</p>
-      <button type="button" id="settings-certificates">安装 CA 证书</button>
-      <p id="settings-error" class="settings-error" role="alert" hidden></p>
-    </div>
-  </dialog>
+    </section>
+    <section class="settings-group" aria-labelledby="settings-view-title">
+      <h2 id="settings-view-title" tabindex="-1">视图与交互</h2>
+      <div class="settings-group-content">
+        <label class="settings-row">请求与响应布局
+          <select id="settings-request-layout">
+            <option value="side-by-side">左右</option>
+            <option value="stacked">上下</option>
+          </select>
+        </label>
+      </div>
+    </section>
+    <section class="settings-group" aria-labelledby="settings-data-title">
+      <h2 id="settings-data-title" tabindex="-1">本地数据</h2>
+      <div class="settings-group-content">
+        <div class="settings-row">
+          <code id="settings-data-path"></code>
+          <button type="button" data-location="data">打开目录</button>
+        </div>
+        <div class="settings-data-action">
+          <div><strong>清除缓存</strong><p class="settings-note">清空实时捕获、抓包历史及关联的正文。</p></div>
+          <button type="button" id="settings-clear-cache" class="icon-button settings-destructive" aria-label="清除缓存" title="清除缓存" disabled><i aria-hidden="true">&#xe92b;</i></button>
+        </div>
+        <div class="settings-data-action">
+          <div><strong>重置应用</strong><p class="settings-note">清除本地设置、规则、工作区、集合、环境、抓包与证书文件，随后重启 Recho。</p></div>
+          <button type="button" id="settings-reset" class="icon-button settings-destructive" aria-label="重置应用" title="重置应用" disabled><i aria-hidden="true">&#xe5d5;</i></button>
+        </div>
+        <p id="settings-data-feedback" role="status" hidden></p>
+      </div>
+    </section>
+    <section class="settings-group" aria-labelledby="settings-about-title">
+      <h2 id="settings-about-title" tabindex="-1">关于</h2>
+      <div id="settings-about" class="settings-group-content"></div>
+    </section>
+  </div>
 
   <dialog id="proxy-port-dialog" class="settings-dialog settings-dialog-small" aria-labelledby="proxy-port-title">
     <header class="settings-heading">

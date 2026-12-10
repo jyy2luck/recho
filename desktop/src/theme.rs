@@ -35,6 +35,16 @@ impl Appearance {
 pub(super) struct Theme {
     pub(super) color: ThemeColor,
     pub(super) appearance: Appearance,
+    #[serde(default)]
+    pub(super) request_layout: RequestLayout,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum RequestLayout {
+    #[default]
+    SideBySide,
+    Stacked,
 }
 
 #[derive(Deserialize)]
@@ -75,7 +85,11 @@ impl Theme {
                         "orange-light" => (Orange, Light),
                         _ => return Err(format!("主题设置读取失败：未知主题 {name}")),
                     };
-                    Ok(Self { color, appearance })
+                    Ok(Self {
+                        color,
+                        appearance,
+                        ..Self::default()
+                    })
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -103,6 +117,7 @@ mod tests {
         let default = Theme {
             color: Monochrome,
             appearance: System,
+            request_layout: RequestLayout::SideBySide,
         };
         assert_eq!(Theme::load(&path).unwrap(), default);
 
@@ -114,7 +129,11 @@ mod tests {
             ("orange-dark", Orange, Dark),
             ("orange-light", Orange, Light),
         ] {
-            let expected = Theme { color, appearance };
+            let expected = Theme {
+                color,
+                appearance,
+                ..default
+            };
             std::fs::write(&path, serde_json::to_vec(legacy).unwrap()).unwrap();
             assert_eq!(Theme::load(&path).unwrap(), expected);
             expected.save(&path).unwrap();
@@ -123,10 +142,16 @@ mod tests {
 
         for (color, _) in ThemeColor::OPTIONS {
             for (appearance, _) in Appearance::OPTIONS {
-                let expected = Theme { color, appearance };
+                let expected = Theme {
+                    color,
+                    appearance,
+                    request_layout: RequestLayout::Stacked,
+                };
                 expected.save(&path).unwrap();
                 assert_eq!(Theme::load(&path).unwrap(), expected);
             }
         }
+        std::fs::write(&path, r#"{"color":"monochrome","appearance":"system"}"#).unwrap();
+        assert_eq!(Theme::load(&path).unwrap(), default);
     }
 }

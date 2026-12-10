@@ -1,6 +1,7 @@
 mod catalog;
 mod engine;
 mod library;
+mod local_data;
 mod records;
 mod rule_workspace;
 
@@ -61,6 +62,10 @@ enum HostCommand {
     Theme {
         theme: Theme,
     },
+    SettingsLocation {
+        location: SettingsLocation,
+    },
+    ResetApp,
     CaptureSpaces {
         spaces: BTreeMap<String, Space>,
     },
@@ -98,6 +103,14 @@ enum HostCommand {
         #[serde(flatten)]
         action: crate::platform::CertificateWebAction,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SettingsLocation {
+    Data,
+    Project,
+    Docs,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -195,7 +208,7 @@ enum UiEvent {
     Certificate(serde_json::Value),
 }
 
-fn page(theme: Theme, columns: Option<&CaptureColumns>) -> String {
+fn page(theme: Theme, columns: Option<&CaptureColumns>, directory: &Path) -> String {
     let fonts = format!(
         "@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{})}}\
          @font-face{{font-family:Geist;src:url(data:font/ttf;base64,{});font-weight:600}}\
@@ -211,6 +224,11 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>) -> String {
     format!(
         include_str!("webview.html"),
         fonts = fonts,
+        version = env!("CARGO_PKG_VERSION"),
+        architecture = std::env::consts::ARCH,
+        data_directory = serde_json::to_string(&directory.to_string_lossy())
+            .expect("data path serializes")
+            .replace('<', "\\u003c"),
         app_icon = STANDARD.encode(include_bytes!("../assets/icons/recho.png")),
         geist_license = include_str!("../assets/fonts/Geist-OFL.txt")
             .replace('&', "&amp;")
@@ -333,7 +351,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     let ipc_commands = commands.clone();
     let replies = event_loop.create_proxy();
     let ipc_replies = replies.clone();
-    let html = page(theme, saved_columns.as_ref());
+    let html = page(theme, saved_columns.as_ref(), &directory);
     let rule_workspace_script = format!(
         "window.rechoRuleWorkspace = JSON.parse({});",
         serde_json::to_string(&serde_json::to_string(&rule_workspace)?)?
@@ -444,6 +462,9 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                     message,
                     request: Some(*request),
                 },
+                Command::ClearCache => Message::CacheCleared {
+                    error: Some(message),
+                },
                 _ => Message::Error {
                     message,
                     request: None,
@@ -463,10 +484,12 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
             let _ = menu_replies.send_event(UiEvent::Menu(action));
         });
     }
-    let worker = engine::start(directory, port, inbox, move |message| {
+    let worker = engine::start(directory.clone(), port, inbox, move |message| {
         let _ = replies.send_event(UiEvent::Engine(message));
     })?;
     let mut closing = false;
+    let mut resetting = false;
+    let mut reset_error = std::env::var("RECHO_RESET_ERROR").ok();
     let mut page_ready = false;
     let certificates = std::sync::Arc::new(std::sync::Mutex::new(
         crate::platform::CertificateWebState::default(),
@@ -494,6 +517,9 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
         match event {
             Event::UserEvent(UiEvent::PageReady) => {
                 page_ready = true;
+                if let Some(message) = reset_error.take() {
+                    deliver(&webview, &Message::Error { message, request: None });
+                }
                 if let Some(error) = &rule_workspace_error {
                     deliver(
                         &webview,
@@ -617,7 +643,30 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
             }
             Event::UserEvent(UiEvent::Engine(Message::CloseFailed { message })) => {
                 closing = false;
+                resetting = false;
                 deliver(&webview, &Message::CloseFailed { message });
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::SettingsLocation { location })) => {
+                use std::ffi::OsStr;
+                let target = match location {
+                    SettingsLocation::Data => directory.as_os_str(),
+                    SettingsLocation::Project => OsStr::new("https://github.com/jyy2luck/recho"),
+                    SettingsLocation::Docs => OsStr::new("https://github.com/jyy2luck/recho#开始抓包"),
+                };
+                if let Err(message) = crate::platform::open_default(target) {
+                    deliver(&webview, &Message::Error { message, request: None });
+                }
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::ResetApp)) => {
+                if !closing && !certificate_pending && commands.try_send(Command::Close).is_ok() {
+                    resetting = true;
+                    closing = true;
+                } else {
+                    deliver(
+                        &webview,
+                        &serde_json::json!({"type": "reset_failed", "message": "Recho 正在处理其他操作，请稍后再试。"}),
+                    );
+                }
             }
             Event::UserEvent(UiEvent::Host(HostCommand::Theme { theme })) => {
                 if let Err(message) = theme.save(&theme_path) {
@@ -765,7 +814,17 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     drop(commands);
     worker
         .join()
-        .map_err(|_| std::io::Error::other("抓包引擎异常退出").into())
+        .map_err(|_| std::io::Error::other("抓包引擎异常退出"))?;
+    if resetting {
+        let mut restart = std::process::Command::new(std::env::current_exe()?);
+        restart.args(std::env::args_os().skip(1));
+        restart.env_remove("RECHO_RESET_ERROR");
+        if let Err(error) = local_data::reset(&directory) {
+            restart.env("RECHO_RESET_ERROR", format!("重置应用失败：{error}"));
+        }
+        restart.spawn()?;
+    }
+    Ok(())
 }
 
 fn resize_window_size(width: u32, height: u32) -> LogicalSize<u32> {

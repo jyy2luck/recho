@@ -1,6 +1,6 @@
-function initializeSettings({send, openCertificates}) {
-  const element = (id) => document.getElementById(id);
-  const connection = element("connection-settings");
+function initializeSettings({send, openCertificates, openPage, saveTheme}) {
+  const page = document.getElementById("settings-page");
+  const element = (id) => document.getElementById(id) ?? page.querySelector("#" + id);
   const address = element("settings-address");
   const portButton = element("settings-port");
   const copyAddress = element("settings-copy-address");
@@ -18,6 +18,10 @@ function initializeSettings({send, openCertificates}) {
   const closePort = element("settings-close-port");
   const presets = element("settings-port-presets");
   const autoDialog = element("proxy-auto-dialog");
+  const clearCache = element("settings-clear-cache");
+  const resetApp = element("settings-reset");
+  const dataFeedback = element("settings-data-feedback");
+  const requestLayout = element("settings-request-layout");
   const root = document.documentElement;
   const systemMode = matchMedia("(prefers-color-scheme: dark)");
   let appearance = "system";
@@ -26,6 +30,7 @@ function initializeSettings({send, openCertificates}) {
   let preferencesPending = false;
   let portPending = false;
   let copyPending = false;
+  let dataPending;
 
   function updateMode() {
     root.dataset.mode = appearance === "system" ? (systemMode.matches ? "dark" : "light") : appearance;
@@ -34,6 +39,29 @@ function initializeSettings({send, openCertificates}) {
   function error(target, message = "") {
     target.textContent = message;
     target.hidden = !message;
+  }
+
+  function dataStatus(message = "", failed = false) {
+    error(dataFeedback, message);
+    dataFeedback.classList.toggle("settings-error", failed);
+  }
+
+  function renderDataControls() {
+    clearCache.disabled = resetApp.disabled = !status?.port || Boolean(dataPending);
+  }
+
+  function maintainData(type) {
+    const reset = type === "reset_app";
+    const label = reset ? "重置应用" : "清除缓存";
+    const description = reset
+      ? "此操作会删除本地设置、规则、工作区、集合、环境、访问令牌、抓包历史和 Recho CA 文件，并重启应用。"
+      : "此操作会删除所有实时捕获、抓包历史及关联的正文。";
+    dialog(label, make("p", description), () => {
+      dataPending = type;
+      dataStatus(reset ? "正在重置应用…" : "正在清除缓存…");
+      renderDataControls();
+      send({type});
+    }, label, {danger: true});
   }
 
   function renderStatus() {
@@ -97,6 +125,19 @@ function initializeSettings({send, openCertificates}) {
 
   systemMode.addEventListener("change", updateMode);
   updateMode();
+  element("settings-about").append(element("about-content").content.cloneNode(true));
+  element("settings-data-path").textContent = settingsDataDirectory;
+  const choices = page.querySelectorAll("[data-appearance], [data-color]");
+  for (const button of choices) {
+    const [key, value] = Object.entries(button.dataset)[0];
+    button.addEventListener("click", () => saveTheme(key, value));
+  }
+  requestLayout.addEventListener("change", () => saveTheme("request_layout", requestLayout.value));
+  for (const button of page.querySelectorAll("[data-location]")) {
+    button.addEventListener("click", () => send({type: "settings_location", location: button.dataset.location}));
+  }
+  clearCache.addEventListener("click", () => maintainData("clear_cache"));
+  resetApp.addEventListener("click", () => maintainData("reset_app"));
   portButton.addEventListener("click", openPort);
   closePort.addEventListener("click", () => portDialog.close());
   element("settings-cancel-port").addEventListener("click", () => portDialog.close());
@@ -156,19 +197,26 @@ function initializeSettings({send, openCertificates}) {
   }
 
   return {
-    open() {
-      if (connection.open) return;
-      error(connectionError);
-      connection.showModal();
+    mount(target) {
+      page.hidden = false;
+      target.append(page);
+    },
+    open(section) {
+      openPage();
+      if (section) element(`settings-${section}-title`).focus();
     },
     openPort,
     togglePreference,
-    setAppearance(value) {
-      appearance = value;
+    setTheme(theme) {
+      appearance = theme.appearance;
       updateMode();
-    },
-    setTheme(value) {
-      root.dataset.theme = value;
+      root.dataset.appearance = appearance;
+      root.dataset.theme = theme.color;
+      root.dataset.requestLayout = requestLayout.value = theme.request_layout;
+      for (const button of choices) {
+        const [key, value] = Object.entries(button.dataset)[0];
+        button.setAttribute("aria-pressed", theme[key] === value);
+      }
     },
     receive(message) {
       switch (message.type) {
@@ -182,6 +230,24 @@ function initializeSettings({send, openCertificates}) {
           status = message;
           proxyPending = preferencesPending = false;
           renderStatus();
+          renderDataControls();
+          break;
+        case "cache_cleared":
+          dataPending = undefined;
+          dataStatus(message.error || "抓包缓存已清除", Boolean(message.error));
+          renderDataControls();
+          break;
+        case "reset_failed":
+          dataPending = undefined;
+          dataStatus(message.message, true);
+          renderDataControls();
+          break;
+        case "close_failed":
+          if (dataPending === "reset_app") {
+            dataPending = undefined;
+            dataStatus(message.message, true);
+            renderDataControls();
+          }
           break;
         case "suggested_port":
         case "port_changed":
@@ -200,7 +266,7 @@ function initializeSettings({send, openCertificates}) {
           if (portPending) {
             portPending = closePort.disabled = portFields.disabled = false;
             error(portError, message.message);
-          } else if (connection.open) {
+          } else if (proxyPending || preferencesPending) {
             error(connectionError, message.message);
           }
           proxyPending = preferencesPending = false;

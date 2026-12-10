@@ -74,6 +74,7 @@ pub(super) enum Command {
         previous: u32,
         days: u32,
     },
+    ClearCache,
     PrepareHistoryDelete {
         ids: Option<Vec<String>>,
         dates: Option<Vec<String>>,
@@ -385,6 +386,9 @@ pub(super) enum Message {
     },
     HistoryDeleted {
         count: usize,
+    },
+    CacheCleared {
+        error: Option<String>,
     },
     CaptureMatches {
         request: u64,
@@ -877,6 +881,12 @@ async fn run(
                     } else {
                         Err("删除确认已失效，请重新选择".into())
                     }
+                }
+                Some(Command::ClearCache) => {
+                    history_delete = None;
+                    let error = engine.request("DELETE", "/sessions", Value::Null).await.err();
+                    publish(Message::CacheCleared { error });
+                    Ok(())
                 }
                 Some(Command::FilterCaptures { request, ids, conditions, highlights, highlight }) => {
                     let result = engine.filter_captures(&ids, &conditions, &highlights, &highlight);

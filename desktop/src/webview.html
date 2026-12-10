@@ -43,7 +43,7 @@
         <summary class="chrome-action" aria-label="菜单" title="菜单"><i aria-hidden="true">&#xe5d2;</i><span class="rail-label">菜单</span></summary>
         <nav id="menus" class="menu-items" aria-label="菜单"></nav>
       </details>
-      <button class="chrome-action" data-action="connection" aria-label="设置" title="设置"><i aria-hidden="true">&#xe8b8;</i><span class="rail-label">设置</span></button>
+      <button class="chrome-action" data-page="settings" aria-label="设置" title="设置"><i aria-hidden="true">&#xe8b8;</i><span class="rail-label">设置</span></button>
       <button id="rail-toggle" class="chrome-action" data-action="rail-toggle" aria-label="展开应用侧栏" title="展开应用侧栏" aria-controls="rail" aria-expanded="false"><i aria-hidden="true">&#xe5cc;</i></button>
     </nav>
     <div id="workspace-layout">
@@ -130,14 +130,18 @@
     <span id="capture-evictions" class="muted" hidden></span>
     <span id="notice" role="status"></span><button data-action="dismiss-notice" aria-label="关闭通知" hidden>×</button>
     <span id="error" role="alert"></span><button data-action="dismiss-error" hidden>关闭提示</button>
-    <span class="spacer"></span><span class="muted">0.1.0 · 本地</span>
+    <span class="spacer"></span><span class="muted">{version} · 本地</span>
     <button id="window-resize" class="resize-grip" type="button" aria-label="调整主窗口大小" title="拖动或用方向键调整主窗口大小"></button>
   </footer>
   {settings_html}
   <template id="about-content">
-    <div class="about-app">
-      <img src="data:image/png;base64,{app_icon}" width="144" height="144" alt="">
-      <p>recho 0.1.0 · 本地抓包与调试工具</p>
+    <div class="settings-about-app">
+      <img src="data:image/png;base64,{app_icon}" width="48" height="48" alt="">
+      <div><strong>Recho</strong><p class="settings-note">{version} · {architecture}</p></div>
+    </div>
+    <div class="settings-row">
+      <button type="button" data-location="project">项目主页</button>
+      <button type="button" data-location="docs">使用文档</button>
     </div>
     <details>
       <summary>Geist 字体许可证</summary>
@@ -153,6 +157,7 @@
   </dialog>
   <script>"use strict";
 const savedTheme = {theme};
+const settingsDataDirectory = {data_directory};
 const savedCaptureColumns = {capture_columns};
 const startupRuleWorkspace = window.rechoRuleWorkspace ?? {{}};
 const captureModeLabels = {capture_modes};
