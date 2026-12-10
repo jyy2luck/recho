@@ -85,20 +85,60 @@ function detailElapsed(start, end) {
   return duration >= 0 ? `${duration} ms` : '—';
 }
 
-function initializeDetail({send, getRow, copyText, onRuleSource}) {
-  const detail = document.getElementById("detail");
-  const placeholder = detail.querySelector("#detail-placeholder");
-  const selection = detail.querySelector("#detail-selection");
-  const url = detail.querySelector("#detail-url");
-  const protocol = detail.querySelector("#detail-protocol");
-  const status = detail.querySelector("#detail-status");
-  const statusRule = detail.querySelector('#detail-status-rule');
-  const responseTime = detail.querySelector('#detail-response-time');
-  const responseSize = detail.querySelector('#detail-response-size');
+function initializeDetailDock({getElement = id => document.getElementById(id), resizeWith, isVisible, close, fitColumns}) {
+  const splitPane = getElement('capture-split');
+  const positionSelect = getElement('detail-position');
+  const divider = getElement('detail-divider').querySelector('.pane-resize');
+  const detail = getElement('detail');
+  const messageDivider = getElement('message-divider');
+  const axis = () => positionSelect.value === 'bottom' ? 'y' : 'x';
+  function apply() {
+    const bottom = axis() === 'y';
+    splitPane.dataset.detailPosition = bottom ? 'bottom' : 'right';
+    divider.setAttribute('aria-orientation', bottom ? 'horizontal' : 'vertical');
+    divider.setAttribute('aria-label', bottom ? '调整详情面板高度' : '调整详情面板宽度');
+    messageDivider.setAttribute('aria-orientation', bottom ? 'vertical' : 'horizontal');
+    messageDivider.setAttribute('aria-label', bottom ? '调整请求和响应宽度' : '调整请求和响应高度');
+    messageDivider.setAttribute('aria-valuenow', messageDivider.dataset[bottom ? 'width' : 'height'] ?? '48');
+  }
+
+  resizeWith(divider, () => axis() === 'y' ? detail.clientHeight : detail.clientWidth, size => {
+    if (!isVisible()) return;
+    if (size <= 72) {
+      close();
+      return;
+    }
+    const vertical = axis() === 'y';
+    const available = vertical ? splitPane.clientHeight : splitPane.clientWidth;
+    if (!available) return;
+    splitPane.style.setProperty(vertical ? '--detail-height' : '--detail-width',
+      `${Math.min(70, Math.max(28, size / available * 100))}%`);
+  }, -1, axis);
+  divider.addEventListener('dblclick', fitColumns);
+  positionSelect.addEventListener('change', apply);
+  apply();
+  return {
+    setPosition(position) {
+      positionSelect.value = position;
+      apply();
+    },
+  };
+}
+
+let detailRequestNumber = 0;
+function initializeDetail({getElement = id => document.getElementById(id), send, getRow, copyText, onRuleSource}) {
+  const detail = getElement("detail");
+  const placeholder = getElement("detail-placeholder");
+  const selection = getElement("detail-selection");
+  const url = getElement("detail-url");
+  const protocol = getElement("detail-protocol");
+  const status = getElement("detail-status");
+  const statusRule = getElement('detail-status-rule');
+  const responseTime = getElement('detail-response-time');
+  const responseSize = getElement('detail-response-size');
   let selected = null;
   let visible = false;
   let reloadOnShow = false;
-  let requestNumber = 0;
   let displayedUrl = '';
   let messageRequest;
   let protocolResult;
@@ -111,7 +151,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     tabs: Array.from(section.querySelectorAll('[role="tab"]')),
     active: section.querySelector('[aria-selected="true"]'),
     content: section.querySelector('.detail-content'),
-    toolbar: section.querySelector('#detail-response-toolbar'),
+    toolbar: section.dataset.phase === 'response' ? getElement('detail-response-toolbar') : null,
     bodyFormat: null,
     expanded: false,
     offsets: [0],
@@ -397,7 +437,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
       for (let index = start; index < end; index++) {
         const row = rowAt(index);
         const item = text('div', '');
-        item.id = `detail-${panel.phase}-tree-${index}`;
+        item.id = `${detail.id}-${panel.phase}-tree-${index}`;
         item.dataset.treeIndex = index;
         item.setAttribute('role', 'treeitem');
         item.setAttribute('aria-level', row.depth + 1);
@@ -702,7 +742,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
 
   function refreshMessages() {
     if (messageRequest || !selected) return;
-    messageRequest = ++requestNumber;
+    messageRequest = ++detailRequestNumber;
     send({type: 'protocol_messages', request: messageRequest, id: selected, offset: messageOffset});
   }
 
@@ -798,9 +838,9 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
 
   const rawParts = ['startLine', 'headers', 'body'];
   const tabParts = {overview: ['startLine'], raw: rawParts, raw2: rawParts, query: ['startLine'], headers: ['headers'], body: ['body'], cookies: ['headers'], trailers: [], messages: []};
-  const responseBox = detail.querySelector('#detail-response-actions');
-  const copyHeaders = detail.querySelector('#detail-copy-headers');
-  const copyResponse = detail.querySelector('#detail-copy-response');
+  const responseBox = getElement('detail-response-actions');
+  const copyHeaders = getElement('detail-copy-headers');
+  const copyResponse = getElement('detail-copy-response');
   function currentHeaders(panel, row) {
     return panel.result?.headers ?? row?.[`${panel.phase}_headers`] ?? '';
   }
@@ -908,7 +948,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
   function load(panel) {
     const row = getRow(selected);
     if (!row) return;
-    panel.pending = ++requestNumber;
+    panel.pending = ++detailRequestNumber;
     panel.pendingEncoded = panel.active.dataset.tab === 'raw2';
     send({type: 'detail', row, phase: panel.phase, request: panel.pending, encoded: panel.pendingEncoded, expanded: panel.expanded, offset: panel.offsets.at(-1)});
   }
@@ -941,7 +981,7 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
     }
   }
 
-  detail.querySelector('#detail-copy-url').addEventListener('click', () => copyText(displayedUrl));
+  getElement('detail-copy-url').addEventListener('click', () => copyText(displayedUrl));
   copyHeaders.addEventListener('click', () => {
     copyText(panels[1].result?.headers);
     responseBox.open = false;
@@ -952,29 +992,37 @@ function initializeDetail({send, getRow, copyText, onRuleSource}) {
   });
   document.addEventListener('pointerdown', event => { if (!responseBox.contains(event.target)) responseBox.open = false; });
 
-  const divider = detail.querySelector('#message-divider');
+  const divider = getElement('message-divider');
+  const request = divider.previousElementSibling;
+  const response = divider.nextElementSibling;
   let drag;
-  const resize = height => {
-    const available = selection.querySelector('[data-phase=request]').offsetHeight + selection.querySelector('[data-phase=response]').offsetHeight;
+  const sideBySide = () => divider.getAttribute('aria-orientation') === 'vertical';
+  const measure = panel => sideBySide() ? panel.offsetWidth : panel.offsetHeight;
+  const position = event => sideBySide() ? event.clientX : event.clientY;
+  const resize = size => {
+    const available = measure(request) + measure(response);
     if (!available) return;
     const minimum = Math.min(120, available / 2);
-    const percent = 100 * Math.min(available - minimum, Math.max(minimum, height)) / available;
-    selection.style.setProperty('--request-height', `${percent}fr`);
-    selection.style.setProperty('--response-height', `${100 - percent}fr`);
-    divider.setAttribute('aria-valuenow', Math.round(percent));
+    const dimension = sideBySide() ? 'width' : 'height';
+    const percent = 100 * Math.min(available - minimum, Math.max(minimum, size)) / available;
+    selection.style.setProperty(`--request-${dimension}`, `${percent}fr`);
+    selection.style.setProperty(`--response-${dimension}`, `${100 - percent}fr`);
+    divider.dataset[dimension] = Math.round(percent);
+    divider.setAttribute('aria-valuenow', divider.dataset[dimension]);
   };
   divider.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
-    drag = {start: event.clientY, height: divider.previousElementSibling.offsetHeight};
+    drag = {start: position(event), size: measure(request)};
     divider.setPointerCapture(event.pointerId);
   });
   divider.addEventListener('pointermove', event => {
-    if (divider.hasPointerCapture(event.pointerId)) resize(drag.height + event.clientY - drag.start);
+    if (divider.hasPointerCapture(event.pointerId)) resize(drag.size + position(event) - drag.start);
   });
   divider.addEventListener('keydown', event => {
-    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    const [before, after] = sideBySide() ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+    if (event.key !== before && event.key !== after) return;
     event.preventDefault();
-    resize(divider.previousElementSibling.offsetHeight + (event.key === 'ArrowUp' ? -12 : 12));
+    resize(measure(request) + (event.key === before ? -12 : 12));
   });
 
   return {

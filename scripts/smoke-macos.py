@@ -210,6 +210,7 @@ try:
     wait_for(lambda: subprocess.check_output(["pbpaste"], text=True) == captured_url)
     report["url_viewer"] = True
     ui("press", "清空捕获")
+    ui("press", "清空", "清空捕获")
     wait_for(lambda: not api("/state")["sessions"] and "共 0 项" in tree())
 
     phase = "capture_controls"
@@ -241,6 +242,7 @@ try:
     assert any("归档捕获" in labels(node) and node.get("AXEnabled") in ("0", "false") for node in window_nodes())
     assert history_count() == 0 and api("/state")["sessions"]
     ui("key", 7, "ctrl")  # Ctrl+X clears live captures.
+    ui("press", "清空", "清空捕获")
     wait_for(lambda: not api("/state")["sessions"])
     assert history_count() == 0
     ui("press", "抓包保存")

@@ -8,15 +8,15 @@
   background: var(--surface);
 }
 
-#capture-grid {
+:is(#capture-grid, #capture-grid-secondary) {
   width: 100%;
   height: 100%;
   overflow: auto;
   overflow-anchor: none;
 }
 
-#capture-grid:focus-visible { outline: none; }
-#capture-grid:focus-visible:not([aria-activedescendant]) .capture-columns { box-shadow: inset 0 0 0 1px var(--focus); }
+:is(#capture-grid, #capture-grid-secondary):focus-visible { outline: none; }
+:is(#capture-grid, #capture-grid-secondary):focus-visible:not([aria-activedescendant]) .capture-columns { box-shadow: inset 0 0 0 1px var(--focus); }
 
 .capture-columns, .capture-row {
   box-sizing: border-box;
@@ -108,7 +108,7 @@
 .capture-resize:is(:hover, :active, :focus-visible)::after { border-color: var(--focus); }
 .capture-resize:focus-visible { outline-offset: -2px; }
 
-#capture-row-window { min-width: var(--capture-min-width); overflow: clip; }
+:is(#capture-row-window, #capture-row-window-secondary) { min-width: var(--capture-min-width); overflow: clip; }
 
 .capture-row {
   position: relative;
@@ -129,8 +129,8 @@
 :root[data-mode="dark"] .capture-row[data-highlight="青色"] { --highlight: #6bd8e1; }
 .capture-row[data-highlight="划线"] { text-decoration: line-through; }
 .capture-row[aria-selected="true"] { background: var(--selected, var(--hover, var(--chrome))); }
-.capture-row:hover, #capture-grid:focus-visible .capture-row.active { border-radius: 5px; box-shadow: inset 0 0 0 1px var(--focus); }
-#capture-grid:focus-visible .capture-row.active { box-shadow: inset 0 0 0 1.5px var(--focus); }
+.capture-row:hover, :is(#capture-grid, #capture-grid-secondary):focus-visible .capture-row.active { border-radius: 5px; box-shadow: inset 0 0 0 1px var(--focus); }
+:is(#capture-grid, #capture-grid-secondary):focus-visible .capture-row.active { box-shadow: inset 0 0 0 1.5px var(--focus); }
 
 .capture-row > div {
   min-width: 0;
@@ -147,7 +147,7 @@
 .capture-app-android { color: var(--success); }
 .capture-interceptor-icon { margin-right: 5px; color: var(--muted); font-size: 15px; }
 
-#capture-empty {
+:is(#capture-empty, #capture-empty-secondary) {
   position: absolute;
   inset: var(--capture-header-height) 0 0;
   display: grid;
@@ -158,10 +158,10 @@
   pointer-events: none;
 }
 
-#capture-empty[hidden] { display: none; }
-#capture-empty button { pointer-events: auto; }
+:is(#capture-empty, #capture-empty-secondary)[hidden] { display: none; }
+:is(#capture-empty, #capture-empty-secondary) button { pointer-events: auto; }
 
-#capture-context-menu, #capture-column-options {
+:is(#capture-context-menu, #capture-context-menu-secondary), :is(#capture-column-options, #capture-column-options-secondary) {
   position: fixed;
   z-index: 12;
   display: grid;
@@ -174,7 +174,7 @@
   box-shadow: 0 4px 16px #0003;
 }
 
-#capture-column-options {
+:is(#capture-column-options, #capture-column-options-secondary) {
   display: block;
   box-sizing: border-box;
   width: min(360px, calc(100vw - 8px));
@@ -184,13 +184,13 @@
   overscroll-behavior: contain;
   scrollbar-width: none;
 }
-#capture-column-options::-webkit-scrollbar { display: none; }
+:is(#capture-column-options, #capture-column-options-secondary)::-webkit-scrollbar { display: none; }
 .capture-column-menu-bar { display: flex; align-items: center; gap: 6px; }
 .capture-column-menu-bar strong { flex: 1; }
-#capture-column-options details { border-top: 1px solid var(--line); padding: 5px 0; }
-.capture-column-choices, #capture-header-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
-#capture-column-picker > .capture-column-choices { padding: 6px 0; }
-#capture-column-options label {
+:is(#capture-column-options, #capture-column-options-secondary) details { border-top: 1px solid var(--line); padding: 5px 0; }
+.capture-column-choices, :is(#capture-header-picker, #capture-header-picker-secondary) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
+:is(#capture-column-picker, #capture-column-picker-secondary) > .capture-column-choices { padding: 6px 0; }
+:is(#capture-column-options, #capture-column-options-secondary) label {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -199,17 +199,17 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-#capture-column-options label:hover { background: var(--hover); border-radius: 5px; outline: 1px solid var(--focus); outline-offset: -1px; }
-#capture-column-options input[type="checkbox"] { flex: none; margin: 0; accent-color: var(--focus); }
-#capture-header-picker > div { display: flex; align-items: start; }
-#capture-header-picker > div > label { flex: 1; }
-#capture-add-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 5px; margin: 7px 0; }
-#capture-header-error { margin: 5px 0 0; color: var(--danger); }
+:is(#capture-column-options, #capture-column-options-secondary) label:hover { background: var(--hover); border-radius: 5px; outline: 1px solid var(--focus); outline-offset: -1px; }
+:is(#capture-column-options, #capture-column-options-secondary) input[type="checkbox"] { flex: none; margin: 0; accent-color: var(--focus); }
+:is(#capture-header-picker, #capture-header-picker-secondary) > div { display: flex; align-items: start; }
+:is(#capture-header-picker, #capture-header-picker-secondary) > div > label { flex: 1; }
+:is(#capture-add-header, #capture-add-header-secondary) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 5px; margin: 7px 0; }
+:is(#capture-header-error, #capture-header-error-secondary) { margin: 5px 0 0; color: var(--danger); }
 
-#capture-context-menu[hidden] { display: none; }
-#capture-context-menu > button { padding: 5px 8px; text-align: left; border-color: transparent; background: transparent; }
-#capture-context-menu > button:enabled:is(:hover, :focus-visible) { border-color: var(--focus); background: var(--hover, var(--chrome)); }
-#capture-context-menu > hr { width: 100%; margin: 3px 0; border: 0; border-top: 1px solid var(--line); }
+:is(#capture-context-menu, #capture-context-menu-secondary)[hidden] { display: none; }
+:is(#capture-context-menu, #capture-context-menu-secondary) > button { padding: 5px 8px; text-align: left; border-color: transparent; background: transparent; }
+:is(#capture-context-menu, #capture-context-menu-secondary) > button:enabled:is(:hover, :focus-visible) { border-color: var(--focus); background: var(--hover, var(--chrome)); }
+:is(#capture-context-menu, #capture-context-menu-secondary) > hr { width: 100%; margin: 3px 0; border: 0; border-top: 1px solid var(--line); }
 
 .capture-type-icon { font-size: 15px; }
 .capture-row[data-state]::before {

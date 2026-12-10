@@ -71,21 +71,25 @@ function captureRowState(record) {
   return record.pending ? 'pending' : 'completed';
 }
 
-function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}, onDeactivate = () => false, onAction, copyText, preferences, savePreferences = () => {}}) {
-  const grid = document.getElementById("capture-grid");
+function initializeCaptures({
+  getElement = id => document.getElementById(id),
+  onSelect, onCount = () => {}, onActivate = () => {}, onDeactivate = () => false,
+  onAction, copyText, preferences, savePreferences = () => {},
+}) {
+  const grid = getElement("capture-grid");
   const table = grid.parentElement;
-  const header = document.getElementById("capture-columns");
-  const rowWindow = document.getElementById("capture-row-window");
-  const rowGroup = document.getElementById("capture-rows");
-  const empty = document.getElementById("capture-empty");
-  const emptyMessage = document.getElementById("capture-empty-message");
-  const menu = document.getElementById("capture-context-menu");
-  const columnMenu = document.getElementById('capture-column-options');
-  const columnToggle = document.getElementById('capture-column-toggle');
-  const columnPicker = document.getElementById('capture-column-picker');
-  const headerPicker = document.getElementById('capture-header-picker');
-  const headerForm = document.getElementById('capture-add-header');
-  const headerError = document.getElementById('capture-header-error');
+  const header = getElement("capture-columns");
+  const rowWindow = getElement("capture-row-window");
+  const rowGroup = getElement("capture-rows");
+  const empty = getElement("capture-empty");
+  const emptyMessage = getElement("capture-empty-message");
+  const menu = getElement("capture-context-menu");
+  const columnMenu = getElement('capture-column-options');
+  const columnToggle = getElement('capture-column-toggle');
+  const columnPicker = getElement('capture-column-picker');
+  const headerPicker = getElement('capture-header-picker');
+  const headerForm = getElement('capture-add-header');
+  const headerError = getElement('capture-header-error');
   const rowHeight = Number.parseFloat(getComputedStyle(table).getPropertyValue("--capture-row-height"));
   const columns = [
     {title: "ID", field: "live_id", width: 60, min: 44, align: 'center'},
@@ -345,7 +349,8 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     let suppressClick = false;
     const headingAt = x => {
       const {top, height} = heading.getBoundingClientRect();
-      return document.elementFromPoint(x, top + height / 2)?.closest('.capture-heading');
+      const target = document.elementFromPoint(x, top + height / 2)?.closest('.capture-heading');
+      return header.contains(target) ? target : null;
     };
     button.addEventListener('pointerdown', event => {
       if (!event.isPrimary || event.button !== 0) return;
@@ -674,7 +679,7 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
         if (entry.index !== index) {
           entry.index = index;
           row.classList.toggle("striped", index % 2 === 0);
-          row.id = `capture-row-${index}`;
+          row.id = `${grid.id}-row-${index}`;
           row.setAttribute("aria-rowindex", index + 2);
         }
         const color = marked.has(id) ? highlight : undefined;
@@ -793,8 +798,8 @@ function initializeCaptures({onSelect, onCount = () => {}, onActivate = () => {}
     event.stopPropagation();
     closeColumnMenu(true);
   });
-  document.getElementById('capture-column-close').addEventListener('click', () => closeColumnMenu(true));
-  document.getElementById('capture-column-reset').addEventListener('click', () => {
+  getElement('capture-column-close').addEventListener('click', () => closeColumnMenu(true));
+  getElement('capture-column-reset').addEventListener('click', () => {
     widths.clear();
     visibleColumns = [...defaultColumns];
     sortColumn = idColumn;

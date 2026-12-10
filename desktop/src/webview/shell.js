@@ -1,5 +1,6 @@
-const byId = id => document.getElementById(id);
-const pageNames = { capture: '工作台', collections: '集合', environments: '环境变量', history: '历史', rules: '规则', tools: '调试工具' };
+let currentDocument;
+const byId = id => (id === 'workspace-page' && currentDocument) || document.getElementById(id);
+const pageNames = { capture: '工作区', collections: '集合', environments: '环境变量', history: '历史', rules: '规则', tools: '调试工具' };
 const toolGroups = [
   ['调试', [['highlights', '自动高亮'], ['rule-workspace', '规则'], ['breakpoint', '断点'], ['report_server', '报告服务器']]],
   ['代理', [['ssl', 'SSL 配置'], ['upstream_tls', '上游 TLS 证书'], ['access', '访问控制'], ['upstream', '二级代理'], ['gateway', '网关'], ['mirror', '镜像'], ['reverse', '反向代理'], ['network_condition', '网络环境']]],
@@ -36,8 +37,6 @@ let conditionMatches;
 const highlightsByGroup = new Map();
 let noticeTimer;
 let confirmDialog;
-let requestedGroup;
-let closingGroup;
 let groupsLoaded = false;
 let persistTimer;
 let closePending = false;
@@ -61,7 +60,7 @@ function button(label, action, value) {
 const captureTabMenu = make('div', '', 'menu-items capture-tab-menu');
 captureTabMenu.hidden = true;
 captureTabMenu.setAttribute('role', 'menu');
-captureTabMenu.setAttribute('aria-label', '调试标签操作');
+captureTabMenu.setAttribute('aria-label', '标签操作');
 document.body.append(captureTabMenu);
 let captureTabMenuAnchor;
 
@@ -72,19 +71,27 @@ function closeCaptureTabMenu(restoreFocus = false) {
 }
 
 function openCaptureTabMenu(tab, x, y) {
-  const id = tab.dataset.value;
-  const rename = button('重命名标签', 'rename-group', id);
-  const clear = button('清空捕获', 'clear-group', id);
-  const exportHar = button('导出此会话 HAR', 'export-group-har', id);
-  clear.disabled = !status;
-  exportHar.disabled = ![...ensureGroup(id).rows.values()].some(row => !row.incognito);
-  for (const item of [rename, exportHar, clear]) item.setAttribute('role', 'menuitem');
+  const key = tab.dataset.value;
+  const [kind, id] = readTab(key);
+  const target = 1 - tabs.groupOf(key);
+  const move = button(target === 1 ? '移到右侧' : '移到左侧', 'move-workbench-tab', key);
+  move.disabled = !tabs.canMove(key, target);
+  const items = [move];
+  if (kind === 'capture') {
+    const rename = button('重命名标签', 'rename-group', id);
+    const clear = button('清空捕获', 'clear-group', id);
+    const exportHar = button('导出此会话 HAR', 'export-group-har', id);
+    clear.disabled = !status;
+    exportHar.disabled = ![...ensureGroup(id).rows.values()].some(row => !row.incognito);
+    items.push(rename, exportHar, clear);
+  }
+  for (const item of items) item.setAttribute('role', 'menuitem');
   captureTabMenuAnchor = tab;
-  captureTabMenu.replaceChildren(clear, rename, exportHar);
+  captureTabMenu.replaceChildren(...items);
   captureTabMenu.hidden = false;
   captureTabMenu.style.left = `${Math.max(4, Math.min(x, innerWidth - captureTabMenu.offsetWidth - 4))}px`;
   captureTabMenu.style.top = `${Math.max(4, Math.min(y, innerHeight - captureTabMenu.offsetHeight - 4))}px`;
-  captureTabMenu.querySelector('button:enabled').focus({ preventScroll: true });
+  captureTabMenu.querySelector('button:enabled')?.focus({ preventScroll: true });
 }
 captureTabMenu.addEventListener('keydown', event => {
   if (event.key === 'Escape' || event.key === 'Tab') {
@@ -93,7 +100,8 @@ captureTabMenu.addEventListener('keydown', event => {
   } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
     event.preventDefault();
     const choices = [...captureTabMenu.querySelectorAll('button:enabled')];
-    choices.find(choice => choice !== document.activeElement)?.focus();
+    const offset = event.key === 'ArrowUp' ? -1 : 1;
+    if (choices.length) choices[(choices.indexOf(document.activeElement) + offset + choices.length) % choices.length].focus();
   }
 });
 window.addEventListener('resize', () => closeCaptureTabMenu());
@@ -242,12 +250,15 @@ function dialog(title, content, confirm, label = '确定', {danger = false} = {}
   byId('shell-dialog-title').textContent = title;
   byId('shell-dialog-content').replaceChildren(content);
   const submit = byId('shell-confirm');
+  const dismiss = modal.querySelector('footer [data-dialog-close]');
   submit.hidden = !confirm;
   submit.textContent = label;
   submit.classList.toggle('button-danger', danger);
+  dismiss.textContent = confirm ? '取消' : '关闭';
   modal.returnValue = '';
   confirmDialog = confirm;
   modal.showModal();
+  if (danger) dismiss.focus();
 }
 byId('shell-dialog').addEventListener('submit', event => {
   if (event.submitter?.value === 'confirm' && confirmDialog?.() === false) event.preventDefault();
@@ -367,14 +378,14 @@ const detail = initializeDetail({ send, getRow: id => captures.getRow(id), copyT
 const certificates = initializeCertificates({ send, copyText });
 const mcp = initializeMcp();
 const settings = initializeSettings({ send, openCertificates: () => certificates.open() });
-const records = initializeRecords({ send, dialog });
+const records = initializeRecords({ send, dialog, openTab: id => openWorkbenchTab('composer', id) });
 const library = initializeLibrary();
 const collections = initializeCollections();
 const presets = initializePresets({ send, getConditions: () => captureConditions(true), applyConditions, dialog, report, copyText });
 const theme = { ...savedTheme };
 let menuState;
 function syncNativeMenu() {
-  if (!byId('menus').hidden) return;
+  if (!byId('window-controls').hidden) return;
   const modal = document.querySelector('dialog[open]');
   const workspace = byId('workspace-page');
   const composer = !workspace.hidden && workspace.querySelector('.composer-workspace');
@@ -383,9 +394,9 @@ function syncNativeMenu() {
     ready: Boolean(status), running: Boolean(status?.running), proxy: Boolean(status?.system_proxy),
     proxy_pending: Boolean(status?.system_proxy_pending), preferences: status?.proxy_preferences ?? null,
     archive: !document.querySelector('[data-action="archive"]').disabled, selected: selectedCount > 0,
-    clear: Boolean(status && page === 'capture' && !modal),
+    clear: Boolean(status && selectedTab()?.startsWith('capture:') && !modal),
     save: Boolean(rules?.ruleSave || composer),
-    close: Boolean(modal || composer || page === 'history' || page === 'capture' && activeGroup !== 'default'),
+    close: Boolean(modal || selectedTab() !== defaultTab),
     sidebar: sidebarVisible, mode: captureMode(), limit: status?.live_capture_limit ?? 1500,
     interval: status?.archive_interval ?? 10, theme,
   };
@@ -396,8 +407,8 @@ function syncNativeMenu() {
   }
 }
 const nativeMenuObserver = new MutationObserver(syncNativeMenu);
-if (byId('menus').hidden) {
-  nativeMenuObserver.observe(byId('workspace-page'), { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+if (byId('window-controls').hidden) {
+  nativeMenuObserver.observe(byId('workspace-layout'), { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
   for (const modal of document.querySelectorAll('dialog')) nativeMenuObserver.observe(modal, { attributes: true, attributeFilter: ['open'] });
 }
 function applyTheme() {
@@ -435,39 +446,39 @@ function closeInspector() {
   setInspector(false);
   return true;
 }
-function resizeWith(separator, current, apply, direction) {
+function resizeWith(separator, current, apply, direction, axis = () => 'x') {
   separator.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
     event.preventDefault();
     separator.setPointerCapture(event.pointerId);
     const initial = current();
-    const move = next => apply(initial + direction * (next.clientX - event.clientX));
+    const coordinate = axis() === 'y' ? 'clientY' : 'clientX';
+    const move = next => apply(initial + direction * (next[coordinate] - event[coordinate]));
     separator.addEventListener('pointermove', move);
     separator.addEventListener('lostpointercapture', () => separator.removeEventListener('pointermove', move), { once: true });
   });
   separator.addEventListener('keydown', event => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    const [before, after] = axis() === 'y' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+    if (event.key !== before && event.key !== after) return;
     event.preventDefault();
-    apply(current() + direction * (event.key === 'ArrowLeft' ? -12 : 12));
+    apply(current() + direction * (event.key === before ? -12 : 12));
   });
 }
 resizeWith(byId('sidebar-divider').querySelector('.pane-resize'), () => byId('sidebar').clientWidth,
   width => document.documentElement.style.setProperty('--sidebar-width', `${Math.max(180, Math.min(400, width))}px`), 1);
 const detailResize = byId('detail-divider').querySelector('.pane-resize');
-resizeWith(detailResize, () => byId('detail').clientWidth, width => {
-  if (!inspectorVisible) return;
-  if (width <= 72) {
-    closeInspector();
-    return;
-  }
-  const split = byId('capture-split').clientWidth;
-  document.documentElement.style.setProperty('--detail-width', `${Math.min(70, Math.max(28, width / split * 100))}%`);
-}, -1);
-detailResize.addEventListener('dblclick', () => captures.fitColumns());
+const detailPosition = {single: 'right', split: 'bottom'};
+const detailDock = initializeDetailDock({
+  resizeWith,
+  isVisible: () => inspectorVisible,
+  close: closeInspector,
+  fitColumns: () => captures.fitColumns(),
+});
+byId('detail-position').addEventListener('change', () => {
+  detailPosition[tabs.groups.length === 2 ? 'split' : 'single'] = byId('detail-position').value;
+});
 function updateSidebarVisibility() {
-  const workbench = byId('workbench');
-  workbench.classList.toggle('no-sidebar', page === 'rules');
-  workbench.classList.toggle('sidebar-collapsed', !sidebarVisible);
+  byId('workspace').classList.toggle('sidebar-collapsed', !sidebarVisible);
   updatePaneToggle('sidebar-toggle', '侧边栏', sidebarVisible);
   for (const control of document.querySelectorAll('[data-action="sidebar"]:not(#sidebar-toggle)')) control.setAttribute('aria-pressed', sidebarVisible);
   syncNativeMenu();
@@ -479,13 +490,291 @@ const newTabItems = [
   ['protobuf', 'Protobuf 规范'], ['new-group', '新建临时捕获'],
   ['import-clipboard', '从剪贴板导入'],
 ];
-function renderWorkbenchTabs() {
-  const root = byId('composer-tabs');
-  root.replaceChildren();
-  records.renderTabs?.(root);
-  root.hidden = !root.childElementCount;
-  byId('workbench-tab-row').hidden = page === 'rules';
+const tabs = createTabLayout();
+const tabPanels = new Map();
+const trafficLayouts = new Map();
+const layoutRoot = byId('workspace-layout');
+const trafficRoot = byId('workspace');
+const tabStores = make('div');
+tabStores.hidden = true;
+layoutRoot.after(tabStores);
+const fallbackPage = document.getElementById('workspace-page');
+const defaultTab = 'capture:default';
+let visibleTraffic = defaultTab;
+let secondaryTraffic;
+let engineGroup;
+let currentTabsSignature;
+tabs.open(defaultTab);
+
+function readTab(key) {
+  const separator = key.indexOf(':');
+  return [key.slice(0, separator), key.slice(separator + 1)];
 }
+
+function selectedTab() {
+  return tabs.groups[tabs.focused].active;
+}
+
+function isTrafficTab(key) {
+  return key?.startsWith('capture:') || key?.startsWith('history:');
+}
+
+function openWorkbenchTab(kind, id = '') {
+  const key = kind + ':' + (id ?? '');
+  tabs.open(key);
+  refreshWorkbench();
+}
+
+function tabTitle(key) {
+  const [kind, id] = readTab(key);
+  if (kind === 'capture') {
+    const group = ensureGroup(id);
+    return [group.name, group.rows.size];
+  }
+  if (kind === 'history') return [id || '全部历史'];
+  if (kind === 'composer') return [records.entries().find(entry => entry.id === id)?.title || '未命名'];
+  if (kind === 'library') return ['书签与对比池'];
+  return [pageNames[id]];
+}
+
+function keepPanel(node, parent) {
+  if (node.parentElement !== parent) parent.append(node);
+}
+
+function drawWorkbenchTabs() {
+  const signature = JSON.stringify(tabs.groups.map(({tabs: keys, active}) =>
+    [active, keys.map(key => [key, tabTitle(key)[0]])]));
+  if (signature === currentTabsSignature) return;
+  currentTabsSignature = signature;
+  if (!captureTabMenu.hidden) closeCaptureTabMenu();
+  for (const index of [0, 1]) {
+    const bar = byId('workbench-tabs-' + index);
+    const group = tabs.groups[index];
+    const scroll = bar.scrollLeft;
+    const focused = bar.contains(document.activeElement) ? document.activeElement.dataset.value : '';
+    bar.replaceChildren();
+    for (const key of group?.tabs ?? []) {
+      const [kind, id] = readTab(key);
+      const [title, count] = tabTitle(key);
+      const selected = group.active === key;
+      const row = make('div', '', 'workbench-tab' + (selected ? ' active' : ''));
+      row.dataset.tabId = key;
+      row.setAttribute('role', 'presentation');
+      const control = button(count === undefined ? title : title + ' (' + count + ')', 'workbench-tab', key);
+      control.dataset.title = title;
+      control.title = title;
+      control.setAttribute('role', 'tab');
+      control.setAttribute('aria-selected', selected);
+      control.setAttribute('aria-haspopup', 'menu');
+      control.setAttribute('aria-controls', 'workbench-pane-' + index);
+      control.tabIndex = selected ? 0 : -1;
+      if (kind === 'capture') control.addEventListener('dblclick', () => renameGroup(id));
+      row.append(control);
+      if (key !== defaultTab) {
+        const close = button('×', 'close-workbench-tab', key);
+        close.setAttribute('aria-label', '关闭 ' + title);
+        row.append(close);
+      }
+      bar.append(row);
+    }
+    bar.scrollLeft = scroll;
+    if (focused) [...bar.querySelectorAll('[role="tab"]')].find(tab => tab.dataset.value === focused)?.focus({preventScroll: true});
+  }
+}
+
+function updateWorkbenchFocus() {
+  for (const pane of layoutRoot.querySelectorAll('[data-pane]')) {
+    pane.toggleAttribute('data-focused', Number(pane.dataset.pane) === tabs.focused);
+  }
+  const key = selectedTab();
+  const [kind, id] = readTab(key);
+  currentDocument = tabPanels.get(key);
+  renderNavigation(kind === 'page' ? id : kind);
+  if (status && kind === 'capture' && id !== engineGroup) {
+    engineGroup = id;
+    send({type: 'capture_group', group: id});
+  }
+  updateActions();
+}
+
+function mountWorkspacePage(key, host) {
+  const [kind, id] = readTab(key);
+  let panel = tabPanels.get(key);
+  if (!panel) {
+    panel = make('section', '', 'workbench-document');
+    tabPanels.set(key, panel);
+    host.append(panel);
+    if (kind === 'page') {
+      renderWorkspace(id, panel);
+      if (id === 'collections' || id === 'environments') {
+        const sidebar = make('aside', '', 'document-sidebar');
+        sidebar.dataset.kind = id;
+        sidebar.classList.add('collection-sidebar');
+        const wrapper = make('div', '', 'document-catalog');
+        panel.replaceWith(wrapper);
+        wrapper.append(sidebar, panel);
+        collections.render(sidebar, id);
+        collections.refresh();
+      }
+    }
+  }
+  const workspace = panel.closest('.document-catalog') ?? panel;
+  keepPanel(workspace, host);
+  if (kind === 'composer') records.mount(id, panel);
+}
+
+function refreshWorkbench() {
+  const split = tabs.groups.length === 2;
+  const cases = tabs.groups.map(group => group.active);
+  const traffic = cases.filter(isTrafficTab);
+  const focused = selectedTab();
+  const mainTraffic = traffic.includes(visibleTraffic) ? visibleTraffic : isTrafficTab(focused) ? focused : traffic[0];
+
+  byId('workspace-divider').hidden = !split;
+  byId('workbench-pane-1').parentElement.hidden = !split;
+  detailDock.setPosition(detailPosition[split ? 'split' : 'single']);
+  drawWorkbenchTabs();
+  if (secondaryTraffic?.key && (traffic.length < 2 || secondaryTraffic.key === mainTraffic)) {
+    secondaryTraffic.show(null, split);
+  }
+  for (const [key, panel] of tabPanels) {
+    if (!cases.includes(key)) keepPanel(panel.closest('.document-catalog') ?? panel, tabStores);
+  }
+  if (!mainTraffic) keepPanel(trafficRoot, tabStores);
+  for (const index of [0, 1]) {
+    const host = byId('workbench-pane-' + index);
+    const key = cases[index];
+    if (key === mainTraffic && key) {
+      keepPanel(trafficRoot, host);
+      activateTraffic(key);
+    } else if (isTrafficTab(key)) {
+      secondaryTraffic ??= createSecondaryTraffic();
+      keepPanel(secondaryTraffic.root, host);
+      secondaryTraffic.show(key, split);
+    } else if (key) {
+      mountWorkspacePage(key, host);
+    }
+  }
+  if (traffic.length < 2 && secondaryTraffic) {
+    secondaryTraffic.show(null, split);
+    keepPanel(secondaryTraffic.root, tabStores);
+  }
+  document.querySelectorAll('[data-action="new-group"]').forEach(node => node.disabled = !status);
+  updateWorkbenchFocus();
+}
+
+function renderNavigation(page) {
+  for (const item of document.querySelectorAll('#rail [data-page], #workbench-home')) {
+    item.setAttribute('aria-pressed', item.dataset.page === page);
+  }
+}
+
+function renderWorkbenchTabs() {
+  const entries = new Set(records.entries().map(entry => 'composer:' + entry.id));
+  for (const key of tabs.groups.flatMap(group => group.tabs)) {
+    if (key.startsWith('composer:') && !entries.has(key)) discardTab(key);
+  }
+  for (const key of entries) tabs.open(key, 0, {activate: false});
+  refreshWorkbench();
+}
+
+function discardTab(key) {
+  const panel = tabPanels.get(key);
+  if (panel) {
+    for (const view of ruleViews) if (view.target === panel) ruleViews.delete(view);
+    (panel.closest('.document-catalog') ?? panel).remove();
+    tabPanels.delete(key);
+  }
+  tabs.close(key);
+}
+
+function focusTab(key) {
+  const group = tabs.groupOf(key);
+  if (group !== -1) {
+    const tab = [...byId('workbench-tabs-' + group).querySelectorAll('[role="tab"]')]
+      .find(control => control.dataset.value === key);
+    tab?.focus();
+  }
+}
+
+function selectTab(key) {
+  if (!tabs.select(key)) return;
+  refreshWorkbench();
+  focusTab(key);
+}
+
+function closeWorkbenchTab(key) {
+  if (!key || key === defaultTab) return;
+  const [kind, id] = readTab(key);
+  if (kind === 'composer') return records.close(id);
+  const close = () => {
+    if (visibleTraffic === key) visibleTraffic = null;
+    trafficLayouts.delete(key);
+    if (kind === 'history') history.tabs.delete(id || null);
+    discardTab(key);
+    if (kind === 'capture') {
+      groups.delete(id);
+      persistGroups();
+      if (id === engineGroup) {
+        engineGroup = 'default';
+        send({type: 'capture_group', group: 'default'});
+      }
+      send({type: 'close_group', group: id});
+    }
+    refreshWorkbench();
+    focusTab(selectedTab());
+  };
+  const rule = [...ruleViews].find(view => view.target === tabPanels.get(key));
+  if (rule?.dirty || rule?.busy) withRuleConfirmation(rule, close);
+  else close();
+}
+
+function moveWorkbenchTab(key) {
+  if (!tabs.move(key, 1 - tabs.groupOf(key))) return;
+  refreshWorkbench();
+  focusTab(key);
+}
+
+installTabDragging(layoutRoot, tabs, key => {
+  refreshWorkbench();
+  focusTab(key);
+});
+resizeWith(byId('workspace-divider'), () => byId('workbench-pane-0').clientWidth, width => {
+  const fraction = Math.max(.33, Math.min(.67, width / layoutRoot.clientWidth));
+  layoutRoot.style.setProperty('--workspace-split-width', fraction * 100 + '%');
+  byId('workspace-divider').setAttribute('aria-valuenow', Math.round(fraction * 100));
+}, 1);
+for (const event of ['pointerdown', 'focusin']) {
+  layoutRoot.addEventListener(event, ({target}) => {
+    const pane = target.closest('[data-pane]');
+    if (!pane || tabs.focused === Number(pane.dataset.pane)) return;
+    if (tabs.focus(Number(pane.dataset.pane))) updateWorkbenchFocus();
+  }, true);
+}
+layoutRoot.addEventListener('contextmenu', event => {
+  const tab = event.target.closest('[data-action="workbench-tab"]');
+  if (!tab) return;
+  event.preventDefault();
+  openCaptureTabMenu(tab, event.clientX, event.clientY);
+});
+layoutRoot.addEventListener('keydown', event => {
+  const tab = event.target.closest('[data-action="workbench-tab"]');
+  if (!tab) return;
+  if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
+    event.preventDefault();
+    const bounds = tab.getBoundingClientRect();
+    openCaptureTabMenu(tab, bounds.left, bounds.bottom);
+    return;
+  }
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const keys = tabs.groups[tabs.groupOf(tab.dataset.value)].tabs;
+  const delta = event.key === 'ArrowLeft' ? -1 : 1;
+  const index = event.key === 'Home' ? 0 : event.key === 'End' ? keys.length - 1 :
+    (keys.indexOf(tab.dataset.value) + delta + keys.length) % keys.length;
+  selectTab(keys[index]);
+});
+
 function renderMenus() {
   const menus = [
     ['文件', [...newTabItems, ['import-har', '导入 HAR / Charles…'], ['export-har', '导出所选 HAR…'], ['save-tab', '保存'], ['close-tab', '关闭标签'], ['exit', '退出']]],
@@ -501,8 +790,9 @@ function renderMenus() {
       ['certificate-device', '使用 Magisk 安装 CA 证书', 'magisk'], ['export-ca', '导出 CA 证书']]],
     ['帮助', [['about', '关于 recho']]],
   ];
-  const additions = byId('workbench-new').querySelector('.menu-items');
-  for (const [id, label] of newTabItems) additions.append(button(label, id));
+  for (const additions of document.querySelectorAll('#workbench-new .menu-items, #workbench-new-right .menu-items')) {
+    for (const [id, label] of newTabItems) additions.append(button(label, id));
+  }
   const region = byId('menus');
   for (const [title, items] of menus) {
     const menu = make('details');
@@ -871,12 +1161,14 @@ function applyFilters(refreshConditions = true) {
     persistGroups();
   }
   const enabledFilters = status?.enabled_list_filters ?? [];
+  const query = byId('traffic-search').value.trim().toLowerCase();
   const { paths } = ensureGroup(activeGroup);
-  if (page !== 'capture' || !Object.values(facetFilters).some(filters => filters.size) && !paths.size && !conditionMatches && !enabledFilters.length && Object.values(quick).every(value => !value)) {
+  if (page !== 'capture' || !query && !Object.values(facetFilters).some(filters => filters.size) && !paths.size && !conditionMatches && !enabledFilters.length && Object.values(quick).every(value => !value)) {
     captures.setPredicate(null);
     return;
   }
   captures.setPredicate(row => {
+    if (query && ![row.url, row.method, row.status, row.application].some(value => String(value ?? '').toLowerCase().includes(query))) return false;
     if (enabledFilters.length) {
       const applicable = enabledFilters.map(id => row.list_matches?.[id]).filter(value => value !== undefined);
       if (applicable.length && !applicable.some(Boolean)) return false;
@@ -895,51 +1187,7 @@ function applyFilters(refreshConditions = true) {
   });
 }
 
-function renderTabs() {
-  closeCaptureTabMenu();
-  const root = byId('capture-tabs');
-  root.replaceChildren();
-  for (const [id, group] of groups) {
-    const selected = page === 'capture' && !byId('traffic').hidden && id === activeGroup;
-    const box = make('div', '', `capture-tab${selected ? ' active' : ''}`);
-    const tab = button(id === activeGroup ? `◉  ${group.name} (${group.rows.size})` : group.name, 'group', id);
-    tab.setAttribute('role', 'tab');
-    tab.setAttribute('aria-selected', selected);
-    tab.setAttribute('aria-haspopup', 'menu');
-    tab.addEventListener('dblclick', () => renameGroup(id));
-    tab.addEventListener('contextmenu', event => {
-      event.preventDefault();
-      const bounds = tab.getBoundingClientRect();
-      openCaptureTabMenu(tab, event.clientX || bounds.left, event.clientY || bounds.bottom);
-    });
-    tab.addEventListener('keydown', event => {
-      if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
-      event.preventDefault();
-      const bounds = tab.getBoundingClientRect();
-      openCaptureTabMenu(tab, bounds.left, bounds.bottom);
-    });
-    box.append(tab);
-    if (id !== 'default') {
-      const close = button('×', 'close-group', id);
-      close.setAttribute('aria-label', `关闭 ${group.name}`);
-      box.append(close);
-    }
-    root.append(box);
-  }
-  for (const date of history.tabs.keys()) {
-    const selected = page === 'history' && !byId('traffic').hidden && date === history.date;
-    const box = make('div', '', `capture-tab${selected ? ' active' : ''}`);
-    const label = date || '全部历史';
-    const tab = button(label, 'history-tab', date ?? '');
-    tab.setAttribute('role', 'tab');
-    tab.setAttribute('aria-selected', selected);
-    const close = button('×', 'close-history-tab', date ?? '');
-    close.setAttribute('aria-label', `关闭 ${label}`);
-    box.append(tab, close);
-    root.append(box);
-  }
-  renderWorkbenchTabs();
-}
+function renderTabs() { refreshWorkbench(); }
 function renameGroup(id) {
   const group = groups.get(id);
   const name = make('input');
@@ -959,7 +1207,6 @@ function ensureGroup(id) {
   return groups.get(id);
 }
 function newGroup() {
-  navigate('capture', true);
   const uuid = [...crypto.getRandomValues(new Uint8Array(16))];
   uuid[6] = (uuid[6] & 15) | 64;
   uuid[8] = (uuid[8] & 63) | 128;
@@ -969,10 +1216,8 @@ function newGroup() {
   selectGroup(id);
 }
 function selectGroup(id) {
-  if (id === activeGroup || requestedGroup) return;
-  requestedGroup = id;
-  rememberGroup();
-  send({ type: 'capture_group', group: id });
+  ensureGroup(id);
+  openWorkbenchTab('capture', id);
 }
 function installRows(rows) {
   captures.receive({ type: 'rows', replace: true, rows: [...rows], removed: [] });
@@ -984,7 +1229,7 @@ function installCaptureGroup() {
   captures.restoreSelection(group.selection);
 }
 function receiveRows(message) {
-  const id = message.group ?? activeGroup;
+  const id = message.group ?? engineGroup ?? activeGroup;
   const group = ensureGroup(id);
   const dirtyFacets = message.replace || message.removed?.length || message.rows.some(row => {
     const old = group.rows.get(row.id);
@@ -997,13 +1242,16 @@ function receiveRows(message) {
     captures.receive(message);
     if (dirtyFacets) renderFacets();
     if (captureConditions(true).items.length || highlightsByGroup.get(id)?.conditions.items.length) scheduleConditions();
-    updateActiveTab();
   }
+  secondaryTraffic?.receive(message);
+  updateActiveTab(id);
 }
-function updateActiveTab() {
-  const tab = byId('capture-tabs').querySelector(`[data-action="group"][data-value="${activeGroup}"]`);
-  const group = ensureGroup(activeGroup);
-  if (tab) tab.textContent = `◉  ${group.name} (${group.rows.size})`;
+function updateActiveTab(id) {
+  const key = 'capture:' + id;
+  const group = groups.get(id);
+  for (const tab of layoutRoot.querySelectorAll('[data-action="workbench-tab"]')) {
+    if (tab.dataset.value === key) tab.textContent = group.name + ' (' + group.rows.size + ')';
+  }
 }
 function section(title, content) {
   const section = make('details');
@@ -1098,27 +1346,10 @@ function selectHistoryDate(date, event = {}) {
   if (!date || !event.shiftKey && !event.metaKey && !event.ctrlKey) openHistoryTab(date ?? null);
 }
 function openHistoryTab(date) {
-  const priorDate = history.date;
-  if (page === 'history' && history.tabs.has(priorDate)) storeHistoryTab();
-  history.date = date;
   if (!history.tabs.has(date)) history.tabs.set(date, {});
-  if (page !== 'history' || byId('traffic').hidden) return navigate('history', true);
-  if (priorDate === date) return;
-  captures.clearSelection();
-  captures.setMode(true, date === null);
-  restoreHistoryTab();
-  renderTabs();
-  loadHistory(history.tabs.get(date)?.offset);
+  openWorkbenchTab('history', date);
 }
-function closeHistoryTab(date = history.date) {
-  if (!history.tabs.delete(date)) return;
-  if (page === 'history' && history.date === date) {
-    navigate('capture', true);
-    history.date = history.tabs.keys().next().value ?? null;
-    return;
-  }
-  renderTabs();
-}
+
 function capturePathKey(row) {
   let authority = row.host;
   try { authority = new URL(row.url).host || authority; } catch { /* Use the captured host for tunnels. */ }
@@ -1328,13 +1559,16 @@ function renderFacets() {
   filterCaptureSidebar();
 }
 function updateActions() {
-  const live = page === 'capture';
-  const hasSelection = selectedCount > 0;
+  const key = selectedTab();
+  const [kind, id] = readTab(key);
+  const live = kind === 'capture';
+  const selected = focusedCaptures()?.getSelected() ?? [];
+  const hasSelection = selected.length > 0;
   const checks = {
-    archive: status && live && !status.incognito && ensureGroup(activeGroup).rows.size > 0,
+    archive: status && live && !status.incognito && ensureGroup(id).rows.size > 0,
     clear: status && live,
     'copy-url': hasSelection,
-    'export-har': hasSelection && captures.getSelected().every(row => !row.incognito),
+    'export-har': hasSelection && selected.every(row => !row.incognito),
     capture: status,
     port: status,
     'copy-proxy': status,
@@ -1353,14 +1587,16 @@ function updateActions() {
   }
   saveModeButton.disabled = !status?.port;
   byId('history-retention').disabled = !status || history.deleting;
-  byId('status-count').hidden = page === 'rules';
+  byId('status-count').hidden = !isTrafficTab(selectedTab());
   const evictions = byId('capture-evictions');
   evictions.hidden = page !== 'capture' || !status?.capture_evictions;
   if (!evictions.hidden) evictions.textContent = `实时缓冲区已满，已移出 ${status.capture_evictions} 条记录`;
+  secondaryTraffic?.refreshActions();
   syncNativeMenu();
 }
 function renderProxy() {
   captures.setRunning(status.running);
+  secondaryTraffic?.setRunning(status.running);
   const address = byId('address');
   address.textContent = `代理地址  ${status.host}:${status.port}`;
   address.title = `${status.host}:${status.port}`;
@@ -1397,7 +1633,7 @@ function loadHistory(offset = 0) {
   byId('history-page').textContent = '正在读取归档…';
   updateActions();
   send({
-    type: 'history', request: ++history.request, date: history.date, offset, query: '',
+    type: 'history', request: ++history.request, date: history.date, offset, query: byId('traffic-search').value.trim(),
     conditions: captureConditions(true),
     quick: { protocol: quick.protocol ?? '', version: quick.version ?? '', content_type: quick.content ?? '', status: Number(quick.status?.[0] ?? 0) },
   });
@@ -1412,17 +1648,21 @@ function receiveHistory(message) {
   for (const selected of history.selected) if (!dates.has(selected)) history.selected.delete(selected);
   history.hasMore = message.has_more;
   installRows(message.rows);
+  if (history.restore) {
+    history.restore = false;
+    restoreTrafficLayout();
+  }
   if (message.rows.length === 0 && history.offset > 0) return loadHistory(Math.max(0, history.offset - 100));
   renderSidebar();
 }
-function prepareHistoryDeletion(target) {
-  if (page !== 'history' || history.deleting) return;
+function prepareHistoryDeletion(target, key = visibleTraffic) {
+  if (!key?.startsWith('history:') || history.deleting) return;
   history.deleting = true;
   updateActions();
   send({ type: 'prepare_history_delete', ...target });
 }
 function confirmHistoryDeletion(message) {
-  if (page !== 'history' || !message.count) {
+  if (!history.deleting || !message.count || document.querySelector('dialog[open]')) {
     send({ type: 'confirm_history_delete', token: message.token, accepted: false });
     history.deleting = false;
     updateActions();
@@ -1440,47 +1680,63 @@ function confirmHistoryDeletion(message) {
   }, { once: true });
 }
 function showWorkbenchPanel(root) {
-  records.unmount(root);
-  if (inspectorVisible) setInspector(false);
-  byId('traffic').hidden = true;
-  byId('workspace-page').replaceChildren(root);
-  byId('workspace-page').hidden = false;
-  renderTabs();
+  openWorkbenchTab('library');
+  const panel = tabPanels.get('library:');
+  panel.replaceChildren(root);
 }
-function navigate(next, reset = false, discardRuleDraft = false) {
-  const showingCollectionRequest = next === 'collections' && byId('workspace-page').querySelector('.composer-workspace');
-  if (page === next && !reset && !showingCollectionRequest) return;
-  if (page === next && next === 'capture' && !byId('traffic').hidden) return;
-  const ruleView = [...ruleViews].find(view => view.target === byId('workspace-page'));
-  if (!discardRuleDraft && !byId('workspace-page').hidden && (ruleView?.dirty || ruleView?.busy)) {
-    withRuleConfirmation(ruleView, () => navigate(next, reset, true));
-    return;
+
+function activateTraffic(key) {
+  if (key === visibleTraffic) return;
+  if (visibleTraffic) {
+    trafficLayouts.set(visibleTraffic, {
+      ...trafficLayouts.get(visibleTraffic),
+      selection: captures.selectionState(),
+      detailVisible: inspectorVisible,
+      scroll: byId('capture-grid').scrollTop,
+      query: byId('traffic-search').value,
+    });
   }
-  if (ruleView) ruleViews.delete(ruleView);
-  closeRuleTreeMenu?.();
-  closeSelectMenu();
-  records.unmount();
-  rememberGroup();
-  if (page === 'history' && history.tabs.has(history.date)) storeHistoryTab();
-  page = next;
-  if (page === 'history' && !history.tabs.has(history.date)) history.tabs.set(history.date, {});
+  if (visibleTraffic?.startsWith('capture:')) rememberGroup();
+  else if (visibleTraffic?.startsWith('history:') && history.tabs.has(history.date)) storeHistoryTab();
+  visibleTraffic = key;
+  clearTimeout(historyTimer);
+  clearTimeout(conditionTimer);
+  conditionRequest++;
+  const [kind, id] = readTab(key);
+  page = kind;
+  if (page === 'capture') activeGroup = id;
+  else history.date = id || null;
+  byId('traffic-search').value = trafficLayouts.get(key)?.query ?? '';
+  if (inspectorVisible) setInspector(false);
   captures.clearSelection();
   captures.setMode(page === 'history', page === 'history' && history.date === null);
-  if (inspectorVisible) setInspector(false);
-  const traffic = page === 'capture' || page === 'history';
-  byId('traffic').hidden = !traffic;
-  byId('workspace-page').hidden = traffic;
   byId('history-pagination').hidden = page !== 'history';
-  for (const item of document.querySelectorAll('#rail [data-page]')) item.setAttribute('aria-pressed', item.dataset.page === page);
-  updateSidebarVisibility();
   renderSidebar();
-  if (page === 'capture') installCaptureGroup();
-  else if (page === 'history') { restoreHistoryTab(); installRows([]); }
-  else { renderWorkspace(page); }
-  renderTabs();
+  if (page === 'capture') {
+    installCaptureGroup();
+    restoreTrafficLayout();
+  }
+  else {
+    history.restore = true;
+    restoreHistoryTab();
+    installRows([]);
+    loadHistory(history.tabs.get(history.date)?.offset);
+  }
   applyFilters();
-  if (page === 'history') loadHistory(history.tabs.get(history.date)?.offset);
-  updateActions();
+}
+
+function restoreTrafficLayout() {
+  const saved = trafficLayouts.get(visibleTraffic);
+  if (!saved) return;
+  captures.restoreSelection(saved.selection);
+  byId('capture-grid').scrollTop = saved.scroll ?? 0;
+  setInspector(Boolean(saved.detailVisible));
+}
+
+function navigate(next) {
+  if (next === 'capture') return openWorkbenchTab('capture', 'default');
+  if (next === 'history') return openHistoryTab(history.date);
+  return openWorkbenchTab('page', next);
 }
 function captureSettings(mode = captureMode()) {
   const list = make('div', '', 'preference-list');
@@ -1537,7 +1793,19 @@ function openRepeat(rows) {
   }, '开始重放');
 }
 
-function selectedAction(action, rows = captures.getSelected()) {
+function clearGroup(id) {
+  const group = groups.get(id);
+  if (!status || !group?.rows.size || document.querySelector('dialog[open]')) return;
+  const message = make('p', `将清空「${group.name}」中的 ${group.rows.size} 条实时捕获记录。`);
+  dialog('清空捕获', message, () => send({type: 'clear', group: id}), '清空', {danger: true});
+}
+
+function focusedCaptures() {
+  const key = selectedTab();
+  if (key === visibleTraffic) return captures;
+  if (key === secondaryTraffic?.key) return secondaryTraffic;
+}
+function selectedAction(action, rows = focusedCaptures()?.getSelected() ?? []) {
   if (action === 'view-url' && rows[0]) {
     const content = make('div', '', 'workspace-editor');
     const url = ruleArea(content, '完整 URL', rows[0].url, 4);
@@ -1547,7 +1815,7 @@ function selectedAction(action, rows = captures.getSelected()) {
   if (action === 'copy_curl' && rows.length) return send({ type: 'copy_curl', row: rows[0] });
   if (action === 'repeat' && rows.length) return openRepeat(rows);
   if (action === 'hide' && page === 'capture' && rows.length) return send({ type: 'hide_captures', group: activeGroup, ids: rows.map(row => row.id) });
-  if (action === 'copy-url') return copyText(rows.map(row => row.url).join('\n'));
+  if (action === 'copy-url' && rows.length) return copyText(rows.map(row => row.url).join('\n'));
   if (action === 'export_har' || action === 'export-har') {
     if (rows.length && rows.every(row => !row.incognito)) send({ type: 'export_har', ids: rows.map(row => row.id) });
     return;
@@ -1589,13 +1857,13 @@ function action(name, value, target, event) {
     case 'system-proxy': if (status) send({ type: 'system_proxy', enabled: !status.system_proxy && !status.system_proxy_pending }); return;
     case 'proxy-preference': return settings.togglePreference(value);
     case 'restore-proxy': return send({ type: 'system_proxy', enabled: false });
-    case 'archive': return send({ type: 'archive' });
-    case 'clear':
-      if (status && page === 'capture' && !document.querySelector('dialog[open]')) {
-        send({ type: 'clear', group: activeGroup });
-      }
+    case 'archive':
+      if (selectedTab().startsWith('capture:') && status && !status.incognito) return send({type: 'archive'});
       return;
-    case 'clear-group': return send({ type: 'clear', group: value });
+    case 'clear':
+      if (selectedTab().startsWith('capture:')) return clearGroup(readTab(selectedTab())[1]);
+      return;
+    case 'clear-group': return clearGroup(value);
     case 'rename-group': return renameGroup(value);
     case 'archive-mode': case 'capture-settings': return captureSettings();
     case 'quick':
@@ -1615,16 +1883,10 @@ function action(name, value, target, event) {
       return applyFilters();
     case 'new-group': return newGroup();
     case 'export-group-har': return selectedAction('export-har', [...ensureGroup(value).rows.values()].filter(row => !row.incognito));
-    case 'group': navigate('capture', true); return selectGroup(value);
-    case 'close-group':
-      if (value === activeGroup) { closingGroup = value; selectGroup('default'); return; }
-      groups.delete(value);
-      persistGroups();
-      send({ type: 'close_group', group: value });
-      return renderTabs();
+    case 'workbench-tab': return selectTab(value);
+    case 'close-workbench-tab': return closeWorkbenchTab(value);
+    case 'move-workbench-tab': return moveWorkbenchTab(value);
     case 'history-date': return selectHistoryDate(value, event);
-    case 'history-tab': return selectHistoryDate(value || undefined);
-    case 'close-history-tab': return closeHistoryTab(value || null);
     case 'history-refresh': return loadHistory(history.offset);
     case 'history-prev': return loadHistory(Math.max(0, history.offset - 100));
     case 'history-next': return loadHistory(history.offset + 100);
@@ -1662,14 +1924,14 @@ function action(name, value, target, event) {
     case 'new-grpc': return records.open({ kind: 'grpc' });
     case 'protobuf': return records.openProto();
     case 'import-clipboard': return send({ type: 'clipboard_read' });
-    case 'save-tab': return saveActiveRule() || records.saveActive?.();
+    case 'save-tab': {
+      const [kind, id] = readTab(selectedTab());
+      return saveActiveRule() || kind === 'composer' && records.save(id);
+    }
     case 'close-tab': {
       const modal = document.activeElement?.closest('dialog[open]') ?? document.querySelector('dialog[open]');
       if (modal) return requestDialogClose(modal);
-      if (records.closeActive?.()) return;
-      if (page === 'history') return closeHistoryTab();
-      if (page === 'capture' && activeGroup !== 'default') return action('close-group', activeGroup);
-      return;
+      return closeWorkbenchTab(selectedTab());
     }
     case 'exit': return closeWindow();
     case 'window-minimize': return send({ type: 'window_minimize' });
@@ -1724,6 +1986,7 @@ document.addEventListener('click', event => {
   if (detailsMenu && event.target.closest('button')) detailsMenu.parentElement.open = false;
   const control = event.target.closest('[data-action],[data-page]');
   if (captureTabMenu.contains(control)) closeCaptureTabMenu(true);
+  if (control?.closest('#menus')) byId('app-menu').open = false;
   if (control?.dataset.page) navigate(control.dataset.page, control.dataset.page === 'capture');
   else if (control?.dataset.action) action(control.dataset.action, control.dataset.value, control, event);
   closeMenus(event.target);
@@ -1798,13 +2061,17 @@ document.addEventListener('keydown', event => {
   const editing = event.target.closest('input,textarea,select,[contenteditable="true"]');
   const shortcut = { n: 'new-request', t: 'new-request', o: 'import-har', g: 'capture', s: 'save-tab', w: 'close-tab', q: 'exit' }[key];
   const clearShortcut = key === 'r' && event.shiftKey || key === 'x' && event.ctrlKey && !editing;
-  if (clearShortcut && page === 'capture' && status && !document.querySelector('dialog[open]')) { event.preventDefault(); action('clear'); }
+  if (clearShortcut && selectedTab().startsWith('capture:') && status && !document.querySelector('dialog[open]')) { event.preventDefault(); action('clear'); }
   else if (shortcut && (status || key === 'q') && (!event.metaKey || key === 'n')) {
     event.preventDefault();
     action(shortcut);
   }
 });
 byId('conditions').addEventListener('input', () => applyFilters());
+byId('traffic-search').addEventListener('input', () => {
+  if (page === 'history') scheduleConditions();
+  else applyFilters(false);
+});
 saveModeButton.addEventListener('click', () => {
   if (saveModeMenu.hidden) openCaptureSaveMenu();
   else closeCaptureSaveMenu();
@@ -1848,25 +2115,17 @@ window.rechoReceive = message => {
     case 'status': {
       const listChanged = JSON.stringify(status?.enabled_list_filters) !== JSON.stringify(message.enabled_list_filters);
       const historyChanged = status?.history_expiration_revision !== message.history_expiration_revision;
+      const initial = !status;
       status = message;
-      if (status.group && status.group !== activeGroup) {
-        if (closingGroup === activeGroup) {
-          groups.delete(closingGroup);
-          send({ type: 'close_group', group: closingGroup });
-        }
-        closingGroup = undefined;
-        activeGroup = status.group;
-        requestedGroup = undefined;
-        if (page === 'capture') {
-          captures.clearSelection();
-          installCaptureGroup();
-          renderFacets();
-          applyFilters();
-        }
-        renderTabs();
+      if (initial && !engineGroup) {
+        engineGroup = status.group || 'default';
+        if (engineGroup !== 'default') selectGroup(engineGroup);
       }
       if (page === 'capture' && listChanged) { renderQuickFilters(); applyFilters(false); }
-      if (page === 'history' && historyChanged) loadHistory(history.offset);
+      if (historyChanged) {
+        if (page === 'history') loadHistory(history.offset);
+        secondaryTraffic?.receive({type: 'history_deleted'});
+      }
       renderProxy();
       break;
     }
@@ -1878,11 +2137,12 @@ window.rechoReceive = message => {
           const group = ensureGroup(id);
           if (options.name) group.name = options.name;
           group.options = options;
+          tabs.open('capture:' + id, 0, {activate: false});
           if (options.highlights?.items.length) highlightsByGroup.set(id, {conditions: options.highlights, color: options.highlight_color || '蓝色'});
         }
+        renderTabs();
         if (page === 'capture') {
           restoreGroup();
-          renderTabs();
           renderFacets();
           applyFilters(false);
           scheduleConditions();
@@ -1891,20 +2151,29 @@ window.rechoReceive = message => {
       break;
     case 'search_presets': presets.receive(message); break;
     case 'rows': receiveRows(message); break;
-    case 'detail': case 'protocol_messages': detail.receive(message); break;
+    case 'detail': case 'protocol_messages':
+      detail.receive(message);
+      secondaryTraffic?.receive(message);
+      break;
     case 'clipboard_written':
       report(message.error ? `无法访问剪贴板：${message.error}` : '已复制', Boolean(message.error));
       break;
     case 'request_draft': case 'request_result': case 'request_progress': case 'record_workspace': case 'composer_changed': case 'composer_socket': records.receive(message); break;
     case 'collection': collections.receive(message); break;
     case 'library': case 'library_changed': library.receive(message); break;
-    case 'history': receiveHistory(message); break;
+    case 'history':
+      receiveHistory(message);
+      secondaryTraffic?.receive(message);
+      break;
     case 'history_delete_plan': confirmHistoryDeletion(message); break;
     case 'history_deleted':
       history.deleting = false;
       report(`已删除 ${message.count} 条历史记录`);
-      captures.clearSelection();
-      loadHistory();
+      if (page === 'history') {
+        captures.clearSelection();
+        loadHistory();
+      }
+      secondaryTraffic?.receive(message);
       break;
     case 'capture_matches':
       if (page === 'capture' && message.request === conditionRequest) {
@@ -1920,7 +2189,6 @@ window.rechoReceive = message => {
     case 'repeat_state': document.querySelector('[data-action="cancel-repeat"]').hidden = !message.running; break;
     case 'har_imported': {
       ensureGroup(message.group).name = message.name;
-      navigate('capture');
       selectGroup(message.group);
       report(`已导入 ${message.count} 条记录`);
       break;
@@ -1929,11 +2197,13 @@ window.rechoReceive = message => {
     case 'error':
       if (message.request == null) {
         history.deleting = false;
+        engineGroup = status?.group;
         updateActions();
-        requestedGroup = undefined;
-        closingGroup = undefined;
         report(message.message, true);
-      } else detail.receive(message);
+      } else {
+        detail.receive(message);
+        secondaryTraffic?.receive(message);
+      }
       break;
     default: receiveWorkspace(message);
   }
@@ -1944,7 +2214,6 @@ for (const control of document.querySelectorAll('button[title]:not([aria-label])
     control.setAttribute('aria-label', control.title);
 }
 renderSidebar();
-renderTabs();
 renderWorkbenchTabs();
 renderQuickFilters();
 restoreConditions();

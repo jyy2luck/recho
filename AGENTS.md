@@ -1,6 +1,6 @@
 # 界面设计
 
-新增界面文字遵循 [Recho 设计语言](docs/design-language.md) 中的字体与排版规范。
+所有新增或调整的界面、控件和交互都必须遵循 Recho 设计标准。优先复用现有主题变量、控件和交互模式。新增共用样式或交互模式时，同步更新标准。 [Recho 设计标准](docs/design-system/README.md)
 
 # 本地打包
 

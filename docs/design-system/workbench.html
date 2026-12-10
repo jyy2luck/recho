@@ -1,0 +1,1403 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recho 工作台 · 黑白分屏</title>
+<!-- 顶部标签保留任务顺序。抓包、规则和请求编辑共用分屏，黑白灰阶区分焦点与状态。 --><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; font-src 'self' file: data:; img-src 'self' file: data:; base-uri 'none'; form-action 'none'"><style>
+@font-face {font-family:"Geist";font-weight:400;src:url(../../desktop/assets/fonts/Geist-Regular.ttf) format("truetype");font-display:block}
+@font-face {font-family:"Geist";font-weight:600;src:url(../../desktop/assets/fonts/Geist-SemiBold.ttf) format("truetype");font-display:block}
+@font-face {font-family:"Recho Icons";font-weight:400;src:url(../../desktop/assets/fonts/MaterialIcons-Regular.ttf) format("truetype");font-display:block}
+:root {
+  color-scheme: light;
+  --bg: #f7f8f5;
+  --panel: #fff;
+  --soft: #f5f7f3;
+  --bar: #eef2ed;
+  --line: #dde5de;
+  --text: #172920;
+  --muted: #52645a;
+  --accent: #206f52;
+  --accent-ink: #fff;
+  --active: #e0efe5;
+  --green: #206a4c;
+  --orange: #8c551b;
+  --red: #a13541;
+  --blue: #2c5d9f;
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 13px Geist, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button, summary { cursor: pointer; }
+button:disabled { cursor: default; opacity: .55; }
+button, input, select, textarea { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 30px; padding: 4px 10px; white-space: nowrap; }
+button:hover, summary:hover { background: var(--soft); }
+button[aria-current=true]:hover { filter: brightness(.97); }
+button:focus-visible, summary:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+input, select, textarea { padding: 6px 9px; min-width: 0; }
+input[type=checkbox] { accent-color: var(--accent); }
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+i.ico { font: normal 18px/1 "Recho Icons"; display: inline-block; flex: none; font-feature-settings: "liga"; -webkit-font-smoothing: antialiased; text-transform: none; white-space: nowrap; }
+.ico.small { font-size: 15px; }
+.icon-button { width: 31px; min-width: 31px; padding: 0; background: transparent; }
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); }
+.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+.primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+.status-dot { width: 7px; height: 7px; display: inline-block; flex: none; border-radius: 50%; background: var(--green); }
+.status-dot.off { background: var(--orange); }
+.app-nav, .tabbar, .tabs, .tab, .global-tools { display: flex; align-items: center; min-width: 0; }
+.app-nav button { background: transparent; border-color: transparent; justify-content: flex-start; }
+.app-nav button[aria-current=true] { background: var(--active); color: var(--green); font-weight: 600; }
+.tabbar { gap: 6px; }
+.tabs { overflow: auto; scrollbar-width: thin; }
+.tab { min-width: 0; flex: none; }
+.tab button { background: transparent; border-color: transparent; }
+.tab-open { justify-content: flex-start; min-width: 0; }
+.tab-open .tab-name { overflow: hidden; text-overflow: ellipsis; }
+.tab-close { min-height: 26px; height: 26px; width: 26px; padding: 0; color: var(--muted); }
+.tab-close:hover { background: var(--active); }
+.global-tools { gap: 8px; justify-content: flex-end; }
+.global-tools .connection { gap: 8px; }
+details.popup { position: relative; flex: none; }
+.popup > summary { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; background: var(--panel); white-space: nowrap; }
+.popup > summary:hover, .popup[open] > summary { background: var(--active); }
+.new-menu > summary { width: 31px; padding: 0; background: transparent; border-color: transparent; }
+.popover { position: absolute; z-index: 12; top: calc(100% + 5px); left: 0; min-width: 172px; max-width: calc(100vw - 20px); padding: 5px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 28px #16161626; }
+.popup:not([open]) > .popover { display: none; }
+.global-tools .popover { left: auto; right: 0; min-width: 194px; }
+.popover button { border: 0; width: 100%; justify-content: flex-start; }
+.popover hr { margin: 5px 4px; border: 0; border-top: 1px solid var(--line); }
+.popover-label { margin: 6px 8px 3px; color: var(--muted); }
+.popover .shortcut { margin-left: auto; color: var(--muted); font: 12px var(--mono); }
+#panel { min-width: 0; min-height: 0; overflow: auto; }
+#panel.capture { overflow: hidden; }
+.facets, .traffic, .inspector { min-width: 0; min-height: 0; background: var(--panel); }
+.facets { overflow: auto; }
+.facets-title, .facet-heading { display: flex; align-items: center; gap: 6px; margin: 0; }
+.facets-title { font-size: 13px; font-weight: 600; justify-content: space-between; }
+.facets-title button { margin-left: auto; min-height: 24px; }
+.facet-heading { font-size: 13px; color: var(--muted); font-weight: 500; }
+.facet-section { margin: 0 0 16px; }
+.facet-section button { width: 100%; min-width: 0; min-height: 30px; justify-content: flex-start; background: transparent; border: 0; padding: 3px 7px; color: var(--text); }
+.facet-section button:hover { background: var(--soft); }
+.facet-section button[aria-pressed=true] { background: var(--active); color: var(--green); font-weight: 600; }
+.facet-section button i { color: var(--muted); font-size: 15px; }
+.facet-label { text-overflow: ellipsis; overflow: hidden; }
+.facet-count { margin-left: auto; font: 12px var(--mono); color: var(--muted); }
+.traffic { display: flex; flex-direction: column; }
+.capture-tools { display: flex; align-items: center; gap: 6px; padding: 9px 11px; border-bottom: 1px solid var(--line); min-width: 0; flex-wrap: nowrap; }
+.capture-tools .run { flex: none; }
+.capture-search { flex: 1; min-width: 70px; display: flex; align-items: center; gap: 6px; min-height: 31px; padding-inline: 7px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); background: var(--panel); }
+.capture-search input { border: 0; background: transparent; padding: 4px 0; flex: 1; width: 0; outline: 0; }
+.capture-search:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+.capture-filter > summary { width: 30px; padding: 0; }
+.capture-filter:has(.filter-value) > summary { width: auto; min-width: 45px; padding-inline: 6px; }
+.capture-filter .popover { left: auto; right: 0; }
+.capture-save .popover { left: auto; right: 0; }
+.table-wrap { min-height: 0; flex: 1; overflow: auto; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }
+.traffic table { table-layout: fixed; min-width: 438px; }
+.c-id { width: 49px; }
+.c-method { width: 68px; }
+.c-status { width: 60px; }
+.c-time { width: 73px; }
+.c-size { width: 74px; }
+th { background: var(--soft); color: var(--muted); font-weight: 600; position: sticky; top: 0; z-index: 1; text-align: left; }
+th, td { padding: 0 9px; height: 34px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+th:first-child, td:first-child { padding-left: 13px; }
+.traffic td { font: 12px var(--mono); }
+.traffic td.path-cell { font-size: 12px; font-weight: 600; }
+.path-cell small { color: var(--muted); font: inherit; font-weight: 400; padding-left: 9px; }
+.traffic td.numeric, .traffic th.numeric { text-align: right; }
+.traffic td:last-child, .traffic th:last-child { padding-right: 13px; }
+tr.capture-row { cursor: pointer; }
+tr.capture-row:hover { background: var(--soft); }
+tr.capture-row.selected { background: var(--active); }
+tr.capture-row.selected td:first-child { box-shadow: inset 3px 0 var(--accent); }
+.method, .code-status { color: var(--green); font-weight: 600; }
+.method.post, .code-status.warn { color: var(--orange); }
+.method.patch, .code-status.redirect { color: var(--blue); }
+.code-status.error { color: var(--red); }
+.empty { min-height: 110px; padding: 30px 16px; display: grid; place-content: center; text-align: center; color: var(--muted); }
+.inspector { overflow: auto; }
+.inspect-head { padding: 14px 15px 11px; border-bottom: 1px solid var(--line); }
+.inspect-headline { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.inspect-headline h2 { min-width: 0; margin: 0; font: 600 15px/1.4 var(--mono); overflow-wrap: anywhere; }
+.inspect-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.inspect-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 11px; margin-top: 8px; }
+.inspect-meta .url-domain { color: var(--muted); overflow-wrap: anywhere; }
+.inspect-meta .code-status { padding: 3px 6px; background: var(--active); border-radius: 4px; font: 600 12px var(--mono); }
+.inspect-meta .measure { color: var(--muted); font: 12px var(--mono); }
+.inspect-grid { display: grid; min-width: 0; }
+.inspect-part { min-width: 0; padding: 12px 15px; }
+.inspect-part + .inspect-part { border-top: 1px solid var(--line); }
+.inspect-part h3 { font: 600 13px Geist, sans-serif; margin: 0 0 8px; }
+.local-tabs { display: flex; align-items: center; gap: 4px; margin-bottom: 11px; border-bottom: 1px solid var(--line); }
+.local-tabs button { background: transparent; border: 0; border-radius: 0; padding: 4px 8px; margin-bottom: -1px; color: var(--muted); }
+.local-tabs button[aria-selected=true] { color: var(--green); box-shadow: inset 0 -2px var(--accent); font-weight: 600; }
+.keyvalues { margin: 0; display: grid; grid-template-columns: minmax(75px, 1fr) minmax(0, 1.6fr); }
+.keyvalues dt, .keyvalues dd { padding: 8px 0; margin: 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.keyvalues dt { color: var(--muted); padding-right: 7px; }
+.keyvalues dd { font: 12px/1.5 var(--mono); }
+.payload { margin: 0; padding: 11px 12px; overflow: auto; color: var(--text); font: 12px/1.66 var(--mono); tab-size: 2; }
+.code-shell { border: 1px solid var(--line); border-radius: 7px; background: var(--soft); overflow: hidden; }
+.code-caption { padding: 6px 11px; color: var(--muted); border-bottom: 1px solid var(--line); font: 12px var(--mono); }
+.code-key { color: var(--blue); }
+.code-string { color: var(--green); }
+.code-number { color: var(--orange); }
+.status { display: flex; align-items: center; gap: 12px; min-height: 32px; color: var(--muted); padding: 0 13px; border-top: 1px solid var(--line); background: var(--bar); white-space: nowrap; }
+.status .right { margin-left: auto; }
+.view { min-width: 0; min-height: 100%; background: var(--panel); }
+.view:has(.view-split) { display: flex; flex-direction: column; }
+.view-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 13px 18px; border-bottom: 1px solid var(--line); }
+.view-toolbar h1 { margin: 0 auto 0 0; font-size: 16px; font-weight: 600; }
+.view .local-tabs { margin: 0; padding: 0 14px; }
+.view-split { flex: 1; display: grid; grid-template-columns: minmax(190px, 29%) minmax(0,1fr); }
+.view-list { padding: 12px; border-right: 1px solid var(--line); min-height: 410px; background: var(--soft); }
+.view-list button { display: flex; width: 100%; margin-bottom: 4px; justify-content: flex-start; padding: 7px 9px; background: transparent; border-color: transparent; }
+.view-list button[aria-pressed=true] { background: var(--active); color: var(--green); font-weight: 600; }
+.view-list .list-heading { margin: 0 8px 8px; color: var(--muted); }
+.view-detail { padding: 13px 18px; min-width: 0; }
+.view-detail h2 { font-size: 14px; margin: 5px 0 13px; }
+.rule-card { padding: 13px; margin: 0 0 10px; border: 1px solid var(--line); border-radius: 7px; }
+.rule-title { display: flex; justify-content: space-between; align-items: center; font-weight: 600; gap: 9px; margin-bottom: 9px; }
+.rule-card code { color: var(--green); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); }
+.composer-form { display: flex; gap: 7px; margin: 16px; }
+.composer-form input { flex: 1; }
+.view-note { padding: 17px; color: var(--muted); }
+.setting-grid { display: grid; gap: 10px; }
+.setting-grid label { display: flex; align-items: center; gap: 8px; }
+.setting-grid .setting-row { padding-bottom: 13px; border-bottom: 1px solid var(--line); }
+.setting-grid .setting-row > p { margin: 0 0 8px; font-weight: 600; }
+.setting-grid .setting-row button { margin: 4px 2px 0 0; }
+.setting-grid input[type=number] { width: 90px; }
+dialog { width: min(470px, calc(100vw - 26px)); max-height: calc(100dvh - 26px); border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 0; box-shadow: 0 20px 65px #08080864; }
+dialog::backdrop { background: #15151552; }
+dialog header, dialog footer { display: flex; justify-content: space-between; align-items: center; gap: 9px; padding: 11px 15px; background: var(--soft); }
+dialog header { border-bottom: 1px solid var(--line); }
+dialog footer { border-top: 1px solid var(--line); justify-content: flex-end; }
+dialog h2 { font-size: 15px; margin: 0; }
+.dialog-body { padding: 16px; overflow: auto; }
+.dialog-body p:first-child { margin-top: 0; }
+#notice { position: fixed; z-index: 30; bottom: 42px; right: 15px; max-width: calc(100vw - 30px); padding: 9px 14px; background: var(--text); color: var(--panel); border-radius: 6px; box-shadow: 0 5px 18px #22222255; }
+@media (max-width: 760px) {
+  .capture-tools .capture-save > summary span, .capture-tools .archive, .status .status-mode { display: none; }
+  .capture-tools .capture-save > summary { padding: 4px 7px; }
+  .view-split { grid-template-columns: minmax(0,1fr); }
+  .view-list { min-height: 0; border-bottom: 1px solid var(--line); }
+}
+</style>
+<!--
+Copyright (c) 2023 Vercel, in collaboration with basement.studio
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+—————————————————————————————-
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+—————————————————————————————-
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting — in part or in whole — any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION AND CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+-->
+<style>
+:root {
+  color-scheme: light;
+  --panel: #fff;
+  --soft: #f5f5f5;
+  --bar: #efefef;
+  --bg: #f9f9f9;
+  --line: #d8d8d8;
+  --edge: #ababab;
+  --text: #222;
+  --muted: #595959;
+  --accent: #202020;
+  --accent-ink: #fff;
+  --active: #e4e4e4;
+  --ink-token: #444;
+  --green: var(--text);
+  --orange: var(--text);
+  --red: var(--text);
+  --blue: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mode]) {
+    color-scheme: dark;
+    --panel: #171717;
+    --soft: #202020;
+    --bar: #222;
+    --bg: #1c1c1c;
+    --line: #3b3b3b;
+    --edge: #666;
+    --text: #ededed;
+    --muted: #b6b6b6;
+    --accent: #eee;
+    --accent-ink: #171717;
+    --active: #343434;
+    --ink-token: #c3c3c3;
+  }
+}
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --panel: #171717;
+  --soft: #202020;
+  --bar: #222;
+  --bg: #1c1c1c;
+  --line: #3b3b3b;
+  --edge: #666;
+  --text: #ededed;
+  --muted: #b6b6b6;
+  --accent: #eee;
+  --accent-ink: #171717;
+  --active: #343434;
+  --ink-token: #c3c3c3;
+}
+body {
+  display: grid;
+  height: 100dvh;
+  overflow: hidden;
+  grid-template-rows: 52px minmax(0,1fr) 32px;
+}
+.top {
+  position: relative;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: 190px minmax(0,1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bar);
+}
+.brandplate {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 9px;
+}
+.brandplate img {
+  width: 27px;
+  height: 27px;
+  filter: grayscale(1);
+}
+.brandplate strong {
+  font-size: 15px;
+  letter-spacing: -.025em;
+  font-weight: 650;
+}
+#workspace-top {
+  margin-left: 6px;
+  padding: 4px 8px;
+  min-height: 32px;
+  background: var(--panel);
+}
+#workspace-top .ico { font-size: 17px; }
+.pane-head .tabbar { align-self: end; min-height: 42px; }
+.pane-head .tabs { align-self: stretch; align-items: end; gap: 3px; }
+.pane-head .tab {
+  position: relative;
+  top: 1px;
+  max-width: 205px;
+  height: 38px;
+  border: 1px solid transparent;
+  border-radius: 7px 7px 0 0;
+}
+.pane-head .tab:not(.is-active) { color: var(--muted); }
+.pane-head .tab.is-active {
+  border-color: var(--line);
+  border-bottom-color: var(--panel);
+  background: var(--panel);
+}
+.pane-head .tab.is-active::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto auto 10px;
+  width: 28px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--accent);
+}
+.pane-head .tab-open { padding: 3px 9px 3px 11px; height: 36px; font-weight: 550; }
+.pane-head .tab-open i { font-size: 16px; }
+.pane-head .tab-side {
+  flex: none;
+  min-width: 21px;
+  padding: 0 3px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+}
+.pane-head .tab.is-active .tab-side { color: var(--text); }
+.pane-head .tab-open:hover, .pane-head .tab-close:hover { background: var(--active); }
+.pane-head .tab-close { margin-right: 3px; }
+.pane-head .new-menu > summary { background: var(--bar); color: var(--text); }
+.pane-head .new-menu > summary:hover, .pane-head .new-menu[open] > summary { background: var(--active); }
+.top .global-tools { justify-self: end; }
+.split-button { font-weight: 600; }
+.split-button[aria-pressed=true] {
+  background: var(--active);
+  border-color: var(--edge);
+}
+.split-button[aria-pressed=true]:hover { background: var(--soft); }
+.a-body {
+  display: grid;
+  grid-template-columns: 59px minmax(0,1fr);
+  min-height: 0;
+}
+.a-body .app-nav {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 8px 4px;
+  background: var(--bar);
+  border-right: 1px solid var(--line);
+}
+.a-body .app-nav button {
+  justify-content: center;
+  min-height: 47px;
+  padding: 4px 0;
+  gap: 4px;
+  flex-direction: column;
+  font-size: 13px;
+  font-weight: 500;
+}
+.a-body .app-nav button:hover { background: var(--soft); }
+.a-body .app-nav button[aria-current=true] { background: var(--active); }
+.a-body .app-nav button .ico { font-size: 18px; }
+.a-body .app-nav .nav-workspace { display: none; }
+#split-layout {
+  --left-share: 56%;
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  min-width: 0;
+  min-height: 0;
+}
+#split-layout.is-split {
+  grid-template-columns: minmax(0, calc(var(--left-share) - 4px)) 9px minmax(0,1fr);
+}
+.work-pane {
+  display: grid;
+  grid-template-rows: minmax(0,1fr);
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+#split-layout:not(.is-split) > .work-pane:not(.is-focused) { display: none; }
+#split-layout.is-split > .work-pane { grid-template-rows: 42px minmax(0,1fr); }
+.pane-head {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 0 10px 0 13px;
+  border-top: 2px solid transparent;
+  border-bottom: 1px solid var(--line);
+  background: var(--soft);
+}
+#split-layout:not(.is-split) .pane-head { display: none; }
+.is-focused > .pane-head { border-top-color: var(--accent); }
+.pane-side { flex: none; color: var(--muted); }
+.is-focused .pane-side { color: var(--text); font-weight: 600; }
+.pane-head details.pane-picker { min-width: 0; flex: 0 1 auto; }
+.pane-picker > summary {
+  min-height: 29px;
+  padding: 3px 7px;
+  background: var(--panel);
+  border-color: transparent;
+}
+.is-focused .pane-picker > summary { border-color: var(--line); }
+.pane-picker > summary:hover { border-color: var(--edge); }
+.pane-picker > summary span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pane-picker .popover { min-width: min(174px, 72vw); }
+.pane-picker .popover button { justify-content: flex-start; }
+.pane-head .pane-focus { margin-left: auto; color: var(--muted); white-space: nowrap; }
+.pane-head .pane-switch { display: none; margin-left: auto; }
+.split-divider {
+  position: relative;
+  display: none;
+  border: 0 solid var(--line);
+  border-width: 0 1px;
+  background: var(--bar);
+  cursor: col-resize;
+  touch-action: none;
+}
+.is-split > .split-divider { display: block; }
+.split-divider::after {
+  position: absolute;
+  content: "";
+  inset: calc(50% - 21px) auto auto 2px;
+  width: 3px;
+  height: 42px;
+  border-radius: 2px;
+  background: var(--edge);
+}
+.split-divider:hover, .split-divider:focus-visible { background: var(--active); }
+.split-divider:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pane-content { min-width: 0; min-height: 0; overflow: auto; background: var(--panel); }
+.pane-content.capture {
+  display: grid;
+  overflow: hidden;
+  grid-template-columns: 194px minmax(0,1fr) minmax(320px,32%);
+}
+.pane-content.capture.no-inspector { grid-template-columns: 194px minmax(0,1fr); }
+.pane-content.capture.dock-bottom {
+  grid-template-columns: 194px minmax(0,1fr);
+  grid-template-rows: minmax(0,1fr) minmax(0,38%);
+}
+.pane-content.capture.dock-bottom.no-inspector { grid-template-rows: minmax(0,1fr); }
+.pane-content.capture.dock-bottom .facets { grid-area: 1 / 1; }
+.pane-content.capture.dock-bottom .traffic { grid-area: 1 / 2; }
+.pane-content.capture .facets {
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+  padding: 12px 8px;
+}
+.facets-title { padding: 0 4px 10px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+.facet-heading { margin: 0 0 4px; padding-left: 5px; }
+.facet-section:last-child .facet-label { font-family: var(--mono); font-size: 12px; }
+.pane-content.capture .inspector { border-left: 1px solid var(--line); }
+.pane-content.capture.dock-bottom .inspector {
+  grid-area: 2 / 1 / 3 / -1;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.pane-content.capture.dock-bottom .inspect-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.pane-content.capture.dock-bottom .inspect-part + .inspect-part {
+  border-top: 0;
+  border-left: 1px solid var(--line);
+}
+.traffic tbody tr:nth-child(even):not(.selected):not(:hover) { background: color-mix(in srgb, var(--panel) 55%, var(--soft)); }
+.traffic .table-wrap th { background: var(--bar); }
+:where(.capture-search) input::placeholder { color: var(--muted); opacity: 1; }
+.inspect-head { background: var(--bg); }
+.inspect-part + .inspect-part { border-top-width: 2px; }
+.code-key { font-weight: 600; }
+.code-string, .code-number { color: var(--ink-token); }
+.code-status.warn, .code-status.error { text-decoration: underline; text-underline-offset: 2px; }
+.status-dot.off { background: transparent; border: 1px solid currentColor; }
+.foot-context { margin-right: 3px; }
+.dialog::backdrop, dialog::backdrop { background: #0005; }
+#notice { box-shadow: 0 5px 18px #0004; }
+.detail-dock > summary { min-width: 30px; padding-inline: 6px; }
+.detail-dock .popover { right: 0; left: auto; }
+.is-split .pane-content.capture.dock-bottom {
+  grid-template-columns: 188px minmax(0,1fr);
+}
+.is-split .pane-content.capture.dock-bottom:not(.no-inspector) { grid-template-rows: minmax(0,1fr) minmax(0,42%); }
+.is-split .dock-bottom .payload { line-height: 1.5; }
+.is-split .pane-content.capture .facets {
+  padding: 9px 6px;
+}
+.is-split .inspect-head {
+  padding: 6px 12px 8px;
+  background: var(--soft);
+}
+.is-split .inspect-meta { margin-top: 4px; }
+.is-split .inspect-part { padding: 9px 12px; }
+.is-split .pane-content.capture.dock-right {
+  grid-template-columns: minmax(0,1fr) minmax(220px,41%);
+}
+.is-split .pane-content.capture.dock-right.no-inspector { grid-template-columns: minmax(0,1fr); }
+.is-split .pane-content.capture.dock-right .facets { display: none; }
+.is-split .pane-content.capture.dock-right .capture-tools { flex-wrap: wrap; }
+.is-split .pane-content.capture.dock-right .inspect-head { padding-inline: 9px; }
+.is-split .pane-content.capture.dock-right .local-tabs button { padding-inline: 5px; }
+.is-split .pane-content.capture.dock-right .capture-save > summary span { display: none; }
+.is-split .pane-content.capture.dock-right .inspect-part {
+  padding-inline: 9px;
+}
+.is-split .capture-tools { padding: 7px 8px; }
+.is-split .capture-tools .capture-save > summary { padding: 4px 6px; }
+.is-split .view-toolbar { padding: 10px 13px; }
+.is-split .view-detail { padding: 12px; }
+.is-split .view-split { grid-template-columns: minmax(126px,29%) minmax(0,1fr); }
+.is-split .view-list { padding: 9px 7px; }
+.is-split .view-list button { white-space: normal; }
+.is-split .rule-card { padding: 9px; }
+.rule-card textarea {
+  display: block;
+  width: 100%;
+  min-height: 43px;
+  padding: 7px 8px;
+  background: var(--soft);
+  resize: vertical;
+  font: 12px/1.5 var(--mono);
+}
+@container (min-width: 585px) {
+  .is-split .dock-bottom .inspect-head {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding-right: 79px;
+  }
+  .is-split .dock-bottom .inspect-headline { max-width: 55%; }
+  .is-split .dock-bottom .inspect-meta { margin-top: 0; }
+  .is-split .dock-bottom .inspect-actions {
+    position: absolute;
+    right: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+}
+@container (max-width: 1110px) {
+  .pane-content.capture { grid-template-columns: 152px minmax(0,1fr) minmax(288px,32%); }
+  .pane-content.capture.no-inspector { grid-template-columns: 152px minmax(0,1fr); }
+  .pane-content.capture.dock-bottom { grid-template-columns: 152px minmax(0,1fr); }
+  .c-size, .traffic th:nth-last-child(1), .traffic td:nth-last-child(1) { display: none; }
+  .traffic table { min-width: 365px; }
+}
+@container (max-width: 850px) {
+  #split-layout:not(.is-split) .pane-content.capture { grid-template-columns: minmax(0,1fr) minmax(270px,38%); }
+  #split-layout:not(.is-split) .pane-content.capture.no-inspector { grid-template-columns: minmax(0,1fr); }
+  #split-layout:not(.is-split) .pane-content.capture .facets { display: none; }
+  #split-layout:not(.is-split) .pane-content.capture.dock-bottom { grid-template-columns: minmax(0,1fr); }
+  #split-layout:not(.is-split) .pane-content.capture.dock-bottom .traffic { grid-column: 1; }
+}
+@container (max-width: 656px) {
+  .is-split .pane-content.capture.dock-bottom { grid-template-columns: minmax(0,1fr); }
+  .is-split .pane-content.capture.dock-bottom .facets { display: none; }
+  .is-split .pane-content.capture.dock-bottom .traffic { grid-column: 1 / -1; }
+  .is-split .dock-right .c-time, .is-split .dock-right .traffic :is(th,td):nth-last-child(2) { display: none; }
+  .is-split .dock-right .traffic table { min-width: 220px; }
+  .is-split .dock-right .c-id { width: 41px; }
+  .is-split .dock-right .c-method { width: 57px; }
+  .is-split .dock-right .c-status { width: 53px; }
+}
+@container (max-width: 490px) {
+  .capture .detail-dock > summary span { display: none; }
+  .is-split .capture-tools .capture-save > summary span, .is-split .capture-tools .archive { display: none; }
+  .is-split .c-time, .is-split .traffic :is(th,td):nth-last-child(2) { display: none; }
+  .is-split .traffic table { min-width: 245px; }
+  .is-split .c-id { width: 44px; }
+  .is-split .c-method { width: 58px; }
+  .is-split .view-toolbar h1 { flex-basis: 100%; }
+  .is-split .view-split { grid-template-columns: minmax(0,1fr); }
+  .is-split .view-list { min-height: 0; border-bottom: 1px solid var(--line); }
+  .pane-content.capture.dock-bottom .inspect-grid { grid-template-columns: minmax(0,1fr); }
+  .pane-content.capture.dock-bottom .inspect-part + .inspect-part {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+@container (max-width: 430px) {
+  #split-layout.is-split .pane-content.capture.dock-right {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-rows: minmax(0,1fr) minmax(0,42%);
+  }
+  #split-layout.is-split .pane-content.capture.dock-right.no-inspector { grid-template-rows: minmax(0,1fr); }
+  #split-layout.is-split .pane-content.capture.dock-right .inspector {
+    border: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+@media(max-width: 959px) {
+  .top { grid-template-columns: auto minmax(0,1fr) auto; gap: 6px; }
+  .brandplate strong { display: none; }
+  #split-layout.is-split { grid-template-columns: minmax(0,1fr); }
+  #split-layout.is-split > .work-pane:not(.is-focused), #split-layout.is-split > .split-divider { display: none; }
+  .is-split .pane-head .pane-switch { display: inline-flex; }
+  .is-split .pane-head .pane-focus:has(~ .pane-switch) { display: none; }
+}
+@media(max-width: 650px) {
+  body { grid-template-rows: 80px minmax(0,1fr) 32px; }
+  .top { grid-template-columns: minmax(0,1fr) auto; grid-template-rows: 38px 42px; padding: 0 6px; }
+  .top .global-tools { grid-area: 1/2; gap: 4px; }
+  .pane-head .tabbar { grid-area: 2/1/3/-1; justify-content: flex-start; }
+  .a-body { grid-template-columns: 46px minmax(0,1fr); }
+  .a-body .app-nav button span { white-space: normal; line-height: 1.05; }
+  #split-layout:not(.is-split) .pane-content.capture { display: flex; flex-direction: column; }
+  #split-layout:not(.is-split) .pane-content.capture .traffic { min-height: 42%; flex: 1; }
+  #split-layout:not(.is-split) .pane-content.capture .inspector { height: 46%; border-left: 0; border-top: 1px solid var(--line); }
+  .global-tools .connection span:not(.status-dot) { display: none; }
+  .capture-tools { padding: 6px; }
+}
+@media (max-width: 370px) {
+  .brandplate img { display: none; }
+  #workspace-top { margin-left: 0; }
+}
+
+.top { grid-template-columns: minmax(0, 1fr) auto; }
+.top .global-tools { grid-column: 2; grid-row: 1; }
+#split-layout { position: relative; }
+#split-layout > .work-pane { grid-template-rows: 42px minmax(0,1fr); }
+#split-layout:not(.is-split) .pane-head { display: flex; }
+.pane-head { padding-inline: 8px; gap: 3px; }
+.pane-head .tabs { flex: 1; align-items: stretch; align-self: stretch; }
+.pane-head .tab { position: relative; top: auto; align-self: end; }
+.pane-head .tab-open { cursor: grab; touch-action: none; }
+.pane-head .tab-open:active, [data-tab-dragging] { cursor: grabbing; }
+.pane-head .new-menu { margin-right: 4px; }
+.pane-head .tab[data-tab-drag-source] { opacity: .45; }
+.pane-head [data-tab-drop-group] { background: var(--active); }
+.tab[data-tab-drop]::after { content: ""; position: absolute; z-index: 4; inset-block: 2px; width: 2px; background: var(--focus, var(--accent)); }
+.tab[data-tab-drop=before]::after { left: 0; }
+.tab[data-tab-drop=after]::after { right: 0; }
+.workbench-tab-drag-preview {
+  position: fixed; z-index: 40; pointer-events: none; max-width: min(240px, 70vw); padding: 7px 12px;
+  display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+  border: 1px solid var(--accent); border-radius: 6px; background: var(--panel); box-shadow: 0 6px 18px #0003;
+}
+#split-layout[data-tab-split-drop]::after {
+  content: "移到右侧"; display: grid; place-items: center;
+  position: absolute; inset: 4px 4px 4px auto; width: 34%; z-index: 10; pointer-events: none;
+  background: color-mix(in srgb, var(--active) 90%, transparent); border: 2px solid var(--accent); color: var(--text);
+}
+#tab-menu { position: fixed; top: auto; left: auto; z-index: 30; }
+#tab-menu button[aria-disabled=true] { color: var(--muted); opacity: .55; cursor: default; }
+@media(max-width: 650px) {
+  body { grid-template-rows: 49px minmax(0,1fr) 32px; }
+  .top { grid-template-rows: auto; }
+  .top .global-tools { grid-column: 2; grid-row: 1; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brandplate">
+    <img src="../../desktop/assets/icons/recho.png" alt=""><strong>recho</strong>
+    <button id="workspace-top" type="button" data-tab="capture"><i class="ico" aria-hidden="true">dashboard</i>工作区</button>
+  </div>
+  <div class="global-tools" aria-label="应用命令"></div>
+</header>
+<div class="a-body">
+  <nav class="app-nav" aria-label="工作区入口"></nav>
+  <main id="split-layout" aria-label="工作台"><section class="work-pane" data-pane="0"><header class="pane-head" hidden></header><div id="pane-content-0" class="pane-content" role="region"></div></section><div class="split-divider" role="separator" tabindex="0" aria-label="调整分屏宽度" aria-controls="pane-content-0" aria-orientation="vertical" aria-valuemin="38" aria-valuemax="66" aria-valuenow="56" aria-valuetext="左侧占 56%"></div><section class="work-pane" data-pane="1"><header class="pane-head" hidden></header><div id="pane-content-1" class="pane-content" role="region"></div></section></main>
+</div>
+<footer class="status" aria-label="工作台状态"></footer>
+<dialog id="shell-dialog" aria-labelledby="dialog-title"></dialog><div id="tab-menu" class="popover" role="menu" aria-label="标签操作" hidden></div><div id="notice" role="status" hidden></div><script src="../../desktop/src/webview/tab_layout.js"></script><script>
+
+const icon = (name, small = false) => `<i class="ico${small ? " small" : ""}" aria-hidden="true">${name}</i>`;
+const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+}[char]));
+const iconButton = (name, label, attrs = "") => `<button type="button" class="icon-button" ${attrs} title="${label}" aria-label="${label}">${icon(name)}</button>`;
+const button = (label, attrs = "", graphic = "") => `<button type="button" ${attrs}>${graphic ? icon(graphic, true) : ""}${label}</button>`;
+const popup = (key, title, content, className = "", label = "") => `<details class="popup ${className}" id="${key}"><summary${label ? ` title="${label}" aria-label="${label}"` : ""}>${title}</summary><div class="popover">${content}</div></details>`;
+const tabsById = {
+  capture: { label: "调试", icon: "radio_button_checked" },
+  collections: { label: "集合", icon: "layers" },
+  environments: { label: "环境变量", icon: "functions" },
+  history: { label: "历史", icon: "history" },
+  rules: { label: "规则", icon: "subject" },
+  tools: { label: "调试工具", icon: "build" }
+};
+const seed = [
+  [128, "GET", "/v1/bootstrap", "api", 200, 42, "2.4 KB"],
+  [129, "GET", "/v1/config", "api", 200, 76, "4.8 KB"],
+  [130, "GET", "/assets/app.css", "static", 304, 18, "312 B"],
+  [131, "POST", "/v1/events", "telemetry", 204, 31, "184 B"],
+  [132, "GET", "/v1/profile", "api", 200, 84, "1.2 KB"],
+  [133, "GET", "/assets/avatar.webp", "static", 200, 35, "18.6 KB"],
+  [134, "GET", "/v1/projects", "api", 200, 118, "8.2 KB"],
+  [135, "GET", "/v1/projects/42", "api", 200, 63, "3.4 KB"],
+  [136, "GET", "/v1/notifications", "api", 200, 47, "1.1 KB"],
+  [137, "POST", "/v1/session/refresh", "api", 401, 29, "486 B"],
+  [138, "GET", "/assets/worker.js", "static", 200, 16, "24.0 KB"],
+  [139, "PATCH", "/v1/preferences", "api", 200, 92, "768 B"],
+  [140, "GET", "/v1/feature-flags", "api", 200, 28, "1.5 KB"],
+  [141, "POST", "/v1/events/batch", "telemetry", 202, 56, "214 B"],
+  [142, "GET", "/assets/logo.webp", "static", 304, 9, "286 B"],
+  [143, "GET", "/v1/search?q=alpha", "api", 200, 122, "9.6 KB"],
+  [144, "GET", "/v1/projects/42/activity", "api", 503, 324, "650 B"],
+  [145, "GET", "/v1/health", "api", 200, 17, "208 B"],
+  [146, "GET", "/assets/zh-CN.json", "static", 200, 22, "6.1 KB"],
+  [147, "POST", "/v1/events", "telemetry", 204, 36, "184 B"],
+  [148, "GET", "/v1/notifications/unread", "api", 200, 40, "295 B"],
+  [149, "GET", "/v1/preferences", "api", 200, 56, "782 B"],
+  [150, "GET", "/assets/theme.css", "static", 304, 12, "289 B"],
+  [151, "GET", "/v1/status", "api", 200, 24, "480 B"]
+].map(([id, method, path, service, code, time, size]) => ({
+  id, method, path, host: service + ".recho.test", code, time, size,
+  app: id % 6 === 3 ? "命令行" : "浏览器"
+}));
+const workflows = ["手动归档", "自动归档", "无痕抓包"];
+const protocols = ["HTTP", "HTTP 报文", "WebSocket", "gRPC", "Protobuf 规范", "临时捕获"];
+const ruleGroups = ["开发环境", "模拟响应"];
+const live = { label: "调试", icon: tabsById.capture.icon, type: "capture", rows: [...seed], selected: 134, query: "", facets: {}, filter: "", inspect: true };
+let current = "capture";
+let split = false;
+let focusedPane = 0;
+const tabLayout = createTabLayout();
+tabLayout.open("capture");
+const paneNames = ["左侧", "右侧"];
+const dockPosition = { single: "right", split: "bottom" };
+let running = true;
+let systemProxy = false;
+let port = 9090;
+let mode = workflows[0];
+let serial = 0;
+let rulesTab = "Rules";
+let group = 0;
+let enabledRules = [true, true, false];
+let noticeTimer;
+const opened = new Map([["capture", live]]);
+const archived = [];
+const labels = { 200: "OK", 202: "Accepted", 204: "No Content", 304: "Not Modified", 401: "Unauthorized", 503: "Service Unavailable" };
+const layout = document.querySelector("#split-layout");
+const paneElements = [...layout.querySelectorAll(".work-pane")];
+const paneContents = paneElements.map((pane) => pane.querySelector(".pane-content"));
+const divider = layout.querySelector(".split-divider");
+let panel = paneContents[0];
+const dialog = document.querySelector("#shell-dialog");
+const nav = document.querySelector(".app-nav");
+const tools = document.querySelector(".global-tools");
+const footer = document.querySelector(".status");
+
+function renderChrome() {
+  nav.innerHTML = Object.entries(tabsById).map(([id, tab]) => {
+    const label = id === "capture" ? "工作区" : tab.label;
+    return button(`<span>${label}</span>`, `data-tab="${id}" ${id === "capture" ? 'class="nav-workspace"' : ""} aria-current="${current === id}" aria-label="${label}" title="${label}"`, tab.icon);
+  }).join("");
+  tools.innerHTML = `<button type="button" class="connection" data-command="connection" aria-label="连接设置"><span class="status-dot ${running ? "" : "off"}"></span><span>连接</span>${icon("expand_more", true)}</button>` +
+    popup("commands", icon("menu", true) + "<span>菜单</span>",
+      button("导入捕获记录", 'data-command="import"', "file_upload") +
+      button("导出 HAR", 'data-command="export"', "file_download") +
+      "<hr>" + button("连接设置", 'data-command="connection"', "settings") +
+      button("安装 CA 证书", 'data-command="certificate"', "verified_user") +
+      button("调试工具", 'data-tab="tools"', "build") +
+      "<hr>" + button("切换浅色／深色", 'data-command="appearance"', "contrast") +
+      button("关于 Recho", 'data-command="about"', "info_outline"),
+      "app-menu", "菜单");
+}
+
+function statusStyle(code) {
+  return code >= 500 ? "error" : code >= 400 ? "warn" : code >= 300 ? "redirect" : "";
+}
+
+function displayRows(tab) {
+  const query = tab.query.trim().toLowerCase();
+  return tab.rows.filter((row) => (!query || [row.id, row.path, row.host, row.method, row.code].some((field) => String(field).toLowerCase().includes(query))) &&
+    Object.entries(tab.facets).every(([key, value]) => key === "path" ? row.path.startsWith(value) : row[key] === value) &&
+    (!tab.filter || Math.floor(row.code / 100) === Number(tab.filter)));
+}
+
+function sequences(rows) {
+  return ["app", "host", "path"].map((type) => {
+    const values = rows.map((row) => type === "path" ? "/" + row.path.split("/")[1] : row[type]);
+    return [...new Set(values)].map((value) => [value, values.filter((other) => other === value).length]);
+  });
+}
+
+function facets(tab) {
+  const groups = [["app", "应用程序", "devices"], ["host", "域名", "language"], ["path", "路径", "folder_open"]];
+  return `<aside class="facets" aria-label="捕获筛选">
+    <h2 class="facets-title">筛选${iconButton("filter_list_off", "重置筛选", 'data-command="reset-filter"')}</h2>
+    <section class="facet-section">
+      <button type="button" aria-pressed="${!Object.keys(tab.facets).length && !tab.filter && !tab.query}" data-command="reset-filter">${icon("format_list_bulleted", true)}<span class="facet-label">全部捕获</span><span class="facet-count">${tab.rows.length}</span></button>
+    </section>
+    ${sequences(tab.rows).map((values, index) => {
+      const [key, title, graphic] = groups[index];
+      return `<section class="facet-section"><h3 class="facet-heading">${title}</h3>${values.map(([value, count]) =>
+        `<button type="button" data-facet="${key}" data-value="${esc(value)}" title="${esc(value)}" aria-pressed="${tab.facets[key] === value}">${icon(graphic, true)}<span class="facet-label">${esc(value)}</span><span class="facet-count">${count}</span></button>`).join("")}</section>`;
+    }).join("")}
+  </aside>`;
+}
+
+function rowTable(rows, tab) {
+  if (!rows.length) return `<div class="empty">${tab.rows.length ? "没有匹配的捕获记录" : "暂无抓包记录"}</div>`;
+  return `<table aria-label="捕获记录">
+    <colgroup><col class="c-id"><col class="c-method"><col><col class="c-status"><col class="c-time"><col class="c-size"></colgroup>
+    <thead><tr><th scope="col">ID</th><th scope="col">方法</th><th scope="col">请求路径 / 域名</th><th scope="col" class="numeric">状态码</th><th scope="col" class="numeric">时长</th><th scope="col" class="numeric">大小</th></tr></thead>
+    <tbody>${rows.map((row) => `<tr tabindex="0" class="capture-row${row.id === tab.selected ? " selected" : ""}" data-row="${row.id}" aria-label="${row.method} ${esc(row.path)} ${row.code}">
+      <td class="muted">${row.id}</td><td><span class="method ${row.method.toLowerCase()}">${row.method}</span></td>
+      <td class="path-cell" title="https://${row.host}${esc(row.path)}">${esc(row.path)} <small>${row.host}</small></td>
+      <td class="numeric"><span class="code-status ${statusStyle(row.code)}">${row.code}</span></td><td class="numeric">${row.time} ms</td><td class="numeric muted">${row.size}</td>
+    </tr>`).join("")}</tbody></table>`;
+}
+
+function keyValues(entries) {
+  return `<dl class="keyvalues">${entries.map(([name, value]) => `<dt>${esc(name)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>`;
+}
+
+function jsonView(source) {
+  const marked = esc(JSON.stringify(source, null, 2)).replace(/&quot;[^&]*&quot;(?=:)|&quot;[^&]*&quot;|\b(?:true|false|null|\d+)\b/g, (match, offset, all) => {
+    const tone = all[offset + match.length] === ":" ? "key" : match.startsWith("&quot;") ? "string" : "number";
+    return `<span class="code-${tone}">${match}</span>`;
+  });
+  return `<div class="code-shell"><div class="code-caption">JSON</div><pre class="payload">${marked}</pre></div>`;
+}
+
+function localTabs(label, list, selected, data) {
+  return `<div class="local-tabs" role="tablist" aria-label="${label}">${list.map((item) =>
+    button(item, `role="tab" aria-selected="${item === selected}" data-${data}="${item}"`)).join("")}</div>`;
+}
+
+function inspector(row, tab) {
+  if (!row || !tab.inspect) return "";
+  const requestTab = tab.requestTab || "总览";
+  const responseTab = tab.responseTab || "响应体";
+  const isProjects = row.path === "/v1/projects";
+  const payload = isProjects ? { items: [{ id: 42, name: "Mobile API", status: "active" }], page: 1, total: 1 } :
+    row.code >= 400 ? { ok: false, status: row.code, message: labels[row.code] } : { ok: true, path: row.path };
+  const requestInfo = {
+    "总览": () => keyValues([["请求方法", row.method], ["域名", row.host], ["协议", "HTTP/2"]]),
+    "请求头": () => keyValues([["accept", "application/json"], ["host", row.host], ["user-agent", "Recho demo"]]),
+    "请求体": () => row.method === "GET" ? '<div class="muted">无请求体</div>' : jsonView({ source: "preview" })
+  };
+  const responseInfo = {
+    "响应体": () => [202, 204, 304].includes(row.code) ? '<div class="muted">无响应体</div>' : jsonView(payload),
+    "响应头": () => keyValues([["content-type", "application/json; charset=utf-8"], ["server", "recho-demo"]]),
+    "原始": () => `<div class="code-shell"><pre class="payload">HTTP/2 ${row.code} ${labels[row.code]}\ncontent-type: application/json\n\n${esc(JSON.stringify(payload, null, 2))}</pre></div>`
+  };
+  return `<aside class="inspector" aria-label="请求详情">
+    <div class="inspect-head">
+      <div class="inspect-headline"><span class="method mono ${row.method.toLowerCase()}">${row.method}</span><h2>${esc(row.path)}</h2>
+        <div class="inspect-actions">${iconButton("open_in_new", "在请求编辑器中打开", 'data-command="edit-request"')}${iconButton("close", "收起详情", 'data-command="inspect"')}</div></div>
+      <div class="inspect-meta"><span class="code-status ${statusStyle(row.code)}">${row.code} ${labels[row.code]}</span><span class="url-domain">${row.host}</span><span class="measure">${row.time} ms</span><span class="measure">${row.size}</span></div>
+    </div>
+    <div class="inspect-grid">
+      <section class="inspect-part"><h3>请求</h3>${localTabs("请求", Object.keys(requestInfo), requestTab, "request")}${requestInfo[requestTab]()}</section>
+      <section class="inspect-part"><h3>响应</h3>${localTabs("响应", Object.keys(responseInfo), responseTab, "response")}${responseInfo[responseTab]()}</section>
+    </div></aside>`;
+}
+
+function renderCapture(target, tab) {
+  const rows = displayRows(tab);
+  const row = tab.rows.find((item) => item.id === tab.selected);
+  const key = target.id;
+  const dock = dockPosition[split ? "split" : "single"];
+  target.className = `pane-content capture dock-${dock}${!row || !tab.inspect ? " no-inspector" : ""}`;
+  target.innerHTML = facets(tab) + `<section class="traffic" aria-label="捕获记录">
+      <div class="capture-tools">
+        ${button(running ? "暂停" : "开始调试", 'class="primary run" data-command="run"', running ? "pause" : "play_arrow")}
+        <label class="capture-search">${icon("search", true)}<input data-capture-search type="search" placeholder="搜索请求、方法、状态" aria-label="搜索请求、方法、状态" value="${esc(tab.query)}"></label>
+        ${popup("quick-filter-" + key, icon("filter_list", true) + (tab.filter ? `<span class="filter-value">${tab.filter}xx</span>` : ""), '<p class="popover-label">按状态码筛选</p>' + ["全部状态", "2xx", "3xx", "4xx", "5xx"].map((name, index) => button(name, `data-filter="${index ? index + 1 : ""}"`)).join(""), "capture-filter", "条件筛选")}
+        ${popup("save-mode-" + key, `<span>${mode}</span>${icon("expand_more", true)}`, workflows.map((item) => button(item, `data-mode="${item}"`)).join(""), "capture-save", "抓包保存")}
+        ${popup("detail-dock-" + key, icon(dock === "right" ? "vertical_split" : "horizontal_split", true) + "<span>详情位置</span>",
+          [["right", "右侧", "vertical_split"], ["bottom", "下方", "horizontal_split"]].map(([side, label, graphic]) =>
+            button(label + (dock === side ? icon("check", true) : ""), `data-dock="${side}" aria-pressed="${dock === side}"`, graphic)).join(""),
+          "detail-dock", "详情位置")}
+        ${iconButton("archive", "归档捕获", 'data-command="archive"').replace("icon-button", "icon-button archive")}
+        ${iconButton("delete_outline", "清空捕获", 'data-command="clear"')}
+      </div>
+      <div class="table-wrap">${rowTable(rows, tab)}</div>
+    </section>${inspector(row, tab)}`;
+  target.querySelector(".table-wrap").scrollTop = tab.scroll || 0;
+}
+
+function toolbar(title, actions = "") {
+  return `<header class="view-toolbar"><h1>${title}</h1>${actions}</header>`;
+}
+
+const ruleCards = [
+    ["本地 API", "api.recho.test host://127.0.0.1:8080"],
+    ["静态资源", "static.recho.test resHeaders://cache-control=max-age%3D3600"],
+    ["模拟响应", "api.recho.test/v1/health statusCode://200"]
+];
+
+function rules() {
+  const controls = button("脚本模板", 'data-command="templates"', "code") + button("规则工具", 'data-command="rule-tools"', "build") +
+    button("导入", 'data-command="import-rule"', "file_upload") + button("导出规则", 'data-command="export-rule"', "file_download");
+  const content = {
+    Rules: () => `<div class="view-split"><aside class="view-list">
+      <div class="list-heading">本地规则</div>${ruleGroups.map((name, index) => button(name, `data-group="${index}" aria-pressed="${index === group}"`, "folder_open")).join("")}</aside>
+      <section class="view-detail"><h2>${ruleGroups[group]}</h2>${ruleCards.map(([name, value], index) => index === 2 && !group || index < 2 && group ? "" : `
+        <div class="rule-card"><div class="rule-title"><span>${name}</span><label><input type="checkbox" data-enable-rule="${index}" ${enabledRules[index] ? "checked" : ""}> 启用规则</label></div><textarea rows="2" data-rule-text="${index}" aria-label="编辑${name}">${esc(value)}</textarea></div>`).join("")}</section></div>`,
+    Values: () => '<div class="view-note">暂无 Values</div>',
+    "模板管理": () => '<div class="view-note">暂无自定义模板</div>'
+  };
+  return `<div class="view">${toolbar("规则", controls)}${localTabs("规则工作区", Object.keys(content), rulesTab, "rules-tab")}${content[rulesTab]()}</div>`;
+}
+
+function composer(tab) {
+  if (tab.label === "Protobuf 规范") return `<div class="view">${toolbar(tab.label)}<div class="view-detail"><textarea aria-label="Protobuf 规范" rows="12" cols="45" placeholder="syntax = &quot;proto3&quot;;">${esc(tab.body || "")}</textarea></div></div>`;
+  const sent = tab.sent ? `<section class="view-detail"><h2>示例响应</h2>${jsonView({ ok: true, url: tab.url })}</section>` : "";
+  return `<div class="view">${toolbar(tab.label)}
+    <form class="composer-form">
+      <select aria-label="请求方法">${["GET", "POST", "PUT", "PATCH", "DELETE"].map((method) => `<option ${tab.method === method ? "selected" : ""}>${method}</option>`).join("")}</select>
+      <input name="request-url" type="text" value="${esc(tab.url)}" placeholder="输入请求 URL" aria-label="请求 URL" required>
+      <button class="primary" type="submit">发送</button>
+    </form>
+    ${localTabs("请求编辑器", ["参数", "请求头", "请求体"], tab.editor || "参数", "editor")}
+    <div class="view-detail"><textarea name="composer-text" aria-label="${tab.editor || "参数"}" rows="4" cols="45" placeholder="${tab.editor || "参数"}">${esc(tab.parts?.[tab.editor || "参数"] || "")}</textarea></div>
+    ${sent}</div>`;
+}
+
+function renderPanel(target = panel, id = current) {
+  const tab = opened.get(id);
+  if (!tab) { target.replaceChildren(); return; }
+  if (tab.type === "capture") {
+    renderCapture(target, tab);
+    return;
+  }
+  target.className = "pane-content sheet";
+  const renderers = {
+    rules,
+    composer: () => composer(tab),
+    history: () => `<div class="view">${toolbar("历史") }<div class="view-detail">${archived.length ? keyValues(archived.map((count, index) => ["归档 " + (index + 1), count + " 条捕获记录"])) : '<div class="muted">暂无归档记录</div>'}</div></div>`,
+    collections: () => `<div class="view">${toolbar("集合", button("新建 HTTP", 'data-new="0"', "add"))}<div class="view-note">暂无请求集合</div></div>`,
+    environments: () => `<div class="view">${toolbar("环境变量")}<div class="view-detail">${keyValues([["BASE_URL", "https://api.recho.test"]])}</div></div>`,
+    tools: () => `<div class="view">${toolbar("调试工具")}
+      <div class="view-detail">${button("连接设置", 'data-command="connection"', "settings")} ${button("MCP", 'data-command="mcp"', "terminal")} ${button("脚本控制台", 'data-command="rule-tools"', "code")}</div></div>`
+  };
+  target.innerHTML = renderers[tab.type]();
+}
+
+function renderFooter() {
+  const tab = opened.get(current);
+  const count = tab.type === "capture" ? displayRows(tab).length : live.rows.length;
+  footer.innerHTML = `<span class="foot-context"><span class="status-dot ${running ? "" : "off"}"></span> ${running ? "调试中" : "已暂停"}</span>
+    <span>${count} 条捕获</span><span class="status-mode">${mode}</span><span class="right">示例数据</span>`;
+}
+
+function render() {
+  layout.classList.toggle("is-split", split);
+  paneElements[1].hidden = !split;
+  divider.hidden = !split;
+  paneElements.forEach((pane, index) => {
+    pane.classList.toggle("is-focused", focusedPane === index);
+    const paneGroup = tabLayout.groups[index];
+    const id = paneGroup?.active;
+    const name = paneNames[index];
+    paneContents[index].setAttribute("aria-label", split ? name + "工作区" : "当前工作区");
+    const header = pane.querySelector(".pane-head");
+    header.hidden = !paneGroup;
+    const track = paneGroup?.tabs.map((key) => {
+      const tab = opened.get(key);
+      const selected = id === key;
+      const label = esc(tab.label);
+      return `<div class="tab${selected ? " is-active" : ""}" data-tab-id="${key}" role="presentation">
+        <button class="tab-open" id="tab-${key}" type="button" role="tab" title="${label}" aria-haspopup="menu" aria-controls="pane-content-${index}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" data-tab="${key}">${icon(tab.icon, true)}<span class="tab-name">${label}</span></button>
+        ${key === "capture" ? "" : iconButton("close", "关闭 " + label, `data-close-tab="${key}"`).replace("icon-button", "tab-close")}
+      </div>`;
+    }).join("");
+    header.innerHTML = paneGroup ? `<div class="tabs" data-tab-group="${index}" role="tablist" aria-label="${split ? name : ""}标签">${track}</div>` +
+      popup("new-tab-" + index, icon("add"), protocols.map((protocol, i) => button(i === 5 ? protocol : "新建 " + protocol, `data-new="${i}"`, "add")).join(""), "new-menu", "新建标签") +
+      (split ? button(index === 0 ? "切到右侧" : "切到左侧", 'class="pane-switch" data-command="other-pane"', index === 0 ? "chevron_right" : "chevron_left") : "") : "";
+    if (index === 0 || split) renderPanel(paneContents[index], id);
+    else paneContents[index].replaceChildren();
+  });
+  renderChrome();
+  renderFooter();
+}
+
+function focusPane(index, refresh = true) {
+  if (index === focusedPane && refresh) return;
+  if (!tabLayout.focus(index)) return;
+  focusedPane = tabLayout.focused;
+  current = tabLayout.groups[index].active;
+  panel = paneContents[index];
+  if (refresh) {
+    paneElements.forEach((pane, paneIndex) => pane.classList.toggle("is-focused", paneIndex === index));
+    renderChrome();
+    renderFooter();
+  }
+}
+
+function addWorkspace(id) {
+  const incoming = opened.get(id);
+  if (!incoming && tabsById[id]) opened.set(id, { type: id, ...tabsById[id] });
+}
+
+function renderTabLayout(focus = false) {
+  split = tabLayout.groups.length === 2;
+  focusPane(tabLayout.focused, false);
+  render();
+  if (focus) document.getElementById("tab-" + current)?.focus();
+}
+
+function switchTo(id, focus = false) {
+  addWorkspace(id);
+  if (!opened.has(id)) return;
+  tabLayout.open(id);
+  renderTabLayout(focus);
+}
+
+function newTab(index, fromCapture) {
+  const protocol = protocols[index];
+  const id = "new-" + ++serial;
+  opened.set(id, index === 5 ?
+    { label: "临时捕获", icon: tabsById.capture.icon, type: "capture", rows: [], query: "", facets: {}, filter: "", inspect: true } :
+    { label: fromCapture ? fromCapture.method + " " + fromCapture.path : protocol, icon: "description", type: "composer",
+      url: fromCapture ? "https://" + fromCapture.host + fromCapture.path : "", method: fromCapture?.method || "GET" });
+  switchTo(id, true);
+}
+
+function closeTab(id) {
+  if (id === "capture" || !opened.has(id)) return;
+  tabLayout.close(id);
+  opened.delete(id);
+  renderTabLayout(true);
+}
+
+function note(message) {
+  const output = document.querySelector("#notice");
+  output.textContent = message;
+  output.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { output.hidden = true; }, 2500);
+}
+
+function showDialog(title, content, extra = "") {
+  dialog.innerHTML = `<header><h2 id="dialog-title">${title}</h2>${iconButton("close", "关闭", 'data-command="dismiss"')}</header>
+    <div class="dialog-body">${content}</div><footer>${extra}${button("关闭", 'data-command="dismiss"')}</footer>`;
+  if (!dialog.open) dialog.showModal();
+}
+
+function connection() {
+  showDialog("连接设置", `<div class="setting-grid">
+    <div class="setting-row"><p>代理地址</p><code>127.0.0.1:${port}</code><br>${button("复制代理地址", 'data-command="copy"', "content_copy")}</div>
+    <div class="setting-row"><p>监听端口</p><label><input id="connection-port" type="number" min="1" max="65535" value="${port}" aria-label="监听端口">${button("保存端口", 'data-command="port"')}</label></div>
+    <div class="setting-row"><p>系统代理</p>${button(systemProxy ? "恢复系统代理" : "启用系统代理", 'data-command="proxy"', "language")}</div>
+    <div><strong>HTTPS 解密</strong><br>${button("安装 CA 证书", 'data-command="certificate"', "verified_user")}</div></div>`);
+}
+
+const commands = {
+  connection,
+  "other-pane": () => {
+    focusPane(1 - focusedPane);
+    paneElements[focusedPane].querySelector('.tab-open[aria-selected="true"]')?.focus();
+  },
+  dismiss: () => dialog.close(),
+  "reset-filter": () => {
+    const tab = opened.get(current);
+    tab.query = "";
+    tab.facets = {};
+    tab.filter = "";
+    renderPanel();
+    renderFooter();
+  },
+  run: () => { running = !running; render(); },
+  inspect: () => { opened.get(current).inspect = false; renderPanel(); },
+  "edit-request": () => {
+    const tab = opened.get(current);
+    const row = tab.rows.find((item) => item.id === tab.selected);
+    if (row) newTab(0, row);
+  },
+  archive: () => {
+    const tab = opened.get(current);
+    if (!tab.rows.length) return note("暂无可归档的捕获记录");
+    archived.push(tab.rows.length);
+    note("已归档 " + tab.rows.length + " 条示例记录");
+  },
+  clear: () => showDialog("清空捕获", "<p>清空当前调试标签的示例记录？</p>", button("清空", 'class="primary" data-command="confirm-clear"')),
+  "confirm-clear": () => {
+    const tab = opened.get(current);
+    tab.rows = [];
+    tab.selected = null;
+    dialog.close();
+    render();
+  },
+  port: () => {
+    const field = dialog.querySelector("#connection-port");
+    if (field.reportValidity() && field.value) {
+      port = Number(field.value);
+      connection();
+      note("已保存示例端口");
+    }
+  },
+  proxy: () => { systemProxy = !systemProxy; connection(); },
+  copy: async () => {
+    const address = "127.0.0.1:" + port;
+    try {
+      await navigator.clipboard.writeText(address);
+      note("已复制 " + address);
+    } catch {
+      showDialog("复制代理地址", `<input type="text" readonly value="${address}" aria-label="代理地址">`);
+      dialog.querySelector("input").select();
+    }
+  },
+  certificate: () => showDialog("安装 CA 证书", "<p>在系统或测试设备中信任 Recho 的本地 CA 后，即可调试 HTTPS 流量。</p><p class='muted'>原型预览</p>", button("返回连接设置", 'data-command="connection"')),
+  import: () => showDialog("导入捕获记录", "<p>HAR 或 Charles 会话文件</p><input type='file' accept='.har,.chls,.chlsj' aria-label='选择捕获文件'>"),
+  export: () => showDialog("导出 HAR", "<p>示例捕获记录</p><p class='muted'>原型预览</p>"),
+  about: () => showDialog("关于 Recho", "<p>本地抓包、流量调试和 API 测试工具。</p>"),
+  mcp: () => showDialog("MCP", "<p>在调试工具中查看连接配置和管理访问令牌。</p>"),
+  templates: () => showDialog("脚本模板", "<p>请求、响应及匹配脚本模板。</p>"),
+  "rule-tools": () => showDialog("规则工具", "<p>脚本语法、脚本控制台与 Python 环境。</p>"),
+  "import-rule": () => showDialog("导入规则", "<input type='file' aria-label='选择规则文件'>"),
+  "export-rule": () => showDialog("导出规则", "<p>本地规则与 Values</p><p class='muted'>原型预览</p>"),
+  appearance: () => {
+    const root = document.documentElement;
+    root.dataset.mode = getComputedStyle(root).colorScheme === "dark" ? "light" : "dark";
+  }
+};
+
+function focusFromEvent(event) {
+  const pane = event.target.closest(".work-pane");
+  if (pane && split) focusPane(Number(pane.dataset.pane));
+}
+
+document.addEventListener("focusin", focusFromEvent);
+layout.addEventListener("pointerdown", focusFromEvent);
+layout.addEventListener("scroll", (event) => {
+  if (!event.target.matches?.(".table-wrap")) return;
+  const index = Number(event.target.closest(".work-pane").dataset.pane);
+  const tab = opened.get(tabLayout.groups[index]?.active);
+  if (tab) tab.scroll = event.target.scrollTop;
+}, true);
+
+let share = 56;
+function resizeSplit(value) {
+  share = Math.round(Math.max(38, Math.min(66, value)));
+  layout.style.setProperty("--left-share", share + "%");
+  divider.setAttribute("aria-valuenow", share);
+  divider.setAttribute("aria-valuetext", "左侧占 " + share + "%");
+}
+
+divider.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  divider.focus();
+  divider.setPointerCapture(event.pointerId);
+});
+divider.addEventListener("pointermove", (event) => {
+  if (!divider.hasPointerCapture(event.pointerId)) return;
+  const box = layout.getBoundingClientRect();
+  resizeSplit((event.clientX - box.left) / box.width * 100);
+});
+divider.addEventListener("keydown", (event) => {
+  const positions = { ArrowLeft: share - 3, ArrowRight: share + 3, Home: 38, End: 66 };
+  if (!(event.key in positions)) return;
+  event.preventDefault();
+  resizeSplit(positions[event.key]);
+});
+
+document.addEventListener("click", (event) => {
+  const hit = event.target.closest("button,[data-row]");
+  for (const open of document.querySelectorAll("details.popup[open]")) {
+    if (!open.contains(event.target) || hit) open.open = false;
+  }
+  if (!hit) return;
+  const { tab, closeTab: closing, row, facet, value, filter, dock, mode: nextMode, request, response, rulesTab: rulesLocal, group: nextGroup, editor, command } = hit.dataset;
+  const active = opened.get(current);
+  if (tab) switchTo(tab, hit.getAttribute("role") === "tab");
+  else if (closing) closeTab(closing);
+  else if (hit.dataset.new !== undefined) newTab(Number(hit.dataset.new));
+  else if (row !== undefined) {
+    active.selected = Number(row);
+    active.inspect = true;
+    renderPanel();
+    panel.querySelector(`[data-row="${row}"]`)?.focus({ preventScroll: true });
+  } else if (facet) {
+    if (active.facets[facet] === value) delete active.facets[facet];
+    else active.facets[facet] = value;
+    renderPanel();
+    renderFooter();
+  } else if (filter !== undefined) {
+    active.filter = filter;
+    renderPanel();
+    renderFooter();
+  } else if (nextMode) {
+    mode = nextMode;
+    render();
+  } else if (dock) {
+    dockPosition[split ? "split" : "single"] = dock;
+    active.inspect = true;
+    render();
+    panel.querySelector(".detail-dock summary")?.focus();
+  } else if (request || response) {
+    if (request) active.requestTab = request;
+    else active.responseTab = response;
+    renderPanel();
+  } else if (rulesLocal) {
+    rulesTab = rulesLocal;
+    renderPanel();
+  } else if (nextGroup !== undefined) {
+    group = Number(nextGroup);
+    renderPanel();
+  } else if (editor) {
+    active.editor = editor;
+    renderPanel();
+  } else if (command && commands[command]) commands[command]();
+});
+
+document.addEventListener("input", (event) => {
+  const field = event.target;
+  const active = opened.get(current);
+  if (field.hasAttribute("data-capture-search")) {
+    active.query = field.value;
+    panel.querySelector(".table-wrap").innerHTML = rowTable(displayRows(active), active);
+    renderFooter();
+  } else if (field.name === "request-url") active.url = field.value;
+  else if (field.name === "composer-text") {
+    active.parts ??= {};
+    active.parts[active.editor || "参数"] = field.value;
+  } else if (field.dataset.ruleText !== undefined) ruleCards[Number(field.dataset.ruleText)][1] = field.value;
+  else if (field.getAttribute("aria-label") === "Protobuf 规范") active.body = field.value;
+});
+
+document.addEventListener("change", (event) => {
+  const field = event.target;
+  if (field.dataset.enableRule !== undefined) enabledRules[Number(field.dataset.enableRule)] = field.checked;
+  else if (field.matches(".composer-form select")) opened.get(current).method = field.value;
+});
+
+document.addEventListener("submit", (event) => {
+  if (!event.target.matches(".composer-form")) return;
+  event.preventDefault();
+  opened.get(current).sent = true;
+  renderPanel();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    for (const popup of document.querySelectorAll(".popup[open]")) popup.open = false;
+  }
+  if (event.target.dataset.row && ["Enter", " "].includes(event.key)) {
+    event.preventDefault();
+    event.target.click();
+  }
+  if (event.target.matches(".tab-open")) {
+    const keys = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+    const ids = tabLayout.groups[focusedPane].tabs;
+    if (event.key in keys || event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const step = keys[event.key];
+      const index = event.key === "Home" ? 0 : event.key === "End" ? ids.length - 1 :
+        (ids.indexOf(current) + step + ids.length) % ids.length;
+      switchTo(ids[index], true);
+    }
+  }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "g") {
+    event.preventDefault();
+    commands.run();
+  }
+});
+
+const tabMenu = document.querySelector("#tab-menu");
+let menuAnchor;
+function closeTabMenu(restoreFocus = false) {
+  tabMenu.hidden = true;
+  if (restoreFocus) menuAnchor?.focus({ preventScroll: true });
+}
+function showTabMenu(tab, x, y) {
+  menuAnchor = tab;
+  const id = tab.dataset.tab;
+  const target = 1 - tabLayout.groupOf(id);
+  tabMenu.innerHTML = button("移到" + paneNames[target], `role="menuitem" data-move-tab="${id}" data-target="${target}"${tabLayout.canMove(id, target) ? "" : ' aria-disabled="true"'}`, target ? "arrow_forward" : "arrow_back");
+  tabMenu.hidden = false;
+  tabMenu.style.left = Math.max(4, Math.min(x, innerWidth - tabMenu.offsetWidth - 4)) + "px";
+  tabMenu.style.top = Math.max(4, Math.min(y, innerHeight - tabMenu.offsetHeight - 4)) + "px";
+  tabMenu.querySelector("button").focus();
+}
+layout.addEventListener("contextmenu", (event) => {
+  const tab = event.target.closest(".tab-open");
+  if (!tab) return;
+  event.preventDefault();
+  showTabMenu(tab, event.clientX, event.clientY);
+});
+layout.addEventListener("keydown", (event) => {
+  const tab = event.target.closest(".tab-open");
+  if (!tab || !(event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) return;
+  event.preventDefault();
+  const rect = tab.getBoundingClientRect();
+  showTabMenu(tab, rect.left, rect.bottom);
+});
+tabMenu.addEventListener("click", (event) => {
+  const choice = event.target.closest("[data-move-tab]");
+  if (!choice || choice.getAttribute("aria-disabled") === "true") return;
+  closeTabMenu();
+  if (tabLayout.move(choice.dataset.moveTab, Number(choice.dataset.target))) renderTabLayout(true);
+});
+tabMenu.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" || event.key === "Tab") {
+    closeTabMenu(true);
+    if (event.key === "Escape") event.preventDefault();
+  }
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!tabMenu.contains(event.target)) closeTabMenu();
+});
+window.addEventListener("resize", () => closeTabMenu());
+installTabDragging(layout, tabLayout, () => renderTabLayout(true));
+renderTabLayout();
+
+
+</script>
+</body>
+</html>

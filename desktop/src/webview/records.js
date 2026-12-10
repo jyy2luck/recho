@@ -1,4 +1,4 @@
-function initializeRecords({send, dialog}) {
+function initializeRecords({send, dialog, openTab}) {
   let nextRequest = 0;
   let editor;
 
@@ -41,7 +41,7 @@ function initializeRecords({send, dialog}) {
     if (raw || kind === 'raw') kind = 'rawHTTP';
     if (saved) kind = saved.kind ?? kind;
     const existing = collectionId && [...drafts.values()].find(state => state.draft.collectionEntryID === collectionId);
-    if (existing) { activate(existing); return; }
+    if (existing) { activate(existing); return existing.draft.id; }
     const draft = {
       id: networkId(), name: row ? (row.method + ' ' + row.url) : '未命名',
       kind, url: row?.url ?? '', method: row?.method || 'GET',
@@ -65,24 +65,41 @@ function initializeRecords({send, dialog}) {
     }
     activate(state);
     if (!row) persist(state);
+    return draft.id;
   }
 
   function activate(state) {
-    if (editor !== state && editor) flush(editor);
     byId('shell-dialog').close();
-    if (page !== 'collections') navigate('capture', true);
-    editor = state;
-    drawComposer(state);
-    renderWorkbenchTabs();
-    refreshPreferences(state);
+    if (openTab) {
+      openTab(state.draft.id);
+    } else {
+      if (editor !== state && editor) flush(editor);
+      if (page !== 'collections') navigate('capture', true);
+      editor = state;
+      drawComposer(state);
+      renderWorkbenchTabs();
+    }
+    refreshPreferences();
   }
 
-  function refreshPreferences(state) {
+  function refreshPreferences() {
     requestWorkspace(null, {type: 'composer_state'}, (data, error) => {
       if (error) return;
       Object.assign(preferences, {folders: data.folders, collection_folders: data.collection_folders, environments: data.environments, environment: data.environment});
-      if (editor === state && state?.controls?.environment?.isConnected) drawEnvironment(state.controls.environment, state);
+      drawEnvironments();
     });
+  }
+
+  function entries() {
+    return Array.from(drafts.values(), ({draft}) => ({id: draft.id, title: draft.name || '未命名', kind: draft.kind}));
+  }
+
+  function mount(id, target) {
+    const state = drafts.get(id);
+    if (!state) return false;
+    if (!state.panel) drawComposer(state, target);
+    else if (state.panel.parentElement !== target) target.replaceChildren(state.panel);
+    return true;
   }
 
   function unmount(nextPanel) {
@@ -168,7 +185,11 @@ function initializeRecords({send, dialog}) {
     if (!state.volatile) requestWorkspace(null, {type: 'close_draft', id: state.draft.id}, (_, error) => {
       if (error) report(error, true);
     });
-    if (editor === state) {
+    if (openTab) {
+      state.panel?.remove();
+      delete state.panel;
+      delete state.controls;
+    } else if (editor === state) {
       unmount();
       const next = [...drafts.values()].at(-1);
       if (next) activate(next);
@@ -180,6 +201,13 @@ function initializeRecords({send, dialog}) {
   function closeActive() {
     if (!editor?.panel?.isConnected || byId('workspace-page').hidden) return false;
     closeDraft(editor);
+    return true;
+  }
+
+  function close(id) {
+    const state = drafts.get(id);
+    if (!state) return false;
+    closeDraft(state);
     return true;
   }
 
@@ -200,6 +228,13 @@ function initializeRecords({send, dialog}) {
   function saveActive() {
     if (!editor?.panel?.isConnected || byId('workspace-page').hidden) return false;
     saveApi(editor);
+    return true;
+  }
+
+  function save(id) {
+    const state = drafts.get(id);
+    if (!state) return false;
+    saveApi(state);
     return true;
   }
 
@@ -229,7 +264,7 @@ function initializeRecords({send, dialog}) {
         state.dirty = false;
         byId('shell-dialog').close();
         if (close) removeDraft(state);
-        else if (editor === state && state.panel.isConnected) drawComposer(state);
+        else if (state.panel) drawComposer(state);
         renderWorkbenchTabs();
         collections.refresh();
         report('API 已保存');
@@ -243,11 +278,12 @@ function initializeRecords({send, dialog}) {
     requestWorkspace(null, {type: 'parse_request', text}, (data, error) => {
       if (error) { report(error, true); return; }
       if (state) {
+        if (drafts.get(state.draft.id) !== state) return;
         const original = state.draft;
         state.draft = {...data.draft, id: original.id};
         if (original.collectionEntryID) state.draft.collectionEntryID = original.collectionEntryID;
         state.dirty = true;
-        drawComposer(state);
+        if (state.panel) drawComposer(state);
         renderWorkbenchTabs();
         persist(state);
       } else open({saved: data.draft});
@@ -281,7 +317,7 @@ function initializeRecords({send, dialog}) {
     return control;
   }
 
-  function drawEnvironment(select, state) {
+  function drawEnvironment(select) {
     select.replaceChildren(...[['', '无环境'], ...(preferences.environments ?? []).map(env => [env.id, env.name])].map(([value, label]) => {
       const option = make('option', label);
       option.value = value;
@@ -290,20 +326,26 @@ function initializeRecords({send, dialog}) {
     select.value = preferences.environment ?? '';
   }
 
-  function drawComposer(state) {
-    if (editor !== state) return;
+  function drawEnvironments() {
+    for (const state of drafts.values()) {
+      if (state.controls?.environment) drawEnvironment(state.controls.environment);
+    }
+  }
+
+  function drawComposer(state, target = state.panel?.parentElement) {
     const {draft} = state;
+    if (drafts.get(draft.id) !== state) return;
     const root = make('section', '', 'composer-workspace workspace-editor');
     const toolbar = make('header', '', 'workspace-toolbar');
     state.panel = root;
     const controls = state.controls = {};
-    bound(state, toolbar, '请求名称', 'name');
+    controls.name = bound(state, toolbar, '请求名称', 'name');
     const environment = controls.environment = networkInput(toolbar, '环境', '', {'': '无环境'});
-    drawEnvironment(environment, state);
+    drawEnvironment(environment);
     environment.addEventListener('change', () => requestWorkspace(null, {type: 'select_environment', id: environment.value}, (data, error) => {
       if (error) report(error, true);
       else preferences.environment = data.environment;
-      if (editor === state) drawEnvironment(state.controls.environment, state);
+      drawEnvironments();
     }));
     toolbar.append(workspaceButton('管理环境', () => navigate('environments')), workspaceButton('保存 API', () => saveApi(state)));
     const actions = make('details', '', 'composer-action-menu');
@@ -336,7 +378,8 @@ function initializeRecords({send, dialog}) {
       drawResponse(state);
     }
     refreshComposerStatus(state);
-    showWorkbenchPanel(root);
+    if (!openTab && editor === state) showWorkbenchPanel(root);
+    else target?.replaceChildren(root);
   }
 
   function drawHttp(state, root) {
@@ -395,7 +438,7 @@ function initializeRecords({send, dialog}) {
       Object.assign(state.draft, fields);
       delete state.draft.queryFields;
       state.dirty = true;
-      if (editor === state && state.panel.isConnected && !byId('workspace-page').hidden) {
+      if (state.panel) {
         const focused = document.activeElement === state.controls.url;
         drawComposer(state);
         if (focused) state.controls.url.focus();
@@ -560,7 +603,7 @@ function initializeRecords({send, dialog}) {
       state.dirty = true;
       persist(state);
       byId('shell-dialog').close();
-      drawComposer(state);
+      if (state.panel) drawComposer(state);
     });
     apply.disabled = true;
     source.addEventListener('input', () => {
@@ -885,6 +928,8 @@ function initializeRecords({send, dialog}) {
         persist(state);
         state.notice = '规范已保存';
         state.failed = false;
+        if (state.controls?.name) state.controls.name.value = state.draft.name;
+        renderWorkbenchTabs();
       }
       refreshComposerStatus(state);
     });
@@ -1056,15 +1101,20 @@ function initializeRecords({send, dialog}) {
     if (message.type === 'composer_changed') {
       const draft = message.draft;
       if (draft) {
-        const state = drafts.get(draft.id) ?? store(draft);
+        const existing = drafts.get(draft.id);
+        const state = existing ?? store(draft);
         // shortcut: pending local edits take precedence until remote and local drafts can be merged.
         if (!state.loading && !state.saveTimer && !state.pendingSave && !state.saveError) {
           state.draft = draft;
-          activate(state);
+          if (!existing || !openTab) activate(state);
+          else {
+            if (state.panel) drawComposer(state);
+            renderWorkbenchTabs();
+          }
         }
       } else {
         collections.refresh();
-        refreshPreferences(editor);
+        refreshPreferences();
       }
       return;
     }
@@ -1112,7 +1162,7 @@ function initializeRecords({send, dialog}) {
       state.draft.bodyIncomplete = Boolean(draft?.notice || message.error);
       state.notice = state.volatile ? '无痕草稿仅在当前会话保留，请先另存 API。' : message.error ?? draft?.notice ?? '';
       state.failed = Boolean(message.error);
-      if (editor === state && state.panel.isConnected) drawComposer(state);
+      if (state.panel) drawComposer(state);
       persist(state);
     } else if (message.type === "request_result") {
       state.sending = null;
@@ -1127,5 +1177,6 @@ function initializeRecords({send, dialog}) {
     refreshComposerStatus(state);
   }
 
-  return {open, openProto, openComparison, receive, prepare, renderTabs, saveActive, closeActive, importText, flushPending, collectionChanged, unmount};
+  return {open, entries, mount, close, save, openProto, openComparison, receive, prepare,
+    renderTabs, saveActive, closeActive, importText, flushPending, collectionChanged, unmount};
 }

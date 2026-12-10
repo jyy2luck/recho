@@ -8,9 +8,27 @@
   <style>{fonts}{shell_css}{captures_css}{detail_css}{settings_css}{workspaces_css}{rule_values_css}</style>
 </head>
 <body>
-  <header id="window-bar" {native_menu}>
-    <nav id="menus" aria-label="菜单" {native_menu}></nav>
-    <div id="window-drag" {windows_titlebar}>recho</div>
+  <header id="window-bar">
+    <img class="workbench-brand" src="data:image/png;base64,{app_icon}" width="28" height="28" alt="recho">
+    <button id="workbench-home" class="chrome-action" data-page="capture" title="工作区 (F1)" aria-pressed="true"><i aria-hidden="true">&#xe871;</i>工作区</button>
+    <div class="window-spacer">
+      <div id="window-drag" {windows_titlebar}><span {native_menu}>recho</span></div>
+    </div>
+    <details id="connection-menu" class="chrome-menu">
+      <summary class="chrome-action"><span id="proxy-dot" aria-hidden="true"></span>连接<i aria-hidden="true">&#xe5cf;</i></summary>
+      <div class="menu-items">
+        <p id="address" role="status">启动中…</p>
+        <button data-action="connection">连接设置</button>
+        <button data-action="port" disabled>修改端口号</button>
+        <button data-action="copy-proxy" disabled>复制代理地址</button>
+        <button data-action="system-proxy" aria-pressed="false" disabled>系统代理</button>
+        <button data-action="certificate">安装 CA 证书</button>
+      </div>
+    </details>
+    <details id="app-menu" class="chrome-menu">
+      <summary class="chrome-action"><i aria-hidden="true">&#xe5d2;</i>菜单<i aria-hidden="true">&#xe5cf;</i></summary>
+      <nav id="menus" class="menu-items" aria-label="菜单"></nav>
+    </details>
     <div id="window-controls" {windows_titlebar}>
       <button data-action="window-minimize" title="最小化" aria-label="最小化"><i>&#xe15b;</i></button>
       <button data-action="window-maximize" title="最大化" aria-label="最大化"><i>&#xe3c6;</i></button>
@@ -18,74 +36,88 @@
     </div>
   </header>
   <main id="workbench">
-    <nav id="rail" aria-label="工作区">
-      <button data-page="capture" aria-pressed="true" title="工作台 (F1)"><i>&#xe871;</i></button>
-      <button data-page="collections" title="集合 (F2)"><i>&#xe53b;</i></button>
-      <button data-page="environments" title="环境变量 (F3)"><i>&#xe24a;</i></button>
-      <button data-page="history" title="历史 (F4)"><i>&#xe889;</i></button>
-      <button data-page="rules" title="规则"><i>&#xe241;</i></button>
-      <button data-page="tools" title="调试工具"><i>&#xe869;</i></button>
+    <nav id="rail" aria-label="工作台导航">
+      <button data-page="collections" aria-label="集合" title="集合 (F2)"><i>&#xe53b;</i></button>
+      <button data-page="environments" aria-label="环境变量" title="环境变量 (F3)"><i>&#xe24a;</i></button>
+      <button data-page="history" aria-label="历史" title="历史 (F4)"><i>&#xe889;</i></button>
+      <button data-page="rules" aria-label="规则" title="规则"><i>&#xe241;</i></button>
+      <button data-page="tools" aria-label="调试工具" title="调试工具"><i>&#xe869;</i></button>
       <span class="spacer"></span>
-      <button data-action="connection" title="连接设置"><i>&#xe8b8;</i></button>
+      <button data-action="connection" aria-label="连接设置" title="连接设置"><i>&#xe8b8;</i></button>
     </nav>
-    <aside id="sidebar" aria-label="侧边栏"></aside>
-    <div id="sidebar-divider" class="pane-divider">
-      <div class="pane-resize" role="separator" aria-label="调整侧边栏宽度" aria-orientation="vertical" tabindex="0"></div>
-      <button id="sidebar-toggle" class="pane-toggle" type="button" data-action="sidebar" title="收起侧边栏" aria-label="收起侧边栏" aria-controls="sidebar" aria-expanded="true"><i aria-hidden="true">&#xe5cb;</i></button>
-    </div>
-    <section id="workspace">
-      <div class="proxy-bar" aria-label="代理">
-        <div class="proxy-address">
-          <span id="proxy-dot"></span><span id="address" role="status">启动中…</span>
-          <span class="spacer"></span>
-          <button data-action="port" title="修改端口号" disabled><i>&#xe3c9;</i></button>
-          <button data-action="copy-proxy" title="复制代理地址" disabled><i>&#xe14d;</i></button>
-          <button data-action="system-proxy" title="启用系统代理" aria-pressed="false" disabled><i>&#xe894;</i></button>
-          <button data-action="certificate" title="安装 CA 证书"><i>&#xe9e0;</i></button>
+    <div id="workspace-layout">
+      <section class="workbench-pane" data-pane="0" aria-label="左侧工作区">
+        <div id="workbench-tab-row" class="workbench-tab-row">
+          <div id="workbench-tabs-0" class="workbench-tabs" data-tab-group="0" role="tablist" aria-label="左侧标签"></div>
+          <details id="workbench-new" class="workbench-new">
+            <summary title="新建标签" aria-label="新建标签">＋</summary>
+            <div class="menu-items"></div>
+          </details>
         </div>
-        <button data-action="capture" id="capture" disabled><i>&#xe037;</i><span>调试</span></button>
-        <div class="capture-save">
-          <button id="save-mode" type="button" aria-label="抓包保存" aria-controls="capture-save-menu" aria-expanded="false" disabled><span>手动归档</span><i aria-hidden="true">&#xe5cf;</i></button>
-          <div id="capture-save-menu" class="menu-items" hidden></div>
-        </div>
-        <button data-action="archive" title="归档捕获" disabled><i>&#xe149;</i></button>
-        <button data-action="clear" title="清空捕获 (⇧⌘R / Ctrl+Shift+R)" aria-label="清空捕获" disabled><i aria-hidden="true">&#xe92e;</i></button>
-      </div>
-      <div id="workbench-tab-row">
-        <div id="capture-tabs" class="capture-tabs" role="tablist" aria-label="调试会话"></div>
-        <div id="composer-tabs" class="capture-tabs" role="tablist" aria-label="请求"></div>
-        <details id="workbench-new">
-          <summary title="新建标签" aria-label="新建标签">＋</summary>
-          <div class="menu-items"></div>
-        </details>
-      </div>
-      <section id="traffic" aria-label="捕获记录">
-        <div class="filter-toolbar">
-          <div id="quick-filters" aria-label="快捷筛选"></div>
-          <div class="filter-actions">
-            <button id="capture-column-toggle" type="button" aria-label="列选项" title="列选项" aria-controls="capture-column-options" aria-expanded="false"><i aria-hidden="true">&#xe8ec;</i></button>
-            <button data-action="conditions" aria-pressed="true" aria-controls="conditions">条件筛选</button>
-          </div>
-        </div>
-        <div id="conditions">
-          <div id="condition-list"></div>
-        </div>
-        <div id="history-pagination" hidden>
-          <button data-action="history-delete" disabled>删除所选</button><button data-action="history-refresh">刷新</button>
-          <button data-action="history-prev" disabled>上一页</button><button data-action="history-next" disabled>下一页</button><span id="history-page" role="status"></span>
-          <select id="history-retention" aria-label="设置历史记录的保留时间" disabled><option value="3">保留 3 天</option><option value="7">保留 7 天</option><option value="30">保留 30 天</option><option value="0">永久保留</option></select>
-        </div>
-        <div id="capture-split">
-          {captures_html}
-          <div id="detail-divider" class="pane-divider">
-            <div class="pane-resize" role="separator" aria-label="调整详情面板宽度" aria-orientation="vertical" tabindex="0" hidden></div>
-            <button id="detail-toggle" class="pane-toggle" type="button" data-action="inspector" title="展开详情面板" aria-label="展开详情面板" aria-controls="detail" aria-expanded="false"><i aria-hidden="true">&#xe5cb;</i></button>
-          </div>
-          {detail_html}
+        <div id="workbench-pane-0" class="workbench-pane-content">
+          <section id="workspace">
+            <aside id="sidebar" aria-label="侧边栏"></aside>
+            <div id="sidebar-divider" class="pane-divider">
+              <div class="pane-resize" role="separator" aria-label="调整侧边栏宽度" aria-orientation="vertical" tabindex="0"></div>
+              <button id="sidebar-toggle" class="pane-toggle" type="button" data-action="sidebar" title="收起侧边栏" aria-label="收起侧边栏" aria-controls="sidebar" aria-expanded="true"><i aria-hidden="true">&#xe5cb;</i></button>
+            </div>
+            <div id="workspace-content">
+              <section id="traffic" aria-label="捕获记录">
+                <div class="capture-toolbar" aria-label="抓包操作">
+                  <button data-action="capture" id="capture" disabled><i aria-hidden="true">&#xe037;</i><span>调试</span></button>
+                  <input id="traffic-search" type="search" placeholder="搜索请求、方法、状态" aria-label="搜索请求、方法、状态">
+                  <div class="capture-save">
+                    <button id="save-mode" type="button" aria-label="抓包保存" aria-controls="capture-save-menu" aria-expanded="false" disabled><span>手动归档</span><i aria-hidden="true">&#xe5cf;</i></button>
+                    <div id="capture-save-menu" class="menu-items" hidden></div>
+                  </div>
+                  <button data-action="archive" title="归档捕获" aria-label="归档捕获" disabled><i aria-hidden="true">&#xe149;</i></button>
+                  <button data-action="clear" title="清空捕获 (⇧⌘R / Ctrl+Shift+R)" aria-label="清空捕获" disabled><i aria-hidden="true">&#xe92e;</i></button>
+                </div>
+                <div class="filter-toolbar">
+                  <div id="quick-filters" aria-label="快捷筛选"></div>
+                  <div class="filter-actions">
+                    <select id="detail-position" aria-label="详情位置" title="详情位置">
+                      <option value="right">详情在右侧</option>
+                      <option value="bottom">详情在下方</option>
+                    </select>
+                    <button id="capture-column-toggle" type="button" aria-label="列选项" title="列选项" aria-controls="capture-column-options" aria-expanded="false"><i aria-hidden="true">&#xe8ec;</i></button>
+                    <button data-action="conditions" aria-pressed="true" aria-controls="conditions">条件筛选</button>
+                  </div>
+                </div>
+                <div id="conditions">
+                  <div id="condition-list"></div>
+                </div>
+                <div id="history-pagination" hidden>
+                  <button data-action="history-delete" disabled>删除所选</button><button data-action="history-refresh">刷新</button>
+                  <button data-action="history-prev" disabled>上一页</button><button data-action="history-next" disabled>下一页</button><span id="history-page" role="status"></span>
+                  <select id="history-retention" aria-label="设置历史记录的保留时间" disabled><option value="3">保留 3 天</option><option value="7">保留 7 天</option><option value="30">保留 30 天</option><option value="0">永久保留</option></select>
+                </div>
+                <div id="capture-split">
+                  {captures_html}
+                  <div id="detail-divider" class="pane-divider">
+                    <div class="pane-resize" role="separator" aria-label="调整详情面板宽度" aria-orientation="vertical" tabindex="0" hidden></div>
+                    <button id="detail-toggle" class="pane-toggle" type="button" data-action="inspector" title="展开详情面板" aria-label="展开详情面板" aria-controls="detail" aria-expanded="false"><i aria-hidden="true">&#xe5cb;</i></button>
+                  </div>
+                  {detail_html}
+                </div>
+              </section>
+              <section id="workspace-page" hidden></section>
+            </div>
+          </section>
         </div>
       </section>
-      <section id="workspace-page" hidden></section>
-    </section>
+      <div id="workspace-divider" role="separator" aria-label="调整工作区分屏宽度" aria-orientation="vertical" tabindex="0" hidden></div>
+      <section class="workbench-pane" data-pane="1" aria-label="右侧工作区" hidden>
+        <div class="workbench-tab-row">
+          <div id="workbench-tabs-1" class="workbench-tabs" data-tab-group="1" role="tablist" aria-label="右侧标签"></div>
+          <details id="workbench-new-right" class="workbench-new">
+            <summary title="新建标签" aria-label="新建标签">＋</summary>
+            <div class="menu-items"></div>
+          </details>
+        </div>
+        <div id="workbench-pane-1" class="workbench-pane-content"></div>
+      </section>
+    </div>
   </main>
   <footer id="status-bar">
     <button data-action="sidebar" aria-pressed="true" title="展开或收起侧边栏"><i>&#xe8f4;</i></button>
@@ -137,6 +169,8 @@ const captureIntervals = {capture_intervals};
 {rule_values_js}
 {records_js}
 {presets_js}
+{tab_layout_js}
+{secondary_traffic_js}
 {shell_js}
   </script>
 </body>

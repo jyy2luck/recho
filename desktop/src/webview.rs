@@ -255,6 +255,8 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>) -> String {
         rule_values_js = include_str!("webview/rule_values.js"),
         records_js = include_str!("webview/records.js"),
         presets_js = include_str!("webview/presets.js"),
+        tab_layout_js = include_str!("webview/tab_layout.js"),
+        secondary_traffic_js = include_str!("webview/secondary_traffic.js"),
         shell_js = include_str!("webview/shell.js"),
     )
 }

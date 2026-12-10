@@ -26,7 +26,6 @@ function initializeLibrary() {
   }
 
   function open(compare = false, id = '') {
-    navigate('capture');
     const root = make('section', '', 'library-workspace');
     view = { root, compare, id, folder: '', preview: null };
     showWorkbenchPanel(root);

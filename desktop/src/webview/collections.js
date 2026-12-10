@@ -13,11 +13,13 @@ function initializeCollections() {
   function refresh() {
     request({ type: 'list' }, data => {
       index = data;
-      const sidebar = byId('collection-sidebar');
-      if (sidebar) render(sidebar, sidebar.dataset.kind);
-      if (activeCatalog?.kind === 'environments' && activeCatalog.target.isConnected && !activeCatalog.saving) {
-        for (const item of activeCatalog.items ?? []) item.active = item.id === index.active;
-        drawWorkspaceCatalog(activeCatalog);
+      for (const sidebar of document.querySelectorAll('.collection-sidebar, #collection-sidebar')) {
+        render(sidebar, sidebar.dataset.kind);
+      }
+      const environment = workspaceCatalog('environments');
+      if (environment && !environment.saving) {
+        for (const item of environment.items ?? []) item.active = item.id === index.active;
+        drawWorkspaceCatalog(environment);
       }
     });
   }
@@ -46,10 +48,14 @@ function initializeCollections() {
         if (type === 'remove_request') records.collectionChanged(id);
         for (const requestId of data.requestIDs ?? []) records.collectionChanged(requestId);
         refresh();
-        if (activeCatalog?.target.isConnected && ['collections', 'environments'].includes(activeCatalog.kind)) {
-          activeCatalog.editId = null;
-          activeCatalog.editor.replaceChildren();
-          loadWorkspaceCatalog(activeCatalog, 0);
+        const view = workspaceCatalog(type === 'remove_environment' ? 'environments' : 'collections');
+        if (view) {
+          loadWorkspaceCatalog(view, 0);
+          if (!view.saving) {
+            view.editId = null;
+            view.form = null;
+            view.editor.replaceChildren();
+          }
         }
       });
     }
@@ -59,7 +65,8 @@ function initializeCollections() {
     request({type: 'import', text}, data => {
       if (!data) return;
       refresh();
-      if (activeCatalog?.kind === 'collections' && activeCatalog.target.isConnected) loadWorkspaceCatalog(activeCatalog, 0);
+      const view = workspaceCatalog('collections');
+      if (view) loadWorkspaceCatalog(view, 0);
       report([`已导入「${data.name}」，共 ${data.requests} 个请求`, ...data.warnings].join('。'));
     });
   }
@@ -81,7 +88,10 @@ function initializeCollections() {
         if (importing) {
           records.prepare(true);
           refresh();
-          if (activeCatalog?.kind === 'collections' && activeCatalog.target.isConnected) loadWorkspaceCatalog(activeCatalog, 0);
+          for (const kind of ['collections', 'environments']) {
+            const view = workspaceCatalog(kind);
+            if (view) loadWorkspaceCatalog(view, 0);
+          }
           report(`已导入 ${data.collections} 个集合、${data.requests} 个请求和 ${data.environments} 个环境`);
         } else report(`已导出「${data.name}」`);
       }));
@@ -98,7 +108,8 @@ function initializeCollections() {
       request({ type: 'rename', id: item.id, name: input.value }, data => {
         records.collectionChanged(item.id, data.request?.name, item.name);
         refresh();
-        if (activeCatalog?.editId) inspectWorkspaceCatalog(activeCatalog, activeCatalog.editId);
+        const view = workspaceCatalog('collections');
+        if (view?.editId) inspectWorkspaceCatalog(view, view.editId);
       });
     }, '保存');
     input.select();
@@ -123,10 +134,10 @@ function initializeCollections() {
     sidebar.replaceChildren();
     if (!index) return sidebar.append(make('p', '正在读取…', 'muted'));
     const inspect = (id, parent) => {
-      if (byId('workspace-page').querySelector('.composer-workspace')) navigate(kind, true);
-      if (activeCatalog?.kind !== kind || !activeCatalog.target.isConnected || !activeCatalog.target.contains(activeCatalog.editor)) renderWorkspace(kind);
-      if (id) inspectWorkspaceCatalog(activeCatalog, id);
-      else editWorkspaceCatalog(activeCatalog, null, parent);
+      const view = workspaceCatalog(kind);
+      if (!view) return;
+      if (id) inspectWorkspaceCatalog(view, id);
+      else editWorkspaceCatalog(view, null, parent);
     };
     if (kind === 'environments') {
       const select = (label, id) => {

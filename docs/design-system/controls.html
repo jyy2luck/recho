@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recho · 控件样张</title>
+<style>
+@font-face { font-family: "Geist"; font-weight: 400; font-display: swap; src: url(../../desktop/assets/fonts/Geist-Regular.ttf) format("truetype"); }
+@font-face { font-family: "Geist"; font-weight: 600; font-display: swap; src: url(../../desktop/assets/fonts/Geist-SemiBold.ttf) format("truetype"); }
+@font-face { font-family: "Recho Icons"; font-weight: 400; font-display: swap; src: url(../../desktop/assets/fonts/MaterialIcons-Regular.ttf) format("truetype"); }
+:root {
+  color-scheme: light;
+  --page: #eee;
+  --surface: #fcfcfc;
+  --fill: #f4f4f4;
+  --hover: #ebebeb;
+  --active: #e2e2e2;
+  --text: #262626;
+  --muted: #575757;
+  --line: #d5d5d5;
+  --edge: #a7a7a7;
+  --focus: #121212;
+  --inverse: #fff;
+  --shadow: 0 8px 24px #0002;
+  --control: 30px;
+  --row: 30px;
+  font: 13px Geist, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #212121;
+  --surface: #121212;
+  --fill: #191919;
+  --hover: #2c2c2c;
+  --active: #323232;
+  --text: #e8e8e8;
+  --muted: #b5b5b5;
+  --line: #383838;
+  --edge: #777;
+  --focus: #f9f9f9;
+  --inverse: #1d1d1d;
+  --shadow: 0 8px 24px #0007;
+}
+:root[data-density="compact"] { --control: 26px; --row: 26px; }
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text); background: var(--page); }
+html { scroll-behavior: smooth; }
+[hidden] { display: none !important; }
+a { color: inherit; text-decoration: none; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+button, select {
+  min-height: var(--control);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 9px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--surface);
+  white-space: nowrap;
+}
+button:not(:disabled):hover { background: var(--hover); }
+button:not(:disabled):active, button[data-example="pressed"] { background: var(--active); }
+button:disabled { color: var(--muted); background: var(--fill); border-color: var(--line); }
+button[data-example="hover"] { background: var(--hover); }
+:focus-visible, button[data-example="focus"] { outline: 2px solid var(--focus); outline-offset: 2px; }
+button.primary { color: var(--inverse); background: var(--focus); border-color: var(--focus); font-weight: 600; }
+button.primary:hover { color: var(--inverse); background: var(--focus); opacity: .84; }
+button.icon-only { width: var(--control); padding: 0; border-color: transparent; background: transparent; }
+.ico { font: normal 16px/1 "Recho Icons"; white-space: nowrap; font-feature-settings: "liga"; }
+.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.muted { color: var(--muted); }
+.topbar { height: 52px; padding: 0 24px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); background: var(--page); }
+.brand { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 600; }
+.brand img { display: block; width: 26px; height: 26px; filter: grayscale(1); }
+.topbar .caption { padding-left: 12px; border-left: 1px solid var(--line); color: var(--muted); }
+.toolbar { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.wrap { min-height: calc(100dvh - 52px); display: grid; grid-template-columns: 176px minmax(0, 1fr); max-width: 1440px; margin: 0 auto; }
+.index { padding: 28px 12px; border-right: 1px solid var(--line); }
+.index nav { display: grid; gap: 4px; position: sticky; top: 24px; }
+.index a { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 6px 10px; border-radius: 6px; }
+.index a:first-child, .index a:hover { background: var(--active); }
+main { min-width: 0; padding: 25px 32px 32px; background: var(--surface); }
+h1 { margin: 0 0 7px; font-size: 25px; letter-spacing: -.025em; font-weight: 600; }
+h2 { margin: 0; font-size: 15px; font-weight: 600; }
+p { margin: 0; }
+.lead { color: var(--muted); line-height: 1.6; }
+.grid { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); gap: 16px; margin-top: 20px; align-items: stretch; }
+.sheet { min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); scroll-margin-top: 20px; }
+.sheet-head { display: flex; min-height: 48px; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.sheet-head .right { margin-left: auto; color: var(--muted); }
+.content { padding: 16px; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.states { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 9px; margin-top: 15px; padding-top: 15px; border-top: 1px solid var(--line); }
+.states div { display: grid; justify-items: start; gap: 7px; }
+.states span { color: var(--muted); }
+.popup { position: relative; }
+.popup summary { display: inline-flex; align-items: center; gap: 7px; min-height: var(--control); padding: 0 8px 0 10px; list-style: none; white-space: nowrap; border: 1px solid var(--edge); border-radius: 6px; cursor: pointer; }
+.popup summary::-webkit-details-marker { display: none; }
+.popup[open] summary, .popup summary:hover { background: var(--hover); }
+.popup:not([open]) .menu { display: none; }
+.menu { position: absolute; z-index: 5; inset: calc(100% + 4px) auto auto 0; min-width: 164px; border: 1px solid var(--line); border-radius: 8px; padding: 4px; background: var(--surface); box-shadow: var(--shadow); }
+.menu button { display: flex; width: 100%; justify-content: flex-start; border: 0; padding-inline: 8px; border-radius: 4px; }
+.menu button .ico { margin-inline-start: auto; order: 1; }
+.menu button[aria-checked="true"] .ico { visibility: visible; }
+.menu button[aria-checked="false"] .ico { visibility: hidden; }
+.tip-host { position: relative; }
+.tip-host:has(:hover) .tooltip { opacity: 1; transition-delay: .5s; }
+.tip-host:has(:focus-visible) .tooltip { opacity: 1; transition-delay: 0s; }
+.tooltip { position: absolute; z-index: 9; inset: calc(100% + 6px) auto auto 50%; transform: translateX(-50%); opacity: 0; background: var(--focus); color: var(--inverse); padding: 5px 8px; border-radius: 8px; white-space: nowrap; pointer-events: none; transition: opacity .12s; }
+.popovers .content { display: grid; gap: 16px; }
+.popovers .controls { gap: 14px; }
+.note { padding: 7px 10px; line-height: 1.5; background: var(--fill); border-radius: 6px; color: var(--muted); }
+.workspace { margin-top: 16px; }
+.model { display: grid; min-width: 0; grid-template-columns: minmax(0,1fr) 234px; }
+.table-wrap { min-width: 0; overflow: auto; }
+.rules { width: 100%; border-spacing: 0; text-align: left; white-space: nowrap; }
+th { background: var(--fill); font-weight: 600; color: var(--muted); }
+td, th { padding: 0 12px; height: var(--row); text-align: left; border-bottom: 1px solid var(--line); }
+th:first-child, td:first-child { width: 35px; padding-right: 0; text-align: center; }
+th:last-child, td:last-child { width: 35px; padding-left: 0; }
+td:last-child { text-align: end; }
+tr:last-child td { border-bottom: 0; }
+.rule-row:hover { background: var(--hover); }
+.rule-row[aria-selected="true"] { background: var(--active); }
+.rule-row[aria-selected="true"] td:first-child { box-shadow: inset 2px 0 var(--focus); }
+.rule-row[aria-selected="true"]:hover { background: var(--active); }
+.rule-row .grab { min-height: calc(var(--row) - 1px); cursor: grab; touch-action: none; }
+.rule-row.source td { opacity: .58; }
+.rule-row.drop-top td { box-shadow: inset 0 2px var(--focus); }
+.rule-row.drop-bottom td { box-shadow: inset 0 -2px var(--focus); }
+.data-cell { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
+.drag-ghost { position: fixed; z-index: 99; padding: 6px 10px; border: 1px solid var(--edge); border-radius: 6px; color: var(--text); background: var(--surface); box-shadow: var(--shadow); pointer-events: none; }
+.preview { padding: 14px 16px; border-left: 1px solid var(--line); background: var(--fill); border-radius: 0 0 8px 0; }
+.preview h3 { margin: 0 0 8px; font: 600 13px Geist, sans-serif; }
+.preview p { line-height: 1.55; }
+.metrics { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 12px; align-items: end; }
+.metric { display: grid; gap: 7px; font-variant-numeric: tabular-nums; }
+.metric i { height: 6px; background: var(--text); border-radius: 1px; }
+.spaces .content { padding-top: 14px; }
+.action-copy { display: grid; gap: 9px; }
+dialog { width: min(400px, calc(100vw - 24px)); padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--edge); border-radius: 12px; box-shadow: 0 14px 50px #0005; }
+dialog::backdrop { background: #0006; }
+dialog h2 { font-size: 16px; }
+dialog .body { padding: 24px; display: grid; gap: 8px; line-height: 1.6; }
+dialog .actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 24px; border-top: 1px solid var(--line); background: var(--fill); }
+.toast { position: fixed; z-index: 7; inset: auto 24px 24px auto; display: flex; align-items: center; gap: 12px; color: var(--text); background: var(--surface); box-shadow: var(--shadow); border: 1px solid var(--edge); border-radius: 8px; padding: 7px 8px 7px 12px; }
+.sr { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+@media (max-width: 1100px) {
+  main { padding-inline: 22px; }
+  .wrap { grid-template-columns: 140px minmax(0,1fr); }
+  .model { grid-template-columns: minmax(0,1fr) 182px; }
+}
+@media (max-width: 760px) {
+  .wrap { display: block; }
+  .index { border: 0; padding: 8px; }
+  .index nav { display: flex; flex-wrap: wrap; }
+  main { padding: 18px 12px; }
+  .topbar { padding: 0 10px; gap: 4px; }
+  .topbar .caption { display: none; }
+  .grid { grid-template-columns: minmax(0,1fr); }
+  .model { display: block; }
+  .preview { border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .tooltip { transition: none; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><img alt="" src="../../desktop/assets/icons/recho.png">recho</div>
+  <span class="caption">设计语言</span>
+  <div class="toolbar">
+    <label for="density">密度</label>
+    <select id="density"><option value="standard">标准</option><option value="compact">紧凑</option></select>
+    <button id="theme" type="button" aria-pressed="false"><span class="ico" aria-hidden="true">contrast</span>深色</button>
+  </div>
+</header>
+<div class="wrap">
+  <aside class="index">
+    <nav aria-label="控件目录">
+      <a href="#buttons"><i class="ico" aria-hidden="true">touch_app</i>按钮和状态</a>
+      <a href="#menus"><i class="ico" aria-hidden="true">arrow_drop_down_circle</i>菜单和提示</a>
+      <a href="#list"><i class="ico" aria-hidden="true">format_list_bulleted</i>列表和拖动</a>
+      <a href="#deletion"><i class="ico" aria-hidden="true">delete_outline</i>删除和撤销</a>
+      <a href="#spacing"><i class="ico" aria-hidden="true">straighten</i>大小和间距</a>
+    </nav>
+  </aside>
+  <main>
+    <h1>控件样张</h1>
+    <p class="lead">工作台的按钮、菜单、列表和弹窗使用同一套尺寸与状态。可切换外观和密度，试用排序或删除。</p>
+    <div class="grid">
+      <section class="sheet" id="buttons">
+        <header class="sheet-head"><h2>按钮和状态</h2><span class="right"><span id="button-height">30</span> px 高</span></header>
+        <div class="content">
+          <div class="controls">
+            <button class="primary" type="button" data-feedback="已保存示例设置">保存</button>
+            <button type="button" data-feedback="已刷新示例列表">刷新</button>
+            <button type="button" class="icon-only" aria-label="复制规则路径" title="复制规则路径" data-feedback="已复制示例路径"><i class="ico" aria-hidden="true">content_copy</i></button>
+          </div>
+          <div class="states" aria-label="按钮状态示例">
+            <div><span>悬停</span><button type="button" tabindex="-1" data-example="hover">刷新</button></div>
+            <div><span>键盘焦点</span><button type="button" tabindex="-1" data-example="focus">刷新</button></div>
+            <div><span>按下</span><button type="button" tabindex="-1" data-example="pressed">刷新</button></div>
+            <div><span>禁用</span><button type="button" disabled>刷新</button></div>
+          </div>
+        </div>
+      </section>
+      <section class="sheet popovers" id="menus">
+        <header class="sheet-head"><h2>菜单和提示</h2></header>
+        <div class="content">
+          <div class="controls">
+            <details class="popup" id="view-options">
+              <summary>详情位置 <span id="dock-value">右侧</span><i class="ico" aria-hidden="true">expand_more</i></summary>
+              <div class="menu" role="menu">
+                <button type="button" role="menuitemradio" aria-checked="true" data-dock="右侧"><i class="ico" aria-hidden="true">check</i>右侧</button>
+                <button type="button" role="menuitemradio" aria-checked="false" data-dock="下方"><i class="ico" aria-hidden="true">check</i>下方</button>
+              </div>
+            </details>
+            <div class="tip-host">
+              <button type="button" class="icon-only" aria-label="帮助" aria-describedby="help-tip" data-feedback="帮助使用悬停提示"><i class="ico" aria-hidden="true">help_outline</i></button>
+              <span class="tooltip" id="help-tip" role="tooltip">详情位置帮助</span>
+            </div>
+          </div>
+          <p class="note" id="dock-note">当前详情停靠在右侧。可从菜单切换。</p>
+        </div>
+      </section>
+    </div>
+    <section class="sheet workspace" id="list">
+      <header class="sheet-head"><h2>规则列表</h2><span class="right" id="row-count">4 项</span><button type="button" id="remove"><i class="ico" aria-hidden="true">delete_outline</i>删除规则</button></header>
+      <div class="model">
+        <div class="table-wrap">
+          <table class="rules" aria-label="规则">
+            <thead><tr><th scope="col"><span class="sr">拖动</span></th><th scope="col">名称</th><th scope="col">路径</th><th scope="col">状态</th></tr></thead>
+            <tbody id="rules-body">
+              <tr class="rule-row" tabindex="0" aria-selected="true" data-name="本地 API"><td><button class="icon-only grab" type="button" aria-label="拖动本地 API" title="拖动排序"><i class="ico" aria-hidden="true">drag_indicator</i></button></td><td>本地 API</td><td class="mono data-cell">api.recho.test</td><td>启用</td></tr>
+              <tr class="rule-row" tabindex="0" aria-selected="false" data-name="静态资源"><td><button class="icon-only grab" type="button" aria-label="拖动静态资源" title="拖动排序"><i class="ico" aria-hidden="true">drag_indicator</i></button></td><td>静态资源</td><td class="mono data-cell">static.recho.test</td><td>启用</td></tr>
+              <tr class="rule-row" tabindex="0" aria-selected="false" data-name="重写请求"><td><button class="icon-only grab" type="button" aria-label="拖动重写请求" title="拖动排序"><i class="ico" aria-hidden="true">drag_indicator</i></button></td><td>重写请求</td><td class="mono data-cell">/api/v2/search</td><td>停用</td></tr>
+              <tr class="rule-row" tabindex="0" aria-selected="false" data-name="模拟超时"><td><button class="icon-only grab" type="button" aria-label="拖动模拟超时" title="拖动排序"><i class="ico" aria-hidden="true">drag_indicator</i></button></td><td>模拟超时</td><td class="mono data-cell">/api/v2/status</td><td>停用</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <aside class="preview">
+          <h3>拖动排序</h3>
+          <p class="muted">按住规则行左侧的手柄。指针越过目标行中点，插入线切换到另一侧。按 Esc 取消。</p>
+        </aside>
+      </div>
+    </section>
+    <div class="grid">
+      <section class="sheet spaces" id="spacing">
+        <header class="sheet-head"><h2>大小和间距</h2><span class="right">px</span></header>
+        <div class="content metrics">
+          <div class="metric"><span>4</span><i style="width:4px"></i></div>
+          <div class="metric"><span>8</span><i style="width:8px"></i></div>
+          <div class="metric"><span>12</span><i style="width:12px"></i></div>
+          <div class="metric"><span>16</span><i style="width:16px"></i></div>
+          <div class="metric"><span>24</span><i style="width:24px"></i></div>
+          <div class="metric"><span>32</span><i style="width:32px"></i></div>
+        </div>
+      </section>
+      <section class="sheet" id="deletion">
+        <header class="sheet-head"><h2>删除和撤销</h2></header>
+        <div class="content action-copy">
+            <p class="muted">删除示例规则后可撤销。永久清空前会显示对象和影响范围，焦点先放在「取消」。</p>
+          <div class="controls"><button type="button" id="clear"><i class="ico" aria-hidden="true">delete_outline</i>预览永久清空</button></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <div class="body">
+      <h2 id="confirm-title">永久清空规则？</h2>
+      <p id="confirm-copy"></p>
+    </div>
+    <div class="actions"><button value="cancel" autofocus>取消</button><button class="primary" value="clear">永久清空</button></div>
+  </form>
+</dialog>
+<div id="toast" class="toast" hidden><span id="toast-message" role="status"></span><button id="undo" type="button">撤销</button><button id="dismiss" type="button" class="icon-only" aria-label="关闭提示"><i class="ico" aria-hidden="true">close</i></button></div>
+<div class="drag-ghost" id="drag-ghost" aria-hidden="true" hidden></div>
+<script>
+const theme = document.querySelector("#theme");
+const density = document.querySelector("#density");
+const table = document.querySelector("#rules-body");
+const dragGhost = document.querySelector("#drag-ghost");
+const remove = document.querySelector("#remove");
+const clear = document.querySelector("#clear");
+const undo = document.querySelector("#undo");
+const toast = document.querySelector("#toast");
+const dialog = document.querySelector("#confirm-dialog");
+const viewOptions = document.querySelector("#view-options");
+let selected = table.rows[0];
+let removeUndo;
+let drag;
+
+function syncTable() {
+  for (const row of table.rows) row.setAttribute("aria-selected", String(row === selected));
+  document.querySelector("#row-count").textContent = table.rows.length + " 项";
+  remove.disabled = !selected;
+  clear.disabled = !table.rows.length;
+}
+
+function feedback(message, action) {
+  document.querySelector("#toast-message").textContent = message;
+  undo.hidden = !action;
+  removeUndo = action;
+  toast.hidden = false;
+}
+
+function showTheme(dark) {
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  theme.setAttribute("aria-pressed", String(dark));
+  theme.lastChild.textContent = dark ? "浅色" : "深色";
+}
+
+showTheme(matchMedia("(prefers-color-scheme: dark)").matches);
+theme.addEventListener("click", () => showTheme(document.documentElement.dataset.theme !== "dark"));
+density.addEventListener("change", () => {
+  document.documentElement.dataset.density = density.value;
+  document.querySelector("#button-height").textContent = density.value === "compact" ? 26 : 30;
+});
+
+viewOptions.addEventListener("keydown", (event) => {
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  viewOptions.open = true;
+  const items = [...viewOptions.querySelectorAll("[data-dock]")];
+  const index = items.indexOf(document.activeElement);
+  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 :
+    index === -1 ? event.key === "ArrowDown" ? 0 : items.length - 1 :
+    (items.length + index + (event.key === "ArrowDown" ? 1 : -1)) % items.length;
+  items[next].focus();
+});
+
+viewOptions.addEventListener("click", (event) => {
+  const item = event.target.closest("[data-dock]");
+  if (!item) return;
+  for (const option of viewOptions.querySelectorAll("[data-dock]")) option.setAttribute("aria-checked", String(option === item));
+  document.querySelector("#dock-value").textContent = item.dataset.dock;
+  document.querySelector("#dock-note").textContent = "当前详情停靠在" + item.dataset.dock + "。可从菜单切换。";
+  viewOptions.open = false;
+  viewOptions.querySelector("summary").focus();
+});
+
+document.addEventListener("click", (event) => {
+  if (!viewOptions.contains(event.target)) viewOptions.open = false;
+  const action = event.target.closest("[data-feedback]");
+  if (action && !removeUndo) feedback(action.dataset.feedback);
+});
+
+table.addEventListener("click", (event) => {
+  const row = event.target.closest(".rule-row");
+  if (!row || drag) return;
+  selected = row;
+  syncTable();
+});
+
+table.addEventListener("keydown", (event) => {
+  const row = event.target.closest(".rule-row");
+  if (!row || !["ArrowUp", "ArrowDown", "Enter", " "].includes(event.key)) return;
+  event.preventDefault();
+  const next = event.key === "ArrowUp" ? row.previousElementSibling : event.key === "ArrowDown" ? row.nextElementSibling : row;
+  if (!next) return;
+  selected = next;
+  syncTable();
+  next.focus();
+});
+
+remove.addEventListener("click", () => {
+  const row = selected;
+  const after = row.nextElementSibling;
+  selected = after || row.previousElementSibling;
+  row.remove();
+  syncTable();
+  feedback("已删除「" + row.dataset.name + "」", () => {
+    table.insertBefore(row, after?.parentElement === table ? after : null);
+    selected = row;
+    syncTable();
+    row.focus();
+  });
+  if (selected) selected.focus();
+});
+
+undo.addEventListener("click", () => {
+  removeUndo?.();
+  removeUndo = null;
+  toast.hidden = true;
+});
+document.querySelector("#dismiss").addEventListener("click", () => {
+  removeUndo = null;
+  toast.hidden = true;
+});
+
+clear.addEventListener("click", () => {
+  document.querySelector("#confirm-copy").textContent = "将永久删除当前列表中的 " + table.rows.length + " 条示例规则。此操作无法撤销。";
+  dialog.returnValue = "";
+  dialog.showModal();
+});
+dialog.addEventListener("close", () => {
+  if (dialog.returnValue !== "clear") return;
+  table.replaceChildren();
+  selected = null;
+  syncTable();
+  feedback("已清空示例规则");
+});
+
+function stopDrag(commit) {
+  if (!drag) return;
+  const { source, target, after } = drag;
+  if (commit && target && target !== source) {
+    table.insertBefore(source, after ? target.nextElementSibling : target);
+    selected = source;
+    syncTable();
+    source.focus();
+  }
+  drag = null;
+  source.classList.remove("source");
+  target?.classList.remove("drop-top", "drop-bottom");
+  dragGhost.hidden = true;
+}
+
+table.addEventListener("pointerdown", (event) => {
+  const handle = event.target.closest(".grab");
+  if (!handle || event.button !== 0) return;
+  drag = { source: handle.closest(".rule-row"), startX: event.clientX, startY: event.clientY };
+  handle.setPointerCapture(event.pointerId);
+});
+
+table.addEventListener("pointermove", (event) => {
+  if (!drag) return;
+  if (dragGhost.hidden && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) return;
+  drag.source.classList.add("source");
+  dragGhost.textContent = drag.source.dataset.name;
+  dragGhost.hidden = false;
+  dragGhost.style.left = event.clientX + 13 + "px";
+  dragGhost.style.top = event.clientY + 13 + "px";
+  drag.target?.classList.remove("drop-top", "drop-bottom");
+  drag.target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".rule-row");
+  if (!drag.target || drag.target === drag.source) return;
+  const bounds = drag.target.getBoundingClientRect();
+  drag.after = event.clientY > bounds.top + bounds.height / 2;
+  drag.target.classList.add(drag.after ? "drop-bottom" : "drop-top");
+});
+
+table.addEventListener("pointerup", () => stopDrag(true));
+table.addEventListener("lostpointercapture", () => stopDrag(false));
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  stopDrag(false);
+  if (viewOptions.open) {
+    viewOptions.open = false;
+    viewOptions.querySelector("summary").focus();
+  }
+});
+
+syncTable();
+</script>
+</body>
+</html>

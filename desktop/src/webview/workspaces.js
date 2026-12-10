@@ -46,7 +46,7 @@ const networkSections = {
     fields: [['enabled', '启用此反向代理', 'checkbox'], ['listenHost', '监听 IP'], ['port', '端口', 'number'], ['target', '目标 HTTP / HTTPS URL'], ['preserveHost', '保留原 Host', 'checkbox']],
   },
 };
-let activeCatalog;
+const workspaceCatalogs = new Map();
 let activeNetworkTool;
 let activeAccessTokens;
 
@@ -154,6 +154,11 @@ function loadWorkspaceCatalog(view, offset) {
   send({type: 'catalog', kind: view.kind, offset});
 }
 
+function workspaceCatalog(kind) {
+  const view = workspaceCatalogs.get(kind);
+  if (view?.target.isConnected) return view;
+}
+
 function renderWorkspaceCatalog(kind, target, title = workspaceCatalogNames[kind], category = '') {
   const state = make('span', '', 'muted');
   const view = {kind, target, state, category, offset: 0, editor: make('section', '', 'workspace-catalog-editor')};
@@ -173,7 +178,7 @@ function renderWorkspaceCatalog(kind, target, title = workspaceCatalogNames[kind
   footer.append(previous, next);
   target.replaceChildren(toolbar, table, footer, view.editor);
   Object.assign(view, {previous, next, body});
-  activeCatalog = view;
+  workspaceCatalogs.set(kind, view);
   loadWorkspaceCatalog(view, 0);
 }
 
@@ -330,8 +335,7 @@ function ruleDefinitionFields(form, rule) {
   };
 }
 
-function renderWorkspace(name) {
-  const target = byId('workspace-page');
+function renderWorkspace(name, target = byId('workspace-page')) {
   if (name === 'rules') return renderRules(target);
   if (name !== 'tools') {
     renderWorkspaceCatalog(name, target);
@@ -994,8 +998,8 @@ function openCodec() {
 function receiveWorkspace(message) {
   if (receiveRules(message)) return;
   if (message.type === 'catalog') {
-    const view = activeCatalog;
-    if (!view || view.kind !== message.kind || !view.target.isConnected) return;
+    const view = workspaceCatalog(message.kind);
+    if (!view) return;
     const {items, error, has_more: hasMore} = message;
     view.state.textContent = error ?? (items.length ? `${view.offset + 1}–${view.offset + items.length}` : '暂无记录');
     view.state.classList.toggle('workspace-error', Boolean(error));
@@ -1004,8 +1008,8 @@ function receiveWorkspace(message) {
     view.items = items;
     drawWorkspaceCatalog(view);
   } else if (message.type === 'catalog_detail') {
-    const view = activeCatalog;
-    if (!view || view.kind !== message.kind || !view.target.isConnected) return;
+    const view = workspaceCatalog(message.kind);
+    if (!view) return;
     if (message.saved && view.saving) {
       view.saving = false;
       view.form.disabled = false;

@@ -1241,7 +1241,7 @@ function appendScriptLogs(root, filter = {}) {
   let pending;
   let since = 0;
   let hasLogs = false;
-  const visible = () => root.isConnected && !root.closest('#workspace-page[hidden], dialog:not([open])');
+  const visible = () => root.isConnected && !root.closest('[hidden], dialog:not([open])');
   function refresh() {
     if (!visible() || pending) return;
     pending = true;
