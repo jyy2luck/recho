@@ -204,6 +204,8 @@ pub(crate) fn apply_curl(request: &mut Value, mut imported: Value) {
         "authorizationLocation",
         "protocolVersion",
         "followRedirects",
+        "redirectLimit",
+        "verifyTLS",
         "requestTimeout",
     ] {
         request[key] = imported[key].take();

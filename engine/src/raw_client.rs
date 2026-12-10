@@ -628,7 +628,7 @@ async fn execute(
 }
 
 #[derive(Debug)]
-struct UnverifiedCertificate;
+pub(super) struct UnverifiedCertificate;
 impl rustls::client::danger::ServerCertVerifier for UnverifiedCertificate {
     fn verify_server_cert(
         &self,

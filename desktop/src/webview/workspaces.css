@@ -398,3 +398,93 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .composer-results > .workspace-view-header { flex: none; }
 .composer-response-text { flex: 1; min-height: 0; margin: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; font: 12px/1.55 ui-monospace, monospace; }
 .composer-status { margin: 0; }
+.composer-status:empty, .composer-response-tools:empty { display: none; }
+.composer-http {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 320px;
+  gap: 8px;
+}
+.composer-http > .workspace-toolbar { margin: 0; }
+.composer-http > .workspace-toolbar > label { min-width: 0; white-space: nowrap; }
+.composer-http > header > label:first-child { flex: 1 1 11rem; }
+.composer-urlbar .composer-method input { font-weight: 600; }
+.composer-http > .composer-split {
+  --composer-stacked: 0;
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, var(--composer-request-share, 50%)) 6px minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.composer-http .composer-split > :is(.composer-request, .composer-results) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+}
+.composer-split :is(.composer-request, .composer-results) > .view-tabs,
+.composer-results .workspace-view-header > .view-tabs { overflow-x: auto; scrollbar-width: none; }
+.composer-request-content, .composer-response-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.composer-request-content { align-content: start; padding: 8px; }
+.composer-divider .pane-resize:focus-visible { outline-offset: -2px; }
+:root[data-request-layout="stacked"] .composer-http > .composer-split {
+  --composer-stacked: 1;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, var(--composer-request-share, 50%)) 6px minmax(0, 1fr);
+}
+:root[data-request-layout="stacked"] .composer-divider { border: 0; border-block: 1px solid var(--line); }
+:root[data-request-layout="stacked"] .composer-divider .pane-resize { cursor: ns-resize; }
+@container (width < 660px) {
+  .composer-http > .composer-split {
+    --composer-stacked: 1;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, var(--composer-request-share, 50%)) 6px minmax(0, 1fr);
+  }
+  .composer-divider { border: 0; border-block: 1px solid var(--line); }
+  .composer-divider .pane-resize { cursor: ns-resize; }
+}
+.composer-tab-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.composer-fields { table-layout: fixed; }
+.composer-fields :is(th, td) { padding: 0 4px; }
+.composer-fields th { position: sticky; top: 0; z-index: 1; height: 26px; }
+.composer-fields :is(th, td):is(:first-child, :last-child) { width: 40px; text-align: center; }
+.composer-fields input:not([type="checkbox"]) {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  border-color: transparent;
+  background: transparent;
+}
+.composer-fields input:not([type="checkbox"]):is(:hover, :focus) { border-color: var(--line); background: var(--surface); }
+.composer-fields tr:has(input[type="checkbox"]:not(:checked)) input:not([type="checkbox"]) { color: var(--muted); }
+.composer-fields + button { justify-self: start; }
+.composer-response-tools { flex: none; padding: 4px 8px 0; border-bottom: 1px solid var(--line); }
+.composer-response-tools .detail-formats { border: 0; margin: 0; }
+.composer-metrics { flex: none; margin-inline-start: auto; border: 0; }
+.composer-response-content { font: 12px/1.55 ui-monospace, "SFMono-Regular", Consolas, monospace; }
+.composer-response-content table { font: 13px/1.5 Geist, sans-serif; }
+.composer-response-content pre.detail-no-wrap { white-space: pre; overflow-wrap: normal; }
+.composer-script-options, .composer-script-tools { margin: 0; }
+.composer-script-editor textarea { min-height: 11rem; }
+.composer-http-settings { gap: 12px; max-width: 36rem; }
+.composer-http-settings > label { grid-template-columns: minmax(0, 1fr) minmax(7rem, 12rem); }
+.composer-http-settings > label:has(input[type="checkbox"]):not([hidden]) {
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: start;
+}
+.composer-http-settings > button { justify-self: start; }
+.composer-redirects { min-width: 0; margin: 0; padding: 0; border: 0; }
+.composer-redirects button { min-width: 28px; }

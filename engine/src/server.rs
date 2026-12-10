@@ -821,6 +821,8 @@ struct ApiExecution {
     tests: Vec<Value>,
     use_cookies: bool,
     direct: bool,
+    save_history: bool,
+    verify_tls: bool,
     observer: Option<native::ComposerObserver>,
 }
 
@@ -2284,6 +2286,8 @@ impl Engine {
                         tests: vec![],
                         use_cookies: input["useCookies"] == true,
                         direct: input["direct"] == true,
+                        save_history: observer.is_none() || input["autoSaveHistory"] != false,
+                        verify_tls: observer.is_none() || input["verifyTLS"] != false,
                         observer,
                     };
                     if !before.trim().is_empty() {
@@ -2863,6 +2867,7 @@ impl Engine {
                 false,
             )
             .await;
+        let save_history = options.as_ref().is_none_or(|options| options.save_history);
         let record = Arc::new(Mutex::new(Recording::new_hidden_for_application(
             self.history.clone(),
             source,
@@ -2870,7 +2875,8 @@ impl Engine {
             &req.url,
             req.headers.clone(),
             self.config.preview,
-            policy.bypass
+            !save_history
+                || policy.bypass
                 || ((policy.block_request || policy.block_response) && !policy.show_blocked),
             application,
         )));
@@ -2940,6 +2946,7 @@ impl Engine {
                 let observer = options
                     .as_ref()
                     .and_then(|options| options.observer.as_ref())
+                    .and_then(|observer| observer.0.as_ref())
                     .filter(|_| events && plain);
                 let status = response.status().as_u16();
                 let mut preview = BytesMut::new();
@@ -2967,7 +2974,7 @@ impl Engine {
                 while let Some(frame) = response.body_mut().frame().await {
                     match frame {
                         Ok(frame) => {
-                            if let Some(observer) = observer
+                            if let Some((id, sender)) = observer
                                 && let Ok(bytes) = frame.into_data()
                             {
                                 const LIMIT: usize = 64 * 1024;
@@ -2976,9 +2983,9 @@ impl Engine {
                                 truncated |= remove != 0 || bytes.len() != tail.len();
                                 preview.advance(remove);
                                 preview.extend_from_slice(tail);
-                                if let Ok(permit) = observer.sender.try_reserve() {
+                                if let Ok(permit) = sender.try_reserve() {
                                     permit.send((
-                                        observer.id,
+                                        *id,
                                         native::ComposerProgress {
                                             status,
                                             body: String::from_utf8_lossy(&preview).into_owned(),
@@ -2994,6 +3001,9 @@ impl Engine {
                         }
                     }
                 }
+                let desktop = options
+                    .as_ref()
+                    .is_some_and(|options| options.observer.is_some());
                 if let Some(mut options) = options {
                     if !options.python_script.trim().is_empty()
                         && record.lock().unwrap().session.error.is_none()
@@ -3138,9 +3148,32 @@ impl Engine {
                     recording.session.script_logs.extend(options.logs);
                     recording.session.tests = options.tests;
                     recording.session.variables = Some(options.variables);
-                    self.history.lock().unwrap().save(&recording.session);
+                    if save_history {
+                        self.history.lock().unwrap().save(&recording.session);
+                    }
                 }
-                Ok(json_reply(200, json!(record.lock().unwrap().session)))
+                let recording = record.lock().unwrap();
+                let mut value = json!(recording.session);
+                if desktop {
+                    let archive = recording.response.archive();
+                    let complete = archive.len() == recording.response.length
+                        && recording.session.error.is_none();
+                    let content = wire::script_body(
+                        archive,
+                        &recording.response_headers,
+                        self.config.request,
+                    );
+                    let (bytes, encoding) = match &content {
+                        Ok((Some(text), _)) => (text.as_bytes(), "utf8"),
+                        Ok((_, Some(binary))) => (binary.as_slice(), "base64"),
+                        _ => (archive, "base64"),
+                    };
+                    value["responseBodyBase64"] =
+                        json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+                    value["responseBodyEncoding"] = json!(encoding);
+                    value["responseBodyComplete"] = json!(complete);
+                }
+                Ok(json_reply(200, value))
             }
             Ok(response) => Ok(response),
             Err(error) => {
@@ -3542,13 +3575,23 @@ impl Engine {
         }
         let destination_host = destination.host.as_str();
         let destination_port = destination.port;
+        let tls = || {
+            if url.scheme() == "https" && options.is_some_and(|options| !options.verify_tls) {
+                let mut config = (*self.client_tls).clone();
+                config
+                    .dangerous()
+                    .set_certificate_verifier(Arc::new(crate::raw_client::UnverifiedCertificate));
+                Ok(Some(Arc::new(config)))
+            } else {
+                self.upstream_tls_config(&settings, &url, mirror.is_none())
+            }
+        };
         if version == "HTTP/3" {
             let (response, bytes) = crate::protocol_client::send(
                 version,
                 &req,
                 bytes.unwrap_or_default(),
-                self.upstream_tls_config(&settings, &url, true)?
-                    .unwrap_or_else(|| self.client_tls.clone()),
+                tls()?.unwrap_or_else(|| self.client_tls.clone()),
                 self.config.request,
                 self.config.timeout,
                 route.as_ref().map(|_| (destination_host, destination_port)),
@@ -3603,7 +3646,7 @@ impl Engine {
                 self.transport(
                     destination_host,
                     destination_port,
-                    self.upstream_tls_config(&settings, &url, mirror.is_none())?,
+                    tls()?,
                     upstream.as_ref(),
                     if mirror.as_ref().is_some_and(|m| m.sni_policy == "target") {
                         destination_host

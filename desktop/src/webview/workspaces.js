@@ -136,6 +136,17 @@ function workspaceButton(name, action) {
   return control;
 }
 
+function workspaceIconButton(label, icon, action) {
+  const button = workspaceButton('', action);
+  button.className = 'icon-button';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  const glyph = make('i', icon);
+  glyph.setAttribute('aria-hidden', 'true');
+  button.append(glyph);
+  return button;
+}
+
 let workspaceTabId = 0;
 function workspaceTabList(label) {
   const list = make('div', '', 'view-tabs');

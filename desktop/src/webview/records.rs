@@ -6,6 +6,7 @@ use crate::composer::{
         socket::{Event as SocketEvent, Socket},
     },
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use recho_core::native::{ComposerProgress, DesktopEngine, Phase};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,6 +64,17 @@ pub(super) enum WorkspaceAction {
     CopyScript {
         draft: Value,
     },
+    SaveScript {
+        draft: Value,
+        field: ScriptField,
+    },
+    OpenScriptInVscode {
+        draft: Value,
+        field: ScriptField,
+    },
+    SaveResponse {
+        id: String,
+    },
     PreviewScript {
         text: String,
         target: String,
@@ -106,6 +118,54 @@ pub(super) enum GrpcAction {
     Finish,
     Cancel,
     Events,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum ScriptField {
+    PythonScript,
+    BeforeScript,
+    AfterScript,
+}
+
+impl ScriptField {
+    fn parts(self, draft: &Value) -> (&str, &'static str, &'static str) {
+        let (field, extension, name) = match self {
+            Self::PythonScript => ("pythonScript", "py", "request.py"),
+            Self::BeforeScript => ("beforeScript", "js", "before-request.js"),
+            Self::AfterScript => ("afterScript", "js", "after-response.js"),
+        };
+        (composer::text(draft, field), extension, name)
+    }
+}
+
+pub(super) fn save_script(draft: &Value, field: ScriptField) -> crate::body::response::SaveHandle {
+    let (source, extension, name) = field.parts(draft);
+    crate::body::response::save(source.as_bytes().to_vec(), extension, name)
+}
+
+pub(super) fn open_script_in_vscode(
+    draft: &Value,
+    field: ScriptField,
+    directory: &mut Option<tempfile::TempDir>,
+) -> Result<Value, String> {
+    use std::{ffi::OsStr, io::Write};
+    let (source, extension, _) = field.parts(draft);
+    if directory.is_none() {
+        *directory = Some(tempfile::tempdir().map_err(|error| error.to_string())?);
+    }
+    let mut file = tempfile::Builder::new()
+        .prefix("recho-script-")
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(directory.as_ref().unwrap().path())
+        .map_err(|error| error.to_string())?;
+    file.write_all(source.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let url = url::Url::from_file_path(file.path()).map_err(|_| "脚本文件路径无效")?;
+    crate::platform::open_default(OsStr::new(&format!("vscode://file{}", url.path())))
+        .map_err(|_| "无法打开 VS Code。请确认已安装 VS Code。")?;
+    file.keep().map_err(|error| error.to_string())?;
+    Ok(json!({}))
 }
 
 async fn composer_archive(engine: &DesktopEngine) -> Result<Value, String> {
@@ -373,6 +433,9 @@ pub(super) async fn workspace(
         WorkspaceAction::CopyScript { draft } => {
             Ok(json!({"text":composer::script_share::encode(&draft)?}))
         }
+        WorkspaceAction::SaveResponse { .. }
+        | WorkspaceAction::SaveScript { .. }
+        | WorkspaceAction::OpenScriptInVscode { .. } => Err("此操作需要桌面窗口".into()),
         WorkspaceAction::PreviewScript { text, target } => {
             let (script, summary) = composer::script_share::preview(&text, &target)?;
             let mut fields = json!({});
@@ -975,6 +1038,11 @@ mod tests {
                         } else {
                             "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"test\", nonce=\"nonce\", algorithm=SHA-256, qop=\"auth\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         }
+                    } else if request.starts_with("GET /binary ") {
+                        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\x00\x01\x80\xff").await;
+                        return;
+                    } else if request.starts_with("GET /moved-again ") {
+                        "HTTP/1.1 302 Found\r\nLocation: /moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     } else if request.starts_with("GET /moved ") {
                         "HTTP/1.1 302 Found\r\nLocation: /final\r\nSet-Cookie: fixture=one; Path=/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     } else if request.starts_with("GET /sse ") {
@@ -1002,6 +1070,32 @@ mod tests {
         draft["url"] = json!(format!("http://{address}/moved"));
         let response = send(&engine, draft.clone(), None).await.unwrap();
         assert_eq!(response.status, 302);
+
+        let mut limited = draft.clone();
+        limited["url"] = json!(format!("http://{address}/moved-again"));
+        limited["redirectLimit"] = json!(1);
+        assert!(
+            send(&engine, limited, None)
+                .await
+                .err()
+                .unwrap()
+                .contains("超过 1 次")
+        );
+
+        let mut binary = draft.clone();
+        binary["url"] = json!(format!("http://{address}/binary"));
+        binary["autoSaveHistory"] = json!(false);
+        let (progress, _receiver) = tokio::sync::mpsc::channel(1);
+        let response = send(&engine, binary, Some((1, progress))).await.unwrap();
+        assert_eq!(response.body_bytes, 4);
+        assert_eq!(response.body_encoding, "base64");
+        assert_eq!(response.body, "AAGA/w==");
+        assert!(response.downloadable);
+        let download = response.download.unwrap();
+        assert_eq!(
+            std::fs::read(download.file.path()).unwrap(),
+            [0, 1, 128, 255]
+        );
 
         draft["followRedirects"] = json!(true);
         draft["useCookies"] = json!(true);
@@ -1339,10 +1433,46 @@ pub(super) struct RequestResponse {
     timestamps: [Option<String>; 4],
     headers: String,
     body: String,
+    body_encoding: &'static str,
+    body_bytes: u64,
+    body_truncated: bool,
+    downloadable: bool,
+    #[serde(skip)]
+    pub(super) download: Option<ResponseDownload>,
     truncated: bool,
     error: Option<String>,
     tests: Value,
     logs: Value,
+}
+
+pub(super) struct ResponseDownload {
+    file: tempfile::NamedTempFile,
+    mime: String,
+}
+
+impl ResponseDownload {
+    fn new(bytes: &[u8], headers: &str) -> Result<Self, String> {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+        file.write_all(bytes).map_err(|error| error.to_string())?;
+        let mime = headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(key, _)| key.eq_ignore_ascii_case("content-type"))
+            .and_then(|(_, value)| value.split(';').next())
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        Ok(Self { file, mime })
+    }
+
+    pub(super) fn save(&self) -> Result<crate::body::response::SaveHandle, String> {
+        let bytes = std::fs::read(self.file.path()).map_err(|error| error.to_string())?;
+        let content = crate::body::Content::new(bytes);
+        Ok(crate::body::response::save_response(
+            &content, &self.mime, false,
+        ))
+    }
 }
 
 fn truncate(value: &str) -> &str {
@@ -1354,21 +1484,12 @@ type Progress = (u64, tokio::sync::mpsc::Sender<(u64, ComposerProgress)>);
 async fn send_http(
     engine: &DesktopEngine,
     mut body: Value,
-    follow: bool,
+    redirect_limit: u64,
     progress: Option<Progress>,
     mut digest: Option<(String, String)>,
 ) -> Result<Value, String> {
-    let send = |request: Value| {
-        let progress = progress.clone();
-        Box::pin(async move {
-            if let Some(progress) = progress {
-                engine.compose(request, progress).await
-            } else {
-                engine.request("POST", "/request", request).await
-            }
-        })
-    };
-    for redirect_count in 0..=10 {
+    let send = |request: Value| Box::pin(engine.compose(request, progress.clone()));
+    for redirect_count in 0..=redirect_limit {
         let previous = url::Url::parse(body["url"].as_str().unwrap_or_default())
             .map_err(|error| error.to_string())?;
         let mut response = send(body.clone()).await?;
@@ -1398,7 +1519,9 @@ async fn send_http(
             .unwrap_or_else(|| previous.clone());
         let response_headers = response["responseHeaders"].as_str().unwrap_or_default();
         let status = response["status"].as_u64().unwrap_or_default();
-        if !follow || !response["error"].is_null() || !matches!(status, 301 | 302 | 303 | 307 | 308)
+        if redirect_limit == 0
+            || !response["error"].is_null()
+            || !matches!(status, 301 | 302 | 303 | 307 | 308)
         {
             return Ok(response);
         }
@@ -1408,8 +1531,8 @@ async fn send_http(
         }) else {
             return Ok(response);
         };
-        if redirect_count == 10 {
-            return Err("HTTP 重定向超过 10 次".into());
+        if redirect_count == redirect_limit {
+            return Err(format!("HTTP 重定向超过 {redirect_limit} 次"));
         }
         let target = current
             .join(location)
@@ -1485,20 +1608,24 @@ pub(super) async fn send(
     let variables = composer::environments(&archive);
     composer::collection_settings::apply(&archive, &mut draft, None);
     let mut body = payload(&draft, &variables)?;
+    let keep_download = progress.is_some();
     body["useCookies"] = json!(draft["useCookies"] == true);
     body["direct"] = json!(draft["proxyMode"] == "direct");
     let raw = draft["kind"] == "rawHTTP";
     if raw {
         body["requestID"] = json!(document_id(&draft["id"])?);
+    } else {
+        body["verifyTLS"] = json!(draft["verifyTLS"] != false);
+        body["autoSaveHistory"] = json!(draft["autoSaveHistory"] != false);
     }
     let mut response = if raw {
-        engine.request("POST", "/request/raw", body).await?
+        Box::pin(engine.request("POST", "/request/raw", body)).await?
     } else {
         let timeout = draft["requestTimeout"].as_f64().unwrap_or_default();
         if !(0.0..=3600.0).contains(&timeout) {
             return Err("HTTP 请求超时必须在 0 到 3600 秒之间".into());
         }
-        let follow = draft["followRedirects"] == true;
+        let redirect_limit = composer::payload::redirect_limit(&draft)?;
         let digest = if draft["authorizationType"] == "Digest" {
             Some((
                 render(
@@ -1513,7 +1640,7 @@ pub(super) async fn send(
         } else {
             None
         };
-        let request = send_http(engine, body, follow, progress, digest);
+        let request = send_http(engine, body, redirect_limit, progress, digest);
         if timeout > 0.0 {
             tokio::time::timeout(std::time::Duration::from_secs_f64(timeout), request)
                 .await
@@ -1535,11 +1662,28 @@ pub(super) async fn send(
     let text = |key| response[key].as_str().unwrap_or_default();
     let headers = text("responseHeaders");
     let binary = response["responseBodyEncoding"] == "base64";
-    let body = text(if binary {
-        "responseBodyBase64"
+    let encoded = text("responseBodyBase64");
+    let bytes = response["responseBodyBase64"]
+        .as_str()
+        .map(|encoded| STANDARD.decode(encoded))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let body = if binary {
+        encoded
+    } else if raw {
+        text("responseBody")
     } else {
-        "responseBody"
-    });
+        bytes
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or_else(|| text("responseBody"))
+    };
+    let download = bytes
+        .as_deref()
+        .filter(|_| keep_download && response["responseBodyComplete"] == true)
+        .and_then(|bytes| ResponseDownload::new(bytes, headers).ok());
+    let body_truncated =
+        body.len() > MAX_RESPONSE_BYTES || response["responseBodyComplete"] == false;
     Ok(RequestResponse {
         status: response["status"].as_u64().unwrap_or_default(),
         duration: response["duration"].as_u64().unwrap_or_default(),
@@ -1552,14 +1696,13 @@ pub(super) async fn send(
         .map(|key| response[key].as_str().map(str::to_owned)),
         protocol: text("protocol").into(),
         headers: truncate(headers).into(),
-        body: if binary {
-            format!("[Base64]\n{}", truncate(body))
-        } else {
-            truncate(body).into()
-        },
-        truncated: headers.len() > MAX_RESPONSE_BYTES
-            || body.len() > MAX_RESPONSE_BYTES
-            || response["responseBodyComplete"] == false,
+        body: truncate(body).into(),
+        body_encoding: if binary { "base64" } else { "utf8" },
+        body_bytes: response["responseBytes"].as_u64().unwrap_or_default(),
+        body_truncated,
+        downloadable: download.is_some(),
+        download,
+        truncated: headers.len() > MAX_RESPONSE_BYTES || body_truncated,
         error: response["error"].as_str().map(str::to_owned),
         tests: response["tests"].clone(),
         logs: response["scriptLogs"].clone(),

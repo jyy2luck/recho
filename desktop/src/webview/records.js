@@ -15,6 +15,7 @@ function initializeRecords({send, dialog, openTab}) {
   let preferences = {};
   let loaded = false;
   let preparing = false;
+  let nextMethodsList = 0;
 
   function prepare(reload = false) {
     if (loaded && !reload || preparing) return;
@@ -104,6 +105,8 @@ function initializeRecords({send, dialog, openTab}) {
 
   function unmount(nextPanel) {
     if (!editor || editor.panel === nextPanel) return;
+    editor.controls?.disposeSplit?.();
+    editor.responseView?.disposeTree?.();
     editor.panel.remove();
     delete editor.panel;
     delete editor.controls;
@@ -164,6 +167,8 @@ function initializeRecords({send, dialog, openTab}) {
     if (!state) return;
     clearTimeout(state.saveTimer);
     clearTimeout(state.grpcTimer);
+    state.controls?.disposeSplit?.();
+    state.responseView?.disposeTree?.();
     if (state.socket) socket(state, {type: 'disconnect'});
     if (state.grpc) grpcCall(state, 'cancel');
     if (state.sending) cancelRequest(state);
@@ -321,6 +326,7 @@ function initializeRecords({send, dialog, openTab}) {
   function drawComposer(state, target = state.panel?.parentElement) {
     const {draft} = state;
     if (drafts.get(draft.id) !== state) return;
+    state.controls?.disposeSplit?.();
     const root = make('section', '', 'composer-workspace workspace-editor');
     const toolbar = make('header', '', 'workspace-toolbar');
     state.panel = root;
@@ -348,30 +354,39 @@ function initializeRecords({send, dialog, openTab}) {
     toolbar.append(actions);
     root.append(toolbar);
 
+    const status = controls.status = make('p', '', 'composer-status');
+    status.setAttribute('role', 'status');
+    const results = draft.kind !== 'protobuf' ? controls.results = make('section', '', 'composer-results') : null;
     if (draft.kind === 'websocket' || draft.kind === 'grpc') drawProtocol(state, root);
     else if (draft.kind === 'protobuf') {
       bound(state, root, 'Protobuf 规范', 'body', 'lines').rows = 16;
     } else {
-      drawHttp(state, root);
+      drawHttp(state, root, results);
     }
 
-    const status = controls.status = make('p', '', 'composer-status');
-    status.setAttribute('role', 'status');
     root.append(status);
-    if (draft.kind !== 'protobuf') {
-      const results = controls.results = make('section', '', 'composer-results');
-      root.append(results);
-      drawResponse(state);
-    }
+    if (results) drawResponse(state);
+    if (results && draft.kind !== 'http') root.append(results);
     refreshComposerStatus(state);
     if (!openTab && editor === state) showWorkbenchPanel(root);
     else target?.replaceChildren(root);
   }
 
-  function drawHttp(state, root) {
+  function drawHttp(state, root, results) {
     const urlbar = make('div', '', 'workspace-toolbar composer-urlbar');
     const raw = state.draft.kind === 'rawHTTP';
-    if (!raw) { bound(state, urlbar, '方法', 'method'); bound(state, urlbar, '协议', 'protocolVersion', {AUTO: '自动', 'HTTP/1.1': 'HTTP/1.1', 'HTTP/2': 'HTTP/2', 'HTTP/3': 'HTTP/3'}); }
+    const httpMethods = make('datalist');
+    if (!raw) {
+      const method = bound(state, urlbar, '方法', 'method');
+      httpMethods.id = 'composer-methods-' + ++nextMethodsList;
+      for (const name of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'CONNECT', 'TRACE']) {
+        const option = make('option');
+        option.value = name;
+        httpMethods.append(option);
+      }
+      method.setAttribute('list', httpMethods.id);
+      method.parentElement.classList.add('composer-method');
+    }
     const url = state.controls.url = bound(state, urlbar, raw ? '服务器 URL' : '请求 URL', 'url');
     url.placeholder = 'https://example.com/';
     const sendButton = state.controls.send = workspaceButton('发送', () => transmit(state));
@@ -385,6 +400,7 @@ function initializeRecords({send, dialog, openTab}) {
       url.addEventListener('input', () => {
         state.curlImport = null;
         delete state.draft.queryFields;
+        updateComposerCounts(state);
         refreshComposerStatus(state);
       });
     }
@@ -396,18 +412,63 @@ function initializeRecords({send, dialog, openTab}) {
       drawScripts(state, root);
       return;
     }
+    root.classList.add('composer-http');
+    root.append(httpMethods);
+    const split = make('div', '', 'composer-split');
+    const request = make('section', '', 'composer-request');
+    request.id = `composer-request-${state.draft.id}`;
+    const divider = make('div', '', 'pane-divider composer-divider');
+    const handle = make('div', '', 'pane-resize');
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-label', '调整请求和响应区域大小');
+    handle.setAttribute('aria-controls', request.id);
+    handle.setAttribute('aria-valuemin', 28);
+    handle.setAttribute('aria-valuemax', 72);
+    handle.tabIndex = 0;
+    divider.append(handle);
+    split.append(request, divider, results);
+    root.append(split);
+    const stacked = () => getComputedStyle(split).getPropertyValue('--composer-stacked').trim() === '1';
+    const updateOrientation = () => handle.setAttribute('aria-orientation', stacked() ? 'horizontal' : 'vertical');
+    const observer = new ResizeObserver(updateOrientation);
+    observer.observe(request);
+    state.controls.disposeSplit = () => observer.disconnect();
+    const position = value => {
+      split.style.setProperty('--composer-request-share', `${value}%`);
+      handle.setAttribute('aria-valuenow', value);
+      updateOrientation();
+    };
+    position(state.requestShare ?? 50);
+    handle.addEventListener('focus', () => position(state.requestShare ?? 50));
+    resizeWith(handle, () => stacked() ? request.clientHeight : request.clientWidth, size => {
+      const total = stacked() ? split.clientHeight : split.clientWidth;
+      if (!total) return;
+      state.requestShare = Math.min(72, Math.max(28, Math.round(size / total * 100)));
+      position(state.requestShare);
+      return total * state.requestShare / 100;
+    }, 1, () => stacked() ? 'y' : 'x');
+    handle.addEventListener('dblclick', () => position(state.requestShare = 50));
+
     const choice = workspaceTabList('请求编辑器');
-    const panel = make('div', '', 'workspace-editor');
-    const tabs = {'参数': drawParameters, '请求体': drawBody, '请求头': (state, panel) => bound(state, panel, '请求头', 'headers', 'lines'),
-      '授权': drawAuthorization, '脚本': drawScripts, '设置': drawHttpSettings};
+    const panel = make('div', '', 'workspace-editor composer-request-content');
+    const tabs = {'参数': drawParameters, '请求体': drawBody, '请求头': drawHeaders, '脚本': drawScripts,
+      '授权': drawAuthorization, '文档': (state, panel) => bound(state, panel, '请求说明', 'description', 'lines'),
+      '设置': drawHttpSettings};
+    state.controls.requestTabs = {};
     function display(name) {
       state.draft.editorTab = name;
-      for (const tab of choice.children) selectWorkspaceTab(tab, panel, tab.textContent === name);
+      for (const [key, tab] of Object.entries(state.controls.requestTabs)) selectWorkspaceTab(tab, panel, key === name);
       panel.replaceChildren();
       tabs[name](state, panel);
+      panel.scrollTop = 0;
+      persist(state);
     }
-    for (const name of Object.keys(tabs)) choice.append(workspaceTab(name, panel, () => display(name)));
-    root.append(choice, panel);
+    for (const name of Object.keys(tabs)) {
+      const tab = state.controls.requestTabs[name] = workspaceTab(name, panel, () => display(name));
+      choice.append(tab);
+    }
+    request.append(choice, panel);
+    updateComposerCounts(state);
     display(tabs[state.draft.editorTab] ? state.draft.editorTab : '参数');
   }
 
@@ -423,6 +484,7 @@ function initializeRecords({send, dialog, openTab}) {
       if (error) { report(error, true); return; }
       Object.assign(state.draft, fields);
       delete state.draft.queryFields;
+      delete state.draft.headerFields;
       state.dirty = true;
       if (state.panel) {
         const focused = document.activeElement === state.controls.url;
@@ -434,61 +496,117 @@ function initializeRecords({send, dialog, openTab}) {
     return true;
   }
 
+  function queryString(url) {
+    const base = url.split('#', 1)[0];
+    const start = base.indexOf('?');
+    return start < 0 ? '' : base.slice(start + 1);
+  }
+
+  function updateComposerCounts(state) {
+    const tabs = state.controls.requestTabs;
+    if (!tabs) return;
+    for (const [label, count] of [
+      ['参数', queryString(state.draft.url).split('&').filter(Boolean).length],
+      ['请求头', detailHeaderFields(state.draft.headers ?? '').length],
+    ]) {
+      tabs[label].replaceChildren(label);
+      if (count) tabs[label].append(make('span', ` (${count})`, 'composer-tab-count'));
+    }
+  }
+
+  function serializeFields(entries, separator, format) {
+    return entries.filter(entry => entry.enabled !== false && (entry.name || entry.value || entry.raw)).map(entry =>
+      entry.raw && entry.originalName === entry.name && entry.originalValue === entry.value ? entry.raw : format(entry),
+    ).join(separator);
+  }
+
+  function editableFields(panel, label, entries, update) {
+    const [table, rows] = workspaceTable(['启用', '名称', '值', '']);
+    table.classList.add('composer-fields');
+    table.setAttribute('aria-label', label);
+    const add = workspaceButton(`添加${label}`, () => {
+      const entry = {name: '', value: '', enabled: true};
+      entries.push(entry);
+      update(entries);
+      appendRow(entry).focus();
+    });
+    function appendRow(entry) {
+      const row = rows.insertRow();
+      const enabled = make('input');
+      const name = make('input');
+      const value = make('input');
+      enabled.type = 'checkbox';
+      enabled.checked = entry.enabled !== false;
+      name.value = entry.name;
+      value.value = entry.value;
+      for (const [field, accessibleName] of [[enabled, `启用${label}`], [name, `${label}名称`], [value, `${label}值`]]) {
+        field.setAttribute('aria-label', accessibleName);
+        row.insertCell().append(field);
+      }
+      const remove = workspaceIconButton(`删除${label}`, '\ue872', () => {
+        entries.splice(entries.indexOf(entry), 1);
+        const next = row.nextElementSibling ?? row.previousElementSibling;
+        row.remove();
+        update(entries);
+        (next?.querySelector('input[type="checkbox"]') ?? add).focus();
+      });
+      row.insertCell().append(remove);
+      row.addEventListener('input', () => {
+        Object.assign(entry, {name: name.value, value: value.value, enabled: enabled.checked});
+        update(entries);
+      });
+      return name;
+    }
+    function draw(next) {
+      entries = next;
+      rows.replaceChildren();
+      for (const entry of entries) appendRow(entry);
+    }
+    draw(entries);
+    panel.append(table, add);
+    return draw;
+  }
+
   function drawParameters(state, panel) {
-    const url = state.panel.querySelector('.composer-urlbar label:last-of-type input');
-    const list = make('div', '', 'workspace-editor');
-    panel.append(list);
-    const parse = () => {
-      const address = state.draft.url.split('#')[0];
-      const query = address.indexOf('?');
-      if (query < 0) return [];
-      return address.slice(query + 1).split('&').filter(Boolean).map(raw => {
-        const [name, value] = new URLSearchParams(raw).entries().next().value ?? [raw, ''];
+    const {draft} = state;
+    const url = state.controls.url;
+    const parse = () => queryString(draft.url).split('&').filter(Boolean).map(raw => {
+      const [name, value] = new URLSearchParams(raw).entries().next().value ?? [raw, ''];
+      return {name, value, raw, originalName: name, originalValue: value, enabled: true};
+    });
+    const serialize = entries => serializeFields(entries, '&', entry => new URLSearchParams([[entry.name, entry.value]]).toString());
+    const entries = Array.isArray(draft.queryFields) && serialize(draft.queryFields) === queryString(draft.url) ? draft.queryFields : parse();
+    const draw = editableFields(panel, '参数', entries, fields => {
+      const hash = draft.url.indexOf('#');
+      const suffix = hash < 0 ? '' : draft.url.slice(hash);
+      const query = serialize(fields);
+      draft.url = draft.url.split('#', 1)[0].split('?', 1)[0] + (query ? '?' + query : '') + suffix;
+      url.value = draft.url;
+      draft.queryFields = fields;
+      state.dirty = true;
+      updateComposerCounts(state);
+      persist(state);
+    });
+    const table = panel.firstElementChild;
+    url.oninput = () => { if (table.isConnected) draw(parse()); };
+  }
+
+  function drawHeaders(state, panel) {
+    const {draft} = state;
+    const source = (draft.headers ?? '').split(/\r?\n/).filter(Boolean).join('\r\n');
+    const serialize = entries => serializeFields(entries, '\r\n', entry => `${entry.name}: ${entry.value}`);
+    const entries = Array.isArray(draft.headerFields) && serialize(draft.headerFields) === source ? draft.headerFields
+      : source.split('\r\n').filter(Boolean).map(raw => {
+        const [[name, value]] = detailHeaderFields(raw);
         return {name, value, raw, originalName: name, originalValue: value, enabled: true};
       });
-    };
-    const serialize = entries => entries
-      .filter(entry => entry.enabled && (entry.name || entry.value || entry.raw))
-      .map(entry => entry.raw && entry.originalName === entry.name && entry.originalValue === entry.value
-        ? entry.raw : new URLSearchParams([[entry.name, entry.value]]).toString()).join('&');
-    const [base] = state.draft.url.split('#');
-    const queryStart = base.indexOf('?');
-    const savedQuery = queryStart < 0 ? '' : base.slice(queryStart + 1);
-    let entries = Array.isArray(state.draft.queryFields) && serialize(state.draft.queryFields) === savedQuery
-      ? state.draft.queryFields : parse();
-    function update() {
-      const address = state.draft.url;
-      const hash = address.indexOf('#');
-      const suffix = hash < 0 ? '' : address.slice(hash);
-      const query = serialize(entries);
-      state.draft.url = address.split('#')[0].split('?')[0] + (query ? '?' + query : '') + suffix;
-      url.value = state.draft.url;
-      state.draft.queryFields = entries;
+    editableFields(panel, '请求头', entries, fields => {
+      draft.headers = serialize(fields);
+      draft.headerFields = fields;
       state.dirty = true;
+      updateComposerCounts(state);
       persist(state);
-    }
-    function draw() {
-      list.replaceChildren();
-      for (const [index, entry] of entries.entries()) {
-        const row = make('div', '', 'workspace-toolbar');
-        const enabled = networkInput(row, '启用', entry.enabled, 'checkbox');
-        const name = networkInput(row, '参数名', entry.name);
-        const value = networkInput(row, '参数值', entry.value);
-        row.addEventListener('input', () => {
-          Object.assign(entry, {name: name.value, value: value.value, enabled: enabled.checked});
-          update();
-        });
-        row.append(workspaceButton('删除', () => { entries.splice(index, 1); update(); draw(); }));
-        list.append(row);
-      }
-      list.append(workspaceButton('添加参数', () => { entries.push({name: '', value: '', enabled: true}); draw(); }));
-    }
-    draw();
-    url.oninput = () => {
-      if (!list.isConnected) return;
-      entries = parse();
-      draw();
-    };
+    });
   }
 
   function drawBody(state, panel) {
@@ -548,18 +666,55 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function drawScripts(state, panel) {
-    bound(state, panel, '启用请求脚本', 'scriptEnabled', 'checkbox');
-    const language = bound(state, panel, '语言', 'scriptLanguage', {python: 'Python', javascript: 'JavaScript'});
-    const python = bound(state, panel, 'Python', 'pythonScript', 'lines');
-    const before = bound(state, panel, '请求前 JavaScript', 'beforeScript', 'lines');
-    const after = bound(state, panel, '响应后 JavaScript', 'afterScript', 'lines');
+    const options = make('div', '', 'workspace-toolbar composer-script-options');
+    bound(state, options, '启用请求脚本', 'scriptEnabled', 'checkbox');
+    const language = bound(state, options, '语言', 'scriptLanguage', {python: 'Python', javascript: 'JavaScript'});
+    const stages = networkInput(options, '执行阶段', state.scriptStage ?? 'beforeScript', {beforeScript: '请求前', afterScript: '响应后'});
+    const script = make('div', '', 'composer-script-editor');
+    const file = make('input');
+    file.type = 'file';
+    file.hidden = true;
+    const field = () => language.value === 'javascript' ? stages.value : 'pythonScript';
+    const nativeAction = type => requestWorkspace(null, {type, draft: state.draft, field: field()}, (_, error) => {
+      if (error) report(error, true);
+    });
+    const tools = make('div', '', 'workspace-toolbar composer-script-tools');
+    tools.append(
+      workspaceIconButton('脚本语法帮助', '\ue887', openScriptHelp),
+      workspaceIconButton('用 VS Code 打开脚本', '\ue86f', () => nativeAction('open_script_in_vscode')),
+      workspaceIconButton('导入脚本文件', '\ue2c6', () => file.click()),
+      workspaceIconButton('复制脚本源码', '\ue14d', () => copyText(state.draft[field()] ?? '')),
+      workspaceIconButton('保存脚本文件', '\ue2c4', () => nativeAction('save_script')),
+    );
+    panel.append(options, tools, script, file);
     function show() {
-      const isPython = language.value === 'python';
-      python.parentElement.hidden = !isPython;
-      before.parentElement.hidden = isPython;
-      after.parentElement.hidden = isPython;
+      stages.parentElement.hidden = language.value !== 'javascript';
+      script.replaceChildren();
+      const labels = {pythonScript: 'Python 请求与响应脚本', beforeScript: '请求前 JavaScript', afterScript: '响应后 JavaScript'};
+      const source = bound(state, script, labels[field()], field(), 'lines');
+      source.spellcheck = false;
+      decorateRuleSource(source, language.value);
     }
     language.addEventListener('change', show);
+    stages.addEventListener('change', () => { state.scriptStage = stages.value; show(); });
+    file.addEventListener('change', async () => {
+      const selected = file.files[0];
+      const target = field();
+      file.value = '';
+      if (!selected) return;
+      try {
+        if (selected.size > 128 * 1024) throw new Error('脚本文件超过 128 KiB');
+        const source = await selected.text();
+        const draft = {...state.draft, [target]: source};
+        if (!fitsWebview({type: 'send_request', draft})) throw new Error('导入后请求超过 512 KiB 传输上限');
+        if (!drafts.has(state.draft.id)) return;
+        state.draft[target] = source;
+        state.dirty = true;
+        persist(state);
+        show();
+      } catch (error) { report(error.message, true); }
+    });
+    file.accept = '.py,.js,.txt';
     show();
     const actions = make('div', '', 'workspace-toolbar');
     actions.append(workspaceButton('复制分享脚本', () => requestWorkspace(null, {type: 'copy_script', draft: state.draft}, (data, error) => {
@@ -610,14 +765,42 @@ function initializeRecords({send, dialog, openTab}) {
       timeout.max = 3600;
       timeout.step = .05;
     } else {
-      bound(state, panel, '跟随重定向', 'followRedirects', 'checkbox');
-      bound(state, panel, '在本次运行中保存和发送 Cookie', 'useCookies', 'checkbox');
-      panel.append(workspaceButton('管理当前源 Cookie', () => openCookieJar(state)));
-      bound(state, panel, '上游代理', 'proxyMode', {inherit: '跟随 Recho', direct: '直连'});
-      const timeout = bound(state, panel, '总超时（秒，0 使用代理默认值）', 'requestTimeout', 'number');
+      const settings = make('section', '', 'workspace-editor composer-http-settings');
+      panel.append(settings);
+      const protocol = bound(state, settings, '协议', 'protocolVersion', {AUTO: '自动', 'HTTP/1.1': 'HTTP/1.1', 'HTTP/2': 'HTTP/2', 'HTTP/3': 'HTTP/3'});
+      if (!protocol.value) protocol.value = 'AUTO';
+      const redirects = make('fieldset', '', 'composer-redirects');
+      const directions = make('div', '', 'workspace-toolbar');
+      redirects.append(make('legend', '最大重定向次数'), directions);
+      const buttons = Array.from({length: 11}, (_, limit) => {
+        const button = workspaceButton(String(limit), () => {
+          state.draft.redirectLimit = limit;
+          state.dirty = true;
+          for (const [value, control] of buttons.entries()) control.setAttribute('aria-pressed', value === limit);
+          persist(state);
+        });
+        button.setAttribute('aria-pressed', limit === (state.draft.redirectLimit ?? (state.draft.followRedirects ? 10 : 0)));
+        if (!limit) button.title = '不跟随重定向';
+        directions.append(button);
+        return button;
+      });
+      settings.append(redirects);
+      const proxy = bound(state, settings, '上游代理', 'proxyMode', {inherit: '跟随 Recho', direct: '直连'});
+      if (!proxy.value) proxy.value = 'inherit';
+      const timeout = bound(state, settings, '总超时（秒）', 'requestTimeout', 'number');
       timeout.min = 0;
       timeout.max = 3600;
       timeout.step = 'any';
+      timeout.value ||= 0;
+      timeout.title = '0 使用代理默认值';
+      const autoSave = bound(state, settings, '自动保存到历史记录', 'autoSaveHistory', 'checkbox');
+      autoSave.checked = state.draft.autoSaveHistory !== false;
+      bound(state, settings, '在本次运行中保存和发送 Cookie', 'useCookies', 'checkbox');
+      settings.append(workspaceButton('管理当前源 Cookie', () => openCookieJar(state)));
+      bound(state, settings, '添加 X-Recho-Request-ID 请求标识', 'includeRequestID', 'checkbox');
+      const verify = bound(state, settings, '校验 TLS 证书', 'verifyTLS', 'checkbox');
+      verify.checked = state.draft.verifyTLS !== false;
+      bound(state, settings, '空查询参数省略等号', 'omitEmptyQueryEquals', 'checkbox');
     }
   }
 
@@ -698,14 +881,32 @@ function initializeRecords({send, dialog, openTab}) {
     const root = state.controls?.results;
     if (!root) return;
     const focusTab = root.contains(document.activeElement) && document.activeElement.matches('.view-tab');
+    const view = state.responseView ??= {phase: 'response', query: '', bodyFormat: null, wrap: true};
+    view.disposeTree?.();
+    view.disposeTree = null;
     root.replaceChildren();
     const response = state.response;
-    if (!response && !state.progress && !state.events.length) return;
+    if (!response && !state.progress && !state.events.length) {
+      if (state.draft.kind === 'http') {
+        root.setAttribute('aria-label', '响应');
+        root.append(make('p', state.sending ? '正在等待响应…' : '尚未收到响应', 'workspace-empty muted'));
+      }
+      return;
+    }
     const header = make('div', '', 'workspace-view-header');
     const tabs = workspaceTabList('响应详情');
-    const tools = make('div', '', 'workspace-toolbar');
-    header.append(tabs, tools);
-    const body = make('pre', '', 'composer-response-text');
+    const tools = view.toolbar = make('div', '', 'composer-response-tools');
+    const body = view.content = make('div', '', 'detail-content composer-response-content');
+    header.append(tabs);
+    if (response) {
+      const metrics = make('p', '', 'detail-response-metrics composer-metrics');
+      metrics.setAttribute('aria-label', '响应状态');
+      for (const value of [response.protocol, response.status, `${response.duration} ms`,
+        response.body_bytes != null ? formatCaptureSize(response.body_bytes) : '']) {
+        if (value) metrics.append(make('span', String(value)));
+      }
+      header.append(metrics);
+    }
     const cookies = (response?.headers || '').split(/\r?\n/)
       .filter(line => /^set-cookie:/i.test(line)).map(line => line.slice(line.indexOf(':') + 1).trim());
     const times = response?.timestamps ?? [];
@@ -723,29 +924,58 @@ function initializeRecords({send, dialog, openTab}) {
     let tab = state.draft.responseTab;
     if (!(tab in choices)) tab = Object.keys(choices)[0];
     for (const key of Object.keys(choices)) {
-      tabs.append(workspaceTab(key, body, () => { state.draft.responseTab = key; drawResponse(state); }, tab === key));
-    }
-    const value = choices[tab] || '—';
-    body.textContent = value;
-    body.tabIndex = 0;
-    if (tab === '响应体') {
-      function showJson(format) {
-        let output;
-        try {
-          if (!format) JSON.parse(value);
-          output = format ? formatExactJson(value) : value;
-        } catch {
-          if (format) report('响应不是有效 JSON', true);
-          return;
-        }
-        prepareJsonHighlight(body, output);
-        renderMatchSource(body);
+      const button = workspaceTab(key, body, () => {
+        state.draft.responseTab = key;
+        persist(state);
+        drawResponse(state);
+      }, tab === key);
+      if (key === '响应头') {
+        const count = detailHeaderFields(response.headers ?? '').length;
+        if (count) button.append(make('span', ` (${count})`, 'composer-tab-count'));
       }
-      showJson(false);
-      tools.append(workspaceButton('格式化 JSON', () => showJson(true)));
+      tabs.append(button);
     }
-    tools.append(workspaceButton('复制', () => copyText(body.textContent)));
-    root.append(header, body);
+    body.tabIndex = 0;
+    root.append(header, tools, body);
+    if (tab === '响应体') {
+      if (view.response !== response) {
+        const limited = response.body_truncated ?? response.truncated;
+        view.response = response;
+        view.result = {
+          body: response.body,
+          body_kind: response.body_encoding === 'base64' ? 'base64' : 'text',
+          limited,
+          notice: limited ? (response.downloadable === false ? '响应体不完整。' : '预览已截断，可保存完整响应体。') : '',
+        };
+      }
+      detail.renderBodyView(view, body, view.result, {
+        redraw: () => { drawResponse(state); return view.toolbar; },
+        copy: copyText,
+        copyLabel: view.result.limited ? '复制响应体预览' : null,
+        save: () => requestWorkspace(null, {type: 'save_response', id: state.draft.id}, (_, error) => {
+          if (error) report(error, true);
+        }),
+        saveLabel: '保存响应体',
+        canSave: response.downloadable !== false,
+        allowWrap: true,
+      });
+    } else {
+      const value = choices[tab] || '';
+      const fields = tab === '响应头' ? detailHeaderFields(value) : [];
+      if (fields.length) {
+        if (response.truncated && response.body_truncated === false) body.append(make('p', '响应头预览已截断。'));
+        const [table, rows] = workspaceTable(['名称', '值']);
+        for (const [name, value] of fields) {
+          const row = rows.insertRow();
+          row.insertCell().textContent = name;
+          row.insertCell().textContent = value;
+        }
+        body.append(table);
+      } else body.append(make('pre', value || '—', 'composer-response-text'));
+      const copy = workspaceIconButton('复制', '\ue14d', () => copyText(value));
+      copy.disabled = !value;
+      tools.append(copy);
+    }
     if (focusTab) tabs.querySelector('[aria-selected="true"]').focus({preventScroll: true});
   }
 
@@ -1157,8 +1387,7 @@ function initializeRecords({send, dialog, openTab}) {
       const response = state.response;
       const failure = message.error || response?.error;
       state.failed = Boolean(failure);
-      state.notice = [response?.protocol, response?.status ? response.status : '', response && response.duration + ' ms',
-        response?.truncated ? '预览已截断' : '', failure].filter(Boolean).join(' · ');
+      state.notice = failure ?? '';
       drawResponse(state);
     }
     refreshComposerStatus(state);

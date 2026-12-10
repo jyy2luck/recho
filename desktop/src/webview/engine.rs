@@ -599,6 +599,9 @@ async fn run(
     let mut body_save: Option<response::SaveHandle> = None;
     let mut history_delete: Option<(String, HistoryDeletePlan)> = None;
     let mut pending_requests = FuturesUnordered::new();
+    let mut response_downloads = BTreeMap::<String, records::ResponseDownload>::new();
+    let mut composer_save: Option<(u64, response::SaveHandle)> = None;
+    let mut script_directory = None;
     let mut repeating: Option<Pin<Box<dyn Future<Output = String> + '_>>> = None;
     let mut request_handles = BTreeMap::new();
     let (progress_out, mut progress_in) = mpsc::channel(8);
@@ -644,11 +647,26 @@ async fn run(
                 publish(Message::Notice { message });
                 Ok(())
             }
-            Some((request, result)) = pending_requests.next(), if !pending_requests.is_empty() => {
+            saved = async { (&mut composer_save.as_mut().unwrap().1).await }, if composer_save.is_some() => {
+                let (request, _) = composer_save.take().unwrap();
+                let (data, error) = match saved.map_err(|error| error.to_string()).and_then(|result| result) {
+                    Ok(saved) => (Some(json!({"saved": saved})), None),
+                    Err(error) => (None, Some(error)),
+                };
+                publish(Message::RecordWorkspace { request, data, error });
+                Ok(())
+            }
+            Some((request, id, result)) = pending_requests.next(), if !pending_requests.is_empty() => {
                 if let Ok(result) = result {
                     request_handles.remove(&request);
                     let (response, error) = match result {
-                        Ok(response) => (Some(response), None),
+                        Ok(response) => {
+                            let mut response: records::RequestResponse = response;
+                            if let Some(download) = response.download.take() {
+                                response_downloads.insert(id, download);
+                            }
+                            (Some(response), None)
+                        }
                         Err(error) => (None, Some(error)),
                     };
                     publish(Message::RequestResult { request, response, error });
@@ -1005,7 +1023,35 @@ async fn run(
                     }
                     Ok(())
                 }
+                Some(Command::RecordWorkspace { request, action: records::WorkspaceAction::OpenScriptInVscode { draft, field } }) => {
+                    let (data, error) = match records::open_script_in_vscode(&draft, field, &mut script_directory) {
+                        Ok(data) => (Some(data), None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    publish(Message::RecordWorkspace { request, data, error });
+                    Ok(())
+                }
+                Some(Command::RecordWorkspace { request, action: action @ (records::WorkspaceAction::SaveResponse { .. } | records::WorkspaceAction::SaveScript { .. }) }) => {
+                    let result = if composer_save.is_some() || body_save.is_some() || !file_picker.is_empty() {
+                        Err("请先关闭文件选择窗口".into())
+                    } else {
+                        match action {
+                            records::WorkspaceAction::SaveResponse { id } => response_downloads.get(&id)
+                                .ok_or_else(|| "完整响应正文不可下载".to_owned()).and_then(records::ResponseDownload::save),
+                            records::WorkspaceAction::SaveScript { draft, field } => Ok(records::save_script(&draft, field)),
+                            _ => unreachable!(),
+                        }
+                    };
+                    match result {
+                        Ok(save) => composer_save = Some((request, save)),
+                        Err(error) => publish(Message::RecordWorkspace { request, data: None, error: Some(error) }),
+                    }
+                    Ok(())
+                }
                 Some(Command::RecordWorkspace { request, action }) => {
+                    if let records::WorkspaceAction::CloseDraft { id } = &action {
+                        response_downloads.remove(id);
+                    }
                     let (data, error) = match Box::pin(records::workspace(&engine, action)).await {
                         Ok(data) => (Some(data), None),
                         Err(error) => (None, Some(error)),
@@ -1046,12 +1092,14 @@ async fn run(
                     if request_handles.len() >= 100 {
                         publish(Message::RequestResult { request, response: None, error: Some("最多同时发送 100 个请求".into()) });
                     } else {
+                        let id = crate::composer::text(&draft, "id").to_owned();
+                        response_downloads.remove(&id);
                         let (handle, registration) = AbortHandle::new_pair();
                         request_handles.insert(request, handle);
                         let engine = &engine;
                         let progress = progress_out.clone();
                         pending_requests.push(Box::pin(async move {
-                            (request, Abortable::new(records::send(engine, draft, Some((request, progress))), registration).await)
+                            (request, id, Abortable::new(records::send(engine, draft, Some((request, progress))), registration).await)
                         }));
                     }
                     Ok(())

@@ -11,9 +11,37 @@ use recho_core::native::DesktopEngine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs::{File, OpenOptions},
     path::Path,
 };
+
+pub(crate) fn open_default(target: &OsStr) -> Result<(), String> {
+    #[cfg(windows)]
+    let opened = {
+        use std::{os::windows::ffi::OsStrExt, ptr::null};
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+        let target: Vec<_> = target.encode_wide().chain([0]).collect();
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                null(),
+                target.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            ) as isize
+                > 32
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let opened = std::process::Command::new("/usr/bin/open")
+        .arg(target)
+        .status()
+        .is_ok_and(|status| status.success());
+    opened.then_some(()).ok_or_else(|| "无法打开该位置".into())
+}
 
 const ARCHIVE: &str = "/platform/archive";
 const ENABLED: &str = "_ProtocolEnabled";

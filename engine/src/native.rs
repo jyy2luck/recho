@@ -495,10 +495,9 @@ pub struct ComposerProgress {
 }
 
 #[derive(Clone)]
-pub(super) struct ComposerObserver {
-    pub id: u64,
-    pub sender: tokio::sync::mpsc::Sender<(u64, ComposerProgress)>,
-}
+pub(super) struct ComposerObserver(
+    pub Option<(u64, tokio::sync::mpsc::Sender<(u64, ComposerProgress)>)>,
+);
 
 impl DesktopEngine {
     pub fn composer_cookie_jar(
@@ -587,18 +586,10 @@ impl DesktopEngine {
     pub async fn compose(
         &self,
         body: Value,
-        progress: (u64, tokio::sync::mpsc::Sender<(u64, ComposerProgress)>),
+        progress: Option<(u64, tokio::sync::mpsc::Sender<(u64, ComposerProgress)>)>,
     ) -> std::result::Result<Value, String> {
-        self.request_inner(
-            "POST",
-            "/request",
-            body,
-            Some(ComposerObserver {
-                id: progress.0,
-                sender: progress.1,
-            }),
-        )
-        .await
+        self.request_inner("POST", "/request", body, Some(ComposerObserver(progress)))
+            .await
     }
 
     async fn request_inner(
@@ -618,7 +609,7 @@ impl DesktopEngine {
             if let Some(observer) = observer {
                 request.extensions_mut().insert(observer);
             }
-            let response = self.running.engine.clone().control_local(request).await;
+            let response = Box::pin(self.running.engine.clone().control_local(request)).await;
             let status = response.status();
             let bytes = response.into_body().collect().await?.to_bytes();
             let value: Value = serde_json::from_slice(&bytes)?;

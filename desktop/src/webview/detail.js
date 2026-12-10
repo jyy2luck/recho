@@ -276,17 +276,6 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     return element;
   }
 
-  function iconAction(label, icon, callback) {
-    const element = action('', callback);
-    element.className = 'icon-button';
-    element.title = label;
-    element.setAttribute('aria-label', label);
-    const glyph = text('i', icon);
-    glyph.setAttribute('aria-hidden', 'true');
-    element.append(glyph);
-    return element;
-  }
-
   function cookieValues(panel, headers) {
     const name = panel.phase === 'request' ? 'cookie' : 'set-cookie';
     return detailHeaderFields(headers)
@@ -308,8 +297,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     }
   }
 
-  function hexDump(body) {
-    const bytes = new TextEncoder().encode(body);
+  function hexDump(bytes) {
     const result = [];
     for (let index = 0; index < bytes.length; index += 16) {
       const line = [...bytes.subarray(index, index + 16)];
@@ -364,7 +352,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       return prefix + value;
     }
 
-    const toggle = iconAction('', '', () => {
+    const toggle = workspaceIconButton('', '', () => {
       defaultOpen = canExpand();
       changed.clear();
       activeIndex = 0;
@@ -653,9 +641,38 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
   }
 
   function renderBody(panel, target, result, rawHead = null, encoded = false) {
+    const raw = rawHead !== null;
+    const original = panel.active.dataset.original === 'true';
+    renderBodyView(panel, target, result, {
+      rawHead,
+      redraw: () => render(panel),
+      copy: (_, json) => transact(panel, json ? 'copy_json' : 'copy', raw, original, encoded),
+      copyLabel: encoded ? '复制十六进制报文' : null,
+      save: panel.phase === 'response' || raw ? () => transact(panel, 'save', raw, original, encoded) : null,
+      canSave: !encoded || Boolean(result.body),
+      saveLabel: encoded ? '保存原始正文' : '保存正文',
+      appendTools(toolbar) {
+        if (result.limited && !panel.expanded) toolbar.append(action('加载更多正文', () => {
+          panel.expanded = true;
+          load(panel);
+        }));
+        if (panel.offsets.length > 1) toolbar.append(action('上一段正文', () => {
+          panel.offsets.pop();
+          load(panel);
+        }));
+        if (panel.expanded && result.byte_end < result.byte_count) toolbar.append(action('下一段正文', () => {
+          panel.offsets.push(result.byte_end);
+          load(panel);
+        }));
+      },
+    });
+    if (encoded) target.prepend(text('p', '重建起始行和头部，并以十六进制显示解压前的正文。'));
+  }
+
+  function renderBodyView(panel, target, result, {rawHead = null, redraw, copy, copyLabel, save, canSave = true, saveLabel = '保存正文', allowWrap = false, appendTools}) {
     const body = result.body || '';
     const raw = rawHead !== null;
-    const binary = result.body_kind === 'hex';
+    const binary = result.body_kind === 'hex' || result.body_kind === 'base64';
     let json;
     if (!binary && !raw && !result.limited) try { json = parseExactJson(body); } catch { /* Plain text and incomplete bodies are common. */ }
     const format = raw ? 'Raw' : binary ? 'Hex' : panel.bodyFormat ?? (panel.phase === 'response' && json !== undefined ? 'JSON' : 'Raw');
@@ -667,8 +684,8 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     for (const name of raw ? [] : availableFormats) {
       const button = action(name, () => {
         panel.bodyFormat = name;
-        render(panel);
-        controls.querySelector('.detail-formats [aria-pressed="true"]')?.focus();
+        const next = redraw() ?? controls;
+        next.querySelector('.detail-formats [aria-pressed="true"]')?.focus();
       });
       button.disabled = binary && name !== 'Hex';
       button.setAttribute('aria-pressed', name === format);
@@ -676,51 +693,49 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     }
     const content = text('div', '');
     let tree;
+    let output;
     if (format === 'Tree' && json !== undefined) {
       tree = createTree(panel, content, json, result);
     } else {
-      const output = raw ? [rawHead, body].filter(Boolean).join('\r\n\r\n')
+      output = raw ? [rawHead, body].filter(Boolean).join('\r\n\r\n')
         : jsonFormat ? formatExactJson(body)
-        : format === 'Hex' && !binary ? hexDump(body) : body;
+        : result.body_kind === 'base64' ? hexDump(Uint8Array.from(atob(body), value => value.charCodeAt(0)))
+        : format === 'Hex' && !binary ? hexDump(new TextEncoder().encode(body)) : body;
       const pre = text('pre', jsonFormat ? '' : output);
       if (binary || format === 'Hex') pre.className = 'detail-hex';
+      else if (allowWrap && !panel.wrap) pre.classList.add('detail-no-wrap');
       pre.dataset.matchSource = '';
       if (jsonFormat) prepareJsonHighlight(pre, output);
       else pre.matchSource = output;
       content.append(pre);
     }
     const {search, input} = findInBody(panel, content, tree);
-    toolbar.append(iconAction('搜索', '\ue8b6', () => {
+    toolbar.append(workspaceIconButton('搜索', '\ue8b6', () => {
       panel.searchOpen = !panel.searchOpen;
       search.hidden = !panel.searchOpen;
       if (panel.searchOpen) input.focus();
       else if (input.value) { input.value = ''; input.dispatchEvent(new Event('input')); }
       tree?.paint();
     }));
-    const original = panel.active.dataset.original === 'true';
-    const copyLabel = encoded ? '复制十六进制报文' : jsonFormat ? '复制格式化 JSON' : '复制正文';
-    const copy = iconAction(copyLabel, '\ue14d', () => transact(panel, jsonFormat ? 'copy_json' : 'copy', raw, original, encoded));
-    copy.disabled = !body && !rawHead || format === 'JSON' && !jsonFormat;
-    if (panel.phase === 'response' || raw) {
-      const save = iconAction(encoded ? '保存原始正文' : '保存正文', '\ue2c4', () => transact(panel, 'save', raw, original, encoded));
-      save.disabled = encoded ? !body : !body && !rawHead;
-      toolbar.append(save);
+    if (allowWrap && output !== undefined && format !== 'Hex') {
+      const button = workspaceIconButton('自动换行', '\ue25b', () => {
+        panel.wrap = !panel.wrap;
+        content.querySelector('pre').classList.toggle('detail-no-wrap', !panel.wrap);
+        button.setAttribute('aria-pressed', panel.wrap);
+      });
+      button.setAttribute('aria-pressed', panel.wrap);
+      toolbar.append(button);
     }
-    toolbar.append(copy);
-    if (result.limited && !panel.expanded) toolbar.append(action('加载更多正文', () => {
-      panel.expanded = true;
-      load(panel);
-    }));
-    if (panel.offsets.length > 1) toolbar.append(action('上一段正文', () => {
-      panel.offsets.pop();
-      load(panel);
-    }));
-    if (panel.expanded && result.byte_end < result.byte_count) toolbar.append(action('下一段正文', () => {
-      panel.offsets.push(result.byte_end);
-      load(panel);
-    }));
+    const copyButton = workspaceIconButton(copyLabel ?? (jsonFormat ? '复制格式化 JSON' : '复制正文'), '\ue14d', () => copy(output ?? body, jsonFormat));
+    copyButton.disabled = !body && !rawHead || format === 'JSON' && !jsonFormat;
+    toolbar.append(copyButton);
+    if (save) {
+      const saveButton = workspaceIconButton(saveLabel, '\ue2c4', save);
+      saveButton.disabled = !canSave || !body && !rawHead;
+      toolbar.append(saveButton);
+    }
+    appendTools?.(toolbar);
     controls.append(toolbar, search);
-    if (encoded) target.append(text('p', '重建起始行和头部，并以十六进制显示解压前的正文。'));
     if (result.notice) target.append(text('p', result.notice));
     if (['JSON', 'Tree'].includes(format) && json === undefined) target.append(text('p', '正文不是有效 JSON 或预览不完整'));
     else {
@@ -1022,6 +1037,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
   });
 
   return {
+    renderBodyView,
     setVisible(next) {
       if (visible === next) return;
       visible = next;

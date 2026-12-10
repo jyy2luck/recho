@@ -185,6 +185,13 @@ pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result
     };
     if !raw {
         let mut headers = field("headers")?;
+        if request["includeRequestID"] == true
+            && !headers
+                .lines()
+                .any(|line| is_header(line, "X-Recho-Request-ID"))
+        {
+            header(&mut headers, "X-Recho-Request-ID", &id())?;
+        }
         match text(request, "authorizationType") {
             "Basic" => {
                 let encoded = STANDARD.encode(format!(
@@ -360,6 +367,28 @@ pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result
             }
         }
         result["headers"] = json!(headers);
+        if request["omitEmptyQueryEquals"] == true
+            && let Some((address, query)) = text(&result, "url")
+                .split('#')
+                .next()
+                .and_then(|address| address.split_once('?'))
+        {
+            let fragment = text(&result, "url").split_once('#');
+            let query = query
+                .split('&')
+                .map(|pair| match pair.split_once('=') {
+                    Some((name, "")) if !name.is_empty() => name,
+                    _ => pair,
+                })
+                .collect::<Vec<_>>()
+                .join("&");
+            let mut url = format!("{address}?{query}");
+            if let Some((_, fragment)) = fragment {
+                url.push('#');
+                url.push_str(fragment);
+            }
+            result["url"] = json!(url);
+        }
     }
     result["variables"] = json!(variables);
     if request["scriptEnabled"] == true {
@@ -524,6 +553,14 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
             "--digest" => authorization = "Digest",
             "--basic" => authorization = "Basic",
             "-L" | "--location" => request["followRedirects"] = json!(true),
+            "--max-redirs" => {
+                let limit: u64 = next()?.parse().map_err(|_| "cURL 重定向次数无效")?;
+                if limit > 10 {
+                    return Err("cURL 重定向次数必须在 0 到 10 之间".into());
+                }
+                request["redirectLimit"] = json!(limit);
+            }
+            "-k" | "--insecure" => request["verifyTLS"] = json!(false),
             "-m" | "--max-time" => {
                 let seconds: f64 = next()?.parse().map_err(|_| "cURL 超时无效")?;
                 if !seconds.is_finite() || !(0.0..=3600.0).contains(&seconds) {
@@ -552,6 +589,9 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
     }
     if request["authorizationType"] != "无" {
         request["authorizationType"] = json!(authorization);
+    }
+    if request["followRedirects"] == false {
+        request.as_object_mut().unwrap().remove("redirectLimit");
     }
     if body.is_some() {
         for (name, default) in [
@@ -616,8 +656,15 @@ pub(crate) fn curl(draft: &Value, variables: &Map<String, Value>) -> Result<Stri
         "HTTP/3" => result.push_str(" --http3-only"),
         _ => {}
     }
-    if draft["followRedirects"] == true {
+    let redirects = redirect_limit(draft)?;
+    if redirects > 0 {
         result.push_str(" --location");
+        if draft["redirectLimit"].is_number() {
+            result.push_str(&format!(" --max-redirs {redirects}"));
+        }
+    }
+    if draft["verifyTLS"] == false {
+        result.push_str(" --insecure");
     }
     if let Some(seconds) = draft["requestTimeout"]
         .as_f64()
@@ -639,9 +686,55 @@ pub(crate) fn curl(draft: &Value, variables: &Map<String, Value>) -> Result<Stri
     Ok(result)
 }
 
+pub(crate) fn redirect_limit(draft: &Value) -> Result<u64, String> {
+    let setting = &draft["redirectLimit"];
+    if setting.is_null() {
+        return Ok(if draft["followRedirects"] == true {
+            10
+        } else {
+            0
+        });
+    }
+    setting
+        .as_u64()
+        .filter(|limit| *limit <= 10)
+        .ok_or_else(|| "重定向次数必须是 0 到 10 的整数".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applies_request_settings_after_query_expansion() {
+        let mut request = draft("http");
+        request["url"] =
+            json!("https://example.test/?first=&keep=%2f&empty={{empty}}&equals=a%3Db#fragment");
+        request["omitEmptyQueryEquals"] = json!(true);
+        request["includeRequestID"] = json!(true);
+        request["followRedirects"] = json!(true);
+        assert_eq!(redirect_limit(&request).unwrap(), 10);
+        request["redirectLimit"] = json!(0);
+        assert_eq!(redirect_limit(&request).unwrap(), 0);
+        request["redirectLimit"] = json!(11);
+        assert!(redirect_limit(&request).is_err());
+
+        let variables = Map::from_iter([("empty".into(), json!(""))]);
+        let result = payload(&request, &variables).unwrap();
+        assert_eq!(
+            result["url"],
+            "https://example.test/?first&keep=%2f&empty&equals=a%3Db#fragment"
+        );
+        let header = text(&result, "headers")
+            .strip_prefix("X-Recho-Request-ID: ")
+            .unwrap();
+        assert!(uuid::Uuid::parse_str(header).is_ok());
+        request["headers"] = json!("x-recho-request-id: custom");
+        assert_eq!(
+            payload(&request, &variables).unwrap()["headers"],
+            request["headers"]
+        );
+    }
 
     #[test]
     fn expands_query_variables_before_encoding_and_honors_text_mime() {
