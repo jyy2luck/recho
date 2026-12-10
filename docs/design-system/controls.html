@@ -115,6 +115,45 @@ p { margin: 0; }
 .popovers .controls { gap: 14px; }
 .note { padding: 7px 10px; line-height: 1.5; background: var(--fill); border-radius: 6px; color: var(--muted); }
 .workspace { margin-top: 16px; }
+#condition-scroll { max-height: min(var(--condition-height, 180px), 48dvh); overflow: auto; padding: 8px 12px; background: var(--fill); container-type: inline-size; }
+.example-group { display: grid; gap: 5px; min-width: 0; }
+.example-group .example-group { margin-inline-start: 8px; padding-inline-start: 8px; border-inline-start: 1px solid var(--line); }
+.example-group .example-group .example-group { margin-inline-start: 0; padding-inline-start: 4px; }
+.condition-header, .condition-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.condition-actions { justify-content: flex-end; }
+.condition-row { display: grid; align-items: center; gap: 5px; grid-template-columns: auto minmax(0, 112px) minmax(0, 132px) minmax(70px, 1fr) auto; }
+.condition-row select, .condition-row input[type="search"] { min-width: 0; }
+.condition-row input[type="search"] { min-height: var(--control); padding: 4px 8px; border: 1px solid var(--edge); border-radius: 6px; background: var(--surface); }
+.condition-actions label { white-space: nowrap; }
+#condition-example button.icon-only { border-color: var(--line); background: var(--surface); position: relative; }
+#condition-example button.icon-only:enabled:hover { background: var(--hover); }
+#condition-example button.icon-only:disabled { opacity: .55; }
+:is([data-condition="add-group"], [data-condition="combine"])::before {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 12px;
+  background:
+    linear-gradient(currentColor, currentColor) center calc(50% - 2px) / 6px 1px no-repeat,
+    linear-gradient(currentColor, currentColor) center calc(50% + 2px) / 6px 1px no-repeat;
+}
+[data-condition="add-group"]::before { inset-inline-start: 5px; border: 1px solid currentColor; border-radius: 2px; }
+[data-condition="add-group"] .ico { font-size: 12px; transform: translate(6px, -4px); }
+[data-condition="combine"]::before { inset-inline-end: 5px; }
+[data-condition="combine"] .ico { font: 17px/1 Geist, sans-serif; transform: translateX(-4px); }
+#condition-resize {
+  height: 10px;
+  cursor: ns-resize;
+  touch-action: none;
+  border-top: 1px solid var(--line);
+  background: linear-gradient(var(--muted), var(--muted)) center / 24px 2px no-repeat;
+}
+#condition-resize:is(:hover, :active) { background-color: var(--hover); }
+#condition-resize:focus-visible { outline-offset: -2px; }
+@container (max-width: 600px) {
+  .condition-row { grid-template-columns: auto repeat(2, minmax(0, 1fr)); }
+  .condition-row input[type="search"], .condition-actions { grid-column: 2 / -1; }
+}
 .model { display: grid; min-width: 0; grid-template-columns: minmax(0,1fr) 234px; }
 .table-wrap { min-width: 0; overflow: auto; }
 .rules { width: 100%; border-spacing: 0; text-align: left; white-space: nowrap; }
@@ -186,6 +225,7 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; padding: 1
     <nav aria-label="控件目录">
       <a href="#buttons"><i class="ico" aria-hidden="true">touch_app</i>按钮和状态</a>
       <a href="#menus"><i class="ico" aria-hidden="true">arrow_drop_down_circle</i>菜单和提示</a>
+      <a href="#condition-example"><i class="ico" aria-hidden="true">filter_list</i>条件筛选</a>
       <a href="#list"><i class="ico" aria-hidden="true">format_list_bulleted</i>列表和拖动</a>
       <a href="#deletion"><i class="ico" aria-hidden="true">delete_outline</i>删除和撤销</a>
       <a href="#spacing"><i class="ico" aria-hidden="true">straighten</i>大小和间距</a>
@@ -231,6 +271,36 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; padding: 1
         </div>
       </section>
     </div>
+    <section class="sheet workspace" id="condition-example">
+      <header class="sheet-head"><h2>条件筛选</h2></header>
+      <div id="condition-scroll"></div>
+      <div id="condition-resize" role="separator" aria-controls="condition-scroll" aria-label="调整条件筛选高度"
+        aria-orientation="horizontal" title="拖动或用上下方向键调整高度" tabindex="0"></div>
+      <template id="condition-group-template">
+        <div class="example-group">
+          <div class="condition-header">
+            <select aria-label="分组匹配方式"><option>全部满足 (AND)</option><option>任一满足 (OR)</option></select>
+            <button type="button" class="icon-only" data-condition="add" aria-label="添加条件" title="添加条件"><i class="ico" aria-hidden="true">add</i></button>
+            <button type="button" class="icon-only" data-condition="add-group" aria-label="添加条件组" title="添加条件组"><i class="ico" aria-hidden="true">add</i></button>
+            <button type="button" class="icon-only" data-condition="delete-group" aria-label="删除条件组" title="删除条件组"><i class="ico" aria-hidden="true">delete</i></button>
+          </div>
+        </div>
+      </template>
+      <template id="condition-row-template">
+        <div class="condition-row">
+          <input type="checkbox" aria-label="启用条件" checked>
+          <select aria-label="字段"><option value="all">全部</option><option>URL</option><option>方法</option></select>
+          <select aria-label="匹配方式"><option>包含</option><option>等于</option><option>匹配正则</option></select>
+          <input type="search" aria-label="匹配内容" placeholder="匹配内容">
+          <div class="condition-actions">
+            <label><input type="checkbox">区分大小写</label>
+            <label><input type="checkbox" data-condition-deep>深入</label>
+            <button type="button" class="icon-only" data-condition="combine" aria-label="与下一条成组" title="与下一条成组"><i class="ico" aria-hidden="true">{</i></button>
+            <button type="button" class="icon-only" data-condition="delete" aria-label="删除条件" title="删除条件"><i class="ico" aria-hidden="true">delete</i></button>
+          </div>
+        </div>
+      </template>
+    </section>
     <section class="sheet workspace" id="list">
       <header class="sheet-head"><h2>规则列表</h2><span class="right" id="row-count">4 项</span><button type="button" id="remove"><i class="ico" aria-hidden="true">delete_outline</i>删除规则</button></header>
       <div class="model">
@@ -459,6 +529,101 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+{
+  const scroll = document.querySelector("#condition-scroll");
+  const separator = document.querySelector("#condition-resize");
+  const groupTemplate = document.querySelector("#condition-group-template");
+  const rowTemplate = document.querySelector("#condition-row-template");
+  const addRow = () => rowTemplate.content.firstElementChild.cloneNode(true);
+  const root = groupTemplate.content.firstElementChild.cloneNode(true);
+  root.querySelector('[data-condition="delete-group"]').remove();
+  const child = groupTemplate.content.firstElementChild.cloneNode(true);
+  root.append(addRow(), addRow(), child);
+  child.append(addRow());
+  scroll.append(root);
+
+  function updateExample() {
+    for (const row of scroll.querySelectorAll(".condition-row")) {
+      row.querySelector('[data-condition="combine"]').disabled = !row.nextElementSibling?.matches(".condition-row");
+    }
+  }
+  scroll.addEventListener("click", (event) => {
+    const control = event.target.closest("button[data-condition]");
+    if (!control) return;
+    const group = control.closest(".example-group");
+    const row = control.closest(".condition-row");
+    switch (control.dataset.condition) {
+      case "add": {
+        const condition = addRow();
+        group.append(condition);
+        condition.querySelector('input[type="search"]').focus();
+        break;
+      }
+      case "add-group": {
+        const subgroup = groupTemplate.content.firstElementChild.cloneNode(true);
+        subgroup.append(addRow());
+        group.append(subgroup);
+        subgroup.querySelector('input[type="search"]').focus();
+        break;
+      }
+      case "combine": {
+        const next = row.nextElementSibling;
+        const subgroup = groupTemplate.content.firstElementChild.cloneNode(true);
+        row.before(subgroup);
+        subgroup.append(row, next);
+        subgroup.querySelector("select").focus();
+        break;
+      }
+      case "delete":
+        row.remove();
+        group.querySelector('[data-condition="add"]').focus();
+        break;
+      case "delete-group": {
+        const parent = group.parentElement;
+        group.remove();
+        parent.querySelector('[data-condition="add"]').focus();
+        break;
+      }
+    }
+    updateExample();
+  });
+  scroll.addEventListener("change", (event) => {
+    if (event.target.matches('select[aria-label="字段"]')) {
+      const deep = event.target.closest(".condition-row").querySelector("[data-condition-deep]");
+      deep.disabled = event.target.value !== "all";
+      if (deep.disabled) deep.checked = false;
+    }
+  });
+  function syncResize(height = scroll.clientHeight) {
+    const max = Math.min(scroll.scrollHeight, Math.floor(innerHeight * .48));
+    const min = Math.min(64, max);
+    const current = Math.min(max, Math.max(min, height));
+    if (height !== scroll.clientHeight) scroll.style.setProperty("--condition-height", current + "px");
+    separator.setAttribute("aria-valuemin", min);
+    separator.setAttribute("aria-valuemax", max);
+    separator.setAttribute("aria-valuenow", current);
+  }
+  let lastY;
+  separator.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    lastY = event.clientY;
+    separator.setPointerCapture(event.pointerId);
+  });
+  separator.addEventListener("pointermove", (event) => {
+    if (!separator.hasPointerCapture(event.pointerId)) return;
+    syncResize(scroll.clientHeight + event.clientY - lastY);
+    lastY = event.clientY;
+  });
+  separator.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    syncResize(scroll.clientHeight + (event.key === "ArrowUp" ? -12 : 12));
+  });
+  const observeExample = new ResizeObserver(() => syncResize());
+  observeExample.observe(root);
+  observeExample.observe(scroll);
+  updateExample();
+}
 syncTable();
 </script>
 </body>

@@ -451,9 +451,18 @@ function resizeWith(separator, current, apply, direction, axis = () => 'x') {
     if (event.button !== 0) return;
     event.preventDefault();
     separator.setPointerCapture(event.pointerId);
-    const initial = current();
+    let initial = current();
     const coordinate = axis() === 'y' ? 'clientY' : 'clientX';
-    const move = next => apply(initial + direction * (next[coordinate] - event[coordinate]));
+    let start = event[coordinate];
+    const move = next => {
+      const position = next[coordinate];
+      const size = apply(initial + direction * (position - start));
+      if (size !== undefined) {
+        // A clamped splitter can move immediately when the pointer reverses.
+        initial = size;
+        start = position;
+      }
+    };
     separator.addEventListener('pointermove', move);
     separator.addEventListener('lostpointercapture', () => separator.removeEventListener('pointermove', move), { once: true });
   });
@@ -912,14 +921,14 @@ function conditionToggle(name, label, checked = false) {
   container.prepend(input);
   return container;
 }
-function conditionMenu(label, title, choices) {
-  const control = workspaceButton(label, event => {
-    const panel = byId('conditions');
-    ruleTreeMenu({ target: panel, items: panel }, event, choices());
-  });
-  control.title = title;
-  control.setAttribute('aria-label', title);
-  control.setAttribute('aria-haspopup', 'menu');
+function conditionButton(label, icon, action) {
+  const control = workspaceButton('', action);
+  control.className = 'icon-button condition-button';
+  control.title = label;
+  control.setAttribute('aria-label', label);
+  const glyph = make('i', icon);
+  glyph.setAttribute('aria-hidden', 'true');
+  control.append(glyph);
   return control;
 }
 function conditionHasValue(item) {
@@ -946,8 +955,8 @@ function groupedConditions(conditions) {
   return { any: true, items: branches.map(branch => branch.length === 1 ? branch[0] : { group: { any: false, items: branch } }) };
 }
 const maxConditionRows = 32;
-function conditionLimit(selector) {
-  return byId('condition-list').querySelectorAll(selector).length >= maxConditionRows;
+function conditionRowsFull() {
+  return byId('condition-list').querySelectorAll('.condition').length >= maxConditionRows;
 }
 function addConditionGroup(parent, conditions, depth = 0) {
   const group = make('div', '', 'condition-group');
@@ -957,29 +966,27 @@ function addConditionGroup(parent, conditions, depth = 0) {
   const header = make('div', '', 'condition-group-header');
   const mode = selectOptions([['And', '全部满足 (AND)'], ['Or', '任一满足 (OR)']], conditions.any ? 'Or' : 'And');
   mode.setAttribute('aria-label', '分组匹配方式');
-  const add = conditionMenu('+ ▾', '添加条件或条件组', () => [
-    ['添加条件', () => {
-      addCondition(group).focus();
-      applyFilters();
-    }, conditionLimit('.condition')],
-    ['添加条件组', () => {
-      const child = addConditionGroup(group, { any: false, items: [] }, depth + 1);
-      if (conditionLimit('.condition')) child.querySelector('select').focus();
-      else addCondition(child).focus();
-      updateConditionLimit();
-      applyFilters();
-    }, conditionLimit('.condition-group:not([data-depth="0"])')],
-  ]);
+  const add = conditionButton('添加条件', '\ue145', () => {
+    addCondition(group).focus();
+    updateConditionLimit();
+    applyFilters();
+  });
   add.classList.add('condition-add');
-  header.append(mode, add);
-  if (depth) header.append(conditionMenu('…', '条件组操作', () => [
-    ['删除条件组', () => {
-      group.remove();
-      updateConditionLimit();
-      parent.querySelector('.condition-add').focus();
-      applyFilters();
-    }],
-  ]));
+  const addGroup = conditionButton('添加条件组', '\ue145', () => {
+    const child = addConditionGroup(group, { any: false, items: [] }, depth + 1);
+    if (conditionRowsFull()) child.querySelector('select').focus();
+    else addCondition(child).focus();
+    updateConditionLimit();
+    applyFilters();
+  });
+  addGroup.classList.add('condition-add-group');
+  header.append(mode, add, addGroup);
+  if (depth) header.append(conditionButton('删除条件组', '\ue872', () => {
+    group.remove();
+    updateConditionLimit();
+    (parent.querySelector('.condition-add:enabled') ?? parent.querySelector('select')).focus();
+    applyFilters();
+  }));
   group.append(header);
   for (const item of conditions.items) {
     if (item.group) addConditionGroup(group, item.group, depth + 1);
@@ -1013,40 +1020,44 @@ function addCondition(group, item = {}) {
   }
   field.addEventListener('input', updateField);
   updateField();
-  const edit = conditionMenu('…', '条件操作', () => {
+  const groupNext = conditionButton('与下一条成组', '{', () => {
     const owner = line.parentElement;
     const next = line.nextElementSibling;
-    return [
-      ['与下一条成组', () => {
-        const child = addConditionGroup(owner, { any: false, items: [] }, Number(owner.dataset.depth) + 1);
-        line.before(child);
-        child.append(line, next);
-        child.querySelector('select').focus();
-        updateConditionLimit();
-        applyFilters();
-      }, !next?.matches('.condition') || conditionLimit('.condition-group:not([data-depth="0"])')],
-      ['删除条件', () => {
-        line.remove();
-        updateConditionLimit();
-        owner.querySelector('.condition-add').focus();
-        applyFilters();
-      }],
-    ];
+    const child = addConditionGroup(owner, { any: false, items: [] }, Number(owner.dataset.depth) + 1);
+    line.before(child);
+    child.append(line, next);
+    child.querySelector('select').focus();
+    updateConditionLimit();
+    applyFilters();
+  });
+  groupNext.classList.add('condition-group-next');
+  const remove = conditionButton('删除条件', '\ue872', () => {
+    const owner = line.parentElement;
+    line.remove();
+    updateConditionLimit();
+    (owner.querySelector('.condition-add:enabled') ?? owner.querySelector('select')).focus();
+    applyFilters();
   });
   const enable = conditionToggle('enabled', '', item.enabled ?? true);
   enable.title = '启用条件';
   enable.firstElementChild.setAttribute('aria-label', enable.title);
-  line.append(enable, field, operator, value, conditionToggle('sensitive', '区分大小写', item.sensitive), deep, edit);
+  const actions = make('div', '', 'condition-actions');
+  actions.append(conditionToggle('sensitive', '区分大小写', item.sensitive), deep, groupNext, remove);
+  line.append(enable, field, operator, value, actions);
   group.append(line);
-  updateConditionLimit();
   return value;
 }
 function updateConditionLimit() {
   const list = byId('condition-list');
   const groups = [...list.querySelectorAll('.condition-group')];
   list.style.setProperty('--condition-gutter', `${(Math.max(0, ...groups.map(group => Number(group.dataset.depth))) + 1) * 12}px`);
-  const full = conditionLimit('.condition') && groups.length > maxConditionRows;
-  for (const button of list.querySelectorAll('.condition-add')) button.disabled = full;
+  const rowsFull = conditionRowsFull();
+  const groupsFull = groups.length > maxConditionRows;
+  for (const button of list.querySelectorAll('.condition-add')) button.disabled = rowsFull;
+  for (const button of list.querySelectorAll('.condition-add-group')) button.disabled = groupsFull;
+  for (const button of list.querySelectorAll('.condition-group-next')) {
+    button.disabled = groupsFull || !button.closest('.condition').nextElementSibling?.matches('.condition');
+  }
 }
 function captureConditions(activeOnly = false) {
   function readGroup(group) {
@@ -2085,7 +2096,34 @@ document.addEventListener('keydown', event => {
     action(shortcut);
   }
 });
-byId('conditions').addEventListener('input', () => applyFilters());
+{
+  const panel = byId('conditions');
+  const scroll = byId('condition-scroll');
+  const separator = byId('condition-resize');
+  const captures = byId('capture-split');
+  function heightRange() {
+    const current = panel.offsetHeight;
+    const content = current + scroll.scrollHeight - scroll.clientHeight;
+    const available = current + captures.offsetHeight - parseFloat(getComputedStyle(captures).minHeight);
+    const max = Math.max(0, Math.floor(Math.min(content, available)));
+    return { current, min: Math.min(64, max), max };
+  }
+  resizeWith(separator, () => panel.offsetHeight, height => {
+    const { current, min, max } = heightRange();
+    const next = Math.round(Math.min(max, Math.max(min, height)));
+    if (next !== current) panel.style.setProperty('--condition-height', `${next}px`);
+    return next;
+  }, 1, () => 'y');
+  const observer = new ResizeObserver(() => {
+    const { current, min, max } = heightRange();
+    if (!current) return;
+    separator.setAttribute('aria-valuenow', current);
+    separator.setAttribute('aria-valuemin', min);
+    separator.setAttribute('aria-valuemax', max);
+  });
+  for (const element of [captures, byId('condition-list')]) observer.observe(element);
+  panel.addEventListener('input', () => applyFilters());
+}
 byId('traffic-search').addEventListener('input', () => {
   if (page === 'history') scheduleConditions();
   else applyFilters(false);

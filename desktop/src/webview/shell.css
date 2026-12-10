@@ -368,21 +368,31 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 }
 .filter-group { display: flex; gap: 2px; padding-right: 7px; margin-right: 3px; border-right: 1px solid var(--line); }
 .filter-group:last-child { border: 0; }
-#conditions { max-height: min(35vh, 240px); overflow: auto; padding: 7px 10px; background: var(--side); border-block: 1px solid var(--line); }
-#condition-list { width: min(100%, 1000px); min-width: calc(565px + var(--condition-gutter, 12px)); }
-.condition-group { position: relative; display: grid; gap: 4px; }
+#conditions { display: flex; flex-direction: column; min-height: 0; max-height: var(--condition-height, min(35dvh, 240px)); background: var(--side); border-block-start: 1px solid var(--line); }
+#condition-scroll { min-height: 0; overflow: auto; padding: 7px 10px; container-type: inline-size; }
+#condition-resize {
+  flex: 0 0 8px;
+  cursor: ns-resize;
+  touch-action: none;
+  background:
+    linear-gradient(var(--muted), var(--muted)) center / 24px 2px no-repeat,
+    linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat var(--chrome);
+}
+#condition-resize:is(:hover, :active, :focus-visible) { background-color: var(--selected); }
+#condition-resize:focus-visible { outline-offset: -1px; }
+.condition-group { position: relative; display: grid; gap: 4px; --condition-indent: min(calc(var(--condition-depth) * 12px), 19cqi); }
 .condition-group:has(> :nth-child(2))::before {
   content: '';
   position: absolute;
   inset-block: 29px 0;
-  inset-inline-start: calc(var(--condition-depth) * 12px + 4px);
+  inset-inline-start: calc(var(--condition-indent) + 4px);
   border-inline-start: 1px solid var(--line);
   pointer-events: none;
 }
-.condition-group-header { display: flex; align-items: center; gap: 5px; padding-inline-start: calc(var(--condition-depth) * 12px); }
+.condition-group-header { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding-inline-start: var(--condition-indent); }
 .condition {
   display: grid;
-  grid-template-columns: var(--condition-gutter) 20px 112px 132px minmax(100px, 1fr) max-content max-content 28px;
+  grid-template-columns: min(var(--condition-gutter, 12px), 20cqi) 20px min(112px, 16%) min(132px, 20%) minmax(80px, 1fr) max-content;
   align-items: center;
   gap: 5px;
 }
@@ -390,9 +400,30 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .condition select { min-width: 0; }
 .condition label { display: flex; gap: 2px; align-items: center; white-space: nowrap; }
 .condition label:has(input:disabled), .workspace-highlight-row label:has(input:disabled) { color: var(--muted); }
-.condition > button { width: 28px; }
+.condition-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 5px; }
+.condition-button { width: 28px; height: 26px; border-color: var(--line); background: var(--chrome); }
+.condition-add-group, .condition-group-next { position: relative; }
+.condition-add-group::before, .condition-group-next::before {
+  content: '';
+  position: absolute;
+  width: 10px;
+  height: 12px;
+  background:
+    linear-gradient(currentColor, currentColor) center calc(50% - 2px) / 6px 1px no-repeat,
+    linear-gradient(currentColor, currentColor) center calc(50% + 2px) / 6px 1px no-repeat;
+}
+.condition-add-group::before { inset-inline-start: 4px; border: 1px solid currentColor; border-radius: 2px; }
+.condition-add-group i { font-size: 12px; transform: translate(6px, -4px); }
+.condition-group-next::before { inset-inline-end: 4px; }
+.condition-group-next i { font: 17px/1 Geist, sans-serif; transform: translateX(-4px); }
+@container (max-width: 600px) {
+  .condition { grid-template-columns: min(var(--condition-gutter, 12px), 20cqi) 20px repeat(2, minmax(0, 1fr)); }
+  .condition > input[name="value"], .condition-actions { grid-column: 3 / -1; }
+}
 :is(#capture-split, #capture-split-secondary) { display: grid; grid-template-columns: minmax(0, 1fr) var(--pane-divider-width); flex: 1; min-height: 0; }
 :is(#capture-split, #capture-split-secondary).with-detail { grid-template-columns: minmax(0, 1fr) var(--pane-divider-width) var(--detail-width); }
+#traffic:has(#conditions:not([hidden])) > #capture-split { min-height: min(96px, 20dvh); }
+#traffic:has(#conditions:not([hidden])) > #capture-split.with-detail[data-detail-position="bottom"] { min-height: min(160px, 30dvh); }
 #traffic-search { flex: 1; min-width: 36px; }
 #history-pagination { display: flex; gap: 8px; align-items: center; padding: 4px 10px; border-top: 1px solid var(--line); }
 .history-date { display: flex; justify-content: space-between; gap: 5px; }
