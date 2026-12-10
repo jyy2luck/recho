@@ -136,6 +136,33 @@ function workspaceButton(name, action) {
   return control;
 }
 
+let workspaceTabId = 0;
+function workspaceTabList(label) {
+  const list = make('div', '', 'view-tabs');
+  list.setAttribute('role', 'tablist');
+  list.setAttribute('aria-label', label);
+  list.addEventListener('keydown', handleViewTabKey);
+  return list;
+}
+
+function selectWorkspaceTab(tab, panel, selected) {
+  tab.setAttribute('aria-selected', selected);
+  tab.tabIndex = selected ? 0 : -1;
+  if (selected) panel.setAttribute('aria-labelledby', tab.id);
+}
+
+function workspaceTab(label, panel, action, selected = false) {
+  const tab = workspaceButton(label, action);
+  tab.className = 'view-tab';
+  tab.id = 'workspace-tab-' + ++workspaceTabId;
+  tab.setAttribute('role', 'tab');
+  panel.id ||= tab.id + '-panel';
+  panel.setAttribute('role', 'tabpanel');
+  tab.setAttribute('aria-controls', panel.id);
+  selectWorkspaceTab(tab, panel, selected);
+  return tab;
+}
+
 function workspaceTable(names) {
   const table = make('table', '', 'workspace-table');
   const header = table.createTHead().insertRow();
@@ -818,7 +845,7 @@ function renderNetworkTool(view) {
   nav.setAttribute('aria-label', '网络配置');
   for (const key of [...Object.keys(networkSections), 'network_condition', 'report_server']) {
     const control = workspaceButton(workspaceToolNames[key], () => openTool(key));
-    control.setAttribute('aria-pressed', key === view.kind);
+    if (key === view.kind) control.setAttribute('aria-current', 'page');
     control.disabled = Boolean(view.editor || view.deleting || view.waiting);
     nav.append(control);
   }

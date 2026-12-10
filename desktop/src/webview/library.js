@@ -71,17 +71,36 @@ function initializeLibrary() {
     dialog(title, make('p', description), () => sendAction(action, setModel));
   }
 
-  function render() {
+  function render(focusTab = false) {
     const { root, compare, folder, id, preview } = view;
+    focusTab ||= root.contains(document.activeElement) && document.activeElement.getAttribute('role') === 'tab';
     const controls = make('div', '', 'library-toolbar');
     const returnButton = workspaceButton('返回抓包', () => navigate('capture', true));
-    const bookmarks = workspaceButton('书签', () => { view.compare = false; render(); });
-    const pool = workspaceButton('对比池', () => { view.compare = true; render(); });
-    bookmarks.setAttribute('aria-pressed', !compare);
-    pool.setAttribute('aria-pressed', compare);
-    controls.append(returnButton, make('h2', '书签与对比池'), bookmarks, pool, workspaceButton('刷新书签库', refresh));
-    root.replaceChildren(controls);
-    if (!model) return root.append(make('p', '正在读取书签库…', 'muted'));
+    controls.append(returnButton, make('h2', '书签与对比池'), workspaceButton('刷新书签库', refresh));
+    const tablist = make('div', '', 'view-tabs');
+    tablist.setAttribute('role', 'tablist');
+    tablist.setAttribute('aria-label', '书签与对比池');
+    const content = make('div', '', 'library-content');
+    content.id = 'library-view-content';
+    content.setAttribute('role', 'tabpanel');
+    content.tabIndex = 0;
+    const tabs = [['bookmarks', '书签', false], ['pool', '对比池', true]].map(([key, label, showPool]) => {
+      const tab = workspaceButton(label, () => { view.compare = showPool; render(true); });
+      tab.className = 'view-tab';
+      tab.id = 'library-tab-' + key;
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-controls', content.id);
+      tab.setAttribute('aria-selected', compare === showPool);
+      tab.tabIndex = compare === showPool ? 0 : -1;
+      return tab;
+    });
+    const selected = tabs[Number(compare)];
+    content.setAttribute('aria-labelledby', selected.id);
+    tablist.append(...tabs);
+    tablist.addEventListener('keydown', handleViewTabKey);
+    root.replaceChildren(controls, tablist, content);
+    if (focusTab) selected.focus({preventScroll: true});
+    if (!model) return content.append(make('p', '正在读取书签库…', 'muted'));
     for (const [label, save] of [['导入书签库', false], ['导出书签库', true]]) {
       controls.append(workspaceButton(label, () => sendAction({ export: save }, data => {
         if (!data?.written) return;
@@ -97,11 +116,9 @@ function initializeLibrary() {
       remove.disabled = !folder;
       controls.append(folders, workspaceButton('新建文件夹', () => edit('新建文件夹', name => sendAction({ type: 'add_folder', name }, setModel))), remove);
     }
-    const content = make('div', '', 'library-content');
     const list = make('aside', '', 'library-entries');
     const detail = make('div', '', 'library-preview');
     content.append(list, detail);
-    root.append(content);
     for (const item of compare ? model.pool : model.bookmarks) {
       if (!compare && folder && item.folder !== folder && !item.folder?.startsWith(folder + '/')) continue;
       const row = make('div', '', 'library-item');

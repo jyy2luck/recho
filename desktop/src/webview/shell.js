@@ -578,7 +578,7 @@ function drawWorkbenchTabs() {
       const [kind, id] = readTab(key);
       const [title, count] = tabTitle(key);
       const selected = group.active === key;
-      const row = make('div', '', 'workbench-tab' + (selected ? ' active' : ''));
+      const row = make('div', '', 'workbench-tab view-tab' + (selected ? ' active' : ''));
       row.dataset.tabId = key;
       row.setAttribute('role', 'presentation');
       const control = button(title, 'workbench-tab', key);

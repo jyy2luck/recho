@@ -75,6 +75,25 @@ function createTabLayout() {
   return {groups, get focused() { return focused; }, groupOf, focus, select, open, close, canMove, move};
 }
 
+function handleViewTabKey(event) {
+  const current = event.target.closest('[role="tab"]');
+  if (!current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const list = event.currentTarget;
+  const vertical = list.getAttribute('aria-orientation') === 'vertical';
+  const previous = vertical ? 'ArrowUp' : 'ArrowLeft';
+  const next = vertical ? 'ArrowDown' : 'ArrowRight';
+  const key = event.key;
+  if (![previous, next, 'Home', 'End'].includes(key)) return;
+  const tabs = [...list.querySelectorAll(':scope > [role="tab"]:enabled')];
+  const index = tabs.indexOf(current);
+  if (index < 0) return;
+  event.preventDefault();
+  const target = key === 'Home' ? tabs[0] : key === 'End' ? tabs.at(-1) :
+    tabs[(index + (key === previous ? -1 : 1) + tabs.length) % tabs.length];
+  target.focus();
+  target.click();
+}
+
 function installTabMiddleClose(root, onClose) {
   let pressed;
   root.addEventListener('mousedown', event => {

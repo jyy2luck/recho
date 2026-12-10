@@ -228,15 +228,47 @@ function initializeCertificates({send, copyText}) {
 
   function controls(...items) {
     const row = make('div', '', 'settings-row');
-    for (const [label, run, disabled = false, pressed] of items) {
+    for (const [label, run, disabled = false] of items) {
       const control = make('button', label);
       control.type = 'button';
       control.disabled = Boolean(pending || disabled);
-      if (pressed !== undefined) control.setAttribute('aria-pressed', pressed);
       control.addEventListener('click', typeof run === 'function' ? run : () => request(run));
       row.append(control);
     }
     return row;
+  }
+  function installationTabs(label, selected, choices, extra) {
+    const header = make('div', '', 'certificate-tab-header');
+    const tabs = make('div', '', 'view-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', label);
+    const panels = choices.map(([name, activate], index) => {
+      const tab = make('button', name, 'view-tab');
+      const active = index === selected;
+      tab.type = 'button';
+      tab.id = `certificate-${page}-tab-${index}`;
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', active);
+      tab.tabIndex = active ? 0 : -1;
+      tab.disabled = Boolean(pending && !active);
+      if (!active) tab.addEventListener('click', () => {
+        tab.focus({preventScroll: true});
+        activate();
+      });
+      const panel = make('div', '', 'certificate-tab-panel');
+      panel.id = `certificate-${page}-panel-${index}`;
+      panel.hidden = !active;
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-labelledby', tab.id);
+      tab.setAttribute('aria-controls', panel.id);
+      tabs.append(tab);
+      return panel;
+    });
+    tabs.addEventListener('keydown', handleViewTabKey);
+    panels[selected].append(...content.children);
+    header.append(tabs);
+    if (extra) header.append(extra);
+    content.append(header, ...panels);
   }
   function request(action, data = {}) {
     if (pending) return;
@@ -299,10 +331,6 @@ function initializeCertificates({send, copyText}) {
   }
   function local() {
     if (setup) content.append(make('p', '信任 Recho CA 后，调试时默认解密经过 Recho 的 HTTPS 流量。'));
-    content.append(controls(
-      ['自动', () => { manual = false; request('check'); }, manual === false, !manual],
-      ['手动', () => { manual = true; render(); }, manual, manual],
-    ));
     if (manual) {
       step('导出 CA 证书', '保存 Recho 的公开根证书。', controls(formats[0]));
       const mac = navigator.platform.startsWith('Mac');
@@ -410,6 +438,7 @@ function initializeCertificates({send, copyText}) {
   }
   function render() {
     if (!modal.open) return;
+    const restoreTabFocus = content.contains(document.activeElement) && document.activeElement.matches('.view-tab');
     const titles = {local: setup ? '首次 HTTPS 调试' : '安装 CA 证书到本机',
       details: 'CA 证书信息', exports: '导出 CA 证书'};
     title.textContent = confirmation?.label ?? titles[page] ?? `安装 CA 证书到 ${names[page]}`;
@@ -422,7 +451,13 @@ function initializeCertificates({send, copyText}) {
       footer.append(controls(['取消', () => finish()], ['确认', confirmation.action]));
     } else {
       switch (page) {
-        case 'local': local(); break;
+        case 'local':
+          local();
+          installationTabs('本机证书安装方式', Number(manual), [
+            ['自动', () => { manual = false; request('check'); }],
+            ['手动', () => { manual = true; render(); }],
+          ]);
+          break;
         case 'details': {
           const metadata = make('dl', '', 'certificate-metadata');
           if (certificate?.subject) {
@@ -438,16 +473,16 @@ function initializeCertificates({send, copyText}) {
         }
         case 'exports': content.append(controls(...formats, ['导出 Magisk 模块 (.zip)', 'export_magisk'])); break;
         case 'android': {
-          content.append(controls(
-            ['Wi-Fi 下载', () => { usb = false; visibleQr = 'download'; request('network'); }, !usb, !usb],
-            ['USB / ADB', () => { usb = true; request('android_devices'); }, usb, usb], formats[0],
-          ));
           const guide = '在 Android 设置中打开「安全 → 加密与凭据 → 安装证书 → CA 证书」，选择下载或发送到手机的证书。';
           if (usb) {
             androidUsb();
             step('第 1 步 · 安装 CA 证书', guide);
           } else wifi(true).append(make('p', guide));
           verify();
+          installationTabs('Android 证书安装方式', Number(usb), [
+            ['Wi-Fi 下载', () => { usb = false; visibleQr = 'download'; request('network'); }],
+            ['USB / ADB', () => { usb = true; request('android_devices'); }],
+          ], controls(formats[0]));
           break;
         }
         case 'ios':
@@ -479,6 +514,7 @@ function initializeCertificates({send, copyText}) {
     feedback.textContent = pending ? '正在处理…' : message?.error || message?.notice || '';
     feedback.className = message?.error ? 'settings-error' : 'settings-note';
     feedback.hidden = !feedback.textContent;
+    if (restoreTabFocus) content.querySelector('.view-tab[aria-selected="true"]')?.focus({preventScroll: true});
   }
   close.addEventListener('click', () => dismiss());
   modal.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });

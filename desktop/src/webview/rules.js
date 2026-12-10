@@ -53,7 +53,7 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
   });
 }
 
-function renderRules(target, {category = 'rules', part = category === 'breakpoint' ? 'rules' : 'files', rewriteKind = 'replaceRequest', capture, source, selections = new Map(), changed = false} = {}) {
+function renderRules(target, {category = 'rules', part = category === 'breakpoint' ? 'rules' : 'files', rewriteKind = 'replaceRequest', capture, source, selections = new Map(), changed = false, focusTabs = false} = {}) {
   const toolbar = make('header', '', 'workspace-toolbar rule-workspace-toolbar');
   const error = make('p', '', 'workspace-error rule-workspace-error');
   error.setAttribute('role', 'alert');
@@ -76,7 +76,7 @@ function renderRules(target, {category = 'rules', part = category === 'breakpoin
     area.append(sidebar, ruleTreeDivider(area, sidebar), editor);
   }
   target.replaceChildren(toolbar, error, area);
-  const view = {target, toolbar, error, actions, items, editor, search, part, category, rewriteKind, selections, closedGroups: new Set(), capture, changed};
+  const view = {target, toolbar, area, error, actions, items, editor, search, part, category, rewriteKind, selections, closedGroups: new Set(), capture, changed, focusTabs};
   if (part === 'templates') view.selected = selections.get(part);
   for (const other of ruleViews) if (!other.target.isConnected || other.target === target) ruleViews.delete(other);
   ruleViews.add(view);
@@ -169,25 +169,28 @@ ruleModal.addEventListener('close', () => {
 
 function switchRuleTab(view, part, category = 'rules') {
   if (view.part === part && view.category === category) return;
+  const focusTabs = view.toolbar.contains(document.activeElement) && document.activeElement.matches('.view-tab');
   withRuleConfirmation(view, () => {
     view.selections.set(view.part, view.selected);
-    renderRules(view.target, {part, category, selections: view.selections, changed: view.changed});
+    renderRules(view.target, {part, category, selections: view.selections, changed: view.changed, focusTabs});
   });
 }
 
 function drawRules(view) {
-  const {part, category, rewriteKind, toolbar, actions, items, search} = view;
+  const {part, category, rewriteKind, toolbar, area, actions, items, search} = view;
+  const focusTabs = toolbar.contains(document.activeElement) && document.activeElement.matches('.view-tab') ||
+    view.focusTabs && document.activeElement === document.body;
+  view.focusTabs = false;
   toolbar.replaceChildren();
   const switchTab = (nextPart, nextCategory) => switchRuleTab(view, nextPart, nextCategory);
   if (category !== 'breakpoint') {
-    const parts = make('div', '', 'workspace-toolbar rewrite-tabs');
-    parts.setAttribute('aria-label', '规则工作区');
+    const parts = workspaceTabList('规则工作区');
     for (const [key, label] of [['files', 'Rules'], ['values', 'Values'], ['templates', '模板管理']]) {
-      const tab = workspaceButton(label, () => switchTab(key));
-      tab.setAttribute('aria-pressed', String(part === key));
-      parts.append(tab);
+      const selected = (part === 'rules' ? 'files' : part) === key;
+      parts.append(workspaceTab(label, area, () => switchTab(key), selected));
     }
     toolbar.append(parts);
+    if (focusTabs) parts.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
   }
   if (category === 'breakpoint') {
     const current = view.data?.features?.[category] !== false;
@@ -774,7 +777,10 @@ function localRuleFields(form, entry, view) {
 }
 
 function scriptRuleActions(guided, entry, view) {
-  const tabs = make('div', '', 'workspace-toolbar');
+  const section = make('div');
+  const header = make('div', '', 'workspace-view-header');
+  const tabs = workspaceTabList('脚本阶段');
+  header.append(tabs);
   const editors = make('div');
   const controls = [];
   for (const [key, label, callback] of [['request', '请求前', 'onRequest'], ['response', '响应后', 'onResponse']]) {
@@ -792,10 +798,11 @@ function scriptRuleActions(guided, entry, view) {
     const jsValue = networkInput(advanced, 'JavaScript Value 名称或 ID', action.scriptValue);
     panel.append(advanced);
     advanced.open = Boolean(action.pythonValue || action.pythonReuse || action.script || action.scriptValue);
-    const tab = workspaceButton(label, () => {
+    const tab = workspaceTab(label, panel, () => {
       for (const control of controls) {
-        control.tab.setAttribute('aria-pressed', String(control.tab === tab));
-        control.panel.hidden = control.tab !== tab;
+        const selected = control.tab === tab;
+        selectWorkspaceTab(control.tab, control.panel, selected);
+        control.panel.hidden = !selected;
       }
     });
     tabs.append(tab);
@@ -809,9 +816,10 @@ function scriptRuleActions(guided, entry, view) {
   const layout = make('div', '', 'rule-script-layout');
   layout.append(editors, consolePanel);
   if (view?.selected === entry.id) {
-    tabs.append(make('small', '已保存规则的代码编辑会自动保存', 'muted'));
+    header.append(make('small', '已保存规则的代码编辑会自动保存', 'muted'));
   }
-  guided.append(tabs, layout);
+  section.append(header, layout);
+  guided.append(section);
   return {
     read(data) {
       for (const {key, python, pythonValue, reuse, js, jsValue} of controls) {

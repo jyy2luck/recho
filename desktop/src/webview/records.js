@@ -110,20 +110,6 @@ function initializeRecords({send, dialog, openTab}) {
     editor = null;
   }
 
-  function renderTabs(root) {
-    for (const state of drafts.values()) {
-      const tab = make('span', '', 'composer-tab');
-      const label = workspaceButton(state.draft.name || '未命名', () => activate(state));
-      label.setAttribute('role', 'tab');
-      label.setAttribute('aria-selected', String(editor === state && Boolean(state.panel?.isConnected) && !byId('workspace-page').hidden));
-      label.title = types[state.draft.kind];
-      const close = workspaceButton('×', () => closeDraft(state));
-      close.setAttribute('aria-label', '关闭请求 ' + (state.draft.name || '未命名'));
-      tab.append(label, close);
-      root.append(tab);
-    }
-  }
-
   function persist(state) {
     if (state.volatile || state.loading) return;
     clearTimeout(state.saveTimer);
@@ -410,17 +396,17 @@ function initializeRecords({send, dialog, openTab}) {
       drawScripts(state, root);
       return;
     }
-    const choice = make('nav', '', 'workspace-toolbar');
+    const choice = workspaceTabList('请求编辑器');
     const panel = make('div', '', 'workspace-editor');
     const tabs = {'参数': drawParameters, '请求体': drawBody, '请求头': (state, panel) => bound(state, panel, '请求头', 'headers', 'lines'),
       '授权': drawAuthorization, '脚本': drawScripts, '设置': drawHttpSettings};
     function display(name) {
       state.draft.editorTab = name;
-      for (const button of choice.children) button.setAttribute('aria-pressed', String(button.textContent === name));
+      for (const tab of choice.children) selectWorkspaceTab(tab, panel, tab.textContent === name);
       panel.replaceChildren();
       tabs[name](state, panel);
     }
-    for (const name of Object.keys(tabs)) choice.append(workspaceButton(name, () => display(name)));
+    for (const name of Object.keys(tabs)) choice.append(workspaceTab(name, panel, () => display(name)));
     root.append(choice, panel);
     display(tabs[state.draft.editorTab] ? state.draft.editorTab : '参数');
   }
@@ -711,10 +697,14 @@ function initializeRecords({send, dialog, openTab}) {
   function drawResponse(state) {
     const root = state.controls?.results;
     if (!root) return;
+    const focusTab = root.contains(document.activeElement) && document.activeElement.matches('.view-tab');
     root.replaceChildren();
     const response = state.response;
     if (!response && !state.progress && !state.events.length) return;
-    const nav = make('nav', '', 'workspace-toolbar');
+    const header = make('div', '', 'workspace-view-header');
+    const tabs = workspaceTabList('响应详情');
+    const tools = make('div', '', 'workspace-toolbar');
+    header.append(tabs, tools);
     const body = make('pre', '', 'composer-response-text');
     const cookies = (response?.headers || '').split(/\r?\n/)
       .filter(line => /^set-cookie:/i.test(line)).map(line => line.slice(line.indexOf(':') + 1).trim());
@@ -733,15 +723,11 @@ function initializeRecords({send, dialog, openTab}) {
     let tab = state.draft.responseTab;
     if (!(tab in choices)) tab = Object.keys(choices)[0];
     for (const key of Object.keys(choices)) {
-      const button = workspaceButton(key, () => { state.draft.responseTab = key; drawResponse(state); });
-      button.setAttribute('aria-pressed', String(tab === key));
-      nav.append(button);
+      tabs.append(workspaceTab(key, body, () => { state.draft.responseTab = key; drawResponse(state); }, tab === key));
     }
     const value = choices[tab] || '—';
     body.textContent = value;
     body.tabIndex = 0;
-    body.setAttribute('role', 'region');
-    body.setAttribute('aria-label', tab);
     if (tab === '响应体') {
       function showJson(format) {
         let output;
@@ -756,10 +742,11 @@ function initializeRecords({send, dialog, openTab}) {
         renderMatchSource(body);
       }
       showJson(false);
-      nav.append(workspaceButton('格式化 JSON', () => showJson(true)));
+      tools.append(workspaceButton('格式化 JSON', () => showJson(true)));
     }
-    nav.append(workspaceButton('复制', () => copyText(body.textContent)));
-    root.append(nav, body);
+    tools.append(workspaceButton('复制', () => copyText(body.textContent)));
+    root.append(header, body);
+    if (focusTab) tabs.querySelector('[aria-selected="true"]').focus({preventScroll: true});
   }
 
   function refreshComposerStatus(state) {
@@ -1178,5 +1165,5 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   return {open, entries, mount, close, save, openProto, openComparison, receive, prepare,
-    renderTabs, saveActive, closeActive, importText, flushPending, collectionChanged, unmount};
+    saveActive, closeActive, importText, flushPending, collectionChanged, unmount};
 }

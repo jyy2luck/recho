@@ -64,13 +64,6 @@
   background-size: 3px 100%;
   cursor: ew-resize;
 }
-[data-detail-position="bottom"] .detail-tabs {
-  flex: none;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-
 .detail-url-bar { display: flex; align-items: flex-start; gap: 5px; padding: 3px 8px; border-bottom: 1px solid var(--line); }
 .detail-url-area { position: relative; flex: 1; min-width: 0; }
 .detail-url {
@@ -103,6 +96,8 @@
   display: flex;
   flex-direction: column;
 }
+.detail-tabs { flex: none; overflow-x: auto; scrollbar-width: none; }
+.detail-tabs::-webkit-scrollbar { display: none; }
 
 :is(#message-divider, #message-divider-secondary) { background: linear-gradient(var(--line), var(--line)) center / 100% 3px no-repeat; cursor: ns-resize; touch-action: none; }
 :is(#message-divider, #message-divider-secondary):is(:hover, :active, :focus-visible) { background-image: linear-gradient(var(--focus), var(--focus)); }
@@ -142,21 +137,6 @@
 :is(#detail-response-actions, #detail-response-actions-secondary):is(:hover, [open]) summary { border-color: var(--focus); background: var(--hover); }
 :is(#detail-response-actions, #detail-response-actions-secondary) > div { inset-inline: auto 0; z-index: 3; }
 :is(#detail-response-actions, #detail-response-actions-secondary):not([open]) > div { display: none; }
-
-.detail-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 2px 8px 4px;
-  border-bottom: 1px solid var(--line);
-}
-
-.detail-tabs button {
-  flex: none;
-  min-height: 32px;
-  border-color: transparent;
-  background: transparent;
-}
 
 .detail-response-metrics {
   margin: 0;

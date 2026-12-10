@@ -52,7 +52,9 @@
 
 #certificate-dialog { width: min(600px, calc(100vw - 32px)); }
 #certificate-content { display: grid; gap: 10px; }
-#certificate-content [aria-pressed="true"] { background: var(--selected); color: var(--text); opacity: 1; }
+.certificate-tab-header { display: flex; align-items: end; gap: 8px; }
+.certificate-tab-header .view-tabs { flex: 1; }
+.certificate-tab-panel { display: grid; gap: 10px; }
 .certificate-step { padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; }
 .certificate-step p { margin: 5px 0; }
 .certificate-step .settings-row + .settings-row { margin-top: 4px; }
@@ -68,9 +70,8 @@
 .mcp-settings label { display: inline-flex; align-items: center; gap: 8px; }
 .mcp-settings code { overflow-wrap: anywhere; }
 .mcp-settings .workspace-toolbar { margin: 0; }
-.mcp-transport { justify-content: flex-end; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.mcp-transport { justify-content: flex-end; }
 .mcp-transport button { min-width: 68px; min-height: 28px; }
-.mcp-transport button[aria-pressed="true"] { background: var(--focus); color: var(--surface); }
 .mcp-options { min-width: 0; margin: 0; padding: 0; border: 0; display: grid; gap: 6px; }
 .mcp-options label { display: grid; grid-template-columns: 4.5em minmax(8em, auto); }
 .mcp-client-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
