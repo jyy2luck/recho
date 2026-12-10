@@ -13,6 +13,8 @@
   height: 100%;
   overflow: auto;
   overflow-anchor: none;
+  /* Keep WebKit's overlay scrollbar above striped rows. */
+  isolation: isolate;
 }
 
 :is(#capture-grid, #capture-grid-secondary):focus-visible { outline: none; }
