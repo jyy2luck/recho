@@ -77,10 +77,10 @@
                 <div class="filter-toolbar">
                   <div id="quick-filters" aria-label="快捷筛选"></div>
                   <div class="filter-actions">
-                    <select id="detail-position" aria-label="详情位置" title="详情位置">
-                      <option value="right">详情在右侧</option>
-                      <option value="bottom">详情在下方</option>
-                    </select>
+                    <div id="detail-position" class="detail-position" role="group" aria-label="详情位置">
+                      <button type="button" data-dock="right" aria-controls="capture-split" aria-pressed="true" aria-label="详情在右侧" title="详情在右侧"><span class="detail-position-icon" aria-hidden="true"></span></button>
+                      <button type="button" data-dock="bottom" aria-controls="capture-split" aria-pressed="false" aria-label="详情在下方" title="详情在下方"><span class="detail-position-icon" aria-hidden="true"></span></button>
+                    </div>
                     <button id="capture-column-toggle" type="button" aria-label="列选项" title="列选项" aria-controls="capture-column-options" aria-expanded="false"><i aria-hidden="true">&#xe8ec;</i></button>
                     <button data-action="conditions" aria-pressed="true" aria-controls="conditions">条件筛选</button>
                   </div>

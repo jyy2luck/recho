@@ -473,10 +473,13 @@ const detailDock = initializeDetailDock({
   isVisible: () => inspectorVisible,
   close: closeInspector,
   fitColumns: () => captures.fitColumns(),
+  onPositionChange: setDetailPosition,
 });
-byId('detail-position').addEventListener('change', () => {
-  detailPosition[tabs.groups.length === 2 ? 'split' : 'single'] = byId('detail-position').value;
-});
+function setDetailPosition(position) {
+  detailPosition[tabs.groups.length === 2 ? 'split' : 'single'] = position;
+  detailDock.setPosition(position);
+  secondaryTraffic?.setDetailPosition(position);
+}
 function updateSidebarVisibility() {
   byId('workbench').classList.toggle('sidebar-collapsed', !sidebarVisible);
   updatePaneToggle('sidebar-toggle', '侧边栏', sidebarVisible);

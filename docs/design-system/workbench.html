@@ -542,8 +542,21 @@ body {
 .foot-context { margin-right: 3px; }
 .dialog::backdrop, dialog::backdrop { background: #0005; }
 #notice { box-shadow: 0 5px 18px #0004; }
-.detail-dock > summary { min-width: 30px; padding-inline: 6px; }
-.detail-dock .popover { right: 0; left: auto; }
+.detail-position { display: flex; gap: 3px; }
+.detail-position button { display: grid; min-width: 34px; place-items: center; padding-inline: 6px; }
+.detail-position button[aria-pressed="true"] { background: var(--active); }
+@media (forced-colors: active) {
+  .detail-position button[aria-pressed="true"] { border-color: Highlight; }
+}
+.detail-position-icon { position: relative; width: 16px; height: 14px; border: 1px solid currentColor; border-radius: 2px; overflow: hidden; }
+.detail-position-icon::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 55%;
+  border-inline-start: 1px solid currentColor;
+  background: color-mix(in srgb, currentColor 24%, transparent);
+}
+[data-dock="bottom"] > .detail-position-icon::after { inset: 55% 0 0; border-inline-start: 0; border-block-start: 1px solid currentColor; }
 .is-split .pane-content.capture.dock-bottom {
   grid-template-columns: 188px minmax(0,1fr);
 }
@@ -630,7 +643,6 @@ body {
   .is-split .dock-right .c-status { width: 53px; }
 }
 @container (max-width: 490px) {
-  .capture .detail-dock > summary span { display: none; }
   .is-split .capture-tools .capture-save > summary span, .is-split .capture-tools .archive { display: none; }
   .is-split .c-time, .is-split .traffic :is(th,td):nth-last-child(2) { display: none; }
   .is-split .traffic table { min-width: 245px; }
@@ -912,10 +924,11 @@ function renderCapture(target, tab) {
         <label class="capture-search">${icon("search", true)}<input data-capture-search type="search" placeholder="搜索请求、方法、状态" aria-label="搜索请求、方法、状态" value="${esc(tab.query)}"></label>
         ${popup("quick-filter-" + key, icon("filter_list", true) + (tab.filter ? `<span class="filter-value">${tab.filter}xx</span>` : ""), '<p class="popover-label">按状态码筛选</p>' + ["全部状态", "2xx", "3xx", "4xx", "5xx"].map((name, index) => button(name, `data-filter="${index ? index + 1 : ""}"`)).join(""), "capture-filter", "条件筛选")}
         ${popup("save-mode-" + key, `<span>${mode}</span>${icon("expand_more", true)}`, workflows.map((item) => button(item, `data-mode="${item}"`)).join(""), "capture-save", "抓包保存")}
-        ${popup("detail-dock-" + key, icon(dock === "right" ? "vertical_split" : "horizontal_split", true) + "<span>详情位置</span>",
-          [["right", "右侧", "vertical_split"], ["bottom", "下方", "horizontal_split"]].map(([side, label, graphic]) =>
-            button(label + (dock === side ? icon("check", true) : ""), `data-dock="${side}" aria-pressed="${dock === side}"`, graphic)).join(""),
-          "detail-dock", "详情位置")}
+        <div class="detail-position" role="group" aria-label="详情位置">
+          ${[["right", "详情在右侧"], ["bottom", "详情在下方"]].map(([side, label]) =>
+            button('<span class="detail-position-icon" aria-hidden="true"></span>',
+              `data-dock="${side}" aria-pressed="${dock === side}" aria-label="${label}" title="${label}"`)).join("")}
+        </div>
         ${iconButton("archive", "归档捕获", 'data-command="archive"').replace("icon-button", "icon-button archive")}
         ${iconButton("delete_outline", "清空捕获", 'data-command="clear"')}
       </div>
@@ -1237,7 +1250,7 @@ document.addEventListener("click", (event) => {
     dockPosition[split ? "split" : "single"] = dock;
     active.inspect = true;
     render();
-    panel.querySelector(".detail-dock summary")?.focus();
+    panel.querySelector(`[data-dock="${dock}"]`)?.focus({ preventScroll: true });
   } else if (request || response) {
     if (request) active.requestTab = request;
     else active.responseTab = response;

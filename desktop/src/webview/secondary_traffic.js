@@ -98,6 +98,7 @@ function createSecondaryTraffic() {
     isVisible: () => detailVisible,
     close: () => setInspector(false),
     fitColumns: () => traffic.fitColumns(),
+    onPositionChange: setDetailPosition,
   });
 
   function setInspector(visible) {
@@ -157,10 +158,6 @@ function createSecondaryTraffic() {
       searchTimer = setTimeout(() => loadHistory(), 150);
     } else applySearch();
   });
-  position.addEventListener('change', () => {
-    detailPosition.split = position.value;
-    detailDock.setPosition(position.value);
-  });
   detailToggle.addEventListener('click', () => setInspector(!detailVisible));
   setInspector(false);
 
@@ -169,6 +166,7 @@ function createSecondaryTraffic() {
     get key() { return key; },
     getSelected: traffic.getSelected,
     refreshActions,
+    setDetailPosition: dock.setPosition,
     show(nextKey, split) {
       dock.setPosition(detailPosition[split ? 'split' : 'single']);
       if (nextKey === key) return;

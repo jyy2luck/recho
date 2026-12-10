@@ -85,16 +85,17 @@ function detailElapsed(start, end) {
   return duration >= 0 ? `${duration} ms` : '—';
 }
 
-function initializeDetailDock({getElement = id => document.getElementById(id), resizeWith, isVisible, close, fitColumns}) {
+function initializeDetailDock({getElement = id => document.getElementById(id), resizeWith, isVisible, close, fitColumns, onPositionChange}) {
   const splitPane = getElement('capture-split');
-  const positionSelect = getElement('detail-position');
+  const positions = getElement('detail-position').querySelectorAll('[data-dock]');
   const divider = getElement('detail-divider').querySelector('.pane-resize');
   const detail = getElement('detail');
   const messageDivider = getElement('message-divider');
-  const axis = () => positionSelect.value === 'bottom' ? 'y' : 'x';
-  function apply() {
-    const bottom = axis() === 'y';
-    splitPane.dataset.detailPosition = bottom ? 'bottom' : 'right';
+  const axis = () => splitPane.dataset.detailPosition === 'bottom' ? 'y' : 'x';
+  function setPosition(position) {
+    splitPane.dataset.detailPosition = position;
+    for (const button of positions) button.setAttribute('aria-pressed', button.dataset.dock === position);
+    const bottom = position === 'bottom';
     divider.setAttribute('aria-orientation', bottom ? 'horizontal' : 'vertical');
     divider.setAttribute('aria-label', bottom ? '调整详情面板高度' : '调整详情面板宽度');
     messageDivider.setAttribute('aria-orientation', bottom ? 'vertical' : 'horizontal');
@@ -115,14 +116,9 @@ function initializeDetailDock({getElement = id => document.getElementById(id), r
       `${Math.min(70, Math.max(28, size / available * 100))}%`);
   }, -1, axis);
   divider.addEventListener('dblclick', fitColumns);
-  positionSelect.addEventListener('change', apply);
-  apply();
-  return {
-    setPosition(position) {
-      positionSelect.value = position;
-      apply();
-    },
-  };
+  for (const button of positions) button.addEventListener('click', () => onPositionChange(button.dataset.dock));
+  setPosition(splitPane.dataset.detailPosition ?? 'right');
+  return {setPosition};
 }
 
 let detailRequestNumber = 0;
