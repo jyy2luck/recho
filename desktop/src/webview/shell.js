@@ -762,13 +762,15 @@ installTabDragging(layoutRoot, tabs, key => {
   refreshWorkbench();
   focusTab(key);
 });
+installTabMiddleClose(layoutRoot, closeWorkbenchTab);
 resizeWith(byId('workspace-divider'), () => byId('workbench-pane-0').clientWidth, width => {
   const fraction = Math.max(.33, Math.min(.67, width / layoutRoot.clientWidth));
   layoutRoot.style.setProperty('--workspace-split-width', fraction * 100 + '%');
   byId('workspace-divider').setAttribute('aria-valuenow', Math.round(fraction * 100));
 }, 1);
 for (const event of ['pointerdown', 'focusin']) {
-  layoutRoot.addEventListener(event, ({target}) => {
+  layoutRoot.addEventListener(event, ({target, button}) => {
+    if (button === 1 && target.closest('[data-tab-id]')) return;
     const pane = target.closest('[data-pane]');
     if (!pane || tabs.focused === Number(pane.dataset.pane)) return;
     if (tabs.focus(Number(pane.dataset.pane))) updateWorkbenchFocus();

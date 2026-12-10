@@ -75,6 +75,21 @@ function createTabLayout() {
   return {groups, get focused() { return focused; }, groupOf, focus, select, open, close, canMove, move};
 }
 
+function installTabMiddleClose(root, onClose) {
+  let pressed;
+  root.addEventListener('mousedown', event => {
+    if (event.button !== 1) return;
+    pressed = event.target.closest('[data-tab-id]');
+    if (pressed) event.preventDefault();
+  });
+  document.addEventListener('mouseup', event => {
+    if (event.button !== 1) return;
+    const tab = pressed;
+    pressed = null;
+    if (tab && tab === event.target.closest?.('[data-tab-id]')) onClose(tab.dataset.tabId);
+  });
+}
+
 function installTabDragging(root, layout, onMove) {
   let drag;
   let mark;

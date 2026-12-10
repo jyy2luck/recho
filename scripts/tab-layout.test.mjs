@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { runInThisContext } from "node:vm";
+import { runInNewContext, runInThisContext } from "node:vm";
 
 const tabLayoutSource = readFileSync(new URL("../desktop/src/webview/tab_layout.js", import.meta.url), "utf8");
 const createTabLayout = runInThisContext(`${tabLayoutSource}\ncreateTabLayout;`);
@@ -61,4 +61,28 @@ test("background opening and a no-op move preserve both active tabs and the focu
     {tabs: ["规则"], active: "规则"},
   ]);
   assert.equal(layout.focused, 1);
+});
+
+test("middle-click closes only the tab where the middle button was pressed and released", () => {
+  let hit;
+  const eventTarget = () => Object.assign(new EventTarget(), { closest: () => hit });
+  const strip = eventTarget();
+  const document = eventTarget();
+  const installTabMiddleClose = runInNewContext(`${tabLayoutSource}\ninstallTabMiddleClose;`, { document });
+  const closed = [];
+  installTabMiddleClose(strip, id => closed.push(id));
+  const first = { dataset: { tabId: "规则" } };
+  const next = { dataset: { tabId: "历史" } };
+  const middle = (target, type, tab) => {
+    hit = tab;
+    const event = Object.assign(new Event(type, { cancelable: true }), { button: 1 });
+    return target.dispatchEvent(event);
+  };
+  assert.equal(middle(strip, "mousedown", first), false);
+  middle(document, "mouseup", next);
+  middle(document, "mouseup", first);
+  assert.deepEqual(closed, []);
+  middle(strip, "mousedown", next);
+  middle(document, "mouseup", next);
+  assert.deepEqual(closed, ["历史"]);
 });

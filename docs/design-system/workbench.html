@@ -1187,6 +1187,7 @@ const commands = {
 };
 
 function focusFromEvent(event) {
+  if (event.button === 1 && event.target.closest("[data-tab-id]")) return;
   const pane = event.target.closest(".work-pane");
   if (pane && split) focusPane(Number(pane.dataset.pane));
 }
@@ -1375,6 +1376,7 @@ document.addEventListener("pointerdown", (event) => {
 });
 window.addEventListener("resize", () => closeTabMenu());
 installTabDragging(layout, tabLayout, () => renderTabLayout(true));
+installTabMiddleClose(layout, closeTab);
 renderTabLayout();
 
 
