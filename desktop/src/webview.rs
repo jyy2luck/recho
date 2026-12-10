@@ -333,31 +333,45 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     let ipc_commands = commands.clone();
     let replies = event_loop.create_proxy();
     let ipc_replies = replies.clone();
-    #[cfg(windows)]
-    let mut context = wry::WebContext::new(Some(directory.join("webview2")));
-    #[cfg(windows)]
-    let builder = WebViewBuilder::new_with_web_context(&mut context);
-    #[cfg(target_os = "macos")]
-    let builder = WebViewBuilder::new();
     let html = page(theme, saved_columns.as_ref());
-    // The initialization script keeps cached drafts outside WebView2's HTML size limit.
     let rule_workspace_script = format!(
         "window.rechoRuleWorkspace = JSON.parse({});",
         serde_json::to_string(&serde_json::to_string(&rule_workspace)?)?
     );
-    // WebView2 reports NavigateToString's data URL before committing about:blank.
     #[cfg(windows)]
-    let page_url = format!(
-        "data:text/html;charset=utf-8;base64,{}",
-        STANDARD.encode(&html)
-    );
+    let mut context = wry::WebContext::new(Some(directory.join("webview2")));
+    #[cfg(windows)]
+    let builder = {
+        use std::borrow::Cow;
+        use wry::WebViewBuilderExtWindows as _;
+
+        const PAGE_URL: &str = "recho://localhost/";
+        // WebView2's NavigateToString cannot load the bundled page once it exceeds 2 MB.
+        WebViewBuilder::new_with_web_context(&mut context)
+            .with_https_scheme(true)
+            .with_custom_protocol("recho".into(), move |_, request| {
+                let mut response = http::Response::new(Cow::Borrowed(&[][..]));
+                if request.method() == http::Method::GET && request.uri() == PAGE_URL {
+                    *response.body_mut() = Cow::Owned(html.as_bytes().to_vec());
+                    response.headers_mut().insert(
+                        http::header::CONTENT_TYPE,
+                        http::HeaderValue::from_static("text/html; charset=utf-8"),
+                    );
+                } else {
+                    *response.status_mut() = http::StatusCode::NOT_FOUND;
+                }
+                response
+            })
+            .with_url(PAGE_URL)
+    };
+    #[cfg(target_os = "macos")]
+    let builder = WebViewBuilder::new().with_html(html);
     let webview = builder
-        .with_html(html)
         .with_initialization_script(&rule_workspace_script)
         .with_incognito(true)
-        .with_navigation_handler(move |url| {
+        .with_navigation_handler(|url| {
             #[cfg(windows)]
-            if url == page_url {
+            if url == "https://recho.localhost/" {
                 return true;
             }
             url == "about:blank"
