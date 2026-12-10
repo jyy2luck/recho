@@ -329,6 +329,9 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .workbench-tab:hover { background: var(--hover); }
 .workbench-tab > button { min-height: 30px; min-width: 0; border-color: transparent; border-radius: 6px; background: transparent; }
 .workbench-tab > button[role="tab"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+.tab-caption { display: inline-grid; max-inline-size: 100%; text-align: center; font-family: Recho Tabular, Geist, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+.tab-caption::before { content: attr(data-width-label); visibility: hidden; }
+.tab-caption::before, .tab-caption > span { grid-area: 1 / 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 .workbench-tab > button:focus-visible, .workbench-new summary:focus-visible, .chrome-action:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 #workspace-layout[data-tab-dragging], #workspace-layout[data-tab-dragging] button { cursor: grabbing; }
 [data-tab-drag-source] { opacity: .45; }

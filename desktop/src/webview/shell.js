@@ -553,6 +553,15 @@ function keepPanel(node, parent) {
   if (node.parentElement !== parent) parent.append(node);
 }
 
+function setCaptureTabCount(tab, count) {
+  const counter = tab.querySelector('.tab-count');
+  const full = String(count);
+  if (counter.title === full) return;
+  counter.textContent = count < 10_000 ? `(${full})` : '(1万+)';
+  counter.title = full;
+  tab.setAttribute('aria-label', `${tab.dataset.title} (${full})`);
+}
+
 function drawWorkbenchTabs() {
   const signature = JSON.stringify(tabs.groups.map(({tabs: keys, active}) =>
     [active, keys.map(key => [key, tabTitle(key)[0]])]));
@@ -572,9 +581,18 @@ function drawWorkbenchTabs() {
       const row = make('div', '', 'workbench-tab' + (selected ? ' active' : ''));
       row.dataset.tabId = key;
       row.setAttribute('role', 'presentation');
-      const control = button(count === undefined ? title : title + ' (' + count + ')', 'workbench-tab', key);
+      const control = button(title, 'workbench-tab', key);
       control.dataset.title = title;
       control.title = title;
+      if (count !== undefined) {
+        const caption = make('span', '', 'tab-caption');
+        caption.dataset.widthLabel = `${title} (${captureLimits.at(-1)})`;
+        const label = make('span', `${title} `);
+        label.append(make('span', '', 'tab-count'));
+        caption.append(label);
+        control.replaceChildren(caption);
+        setCaptureTabCount(control, count);
+      }
       control.setAttribute('role', 'tab');
       control.setAttribute('aria-selected', selected);
       control.setAttribute('aria-haspopup', 'menu');
@@ -1266,7 +1284,7 @@ function updateActiveTab(id) {
   const key = 'capture:' + id;
   const group = groups.get(id);
   for (const tab of layoutRoot.querySelectorAll('[data-action="workbench-tab"]')) {
-    if (tab.dataset.value === key) tab.textContent = group.name + ' (' + group.rows.size + ')';
+    if (tab.dataset.value === key) setCaptureTabCount(tab, group.rows.size);
   }
 }
 function section(title, content) {

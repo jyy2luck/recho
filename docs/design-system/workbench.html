@@ -367,6 +367,9 @@ body {
 }
 .pane-head .tab-open { padding: 3px 9px 3px 11px; height: 36px; font-weight: 550; }
 .pane-head .tab-open i { font-size: 16px; }
+.pane-head .tab-caption { display: inline-grid; max-inline-size: 100%; text-align: center; font-variant-numeric: tabular-nums; }
+.pane-head .tab-caption::before { content: attr(data-width-label); visibility: hidden; }
+.pane-head .tab-caption::before, .pane-head .tab-caption > span { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pane-head .tab-side {
   flex: none;
   min-width: 21px;
@@ -1018,8 +1021,12 @@ function render() {
       const tab = opened.get(key);
       const selected = id === key;
       const label = esc(tab.label);
+      const count = tab.type === "capture" ? tab.rows.length : undefined;
+      const title = count === undefined ? label : `${label} (${count})`;
+      const caption = count === undefined ? `<span class="tab-name">${label}</span>` :
+        `<span class="tab-caption" data-width-label="${label} (3000)"><span>${label} <span title="${count}">(${count < 10_000 ? count : "1万+"})</span></span></span>`;
       return `<div class="tab${selected ? " is-active" : ""}" data-tab-id="${key}" role="presentation">
-        <button class="tab-open" id="tab-${key}" type="button" role="tab" title="${label}" aria-haspopup="menu" aria-controls="pane-content-${index}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" data-tab="${key}">${icon(tab.icon, true)}<span class="tab-name">${label}</span></button>
+        <button class="tab-open" id="tab-${key}" type="button" role="tab" title="${label}" aria-label="${title}" aria-haspopup="menu" aria-controls="pane-content-${index}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" data-tab="${key}">${icon(tab.icon, true)}${caption}</button>
         ${key === "capture" ? "" : iconButton("close", "关闭 " + label, `data-close-tab="${key}"`).replace("icon-button", "tab-close")}
       </div>`;
     }).join("");
