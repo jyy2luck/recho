@@ -36,7 +36,6 @@ button:disabled { cursor: default; opacity: .55; }
 button, input, select, textarea { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 30px; padding: 4px 10px; white-space: nowrap; }
 button:hover, summary:hover { background: var(--soft); }
-button[aria-current=true]:hover { filter: brightness(.97); }
 button:focus-visible, summary:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 input, select, textarea { padding: 6px 9px; min-width: 0; }
 input[type=checkbox] { accent-color: var(--accent); }
@@ -51,9 +50,7 @@ i.ico { font: normal 18px/1 "Recho Icons"; display: inline-block; flex: none; fo
 .primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
 .status-dot { width: 7px; height: 7px; display: inline-block; flex: none; border-radius: 50%; background: var(--green); }
 .status-dot.off { background: var(--orange); }
-.app-nav, .tabbar, .tabs, .tab, .global-tools { display: flex; align-items: center; min-width: 0; }
-.app-nav button { background: transparent; border-color: transparent; justify-content: flex-start; }
-.app-nav button[aria-current=true] { background: var(--active); color: var(--green); font-weight: 600; }
+.app-nav, .tabbar, .tabs, .tab { display: flex; align-items: center; min-width: 0; }
 .tabbar { gap: 6px; }
 .tabs { overflow: auto; scrollbar-width: thin; }
 .tab { min-width: 0; flex: none; }
@@ -62,15 +59,12 @@ i.ico { font: normal 18px/1 "Recho Icons"; display: inline-block; flex: none; fo
 .tab-open .tab-name { overflow: hidden; text-overflow: ellipsis; }
 .tab-close { min-height: 26px; height: 26px; width: 26px; padding: 0; color: var(--muted); }
 .tab-close:hover { background: var(--active); }
-.global-tools { gap: 8px; justify-content: flex-end; }
-.global-tools .connection { gap: 8px; }
 details.popup { position: relative; flex: none; }
 .popup > summary { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; background: var(--panel); white-space: nowrap; }
 .popup > summary:hover, .popup[open] > summary { background: var(--active); }
 .new-menu > summary { width: 31px; padding: 0; background: transparent; border-color: transparent; }
 .popover { position: absolute; z-index: 12; top: calc(100% + 5px); left: 0; min-width: 172px; max-width: calc(100vw - 20px); padding: 5px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 28px #16161626; }
 .popup:not([open]) > .popover { display: none; }
-.global-tools .popover { left: auto; right: 0; min-width: 194px; }
 .popover button { border: 0; width: 100%; justify-content: flex-start; }
 .popover hr { margin: 5px 4px; border: 0; border-top: 1px solid var(--line); }
 .popover-label { margin: 6px 8px 3px; color: var(--muted); }
@@ -344,42 +338,8 @@ body {
   display: grid;
   height: 100dvh;
   overflow: hidden;
-  grid-template-rows: 52px minmax(0,1fr) 32px;
+  grid-template-rows: minmax(0,1fr) 32px;
 }
-.top {
-  position: relative;
-  z-index: 5;
-  display: grid;
-  grid-template-columns: 190px minmax(0,1fr) auto;
-  align-items: center;
-  gap: 12px;
-  padding: 0 14px 0 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bar);
-}
-.brandplate {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 9px;
-}
-.brandplate img {
-  width: 27px;
-  height: 27px;
-  filter: grayscale(1);
-}
-.brandplate strong {
-  font-size: 15px;
-  letter-spacing: -.025em;
-  font-weight: 650;
-}
-#workspace-top {
-  margin-left: 6px;
-  padding: 4px 8px;
-  min-height: 32px;
-  background: var(--panel);
-}
-#workspace-top .ico { font-size: 17px; }
 .pane-head .tabbar { align-self: end; min-height: 42px; }
 .pane-head .tabs { align-self: stretch; align-items: end; gap: 3px; }
 .pane-head .tab {
@@ -424,7 +384,6 @@ body {
 .pane-head .tab-close { margin-right: 3px; }
 .pane-head .new-menu > summary { background: var(--bar); color: var(--text); }
 .pane-head .new-menu > summary:hover, .pane-head .new-menu[open] > summary { background: var(--active); }
-.top .global-tools { justify-self: end; }
 .split-button { font-weight: 600; }
 .split-button[aria-pressed=true] {
   background: var(--active);
@@ -433,30 +392,41 @@ body {
 .split-button[aria-pressed=true]:hover { background: var(--soft); }
 .a-body {
   display: grid;
-  grid-template-columns: 59px minmax(0,1fr);
+  --rail-width: 44px;
+  grid-template-columns: var(--rail-width) minmax(0,1fr);
   min-height: 0;
 }
-.a-body .app-nav {
+.a-body:has(.rail-toggle[aria-expanded=true]) {
+  --rail-width: 144px;
+  --rail-alignment: flex-start;
+  --rail-label-display: inline;
+}
+.app-nav {
   flex-direction: column;
   align-items: stretch;
   gap: 4px;
-  padding: 8px 4px;
+  padding: 4px;
   background: var(--bar);
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
+  z-index: 15;
 }
-.a-body .app-nav button {
-  justify-content: center;
-  min-height: 47px;
-  padding: 4px 0;
-  gap: 4px;
-  flex-direction: column;
-  font-size: 13px;
-  font-weight: 500;
+.app-nav > button, .app-nav > .popup > summary {
+  justify-content: var(--rail-alignment, center);
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border-color: transparent;
+  background: transparent;
 }
-.a-body .app-nav button:hover { background: var(--soft); }
-.a-body .app-nav button[aria-current=true] { background: var(--active); }
-.a-body .app-nav button .ico { font-size: 18px; }
-.a-body .app-nav .nav-workspace { display: none; }
+.app-nav > button:hover, .app-nav > .popup > summary:hover { background: var(--soft); }
+.app-nav > .popup[open] > summary { background: var(--active); }
+.app-nav > .popup > .popover { inset: auto auto 0 calc(100% + 5px); min-width: min(194px, calc(100vw - var(--rail-width) - 8px)); }
+.app-nav .ico { font-size: 16px; }
+.rail-label { display: var(--rail-label-display, none); }
+.rail-spacer { flex: 1; }
+.rail-status { display: inline-flex; position: relative; }
+.rail-status .status-dot { position: absolute; inset-block-start: 0; inset-inline-end: -3px; }
+.app-nav > .rail-toggle { justify-content: center; }
 #split-layout {
   --left-share: 56%;
   display: grid;
@@ -687,33 +657,19 @@ body {
   }
 }
 @media(max-width: 959px) {
-  .top { grid-template-columns: auto minmax(0,1fr) auto; gap: 6px; }
-  .brandplate strong { display: none; }
   #split-layout.is-split { grid-template-columns: minmax(0,1fr); }
   #split-layout.is-split > .work-pane:not(.is-focused), #split-layout.is-split > .split-divider { display: none; }
   .is-split .pane-head .pane-switch { display: inline-flex; }
   .is-split .pane-head .pane-focus:has(~ .pane-switch) { display: none; }
 }
 @media(max-width: 650px) {
-  body { grid-template-rows: 80px minmax(0,1fr) 32px; }
-  .top { grid-template-columns: minmax(0,1fr) auto; grid-template-rows: 38px 42px; padding: 0 6px; }
-  .top .global-tools { grid-area: 1/2; gap: 4px; }
   .pane-head .tabbar { grid-area: 2/1/3/-1; justify-content: flex-start; }
-  .a-body { grid-template-columns: 46px minmax(0,1fr); }
-  .a-body .app-nav button span { white-space: normal; line-height: 1.05; }
   #split-layout:not(.is-split) .pane-content.capture { display: flex; flex-direction: column; }
   #split-layout:not(.is-split) .pane-content.capture .traffic { min-height: 42%; flex: 1; }
   #split-layout:not(.is-split) .pane-content.capture .inspector { height: 46%; border-left: 0; border-top: 1px solid var(--line); }
-  .global-tools .connection span:not(.status-dot) { display: none; }
   .capture-tools { padding: 6px; }
 }
-@media (max-width: 370px) {
-  .brandplate img { display: none; }
-  #workspace-top { margin-left: 0; }
-}
 
-.top { grid-template-columns: minmax(0, 1fr) auto; }
-.top .global-tools { grid-column: 2; grid-row: 1; }
 #split-layout { position: relative; }
 #split-layout > .work-pane { grid-template-rows: 42px minmax(0,1fr); }
 #split-layout:not(.is-split) .pane-head { display: flex; }
@@ -740,23 +696,11 @@ body {
 }
 #tab-menu { position: fixed; top: auto; left: auto; z-index: 30; }
 #tab-menu button[aria-disabled=true] { color: var(--muted); opacity: .55; cursor: default; }
-@media(max-width: 650px) {
-  body { grid-template-rows: 49px minmax(0,1fr) 32px; }
-  .top { grid-template-rows: auto; }
-  .top .global-tools { grid-column: 2; grid-row: 1; }
-}
 </style>
 </head>
 <body>
-<header class="top">
-  <div class="brandplate">
-    <img src="../../desktop/assets/icons/recho.png" alt=""><strong>recho</strong>
-    <button id="workspace-top" type="button" data-tab="capture"><i class="ico" aria-hidden="true">dashboard</i>工作区</button>
-  </div>
-  <div class="global-tools" aria-label="应用命令"></div>
-</header>
 <div class="a-body">
-  <nav class="app-nav" aria-label="工作区入口"></nav>
+  <nav id="app-nav" class="app-nav" aria-label="工作区入口"></nav>
   <main id="split-layout" aria-label="工作台"><section class="work-pane" data-pane="0"><header class="pane-head" hidden></header><div id="pane-content-0" class="pane-content" role="region"></div></section><div class="split-divider" role="separator" tabindex="0" aria-label="调整分屏宽度" aria-controls="pane-content-0" aria-orientation="vertical" aria-valuemin="38" aria-valuemax="66" aria-valuenow="56" aria-valuetext="左侧占 56%"></div><section class="work-pane" data-pane="1"><header class="pane-head" hidden></header><div id="pane-content-1" class="pane-content" role="region"></div></section></main>
 </div>
 <footer class="status" aria-label="工作台状态"></footer>
@@ -818,6 +762,7 @@ tabLayout.open("capture");
 const paneNames = ["左侧", "右侧"];
 const dockPosition = { single: "right", split: "bottom" };
 let running = true;
+let railExpanded = false;
 let systemProxy = false;
 let port = 9090;
 let mode = workflows[0];
@@ -836,16 +781,21 @@ const divider = layout.querySelector(".split-divider");
 let panel = paneContents[0];
 const dialog = document.querySelector("#shell-dialog");
 const nav = document.querySelector(".app-nav");
-const tools = document.querySelector(".global-tools");
 const footer = document.querySelector(".status");
 
 function renderChrome() {
+  const railLabel = (label) => `<span class="rail-label">${label}</span>`;
+  const toggleLabel = railExpanded ? "收起应用侧栏" : "展开应用侧栏";
   nav.innerHTML = Object.entries(tabsById).map(([id, tab]) => {
-    const label = id === "capture" ? "工作区" : tab.label;
-    return button(`<span>${label}</span>`, `data-tab="${id}" ${id === "capture" ? 'class="nav-workspace"' : ""} aria-current="${current === id}" aria-label="${label}" title="${label}"`, tab.icon);
-  }).join("");
-  tools.innerHTML = `<button type="button" class="connection" data-command="connection" aria-label="连接设置"><span class="status-dot ${running ? "" : "off"}"></span><span>连接</span>${icon("expand_more", true)}</button>` +
-    popup("commands", icon("menu", true) + "<span>菜单</span>",
+    const label = id === "capture" ? "工作区" : id === "history" ? "全部历史" : tab.label;
+    return button(railLabel(label), `data-tab="${id}" aria-label="${label}" title="${label}"`, id === "capture" ? "dashboard" : tab.icon);
+  }).join("") + '<span class="rail-spacer"></span>' +
+    popup("connection-menu", `<span class="rail-status" aria-hidden="true">${icon("link")}<span class="status-dot ${running ? "" : "off"}"></span></span>` + railLabel("连接"),
+      `<p class="popover-label">代理地址 127.0.0.1:${port}</p>` +
+      button("连接设置", 'data-command="connection"', "settings") +
+      button("复制代理地址", 'data-command="copy"', "content_copy") +
+      button("安装 CA 证书", 'data-command="certificate"', "verified_user"), "", "连接") +
+    popup("commands", icon("menu", true) + railLabel("菜单"),
       button("导入捕获记录", 'data-command="import"', "file_upload") +
       button("导出 HAR", 'data-command="export"', "file_download") +
       "<hr>" + button("连接设置", 'data-command="connection"', "settings") +
@@ -853,7 +803,10 @@ function renderChrome() {
       button("调试工具", 'data-tab="tools"', "build") +
       "<hr>" + button("切换浅色／深色", 'data-command="appearance"', "contrast") +
       button("关于 Recho", 'data-command="about"', "info_outline"),
-      "app-menu", "菜单");
+      "app-menu", "菜单") +
+    button(railLabel("设置"), 'data-command="connection" aria-label="设置" title="设置"', "settings") +
+    button("", `class="rail-toggle" data-command="toggle-rail" aria-controls="app-nav" aria-expanded="${railExpanded}" aria-label="${toggleLabel}" title="${toggleLabel}"`,
+      railExpanded ? "chevron_left" : "chevron_right");
 }
 
 function statusStyle(code) {
@@ -1075,7 +1028,6 @@ function focusPane(index, refresh = true) {
   panel = paneContents[index];
   if (refresh) {
     paneElements.forEach((pane, paneIndex) => pane.classList.toggle("is-focused", paneIndex === index));
-    renderChrome();
     renderFooter();
   }
 }
@@ -1140,6 +1092,11 @@ function connection() {
 
 const commands = {
   connection,
+  "toggle-rail": () => {
+    railExpanded = !railExpanded;
+    renderChrome();
+    nav.querySelector(".rail-toggle").focus({ preventScroll: true });
+  },
   "other-pane": () => {
     focusPane(1 - focusedPane);
     paneElements[focusedPane].querySelector('.tab-open[aria-selected="true"]')?.focus();
@@ -1178,6 +1135,7 @@ const commands = {
     const field = dialog.querySelector("#connection-port");
     if (field.reportValidity() && field.value) {
       port = Number(field.value);
+      renderChrome();
       connection();
       note("已保存示例端口");
     }
@@ -1255,7 +1213,7 @@ document.addEventListener("click", (event) => {
   if (!hit) return;
   const { tab, closeTab: closing, row, facet, value, filter, dock, mode: nextMode, request, response, rulesTab: rulesLocal, group: nextGroup, editor, command } = hit.dataset;
   const active = opened.get(current);
-  if (tab) switchTo(tab, hit.getAttribute("role") === "tab");
+  if (tab) switchTo(tab, hit.getAttribute("role") === "tab" || nav.contains(hit));
   else if (closing) closeTab(closing);
   else if (hit.dataset.new !== undefined) newTab(Number(hit.dataset.new));
   else if (row !== undefined) {
@@ -1326,7 +1284,9 @@ document.addEventListener("submit", (event) => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
+    const railMenu = document.activeElement.closest(".app-nav > .popup[open]");
     for (const popup of document.querySelectorAll(".popup[open]")) popup.open = false;
+    railMenu?.querySelector("summary").focus();
   }
   if (event.target.dataset.row && ["Enter", " "].includes(event.key)) {
     event.preventDefault();

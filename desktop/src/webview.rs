@@ -227,11 +227,6 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>) -> String {
         capture_columns = serde_json::to_string(&columns)
             .expect("capture columns serialize")
             .replace('<', "\\u003c"),
-        native_menu = if cfg!(target_os = "macos") {
-            "hidden"
-        } else {
-            ""
-        },
         windows_titlebar = if cfg!(windows) { "" } else { "hidden" },
         shell_css = include_str!("webview/shell.css"),
         captures_css = include_str!("webview/captures.css"),
@@ -259,6 +254,40 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>) -> String {
         secondary_traffic_js = include_str!("webview/secondary_traffic.js"),
         shell_js = include_str!("webview/shell.js"),
     )
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_titlebar(window: &tao::window::Window) {
+    use objc2::AnyThread;
+    use objc2_app_kit::{
+        NSFont, NSImage, NSImageView, NSLayoutAttribute, NSStackView, NSTextField,
+        NSTitlebarAccessoryViewController, NSView, NSWindow, NSWindowTitleVisibility,
+    };
+    use objc2_foundation::{MainThreadMarker, NSArray, NSData, NSSize};
+    use tao::platform::macos::WindowExtMacOS;
+
+    let mtm = MainThreadMarker::new().expect("macOS window is created on the main thread");
+    let logo = NSData::with_bytes(include_bytes!("../assets/icons/recho.png"));
+    let Some(logo) = NSImage::initWithData(NSImage::alloc(), &logo) else {
+        return;
+    };
+    // Tao owns this live NSWindow and both APIs are called on the main thread.
+    let window = unsafe { &*window.ns_window().cast::<NSWindow>() };
+    logo.setSize(NSSize::new(18.0, 18.0));
+    let icon = NSImageView::imageViewWithImage(&logo, mtm);
+    let title = NSTextField::labelWithString(&window.title(), mtm);
+    title.setFont(Some(&NSFont::boldSystemFontOfSize(0.0)));
+    let views = NSArray::<NSView>::from_slice(&[&icon, &title]);
+    let brand = NSStackView::stackViewWithViews(&views, mtm);
+    brand.setSpacing(6.0);
+    brand.setAlignment(NSLayoutAttribute::CenterY);
+    brand.setFrameSize(brand.fittingSize());
+
+    let accessory = NSTitlebarAccessoryViewController::new(mtm);
+    accessory.setView(&brand);
+    accessory.setLayoutAttribute(NSLayoutAttribute::Left);
+    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+    window.addTitlebarAccessoryViewController(&accessory);
 }
 
 pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
@@ -293,6 +322,8 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
         window.with_decorations(false).with_window_icon(Some(icon))
     };
     let window = window.build(&event_loop)?;
+    #[cfg(target_os = "macos")]
+    install_macos_titlebar(&window);
     #[cfg(windows)]
     {
         use raw_window_handle::HasWindowHandle as _;

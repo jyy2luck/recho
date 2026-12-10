@@ -8,28 +8,12 @@
   <style>{fonts}{shell_css}{captures_css}{detail_css}{settings_css}{workspaces_css}{rule_values_css}</style>
 </head>
 <body>
-  <header id="window-bar">
-    <img class="workbench-brand" src="data:image/png;base64,{app_icon}" width="28" height="28" alt="recho">
-    <button id="workbench-home" class="chrome-action" data-page="capture" title="工作区 (F1)" aria-pressed="true"><i aria-hidden="true">&#xe871;</i>工作区</button>
-    <div class="window-spacer">
-      <div id="window-drag" {windows_titlebar}><span {native_menu}>recho</span></div>
+  <header id="window-bar" {windows_titlebar}>
+    <div id="window-drag">
+      <img src="data:image/png;base64,{app_icon}" width="20" height="20" alt="" draggable="false">
+      recho
     </div>
-    <details id="connection-menu" class="chrome-menu">
-      <summary class="chrome-action"><span id="proxy-dot" aria-hidden="true"></span>连接<i aria-hidden="true">&#xe5cf;</i></summary>
-      <div class="menu-items">
-        <p id="address" role="status">启动中…</p>
-        <button data-action="connection">连接设置</button>
-        <button data-action="port" disabled>修改端口号</button>
-        <button data-action="copy-proxy" disabled>复制代理地址</button>
-        <button data-action="system-proxy" aria-pressed="false" disabled>系统代理</button>
-        <button data-action="certificate">安装 CA 证书</button>
-      </div>
-    </details>
-    <details id="app-menu" class="chrome-menu">
-      <summary class="chrome-action"><i aria-hidden="true">&#xe5d2;</i>菜单<i aria-hidden="true">&#xe5cf;</i></summary>
-      <nav id="menus" class="menu-items" aria-label="菜单"></nav>
-    </details>
-    <div id="window-controls" {windows_titlebar}>
+    <div id="window-controls">
       <button data-action="window-minimize" title="最小化" aria-label="最小化"><i>&#xe15b;</i></button>
       <button data-action="window-maximize" title="最大化" aria-label="最大化"><i>&#xe3c6;</i></button>
       <button data-action="exit" title="关闭窗口" aria-label="关闭窗口"><i>&#xe5cd;</i></button>
@@ -37,13 +21,30 @@
   </header>
   <main id="workbench">
     <nav id="rail" aria-label="工作台导航">
-      <button data-page="collections" aria-label="集合" title="集合 (F2)"><i>&#xe53b;</i></button>
-      <button data-page="environments" aria-label="环境变量" title="环境变量 (F3)"><i>&#xe24a;</i></button>
-      <button data-page="history" aria-label="历史" title="历史 (F4)"><i>&#xe889;</i></button>
-      <button data-page="rules" aria-label="规则" title="规则"><i>&#xe241;</i></button>
-      <button data-page="tools" aria-label="调试工具" title="调试工具"><i>&#xe869;</i></button>
+      <button class="chrome-action" data-page="capture" aria-label="工作区" title="工作区 (F1)"><i aria-hidden="true">&#xe871;</i><span class="rail-label">工作区</span></button>
+      <button class="chrome-action" data-page="collections" aria-label="集合" title="集合 (F2)"><i aria-hidden="true">&#xe53b;</i><span class="rail-label">集合</span></button>
+      <button class="chrome-action" data-page="environments" aria-label="环境变量" title="环境变量 (F3)"><i aria-hidden="true">&#xe24a;</i><span class="rail-label">环境变量</span></button>
+      <button class="chrome-action" data-page="history" aria-label="全部历史" title="全部历史 (F4)"><i aria-hidden="true">&#xe889;</i><span class="rail-label">全部历史</span></button>
+      <button class="chrome-action" data-page="rules" aria-label="规则" title="规则"><i aria-hidden="true">&#xe241;</i><span class="rail-label">规则</span></button>
+      <button class="chrome-action" data-page="tools" aria-label="调试工具" title="调试工具"><i aria-hidden="true">&#xe869;</i><span class="rail-label">调试工具</span></button>
       <span class="spacer"></span>
-      <button data-action="connection" aria-label="连接设置" title="连接设置"><i>&#xe8b8;</i></button>
+      <details id="connection-menu" class="chrome-menu">
+        <summary class="chrome-action" aria-label="连接" title="连接"><span class="rail-status" aria-hidden="true"><i>&#xe157;</i><span id="proxy-dot"></span></span><span class="rail-label">连接</span></summary>
+        <div class="menu-items">
+          <p id="address" role="status">启动中…</p>
+          <button data-action="connection">连接设置</button>
+          <button data-action="port" disabled>修改端口号</button>
+          <button data-action="copy-proxy" disabled>复制代理地址</button>
+          <button data-action="system-proxy" aria-pressed="false" disabled>系统代理</button>
+          <button data-action="certificate">安装 CA 证书</button>
+        </div>
+      </details>
+      <details id="app-menu" class="chrome-menu">
+        <summary class="chrome-action" aria-label="菜单" title="菜单"><i aria-hidden="true">&#xe5d2;</i><span class="rail-label">菜单</span></summary>
+        <nav id="menus" class="menu-items" aria-label="菜单"></nav>
+      </details>
+      <button class="chrome-action" data-action="connection" aria-label="设置" title="设置"><i aria-hidden="true">&#xe8b8;</i><span class="rail-label">设置</span></button>
+      <button id="rail-toggle" class="chrome-action" data-action="rail-toggle" aria-label="展开应用侧栏" title="展开应用侧栏" aria-controls="rail" aria-expanded="false"><i aria-hidden="true">&#xe5cc;</i></button>
     </nav>
     <div id="workspace-layout">
       <section class="workbench-pane" data-pane="0" aria-label="左侧工作区">

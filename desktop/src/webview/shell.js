@@ -385,7 +385,7 @@ const presets = initializePresets({ send, getConditions: () => captureConditions
 const theme = { ...savedTheme };
 let menuState;
 function syncNativeMenu() {
-  if (!byId('window-controls').hidden) return;
+  if (!byId('window-bar').hidden) return;
   const modal = document.querySelector('dialog[open]');
   const workspace = byId('workspace-page');
   const composer = !workspace.hidden && workspace.querySelector('.composer-workspace');
@@ -407,7 +407,7 @@ function syncNativeMenu() {
   }
 }
 const nativeMenuObserver = new MutationObserver(syncNativeMenu);
-if (byId('window-controls').hidden) {
+if (byId('window-bar').hidden) {
   nativeMenuObserver.observe(byId('workspace-layout'), { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
   for (const modal of document.querySelectorAll('dialog')) nativeMenuObserver.observe(modal, { attributes: true, attributeFilter: ['open'] });
 }
@@ -589,7 +589,6 @@ function updateWorkbenchFocus() {
   const key = selectedTab();
   const [kind, id] = readTab(key);
   currentDocument = tabPanels.get(key);
-  renderNavigation(kind === 'page' ? id : kind);
   if (status && kind === 'capture' && id !== engineGroup) {
     engineGroup = id;
     send({type: 'capture_group', group: id});
@@ -661,12 +660,6 @@ function refreshWorkbench() {
   }
   document.querySelectorAll('[data-action="new-group"]').forEach(node => node.disabled = !status);
   updateWorkbenchFocus();
-}
-
-function renderNavigation(page) {
-  for (const item of document.querySelectorAll('#rail [data-page], #workbench-home')) {
-    item.setAttribute('aria-pressed', item.dataset.page === page);
-  }
 }
 
 function renderWorkbenchTabs() {
@@ -794,6 +787,9 @@ function renderMenus() {
     for (const [id, label] of newTabItems) additions.append(button(label, id));
   }
   const region = byId('menus');
+  function fitSubmenu(menu) {
+    menu.lastElementChild.style.maxHeight = `${Math.max(0, menu.getBoundingClientRect().bottom - 4)}px`;
+  }
   for (const [title, items] of menus) {
     const menu = make('details');
     const list = make('div', '', 'menu-items');
@@ -807,13 +803,19 @@ function renderMenus() {
     }
     menu.append(make('summary', title), list);
     menu.addEventListener('toggle', () => {
-      if (menu.open) for (const other of region.children) if (other !== menu) other.open = false;
+      if (!menu.open) return;
+      fitSubmenu(menu);
+      for (const other of region.children) if (other !== menu) other.open = false;
     });
     menu.addEventListener('pointerenter', () => {
       if ([...region.children].some(other => other.open)) menu.open = true;
     });
     region.append(menu);
   }
+  window.addEventListener('resize', () => {
+    const submenu = region.querySelector('details[open]');
+    if (byId('app-menu').open && submenu) fitSubmenu(submenu);
+  });
 }
 const openDetailsMenus = 'details[open]:has(> .menu-items)';
 function closeMenus(target = null) {
@@ -1848,6 +1850,13 @@ function action(name, value, target, event) {
     case 'dismiss-error': return report('', true);
     case 'dismiss-notice': return report('');
     case 'sidebar': sidebarVisible = !sidebarVisible; return updateSidebarVisibility();
+    case 'rail-toggle': {
+      const expanded = target.getAttribute('aria-expanded') === 'false';
+      target.setAttribute('aria-expanded', expanded);
+      target.title = expanded ? '收起应用侧栏' : '展开应用侧栏';
+      target.setAttribute('aria-label', target.title);
+      return;
+    }
     case 'inspector': return setInspector(!inspectorVisible);
     case 'connection': return settings.open();
     case 'port': return settings.openPort();
@@ -1983,7 +1992,11 @@ document.addEventListener('pointerdown', event => {
 }, true);
 document.addEventListener('click', event => {
   const detailsMenu = event.target.closest('details[open] > .menu-items');
-  if (detailsMenu && event.target.closest('button')) detailsMenu.parentElement.open = false;
+  if (detailsMenu && event.target.closest('button')) {
+    const railMenu = detailsMenu.closest('#rail > .chrome-menu');
+    if (railMenu?.contains(document.activeElement)) railMenu.firstElementChild.focus({preventScroll: true});
+    detailsMenu.parentElement.open = false;
+  }
   const control = event.target.closest('[data-action],[data-page]');
   if (captureTabMenu.contains(control)) closeCaptureTabMenu(true);
   if (control?.closest('#menus')) byId('app-menu').open = false;
@@ -2009,7 +2022,7 @@ byId('window-drag').addEventListener('dblclick', () => action('window-maximize')
   }
   grip.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0) return;
-    if (!byId('window-drag').hidden) {
+    if (!byId('window-bar').hidden) {
       send({ type: 'window_drag_resize' });
       return;
     }
@@ -2032,7 +2045,9 @@ byId('window-drag').addEventListener('dblclick', () => action('window-maximize')
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     const menuOpen = document.querySelector(openDetailsMenus) || !saveModeMenu.hidden;
+    const railMenu = document.activeElement.closest('#rail > .chrome-menu[open]');
     closeMenus();
+    railMenu?.querySelector('summary').focus();
     if (!saveModeMenu.hidden) closeCaptureSaveMenu(true);
     if (!event.defaultPrevented && !menuOpen && !document.querySelector('dialog[open]') && closeInspector()) {
       event.preventDefault();
