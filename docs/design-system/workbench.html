@@ -1144,12 +1144,10 @@ const commands = {
     archived.push(tab.rows.length);
     note("已归档 " + tab.rows.length + " 条示例记录");
   },
-  clear: () => showDialog("清空捕获", "<p>清空当前调试标签的示例记录？</p>", button("清空", 'class="primary" data-command="confirm-clear"')),
-  "confirm-clear": () => {
+  clear: () => {
     const tab = opened.get(current);
     tab.rows = [];
     tab.selected = null;
-    dialog.close();
     render();
   },
   port: () => {

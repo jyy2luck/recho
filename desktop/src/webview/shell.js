@@ -1832,8 +1832,7 @@ function openRepeat(rows) {
 function clearGroup(id) {
   const group = groups.get(id);
   if (!status || !group?.rows.size || document.querySelector('dialog[open]')) return;
-  const message = make('p', `将清空「${group.name}」中的 ${group.rows.size} 条实时捕获记录。`);
-  dialog('清空捕获', message, () => send({type: 'clear', group: id}), '清空', {danger: true});
+  send({type: 'clear', group: id});
 }
 
 function focusedCaptures() {
