@@ -421,11 +421,15 @@ function initializeCertificates({send, copyText}) {
       ? '将手机与电脑连到同一网络，在手机的 Wi-Fi 设置中选择「手动代理」。'
       : '将 iOS 设备与电脑连到同一网络，在 Wi-Fi 详情中选择「配置代理 → 手动」。');
     if (network?.lan && status?.port) section.append(value(android ? '主机' : '服务器', network.lan), value('端口', String(status.port)));
-    const ready = Boolean(network?.lan && status?.running);
-    const install = step('第 1 步 · 安装 CA 证书', ready
-      ? '保存代理设置后，用手机扫描安装二维码下载 CA 证书。'
-      : '连接到局域网并启动调试后，即可扫码下载 CA 证书。');
-    if (ready) appendQr(install, 'download', '安装', '下载地址');
+    const hasDownload = Boolean(network?.lan && network.download);
+    const install = step('第 1 步 · 安装 CA 证书', !hasDownload
+      ? '将手机与电脑连接到同一局域网后，即可扫码下载 CA 证书。'
+      : status?.running ? '保存代理设置后，用手机扫描安装二维码下载 CA 证书。'
+      : '启动调试并保存代理设置后，用手机扫描二维码下载 CA 证书。');
+    if (hasDownload) {
+      if (!status?.running) install.append(controls(['启动调试', () => send({type: 'capture', running: true}), !status]));
+      appendQr(install, 'download', '安装', '下载地址');
+    }
     return install;
   }
   function qrCode(code, label) {
