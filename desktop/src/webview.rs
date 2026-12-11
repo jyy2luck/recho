@@ -87,6 +87,7 @@ enum HostCommand {
     SaveScriptTemplates {
         request: u64,
         library: script_templates::Library,
+        created: Option<String>,
     },
     SearchPresets {
         action: WebPresetAction,
@@ -166,8 +167,9 @@ struct RuleWorkspace {
 }
 
 mod script_templates {
-    use recho_core::native::ScriptTemplateContent;
+    use recho_core::native::{ScriptTemplateContent, capture_script_template};
     use serde::{Deserialize, Serialize};
+    use serde_json::json;
 
     #[derive(Default, Deserialize, Serialize)]
     pub(super) struct Library {
@@ -181,6 +183,61 @@ mod script_templates {
         name: String,
         group: String,
         content: ScriptTemplateContent,
+    }
+
+    impl Library {
+        pub(super) fn validate_creation(&self, id: &str) -> Result<(), String> {
+            let entry = self
+                .entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .ok_or("找不到新模板")?;
+            if entry.name.trim().is_empty() || entry.content.text.trim().is_empty() {
+                return Err("请填写模板名称和脚本".into());
+            }
+            if !entry.group.is_empty() && !self.groups.contains(&entry.group) {
+                return Err("所选模板分组已不存在".into());
+            }
+            if self
+                .entries
+                .iter()
+                .filter(|other| other.name == entry.name && other.group == entry.group)
+                .count()
+                > 1
+            {
+                return Err("该位置已有同名模板".into());
+            }
+            let content = &entry.content;
+            capture_script_template(
+                content.line.clone(),
+                None,
+                json!([{
+                    "id": id, "name": content.script_name, "kind": content.kind, "text": content.text
+                }]),
+            )?;
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn new_template_must_reference_its_script() {
+            let mut library: Library = serde_json::from_value(json!({
+                "groups": [],
+                "entries": [{"id": "new", "name": "示例", "group": "", "content": {
+                    "line": "api.example.com/path reqScript://{脚本}",
+                    "script_name": "脚本", "kind": "python",
+                    "text": "def onRequest(context, request):\n    return request\n"
+                }}]
+            }))
+            .unwrap();
+            assert!(library.validate_creation("new").is_ok());
+            library.entries[0].content.line = "api.example.com/path resScript://{其他}".into();
+            assert!(library.validate_creation("new").is_err());
+        }
     }
 }
 
@@ -733,15 +790,21 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                 }
                 save_rule_workspace(&rule_workspace);
             }
-            Event::UserEvent(UiEvent::Host(HostCommand::SaveScriptTemplates { request, library })) => {
-                let previous = std::mem::replace(&mut rule_workspace.templates, library);
-                let result = match &rule_workspace_error {
-                    Some(error) => Err(error.clone()),
-                    None => rule_workspace.save(&rule_workspace_path),
-                };
-                if result.is_err() {
-                    rule_workspace.templates = previous;
-                }
+            Event::UserEvent(UiEvent::Host(HostCommand::SaveScriptTemplates { request, library, created })) => {
+                let result = (|| {
+                    if let Some(error) = &rule_workspace_error {
+                        return Err(error.clone());
+                    }
+                    if let Some(id) = created {
+                        library.validate_creation(&id)?;
+                    }
+                    let previous = std::mem::replace(&mut rule_workspace.templates, library);
+                    let result = rule_workspace.save(&rule_workspace_path);
+                    if result.is_err() {
+                        rule_workspace.templates = previous;
+                    }
+                    result
+                })();
                 deliver(&webview, &Message::RuleWorkspace {
                     request, data: None,
                     error: result.err().map(|error| format!("无法保存模板：{error}")),

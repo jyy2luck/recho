@@ -262,10 +262,10 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-text-editor > label:has(textarea) { align-items: stretch; }
 .rule-text-editor .rule-source-panel { min-height: 0; }
 .rule-text-editor textarea { width: 100%; height: 100%; min-height: 0; resize: none; }
-.script-template-preview { overflow: auto; }
-.script-template-preview > label:first-child { flex: none; }
-.script-template-preview > label:first-child .rule-source-editor { flex: none; height: 36px; }
-.script-template-preview > label:last-child { min-height: 120px; }
+.script-template-preview, .script-template-form { overflow: auto; }
+:is(.script-template-preview > label:first-child, .script-template-rule) { flex: none; }
+:is(.script-template-preview > label:first-child, .script-template-rule) .rule-source-editor { flex: none; height: 36px; }
+.script-template-preview > label:last-child, .script-template-form > label:has(textarea):not(.script-template-rule) { min-height: 120px; }
 .rule-text-diagnostics { max-height: 35%; overflow: auto; }
 .rule-text-errors button { color: var(--danger); }
 .rule-snippets { flex: 1 1 28rem; justify-content: flex-end; min-width: 0; gap: 4px; margin: 0; }

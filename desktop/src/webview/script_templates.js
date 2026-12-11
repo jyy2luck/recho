@@ -175,11 +175,18 @@ function useScriptTemplate(view, {name, content}) {
   });
 }
 
-function saveScriptTemplates(view, library, selected = view.selected) {
-  ruleData(view, {type: 'save_script_templates', library}, () => {
+function saveScriptTemplates(view, library, selected = view.selected, created) {
+  ruleData(view, {type: 'save_script_templates', library, created}, () => {
     scriptTemplates = library;
     view.selected = selected;
+    if (created) {
+      view.templateDraft = null;
+      view.dirty = false;
+      view.search.value = '';
+      view.closedGroups.delete(library.entries.find(entry => entry.id === created).group);
+    }
     if (view.part === 'templates') drawRules(view);
+    if (created) view.items.querySelector('[data-template][aria-pressed="true"]')?.focus();
     report('已更新模板');
   });
 }
@@ -241,6 +248,70 @@ function changeLocalTemplate(view, entry, changes) {
   saveScriptTemplates(view, {...scriptTemplates, entries});
 }
 
+const templateStarter = {
+  python: 'def onRequest(context, request):\n    return request\n',
+  javascript: 'function onRequest(context, request) {\n  return request;\n}\n',
+};
+
+function editNewScriptTemplate(view) {
+  const {editor, templateDraft: draft} = view;
+  const form = make('form', '', 'workspace-editor rule-text-editor script-template-form');
+  const name = networkInput(form, '模板名称', draft.name);
+  const group = networkInput(form, '分组', draft.group,
+    Object.fromEntries([['', '顶层'], ...scriptTemplates.groups.map(group => [group, group])]));
+  const kind = networkInput(form, '脚本语言', draft.kind, scriptFileKinds);
+  const line = ruleArea(form, '规则', draft.line, 1);
+  const text = ruleArea(form, '脚本', draft.text);
+  line.parentElement.classList.add('script-template-rule');
+  const actions = make('div', '', 'workspace-toolbar');
+  const save = make('button', '保存模板', 'button-primary');
+  save.type = 'submit';
+  for (const control of [name, line, text]) control.required = true;
+  actions.append(save, workspaceButton('取消', () => withRuleConfirmation(view, () => {
+    view.templateDraft = null;
+    view.dirty = false;
+    drawScriptTemplates(view);
+    view.actions.querySelector('button')?.focus();
+  })));
+  form.append(actions);
+  editor.append(form);
+  editor.ruleSave = () => form.requestSubmit();
+  decorateRuleSource(line, undefined, ruleOperations);
+  decorateRuleSource(text, kind.value);
+  form.addEventListener('input', () => {
+    if (kind.value !== draft.kind) {
+      if (text.value === templateStarter[draft.kind]) text.value = templateStarter[kind.value];
+      Object.assign(draft, {kind: kind.value, text: text.value});
+      view.dirty = true;
+      drawScriptTemplates(view);
+      editor.querySelector('select[data-template-language]')?.focus();
+      return;
+    }
+    Object.assign(draft, {name: name.value, group: group.value, line: line.value, text: text.value});
+    view.dirty = true;
+  });
+  kind.dataset.templateLanguage = '';
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (view.busy) return;
+    const title = name.value.trim();
+    if (!title) {
+      view.error.textContent = '请输入模板名称';
+      name.focus();
+      return;
+    }
+    if (scriptTemplates.entries.some(entry => entry.group === group.value && entry.name === title)) {
+      view.error.textContent = '该位置已有同名模板';
+      name.focus();
+      return;
+    }
+    const id = ruleId();
+    const entry = {id, name: title, group: group.value,
+      content: {line: line.value.trim(), script_name: '脚本', kind: kind.value, text: text.value}};
+    saveScriptTemplates(view, {...scriptTemplates, entries: [...scriptTemplates.entries, entry]}, id, id);
+  });
+}
+
 function drawScriptTemplates(view) {
   const {actions, items, editor, search} = view;
   const {groups, entries} = scriptTemplates;
@@ -253,19 +324,29 @@ function drawScriptTemplates(view) {
   const visibleGroups = groups.filter(group => !query || group.toLowerCase().includes(query) || local.some(entry => entry.group === group));
   const hasMatches = builtIn.length > 0 || topLevel.length > 0 || visibleGroups.length > 0;
   const scroll = items.scrollTop;
-  actions.replaceChildren(workspaceButton('新建分组', () => nameTemplateGroup(view)));
+  actions.replaceChildren(workspaceButton('新建模板', () => {
+    if (!view.templateDraft) {
+      view.templateDraft = {name: '', group: '', kind: 'python',
+        line: 'api.example.com/path reqScript://{脚本}', text: templateStarter.python};
+    }
+    drawScriptTemplates(view);
+    editor.querySelector('input')?.focus();
+  }), workspaceButton('新建分组', () => nameTemplateGroup(view)));
   items.replaceChildren();
   editor.replaceChildren();
+  editor.ruleSave = null;
   function rows(container, entries) {
     for (const entry of entries) {
       const row = make('div', '', 'rule-workspace-row');
-      const button = workspaceButton('', () => {
+      const button = workspaceButton('', () => withRuleConfirmation(view, () => {
+        view.templateDraft = null;
+        view.dirty = false;
         view.selected = entry.id;
         drawScriptTemplates(view);
         [...items.querySelectorAll('button')].find(control => control.dataset.template === entry.id)?.focus();
-      });
+      }));
       button.dataset.template = entry.id;
-      button.setAttribute('aria-pressed', String(entry.id === view.selected));
+      button.setAttribute('aria-pressed', String(!view.templateDraft && entry.id === view.selected));
       button.append(make('span', entry.name, 'rule-row-title'));
       row.append(button);
       container.append(row);
@@ -308,6 +389,7 @@ function drawScriptTemplates(view) {
   }
   if (!hasMatches) items.append(make('p', '没有匹配的模板', 'script-template-heading muted'));
   items.scrollTop = scroll;
+  if (view.templateDraft) return editNewScriptTemplate(view);
   if (!selected) {
     if (hasMatches) editor.append(make('p', '选择模板以预览', 'muted'));
     return;
