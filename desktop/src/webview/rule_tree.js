@@ -482,6 +482,10 @@ function saveRuleTreeOrder(view, order) {
 }
 
 function remapRuleTreeOrder(view, keys) {
+  if (view.ruleSelection) {
+    view.ruleSelection = new Set([...view.ruleSelection].map(key => keys.get(key) ?? key));
+    view.ruleAnchor = keys.get(view.ruleAnchor) ?? view.ruleAnchor;
+  }
   const order = ruleTreeOrders[view.part];
   if (order?.some(key => keys.has(key) && keys.get(key) !== key)) {
     saveRuleTreeOrder(view, order.map(key => keys.get(key) ?? key));
@@ -521,51 +525,92 @@ function refreshRuleTree(view, key = view.selected) {
   drawRules(view);
 }
 
+function ruleTreeSelectionRoots(children, keys) {
+  const selected = new Set(keys);
+  const roots = [];
+  function visit(group) {
+    for (const node of children.get(group) ?? []) {
+      if (selected.has(node.key)) roots.push(node);
+      else if (node.path) visit(node.path);
+    }
+  }
+  visit('');
+  return roots;
+}
+
 function moveRuleTreeNode(view, key, group, target, after = false, rename) {
+  return moveRuleTreeNodes(view, [key], group, target, after, rename);
+}
+
+function moveRuleTreeNodes(view, keys, group, target, after = false, rename) {
   if (view.busy) return;
   const {part} = view;
   const entries = ruleTreeEntries(view);
   const {nodes, children} = ruleTreeNodes(view, entries);
-  const node = nodes.get(key);
-  if (!node || key === target) return;
-  const {path} = node;
-  if (path && inRuleFolder(group, path)) return '不能将文件夹移入自身或其子文件夹';
-  const destination = path && (group ? group + '/' : '') + (rename ?? path.split('/').at(-1));
-  if (destination && destination !== path && nodes.has(ruleFolderKey(destination))) return '目标位置已有同名文件夹';
+  const movingNodes = ruleTreeSelectionRoots(children, keys);
+  if (!movingNodes.length || movingNodes.some(node => node.key === target)) return;
+  const nodeKeys = new Set(movingNodes.map(node => node.key));
+  const destinationsByPath = new Map();
+  const folderNames = new Set();
+  const entryNames = new Set();
+  for (const node of movingNodes) {
+    if (node.path) {
+      if (inRuleFolder(group, node.path)) return '不能将文件夹移入自身或其子文件夹';
+      const name = rename ?? node.path.split('/').at(-1);
+      const destination = (group ? group + '/' : '') + name;
+      if (folderNames.has(name) || (destination !== node.path && nodes.has(ruleFolderKey(destination)))) return '目标位置已有同名文件夹';
+      folderNames.add(name);
+      destinationsByPath.set(node.path, destination);
+    } else {
+      const {name} = entries.get(node.key).entry;
+      if (entryNames.has(name) || ruleNameTaken(view, name, group, node.key)) return '目标位置已有同名条目';
+      entryNames.add(name);
+    }
+  }
+  const mapPath = path => {
+    for (let parent = path; parent; parent = ruleParentPath(parent)) {
+      const destination = destinationsByPath.get(parent);
+      if (destination) return destination + path.slice(parent.length);
+    }
+    return path;
+  };
   const folders = [...ruleFolderPaths(view, entries)].filter(Boolean);
-  const movedEntries = new Map([...entries].filter(([id, item]) =>
-    path ? inRuleFolder(item.entry.group || '', path) : id === key));
-  const mapPath = old => destination + old.slice(path.length);
-  const moveEntry = entry => ({...entry, group: path ? mapPath(entry.group || '') : group});
-  const nextKey = (id, item) => item.previous ? ruleTextKey(part, moveEntry(item.previous)) : id;
-  if (!path && ruleNameTaken(view, entries.get(key).entry.name, group, key)) return '目标位置已有同名条目';
-  const keyChanges = new Map([...movedEntries].map(([id, item]) => [id, nextKey(id, item)]));
-  const nextFolders = folders.map(folder => path && inRuleFolder(folder, path) ? mapPath(folder) : folder);
-  const siblings = children.get(node.group);
+  const movedEntries = new Map([...entries].filter(([id, {entry}]) =>
+    nodeKeys.has(id) || [...destinationsByPath.keys()].some(path => inRuleFolder(entry.group || '', path))));
+  const moveEntry = (id, entry) => ({...entry, group: nodeKeys.has(id) ? group : mapPath(entry.group || '')});
+  const keyChanges = new Map([...movedEntries].map(([id, item]) =>
+    [id, item.previous ? ruleTextKey(part, moveEntry(id, item.previous)) : id]));
+  for (const folder of folders) keyChanges.set(ruleFolderKey(folder), ruleFolderKey(mapPath(folder)));
+  const original = children.get(group)?.indexOf(movingNodes[0]);
+  for (const node of movingNodes) {
+    const siblings = children.get(node.group);
+    siblings.splice(siblings.indexOf(node), 1);
+  }
   const destinations = children.get(group) ?? [];
   children.set(group, destinations);
-  const original = siblings.indexOf(node);
-  siblings.splice(original, 1);
   const index = rename ? original : target ? destinations.findIndex(item => item.key === target) + Number(after) : destinations.length;
-  destinations.splice(index, 0, node);
-  const ordered = flattenRuleTree(children).map(item => item.path && path && inRuleFolder(item.path, path)
-    ? ruleFolderKey(mapPath(item.path)) : keyChanges.get(item.key) ?? item.key);
+  if (index < 0) return;
+  destinations.splice(index, 0, ...movingNodes);
+  const ordered = flattenRuleTree(children).map(item => keyChanges.get(item.key) ?? item.key);
   const current = view.data[part];
   const currentByKey = new Map(current.map(entry => [ruleTextKey(part, entry), entry]));
   const positions = new Map(current.map((entry, index) => [entry, index]));
   const moving = current.filter(entry => movedEntries.has(ruleTextKey(part, entry)));
-  const keys = new Set(moving.map(entry => ruleTextKey(part, moveEntry(entry))));
+  const movedKeys = new Set(moving.map(entry => keyChanges.get(ruleTextKey(part, entry))));
   let saved = current;
   if (!rename && moving.length) {
-    const first = ordered.findIndex(id => keys.has(id));
-    const next = ordered.slice(first + 1).find(id => !keys.has(id) && currentByKey.has(id));
-    const previous = ordered.slice(0, first).findLast(id => currentByKey.has(id));
+    const first = ordered.findIndex(id => movedKeys.has(id));
+    const next = ordered.slice(first + 1).find(id => !movedKeys.has(id) && currentByKey.has(id));
+    const previous = ordered.slice(0, first).findLast(id => !movedKeys.has(id) && currentByKey.has(id));
     saved = current.filter(entry => !movedEntries.has(ruleTextKey(part, entry)));
     const anchor = saved.findIndex(entry => ruleTextKey(part, entry) === (next ?? previous));
-    saved.splice(anchor < 0 ? saved.length : anchor + Number(!next), 0, ...moving);
+    const byNewKey = new Map(moving.map(entry => [keyChanges.get(ruleTextKey(part, entry)), entry]));
+    const movingInOrder = movingNodes.length === 1 ? moving : ordered.filter(key => byNewKey.has(key)).map(key => byNewKey.get(key));
+    saved.splice(anchor < 0 ? saved.length : anchor + Number(!next), 0, ...movingInOrder);
   }
   const order = saved.map(entry => {
-    const nextGroup = movedEntries.has(ruleTextKey(part, entry)) ? moveEntry(entry).group : null;
+    const id = ruleTextKey(part, entry);
+    const nextGroup = movedEntries.has(id) ? moveEntry(id, entry).group : null;
     return [positions.get(entry), nextGroup === (entry.group || '') ? null : nextGroup];
   });
   function moved() {
@@ -575,14 +620,20 @@ function moveRuleTreeNode(view, key, group, target, after = false, rename) {
       const updated = keyChanges.get(id);
       if (updated !== id) cacheRuleDraft(id, null);
       const previous = item.previous && (JSON.stringify(currentByKey.get(id)) === JSON.stringify(item.previous)
-        ? stored.get(updated) : moveEntry(item.previous));
-      cacheRuleDraft(updated, {...item, part, previous, entry: moveEntry(item.entry)});
+        ? stored.get(updated) : moveEntry(id, item.previous));
+      cacheRuleDraft(updated, {...item, part, previous, entry: moveEntry(id, item.entry)});
     }
-    saveRuleFolders(view, nextFolders);
+    saveRuleFolders(view, folders.map(mapPath));
     saveRuleTreeOrder(view, ordered);
-    if (path && path !== destination && view.closedGroups.delete(path)) view.closedGroups.add(destination);
+    if (view.ruleSelection) {
+      view.ruleSelection = new Set([...view.ruleSelection].map(key => keyChanges.get(key) ?? key));
+      view.ruleAnchor = keyChanges.get(view.ruleAnchor) ?? view.ruleAnchor;
+    }
+    view.closedGroups = new Set([...view.closedGroups].map(mapPath));
     openRuleTreePath(view, group);
+    const focused = view.items.contains(document.activeElement);
     refreshRuleTree(view, keyChanges.get(view.selected) ?? view.selected);
+    if (focused) focusRuleTreeRow(view, keyChanges.get(keys[0]) ?? keys[0]);
   }
   if (order.every(([previous, group], index) => previous === index && group === null)) moved();
   else submitRuleTree(view, {type: 'reorder_tree', expected: view.data.treeRevision, order}, moved);
@@ -631,22 +682,28 @@ function placeNewRuleEntries(part, entries, order, added) {
 }
 
 function deleteRuleTreeNode(view, key) {
+  deleteRuleTreeNodes(view, [key]);
+}
+
+function deleteRuleTreeNodes(view, keys) {
   if (view.busy) return;
   const {part} = view;
   const entries = ruleTreeEntries(view);
   const {nodes, children} = ruleTreeNodes(view, entries);
-  const node = nodes.get(key);
-  if (!node) return;
+  const removed = new Set(keys.filter(key => nodes.has(key)));
+  if (!removed.size) return;
+  const directories = [...removed].map(key => nodes.get(key).path).filter(Boolean);
+  const withinRemoved = path => directories.some(directory => inRuleFolder(path, directory));
   const paths = [...ruleFolderPaths(view, entries)];
-  const folders = node.path ? paths.filter(path => inRuleFolder(path, node.path)) : [];
-  const removed = new Set(node.path ? [...folders.map(ruleFolderKey), ...[...entries].filter(([, item]) =>
-    inRuleFolder(item.entry.group || '', node.path)).map(([id]) => id)] : [key]);
+  for (const path of paths) if (withinRemoved(path)) removed.add(ruleFolderKey(path));
+  for (const [key, {entry}] of entries) if (withinRemoved(entry.group || '')) removed.add(key);
   const order = flattenRuleTree(children).map(item => item.key);
   const positions = view.data[part].flatMap((entry, index) => removed.has(ruleTextKey(part, entry)) ? [index] : []);
   function deleted() {
     for (const key of removed) cacheRuleDraft(key, null);
     saveRuleFolders(view, paths.filter(path => !removed.has(ruleFolderKey(path))));
     saveRuleTreeOrder(view, order.filter(key => !removed.has(key)));
+    for (const key of removed) view.ruleSelection?.delete(key);
     const focused = view.items.contains(document.activeElement);
     refreshRuleTree(view, removed.has(view.selected) ? null : view.selected);
     if (focused) (view.items.querySelector('[data-rule-key][aria-pressed="true"]') ?? view.search).focus({preventScroll: true});
@@ -1191,6 +1248,61 @@ function ruleTreeMoveActions(view, node) {
   ];
 }
 
+function visibleRuleTreeRows(view) {
+  return [...view.items.querySelectorAll('[data-rule-select]')].filter(row =>
+    !row.closest('.rule-tree-children')?.closest('details:not([open])'));
+}
+
+function focusRuleTreeRow(view, key) {
+  const row = visibleRuleTreeRows(view).find(control => control.dataset.ruleSelect === key);
+  if (row) row.focus();
+}
+
+function paintRuleTreeSelection(view) {
+  for (const row of view.items.querySelectorAll('[data-rule-select]')) {
+    const key = row.dataset.ruleSelect;
+    const selected = view.ruleSelection?.has(key) && (view.ruleSelection.size > 1 || key !== view.selected);
+    row.toggleAttribute('data-rule-selected', selected);
+    if (selected) row.setAttribute('aria-description', '已选入批量操作');
+    else row.removeAttribute('aria-description');
+  }
+}
+
+function selectRuleTreeRow(view, key, event, anchor = view.selected) {
+  const previous = view.ruleSelection ?? new Set(anchor ? [anchor] : []);
+  if (event.shiftKey) {
+    const keys = visibleRuleTreeRows(view).map(row => row.dataset.ruleSelect);
+    const from = keys.indexOf(view.ruleAnchor ?? anchor);
+    const to = keys.indexOf(key);
+    view.ruleAnchor = keys[from] ?? key;
+    view.ruleSelection = new Set(keys.slice(Math.min(from < 0 ? to : from, to), Math.max(from, to) + 1));
+  } else {
+    view.ruleAnchor = key;
+    view.ruleSelection = event.ctrlKey || event.metaKey ? new Set(previous) : new Set();
+    if (view.ruleSelection.has(key)) view.ruleSelection.delete(key);
+    else view.ruleSelection.add(key);
+    if (!event.ctrlKey && !event.metaKey && ruleTreeEntries(view).has(key) && view.selected !== key) selectRuleText(view, key);
+  }
+  paintRuleTreeSelection(view);
+}
+
+function showRuleTreeBatchMenu(view, event, anchor, key, tree) {
+  const keys = [...(view.ruleSelection ?? [])];
+  if (keys.length < 2 || !keys.includes(key)) return false;
+  const roots = ruleTreeSelectionRoots(tree.children, keys);
+  const folders = [...ruleFolderPaths(view)].filter(path =>
+    !roots.some(node => node.path && inRuleFolder(path, node.path)));
+  ruleTreeMenu(view, event, [
+    ['移动 ' + keys.length + ' 项…', () => ruleTreePrompt(view, '移动到', '',
+      folder => moveRuleTreeNodes(view, keys, folder), folders.map(path => [path, path || '根目录']), '移动')],
+    null,
+    ['删除 ' + keys.length + ' 项…', () => dialog('删除所选条目',
+      make('p', '永久删除所选 ' + keys.length + ' 项及其中的文件夹内容？'),
+      () => deleteRuleTreeNodes(view, keys), '删除', {danger: true})],
+  ], anchor);
+  return true;
+}
+
 function attachRuleTreeDrag(view, tree) {
   const {items} = view;
   view.cancelRuleTreeDrag?.();
@@ -1210,15 +1322,19 @@ function attachRuleTreeDrag(view, tree) {
     const element = hit.closest('[data-tree-node]');
     const node = tree.nodes.get(element?.dataset.treeNode);
     if (!node) return {element: items, group: ''};
-    if (node.key === drag.source.key) return;
+    if (drag.keys.includes(node.key)) return;
     const {top, height} = element.getBoundingClientRect();
     const offset = (y - top) / height;
     const inside = node.path && offset >= 0.25 && offset <= 0.75;
     const group = inside ? node.path : node.group;
-    if (drag.source.path && inRuleFolder(group, drag.source.path)) return;
+    if (drag.roots.some(source => source.path && inRuleFolder(group, source.path))) return;
     return {element, group, inside, after: offset > 0.5, target: inside ? undefined : node.key};
   }
   function paint() {
+    if (drag.preview) {
+      drag.preview.style.left = Math.min(drag.x + 12, innerWidth - drag.preview.offsetWidth - 4) + 'px';
+      drag.preview.style.top = Math.min(drag.y + 12, innerHeight - drag.preview.offsetHeight - 4) + 'px';
+    }
     const place = destination(drag.x, drag.y);
     if (!place?.element) return clearMark();
     const side = place.element === items ? 'root' : place.inside ? 'inside' : place.after ? 'after' : 'before';
@@ -1244,8 +1360,10 @@ function attachRuleTreeDrag(view, tree) {
   }
   function stop() {
     if (!drag) return;
-    const {id, active} = drag;
+    const {id, active, preview, rows} = drag;
     drag = null;
+    preview?.remove();
+    for (const row of rows ?? []) row.removeAttribute('data-rule-dragged');
     cancelAnimationFrame(frame);
     frame = null;
     clearMark();
@@ -1257,10 +1375,13 @@ function attachRuleTreeDrag(view, tree) {
   items.onpointerdown = event => {
     suppressClick = false;
     const handle = event.target.closest('[data-rule-drag]');
-    if (event.button !== 0 || view.busy || !handle ||
+    if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || view.busy || !handle ||
         (handle.matches('summary') && event.target.closest('button, input'))) return;
     const source = tree.nodes.get(handle.closest('[data-tree-node]').dataset.treeNode);
-    drag = {source, id: event.pointerId, x: event.clientX, y: event.clientY, active: false};
+    const selection = view.ruleSelection;
+    const keys = selection?.has(source.key) ? [source.key, ...[...selection].filter(key => key !== source.key)] : [source.key];
+    drag = {keys, roots: ruleTreeSelectionRoots(tree.children, keys), id: event.pointerId,
+      x: event.clientX, y: event.clientY, active: false};
   };
   items.onpointermove = event => {
     if (!drag || event.pointerId !== drag.id) return;
@@ -1272,6 +1393,13 @@ function attachRuleTreeDrag(view, tree) {
       closeRuleTreeMenu?.();
       items.setPointerCapture(drag.id);
       items.classList.add('rule-tree-dragging');
+      if (drag.keys.length > 1) {
+        drag.rows = visibleRuleTreeRows(view).filter(row => drag.keys.includes(row.dataset.ruleSelect));
+        for (const row of drag.rows) row.setAttribute('data-rule-dragged', '');
+        drag.preview = make('div', '移动 ' + drag.keys.length + ' 项', 'workbench-tab-drag-preview');
+        drag.preview.setAttribute('aria-hidden', 'true');
+        (view.target.closest('dialog') ?? document.body).append(drag.preview);
+      }
     }
     drag.x = event.clientX;
     drag.y = event.clientY;
@@ -1280,22 +1408,26 @@ function attachRuleTreeDrag(view, tree) {
   };
   items.onpointerup = event => {
     if (!drag || event.pointerId !== drag.id) return;
-    const key = drag.source.key;
+    const {keys} = drag;
     const place = drag.active && destination(event.clientX, event.clientY);
     stop();
     if (!place) return;
-    const error = moveRuleTreeNode(view, key, place.group, place.target, place.after);
+    const error = moveRuleTreeNodes(view, keys, place.group, place.target, place.after);
     if (error) view.error.textContent = error;
   };
   items.onpointerleave = () => { if (drag && !drag.active) stop(); };
   items.onpointercancel = items.onlostpointercapture = stop;
   items.onselectstart = event => { if (drag) event.preventDefault(); };
-  items.onclick = event => {
+  items.onmousedown = event => { if (event.shiftKey && event.target.closest('[data-rule-select]')) event.preventDefault(); };
+  view.stopRuleTreeClick?.abort();
+  view.stopRuleTreeClick = new AbortController();
+  items.addEventListener('click', event => {
     if (suppressClick && event.detail) {
       event.preventDefault();
+      event.stopPropagation();
       suppressClick = false;
     }
-  };
+  }, {capture: true, signal: view.stopRuleTreeClick.signal});
 }
 
 function drawRuleTree(view) {
@@ -1328,12 +1460,34 @@ function drawRuleTree(view) {
   }
   if (view.busy && !view.data) return;
   const tree = ruleTreeNodes(view, entries);
+  if (view.ruleSelection) view.ruleSelection = new Set([...view.ruleSelection].filter(key => tree.nodes.has(key)));
   if (view.treeCreation?.group && !tree.nodes.has(ruleFolderKey(view.treeCreation.group))) view.treeCreation = null;
   const creation = view.treeCreation;
   const focused = creation?.form.contains(document.activeElement) ? document.activeElement : null;
   const scroll = items.scrollTop;
   items.replaceChildren();
   attachRuleTreeDrag(view, tree);
+  items.onkeydown = event => {
+    if (view.busy || !event.target.matches('[data-rule-select]')) return;
+    const key = event.target.dataset.ruleSelect;
+    if (event.key === 'Escape' && items.classList.contains('rule-tree-dragging')) {
+      view.cancelRuleTreeDrag();
+    } else if (event.key === 'Escape' && view.ruleSelection?.size > 1) {
+      view.ruleSelection.clear();
+      paintRuleTreeSelection(view);
+    } else if (event.shiftKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      const rows = visibleRuleTreeRows(view);
+      const next = rows[rows.indexOf(event.target) + (event.key === 'ArrowUp' ? -1 : 1)];
+      if (next) {
+        selectRuleTreeRow(view, next.dataset.ruleSelect, event, key);
+        next.focus();
+      }
+    } else if ((event.ctrlKey || event.metaKey) && event.key === ' ') {
+      selectRuleTreeRow(view, key, event);
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
 
   function drawFolder(node) {
     const {path, key, group: parent} = node;
@@ -1345,7 +1499,13 @@ function drawRuleTree(view) {
     summary.append(label);
     summary.dataset.folder = path;
     summary.dataset.treeNode = key;
+    summary.dataset.ruleSelect = key;
     summary.dataset.ruleDrag = '';
+    summary.addEventListener('click', event => {
+      if (view.busy || event.target.closest('button, input')) return;
+      if (event.shiftKey || event.ctrlKey || event.metaKey) event.preventDefault();
+      selectRuleTreeRow(view, key, event);
+    });
     const {actions: deletion, open} = ruleRowDelete(view, name + '及其所有内容', () => deleteRuleTreeNode(view, key));
     deletion.addEventListener('click', event => event.stopPropagation());
     summary.append(deletion);
@@ -1360,6 +1520,7 @@ function drawRuleTree(view) {
       else view.closedGroups.add(path);
     });
     summary.addEventListener('contextmenu', event => {
+      if (showRuleTreeBatchMenu(view, event, summary, key, tree)) return;
       const create = part === 'values' ? [
         ['普通内容', () => addRuleText(view, {group: path})],
         ['脚本', () => addRuleText(view, {group: path, kind: 'python'})],
@@ -1407,18 +1568,22 @@ function drawRuleTree(view) {
     }
     view.ruleRows.set(key, {marker, checkbox});
     ruleRowDraft(view, key, !previous || !sameRuleText(previous, entry));
-    const button = workspaceButton('', () => {
-      if (!view.busy && view.selected !== key) selectRuleText(view, key);
+    const button = workspaceButton('', event => {
+      if (!view.busy) selectRuleTreeRow(view, key, event);
     });
     if (part === 'values') button.append(valueKindIcon(entry));
     button.append(make('span', entry.name, 'rule-row-title'), marker);
     button.dataset.ruleKey = key;
+    button.dataset.ruleSelect = key;
     button.setAttribute('aria-pressed', String(key === view.selected));
     button.title = entry.name;
     button.dataset.ruleDrag = '';
-    button.addEventListener('dblclick', () => saveRuleText(view, key, true));
+    button.addEventListener('dblclick', event => {
+      if (!event.shiftKey && !event.ctrlKey && !event.metaKey) saveRuleText(view, key, true);
+    });
     const {actions: deletion, open} = ruleRowDelete(view, entry.name, () => deleteRuleTreeNode(view, key));
-    button.addEventListener('contextmenu', event => {
+    row.addEventListener('contextmenu', event => {
+      if (showRuleTreeBatchMenu(view, event, button, key, tree)) return;
       const current = ruleTreeEntries(view).get(key)?.entry;
       if (!current) return;
       ruleTreeMenu(view, event, [
@@ -1427,7 +1592,7 @@ function drawRuleTree(view) {
         ['复制内容', () => copyText(current.text)],
         ...ruleTreeMoveActions(view, node),
         ['删除', () => open.click()],
-      ]);
+      ], button);
     });
     row.append(button, deletion);
     return row;
@@ -1448,6 +1613,7 @@ function drawRuleTree(view) {
     return visible;
   }
   const hasRows = drawChildren(items, '');
+  paintRuleTreeSelection(view);
   if (!hasRows) {
     const empty = query ? '没有符合搜索条件的条目' : '暂无' + ruleTreeNames[part][0];
     items.append(make('p', empty, 'muted workspace-empty'));

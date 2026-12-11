@@ -210,6 +210,11 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
   user-select: none;
 }
 .rule-tree-dragging, .rule-tree-dragging [data-rule-drag] { cursor: grabbing; }
+[data-rule-select][data-rule-selected] { border-radius: 6px; background: var(--selected); box-shadow: inset 2px 0 var(--focus); }
+[data-rule-dragged] { opacity: .55; }
+@media (forced-colors: active) {
+  [data-rule-selected] { outline: 1px solid Highlight; outline-offset: -1px; }
+}
 .rule-tree-rename { flex: 1; min-width: 0; min-height: 26px; padding: 3px 7px; }
 .rule-tree-folder > summary > .rule-tree-rename { width: calc(100% - 20px); }
 .rule-tree-create { display: grid; gap: 2px; margin: 0; padding-block: 1px; }

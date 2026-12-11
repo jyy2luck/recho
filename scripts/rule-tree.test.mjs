@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+
+const source = readFileSync(new URL('../desktop/src/webview/rule_tree.js', import.meta.url), 'utf8');
+
+function treeFixture() {
+  const requests = [];
+  const functions = runInNewContext(`${source}\n({selectRuleTreeRow, ruleFolderKey, ruleTextKey, moveRuleTreeNodes, deleteRuleTreeNodes});`, {
+    startupRuleWorkspace: {folders: {values: ['Source', 'Destination']}},
+    ruleData: (_view, action) => requests.push(JSON.parse(JSON.stringify(action))),
+  });
+  const values = [
+    {id: 'a', name: 'First', group: 'Source'},
+    {id: 'b', name: 'Second', group: 'Source'},
+    {id: 'c', name: 'Third'},
+    {id: 'd', name: 'Fourth', group: 'Destination'},
+  ];
+  const keys = values.map(value => functions.ruleTextKey('values', value));
+  const view = {part: 'values', data: {values, treeRevision: 'revision'}, editor: {querySelector: () => null}};
+  return {...functions, view, keys, requests};
+}
+
+test('selects visible ranges and toggles individual rows', () => {
+  const {view, keys, selectRuleTreeRow} = treeFixture();
+  const controls = keys.map(ruleSelect => ({dataset: {ruleSelect}, closest: () => null,
+    toggleAttribute() {}, setAttribute() {}, removeAttribute() {}}));
+  view.items = {querySelectorAll: () => controls};
+  view.selected = keys[0];
+  selectRuleTreeRow(view, keys[2], {shiftKey: true});
+  assert.deepEqual([...view.ruleSelection], keys.slice(0, 3));
+  selectRuleTreeRow(view, keys[1], {ctrlKey: true});
+  selectRuleTreeRow(view, keys[3], {metaKey: true});
+  assert.deepEqual([...view.ruleSelection], [keys[0], keys[2], keys[3]]);
+  assert.equal(view.selected, keys[0]);
+});
+
+test('moves selected entries together and deletes a selected folder with its contents once', () => {
+  const {view, keys, requests, ruleFolderKey, moveRuleTreeNodes, deleteRuleTreeNodes} = treeFixture();
+  moveRuleTreeNodes(view, [keys[1], keys[0]], 'Destination');
+  assert.deepEqual(requests.shift(), {part: 'values', type: 'reorder_tree', expected: 'revision',
+    order: [[2, null], [3, null], [0, 'Destination'], [1, 'Destination']]});
+  deleteRuleTreeNodes(view, [ruleFolderKey('Source'), keys[0], keys[2]]);
+  assert.deepEqual(requests.shift(), {part: 'values', type: 'delete_tree', expected: 'revision', positions: [0, 1, 2]});
+});
