@@ -917,18 +917,56 @@ function initializeRecords({send, dialog, openTab}) {
     file.type = 'file';
     file.hidden = true;
     const field = () => language.value === 'javascript' ? stages.value : 'pythonScript';
+    function applySource(target, source) {
+      if (!drafts.has(state.draft.id)) return;
+      const scriptLanguage = target === 'pythonScript' ? 'python' : 'javascript';
+      const draft = {...state.draft, [target]: source, scriptLanguage};
+      if (!fitsWebview({type: 'send_request', draft})) return report('导入后请求超过 512 KiB 传输上限', true);
+      Object.assign(state.draft, draft);
+      language.value = scriptLanguage;
+      if (scriptLanguage === 'javascript') state.scriptStage = stages.value = target;
+      markDirty(state);
+      show();
+    }
     const nativeAction = type => requestWorkspace(null, {type, draft: state.draft, field: field()}, (_, error) => {
       if (error) report(error, true);
     });
     const tools = make('div', '', 'workspace-toolbar composer-script-tools');
+    const templates = workspaceIconButton('导入模板', '\ue24d', event => {
+      const target = field();
+      const isPython = target === 'pythonScript';
+      const isAfter = target === 'afterScript';
+      const defaultSource = isPython
+        ? pythonScriptStarter.request + '\n' + pythonScriptStarter.response.replace('from recho import *\n\n', '')
+        : isAfter ? "test('响应成功', () => assert(response.status >= 200 && response.status < 300));\n"
+          : "console.log(request.method, request.url);\n// request.headers['x-example'] = 'Recho';\n";
+      const minimalSource = isPython
+        ? 'def onRequest(context, request):\n    return request\n\ndef onResponse(context, response):\n    return response\n'
+        : isAfter ? '// 在接收响应后执行。\n' : '// 在发送请求前执行。\n';
+      const phase = isAfter ? 'resScript://' : 'reqScript://';
+      const local = scriptTemplates.entries
+        .filter(({content}) => content.kind === language.value && (isPython || content.line.includes(phase)))
+        .map(entry => [entry.group ? entry.group + ' / ' + entry.name : entry.name,
+          () => applySource(target, entry.content.text)]);
+      ruleTreeMenu({target: panel, items: panel}, event, [
+        ['默认模板', () => applySource(target, defaultSource)],
+        ['极简模板', () => applySource(target, minimalSource)],
+        ['我的模板', local, !local.length],
+        ['模板仓库', () => openRulesDialog({part: 'templates'})],
+        ['保存为模板', () => saveComposerTemplate(state.draft[target], language.value, isAfter), !state.draft[target]?.trim()],
+      ]);
+    });
+    templates.setAttribute('aria-haspopup', 'menu');
     tools.append(
       workspaceIconButton('脚本语法帮助', '\ue887', openScriptHelp),
       workspaceIconButton('用 VS Code 打开脚本', '\ue86f', () => nativeAction('open_script_in_vscode')),
+      templates,
       workspaceIconButton('导入脚本文件', '\ue2c6', () => file.click()),
       workspaceIconButton('复制脚本源码', '\ue14d', () => copyText(state.draft[field()] ?? '')),
       workspaceIconButton('保存脚本文件', '\ue2c4', () => nativeAction('save_script')),
     );
-    panel.append(options, tools, script, file);
+    options.append(tools);
+    panel.append(options, script, file);
     function show() {
       stages.parentElement.hidden = language.value !== 'javascript';
       script.replaceChildren();
@@ -941,19 +979,13 @@ function initializeRecords({send, dialog, openTab}) {
     stages.addEventListener('change', () => { state.scriptStage = stages.value; show(); });
     file.addEventListener('change', async () => {
       const selected = file.files[0];
-      const target = field();
+      const target = selected && (/\.py$/i.test(selected.name) ? 'pythonScript'
+        : /\.js$/i.test(selected.name) ? stages.value : field());
       file.value = '';
       if (!selected) return;
       try {
         if (selected.size > 128 * 1024) throw new Error('脚本文件超过 128 KiB');
-        const source = await selected.text();
-        const draft = {...state.draft, [target]: source};
-        if (!fitsWebview({type: 'send_request', draft})) throw new Error('导入后请求超过 512 KiB 传输上限');
-        if (!drafts.has(state.draft.id)) return;
-        state.draft[target] = source;
-        state.dirty = true;
-        persist(state);
-        show();
+        applySource(target, await selected.text());
       } catch (error) { report(error.message, true); }
     });
     file.accept = '.py,.js,.txt';
@@ -964,6 +996,38 @@ function initializeRecords({send, dialog, openTab}) {
       else copyText(data.text);
     })), workspaceButton('导入分享脚本', () => openSharedScript(state)));
     panel.append(actions);
+  }
+
+  function saveComposerTemplate(source, kind, isAfter) {
+    const form = make('div', '', 'workspace-editor');
+    const name = networkInput(form, '模板名称', '');
+    name.required = true;
+    name.autofocus = true;
+    let saving = false;
+    dialog('保存为模板', form, () => {
+      if (saving) return false;
+      const label = name.value.trim();
+      const scriptName = label.replace(/[{}]/g, '-');
+      if (!scriptName || scriptTemplates.entries.some(entry => !entry.group && entry.name === label)) {
+        name.setCustomValidity(scriptName ? '顶层已有同名模板' : '请输入名称');
+        name.reportValidity();
+        return false;
+      }
+      saving = true;
+      const operation = isAfter ? 'resScript' : 'reqScript';
+      const content = {kind, text: source, script_name: scriptName, line: `example.com ${operation}://{${scriptName}}`};
+      const entry = {id: ruleId(), name: label, group: '', content};
+      const library = {...scriptTemplates, entries: [...scriptTemplates.entries, entry]};
+      ruleRequest({type: 'save_script_templates', library}, (_, error) => {
+        saving = false;
+        if (error) return report(error, true);
+        scriptTemplates = library;
+        if (form.isConnected) byId('shell-dialog').close();
+        report('已保存模板');
+      });
+      return false;
+    }, '保存');
+    name.addEventListener('input', () => name.setCustomValidity(''));
   }
 
   function openSharedScript(state) {

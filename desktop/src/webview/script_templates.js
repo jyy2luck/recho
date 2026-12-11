@@ -335,7 +335,7 @@ function drawScriptTemplates(view) {
   const rule = ruleArea(preview, '规则', content.line, 1);
   const script = ruleArea(preview, '脚本 (' + scriptFileKinds[content.kind] + ')', content.text);
   rule.readOnly = script.readOnly = true;
-  decorateRuleSource(rule, undefined, scriptRuleOperations);
+  decorateRuleSource(rule);
   decorateRuleSource(script, content.kind);
   editor.append(toolbar, preview);
 }
