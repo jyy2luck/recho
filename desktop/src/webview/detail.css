@@ -167,7 +167,7 @@
 .detail-content th { width: min(30%, 85px); color: var(--muted); font-weight: 400; }
 .detail-content td { overflow-wrap: anywhere; white-space: pre-wrap; }
 .detail-content pre { margin: 0; font: inherit; line-height: 1.55; tab-size: 4; }
-.detail-content pre.detail-hex { font: 12px/1.55 ui-monospace, monospace; }
+.detail-content pre.detail-hex { font: 12px/1.55 var(--code-font); }
 .detail-content pre:not(.detail-hex) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .detail-json-key { color: var(--key); }
 .detail-json-string { color: var(--success); }

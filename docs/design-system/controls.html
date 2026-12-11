@@ -124,6 +124,7 @@ p { margin: 0; }
 .condition-row { display: grid; align-items: center; gap: 5px; grid-template-columns: auto minmax(0, 112px) minmax(0, 132px) minmax(70px, 1fr) auto; }
 .condition-row select, .condition-row input[type="search"] { min-width: 0; }
 .condition-row input[type="search"] { min-height: var(--control); padding: 4px 8px; border: 1px solid var(--edge); border-radius: 6px; background: var(--surface); }
+.condition-row input[type="search"]:enabled:hover:not(:focus-visible) { outline: 1px solid var(--focus); outline-offset: -1px; }
 .condition-actions label { white-space: nowrap; }
 #condition-example button.icon-only { border-color: var(--line); background: var(--surface); position: relative; }
 #condition-example button.icon-only:enabled:hover { background: var(--hover); }

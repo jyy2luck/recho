@@ -40,11 +40,11 @@
   padding: 5px;
   background: var(--surface);
   color: var(--text);
-  font: 14px ui-monospace, monospace;
+  font: 14px var(--code-font);
   text-align: center;
 }
 
-#settings-port-presets button { font-family: ui-monospace, monospace; }
+#settings-port-presets button { font-family: var(--code-font); }
 #settings-port-presets button[aria-pressed="true"] { background: var(--selected); }
 
 .workbench-document:has(> #settings-page) { padding: 0; }
