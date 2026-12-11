@@ -799,6 +799,7 @@ function initializeRecords({send, dialog, openTab}) {
     const [table, rows] = workspaceTable(['启用', '名称', '值', '']);
     table.classList.add('composer-fields');
     table.setAttribute('aria-label', label);
+    if (label === '参数') table.tHead.hidden = true;
     function appendRow(entry = {name: '', value: '', enabled: true}, blank = true) {
       const row = rows.insertRow();
       const enabled = make('input');
