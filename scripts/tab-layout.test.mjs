@@ -6,6 +6,22 @@ import { runInNewContext, runInThisContext } from "node:vm";
 const tabLayoutSource = readFileSync(new URL("../desktop/src/webview/tab_layout.js", import.meta.url), "utf8");
 const createTabLayout = runInThisContext(`${tabLayoutSource}\ncreateTabLayout;`);
 
+test("creating a rule puts it to the right and keeps its capture visible", () => {
+  const placeRulesBesideCapture = runInThisContext("placeRulesBesideCapture;");
+  const layout = createTabLayout();
+  layout.open("capture:default");
+  placeRulesBesideCapture(layout, "capture:default", "page:rules");
+  assert.deepEqual(layout.groups.map(group => group.active), ["capture:default", "page:rules"]);
+
+  layout.open("capture:client");
+  placeRulesBesideCapture(layout, "capture:client", "page:rules");
+  assert.deepEqual(layout.groups, [
+    {tabs: ["capture:default", "capture:client"], active: "capture:client"},
+    {tabs: ["page:rules"], active: "page:rules"},
+  ]);
+  assert.equal(layout.focused, 1);
+});
+
 test("single tab cannot split and same-group drag uses the requested insertion point", () => {
   const layout = createTabLayout();
   layout.open("调试");

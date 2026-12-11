@@ -133,36 +133,10 @@ function withRuleConfirmation(view, callback, message) {
   } else callback();
 }
 
-function guardRuleDialog(event) {
-  if (event.type === 'submit' && event.submitter?.value !== 'cancel') return;
-  const modal = event.currentTarget;
-  const view = [...ruleViews].find(view => modal.contains(view.target));
-  if (!view || (!view.busy && !view.dirty)) return;
-  event.preventDefault();
-  withRuleConfirmation(view, () => {
-    view.dirty = false;
-    modal.close('cancel');
-  });
-}
-
 const ruleModal = document.getElementById('shell-dialog');
-ruleModal.addEventListener('submit', guardRuleDialog);
-ruleModal.addEventListener('cancel', guardRuleDialog);
 ruleModal.addEventListener('close', () => {
   if (!ruleModal.open || !breakpointView?.root.isConnected) breakpointView = null;
-  if (!ruleModal.open) {
-    closeRuleTreeMenu?.();
-    const closed = [...ruleViews].find(view => ruleModal.contains(view.target));
-    if (closed) {
-      ruleViews.delete(closed);
-      const workspace = [...ruleViews].find(view => view.target === byId('workspace-page'));
-      if (closed.changed && workspace && workspace.part !== 'rules' && !workspace.busy) {
-        loadRules(workspace, () => {
-          if (workspace.part !== 'templates') refreshRuleTree(workspace);
-        });
-      }
-    }
-  }
+  if (!ruleModal.open) closeRuleTreeMenu?.();
   showNextBreakpoint();
 });
 
@@ -1125,19 +1099,29 @@ function showRuleSource(view, source) {
   }
 }
 
-function openRulesDialog(options = {}) {
-  const target = make('div', '', 'workspace-dialog-list rule-workspace-dialog');
-  dialog(options.category === 'breakpoint' ? '断点' : '规则', target);
-  renderRules(target, options);
+function openRulesTab(options, captureTab) {
+  const key = 'page:rules';
+  const target = tabPanels.get(key);
+  const view = [...ruleViews].find(item => item.target === target);
+  if (isTrafficTab(captureTab)) placeRulesBesideCapture(tabs, captureTab, key);
+  else tabs.open(key);
+  refreshWorkbench(view ? undefined : options);
+  if (!options || !view) return focusTab(key);
+  if (view.busy) return report('规则工作区正在处理，请稍后重试', true);
+  withRuleConfirmation(view, () => {
+    view.selections.set(view.part, view.selected);
+    renderRules(target, {selections: view.selections, changed: view.changed, ...options});
+    focusTab(key);
+  });
 }
 
-function openCaptureRule(action, record) {
+function openCaptureRule(action, record, captureTab) {
   const category = action === 'add-breakpoint' ? 'breakpoint' : 'rules';
-  openRulesDialog({category, capture: {...record, captureAction: action}});
+  openRulesTab({category, capture: {...record, captureAction: action}}, captureTab);
 }
 
 function openRuleSource(source) {
-  if (source?.file) openRulesDialog({part: 'files', source});
+  if (source?.file) openRulesTab({part: 'files', source});
 }
 
 function openRewriteHelp() {
@@ -1177,9 +1161,7 @@ function importSharedRule(view) {
     byId('shell-dialog').close();
     if (view.target.isConnected && view.part === 'rules') editRule(view, null, {imported: data.rule});
     else {
-      const target = make('div', '', 'workspace-dialog-list rule-workspace-dialog');
-      dialog('导入分享规则', target);
-      renderRules(target, {part: 'rules', capture: {imported: data.rule}});
+      openRulesTab({part: 'rules', capture: {imported: data.rule}});
     }
   });
   apply.disabled = true;
@@ -1193,8 +1175,8 @@ function importSharedRule(view) {
 }
 
 function saveActiveRule() {
-  const dialogContent = byId('shell-dialog').open ? byId('shell-dialog-content') : null;
-  const target = dialogContent ?? (!byId('workspace-page').hidden ? byId('workspace-page') : null);
+  if (byId('shell-dialog').open) return false;
+  const target = tabPanels.get(selectedTab());
   const editor = target?.querySelector('.rule-workspace-editor');
   if (!editor?.ruleSave) return false;
   editor.ruleSave();
@@ -1269,12 +1251,18 @@ function openScriptRuntime() {
       if (!form.isConnected) return;
       save.disabled = executable.disabled = false;
       status.textContent = error ?? '';
-      if (!error) openRulesDialog();
+      if (!error) {
+        byId('shell-dialog').close();
+        openRulesTab();
+      }
     });
   });
   save.disabled = true;
   const footer = make('div', '', 'workspace-toolbar');
-  footer.append(save, workspaceButton('返回规则', () => openRulesDialog()));
+  footer.append(save, workspaceButton('返回规则', () => {
+    byId('shell-dialog').close();
+    openRulesTab();
+  }));
   form.append(status, footer);
   dialog('Python 环境', form);
   ruleRequest({type: 'script_runtime'}, (data, error) => {

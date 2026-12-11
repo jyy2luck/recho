@@ -970,7 +970,8 @@ function openTool(kind, title, capture) {
   if (kind === 'import-rules') return openRuleTransfer();
   if (kind === 'export-rules' || kind === 'export-values') return exportRules(kind === 'export-values');
   if (kind === 'breakpoint-queue') return openBreakpointQueue();
-  if (kind === 'rule-workspace' || kind in ruleFeatures) return openRulesDialog({category: kind === 'breakpoint' ? kind : 'rules'});
+  if (kind === 'rule-workspace') return openRulesTab();
+  if (kind in ruleFeatures) return openRulesTab(kind === 'breakpoint' ? {category: kind} : {part: 'files'});
   if (kind === 'bookmarks' || kind === 'library') {
     const root = make('div', '', 'workspace-dialog-list');
     dialog(title, root);

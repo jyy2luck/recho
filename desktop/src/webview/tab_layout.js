@@ -75,6 +75,14 @@ function createTabLayout() {
   return {groups, get focused() { return focused; }, groupOf, focus, select, open, close, canMove, move};
 }
 
+function placeRulesBesideCapture(layout, capture, rules) {
+  if (layout.groupOf(capture) === 1) layout.move(capture, 0);
+  if (layout.groupOf(rules) === -1) layout.open(rules, 0, {activate: false});
+  if (layout.groupOf(rules) === 0) layout.move(rules, 1);
+  layout.select(capture);
+  layout.select(rules);
+}
+
 function handleViewTabKey(event) {
   const current = event.target.closest('[role="tab"]');
   if (!current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;

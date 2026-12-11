@@ -86,7 +86,6 @@
 .rule-workspace-toolbar:has(> .view-tabs) > .rule-workspace-tools,
 .workspace-view-header > :not(.view-tabs) { align-self: center; }
 .workspace-view-header > .workspace-toolbar { margin: 0; }
-.rule-workspace-dialog .view-tabs { --surface: var(--side); }
 .rule-text-controls > .rule-workspace-tools { flex-basis: auto; margin: 0 0 0 auto; }
 .rule-text-controls > label { display: flex; align-items: center; gap: 4px; }
 input.rule-kind-switch[type="checkbox"] {
@@ -157,17 +156,12 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-workspace-editor fieldset { min-width: 0; }
 .rule-structured-script { border: 0; margin: 0; padding: 0; }
 .rule-workspace-editor textarea { font-family: var(--code-font); }
-#workspace-page:has(> .rule-text-workspace),
-#shell-dialog-content:has(> .rule-workspace-dialog > .rule-text-workspace),
-.rule-workspace-dialog:has(> .rule-text-workspace) {
+#workspace-page:has(> .rule-text-workspace) {
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
 }
-#shell-dialog:not([data-resized]):has(.rule-text-workspace) { height: min(690px, calc(100dvh - 32px)); }
-#shell-dialog:not([data-resized]) #shell-dialog-content:has(> .rule-workspace-dialog > .rule-text-workspace) { max-height: none; }
-.rule-workspace-dialog:has(> .rule-text-workspace) { flex: 1; }
 .rule-text-workspace {
   flex: 1;
   min-height: 0;
@@ -374,8 +368,6 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-script-console { min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; }
 .rule-script-console > button { margin-inline-start: 6px; }
 .rule-script-console p { margin: 6px 0; }
-#shell-dialog:has(.rule-workspace-dialog) { width: min(790px, 85vw); }
-.rule-workspace-dialog { width: auto; }
 .rule-confirm { border: 1px solid var(--line); border-radius: 5px; padding: 8px; background: var(--chrome); }
 .rule-confirm p { margin-inline-end: auto; }
 .rewrite-choices {

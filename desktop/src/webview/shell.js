@@ -645,7 +645,7 @@ function updateWorkbenchFocus() {
   updateActions();
 }
 
-function mountWorkspacePage(key, host) {
+function mountWorkspacePage(key, host, ruleOptions) {
   const [kind, id] = readTab(key);
   let panel = tabPanels.get(key);
   if (!panel) {
@@ -654,6 +654,7 @@ function mountWorkspacePage(key, host) {
     host.append(panel);
     if (kind === 'page') {
       if (id === 'settings') settings.mount(panel);
+      else if (id === 'rules' && ruleOptions) renderRules(panel, ruleOptions);
       else renderWorkspace(id, panel);
       if (id === 'collections' || id === 'environments') {
         const sidebar = make('aside', '', 'document-sidebar');
@@ -672,7 +673,7 @@ function mountWorkspacePage(key, host) {
   if (kind === 'composer') records.mount(id, panel);
 }
 
-function refreshWorkbench() {
+function refreshWorkbench(ruleOptions) {
   const split = tabs.groups.length === 2;
   const cases = tabs.groups.map(group => group.active);
   const traffic = cases.filter(isTrafficTab);
@@ -701,7 +702,7 @@ function refreshWorkbench() {
       keepPanel(secondaryTraffic.root, host);
       secondaryTraffic.show(key, split);
     } else if (key) {
-      mountWorkspacePage(key, host);
+      mountWorkspacePage(key, host, ruleOptions);
     }
   }
   if (traffic.length < 2 && secondaryTraffic) {
@@ -1872,8 +1873,8 @@ function selectedAction(action, rows = focusedCaptures()?.getSelected() ?? []) {
     send({ type: 'save_records', kind: 'compare_now', ids });
     return library.open(true);
   }
-  if (['create-file-rule', 'add-rewrite', 'add-breakpoint', 'add-script'].includes(action))
-    return openCaptureRule(action, rows[0]);
+  if (['create-file-rule', 'add-rewrite', 'add-breakpoint', 'add-script'].includes(action) && rows[0])
+    return openCaptureRule(action, rows[0], selectedTab());
   if (action === 'add-mirror' || action === 'add-gateway')
     return openTool(action.slice(4), null, rows[0]);
   if (action === 'clipboard_error') return report('无法访问剪贴板', true);

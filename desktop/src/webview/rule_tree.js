@@ -160,9 +160,10 @@ function addRuleText(view, context) {
   view.search.value = '';
   openRuleTreePath(view, entry.group);
   const source = selectRuleText(view, key);
-  source?.focus();
-  if (source && context.url) source.setSelectionRange(source.value.length, source.value.length);
   drawRuleTree(view);
+  view.items.querySelector('[data-rule-key][aria-pressed="true"]')?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  source?.focus({preventScroll: true});
+  if (source && context.url) source.setSelectionRange(source.value.length, source.value.length);
 }
 
 function selectRuleText(view, key) {

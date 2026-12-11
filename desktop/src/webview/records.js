@@ -990,7 +990,7 @@ function initializeRecords({send, dialog, openTab}) {
         ['默认模板', () => applySource(target, defaultSource)],
         ['极简模板', () => applySource(target, minimalSource)],
         ['我的模板', local, !local.length],
-        ['模板仓库', () => openRulesDialog({part: 'templates'})],
+        ['模板仓库', () => openRulesTab({part: 'templates'})],
         ['保存为模板', () => saveComposerTemplate(state.draft[target], language.value, isAfter), !state.draft[target]?.trim()],
       ]);
     });
