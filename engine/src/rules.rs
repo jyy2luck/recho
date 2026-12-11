@@ -1177,7 +1177,76 @@ struct Saved {
     compiled: Arc<Compiled>,
     rules: Vec<Rule>,
     values: Vec<RuleValue>,
+    modified: RuleModificationTimes,
     error: Option<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct RuleModificationTimes {
+    files: BTreeMap<String, String>,
+    values: BTreeMap<String, String>,
+}
+
+impl RuleModificationTimes {
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.values.is_empty()
+    }
+
+    fn update(previous: &Saved, rules: &[Rule], values: &[RuleValue], files: &[RuleFile]) -> Self {
+        fn update_entries<T>(
+            before: &[T],
+            after: &[T],
+            times: &BTreeMap<String, String>,
+            now: &str,
+            key: impl Fn(&T) -> String,
+            edited: impl Fn(&T, &T) -> bool,
+        ) -> BTreeMap<String, String> {
+            let before: BTreeMap<_, _> = before.iter().map(|entry| (key(entry), entry)).collect();
+            after
+                .iter()
+                .filter_map(|entry| {
+                    let id = key(entry);
+                    let time = match before.get(&id) {
+                        Some(old) if !edited(old, entry) => times.get(&id)?.clone(),
+                        _ => now.to_owned(),
+                    };
+                    Some((id, time))
+                })
+                .collect()
+        }
+
+        let now = crate::storage::now();
+        let mut files = update_entries(
+            &previous.files.files,
+            files,
+            &previous.modified.files,
+            &now,
+            |file| json!([file.group, file.name]).to_string(),
+            |old, file| old.text != file.text || old.kind != file.kind,
+        );
+        files.extend(update_entries(
+            &previous.rules,
+            rules,
+            &previous.modified.files,
+            &now,
+            |rule| json!(["rule", rule.id]).to_string(),
+            |old, rule| {
+                let mut old = json!(old);
+                old["enabled"] = json!(rule.enabled);
+                old != json!(rule)
+            },
+        ));
+        let values = update_entries(
+            &previous.values,
+            values,
+            &previous.modified.values,
+            &now,
+            |value| value.id.clone(),
+            |old, value| old.name != value.name || old.kind != value.kind || old.text != value.text,
+        );
+        Self { files, values }
+    }
 }
 
 fn compile_files(files: &mut Workspace, values: &[RuleValue]) -> Result<Arc<Compiled>> {
@@ -1241,6 +1310,7 @@ impl Saved {
         let mut reply = self.files_reply();
         reply["files"] = self.workspace_files();
         reply["valueErrors"] = self.rules_reply()["valueErrors"].clone();
+        reply["modified"] = json!(self.modified.files);
         reply
     }
 
@@ -1254,8 +1324,9 @@ impl Saved {
     }
 
     fn values_reply(&self) -> Value {
-        self.compiled
-            .add_source_details(json!({"values": self.values, "error": self.error}))
+        self.compiled.add_source_details(
+            json!({"values": self.values, "error": self.error, "modified": self.modified.values}),
+        )
     }
 }
 
@@ -1270,6 +1341,8 @@ struct RulesFile<'a> {
     disabled_kinds: &'a BTreeSet<RewriteKind>,
     #[serde(skip_serializing_if = "<[RuleValue]>::is_empty")]
     values: &'a [RuleValue],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modified: Option<&'a RuleModificationTimes>,
 }
 
 pub struct Rules {
@@ -1302,7 +1375,7 @@ impl Rules {
             if object.keys().any(|key| {
                 !matches!(
                     key.as_str(),
-                    "rules" | "values" | "files" | "filesEnabled" | "disabledKinds"
+                    "rules" | "values" | "files" | "filesEnabled" | "disabledKinds" | "modified"
                 )
             }) {
                 return Err(Error::bad("Saved rules: unknown field"));
@@ -1344,6 +1417,12 @@ impl Rules {
                 compiled,
                 rules,
                 values,
+                modified: data
+                    .get("modified")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?
+                    .unwrap_or_default(),
                 error: None,
             })
         })();
@@ -1453,7 +1532,7 @@ impl Rules {
         let mut rules = validate(json!(structured))?;
         Self::resolve_updates(&saved, &mut rules)?;
         let compiled = compile_files(&mut files, &saved.values)?;
-        self.store(&rules, &saved.values, &files)?;
+        saved.modified = self.store(&saved, &rules, &saved.values, &files)?;
         saved.rules = rules;
         saved.files = files;
         saved.compiled = compiled;
@@ -1537,7 +1616,7 @@ impl Rules {
             false
         });
         let compiled = compile_files(&mut files, &saved.values)?;
-        self.store(&rules, &saved.values, &files)?;
+        saved.modified = self.store(&saved, &rules, &saved.values, &files)?;
         saved.files = files;
         saved.rules = rules;
         saved.compiled = compiled;
@@ -1625,12 +1704,19 @@ impl Rules {
     }
     fn save_files(&self, saved: &mut Saved, mut files: Workspace) -> Result<Value> {
         let compiled = compile_files(&mut files, &saved.values)?;
-        self.store(&saved.rules, &saved.values, &files)?;
+        saved.modified = self.store(saved, &saved.rules, &saved.values, &files)?;
         saved.files = files;
         saved.compiled = compiled;
         Ok(saved.files_reply())
     }
-    fn store(&self, rules: &[Rule], values: &[RuleValue], workspace: &Workspace) -> Result<()> {
+    fn store(
+        &self,
+        previous: &Saved,
+        rules: &[Rule],
+        values: &[RuleValue],
+        workspace: &Workspace,
+    ) -> Result<RuleModificationTimes> {
+        let modified = RuleModificationTimes::update(previous, rules, values, &workspace.files);
         atomic_write(
             &self.path,
             &serde_json::to_vec_pretty(&RulesFile {
@@ -1639,8 +1725,10 @@ impl Rules {
                 files: &workspace.files,
                 files_enabled: (!workspace.enabled).then_some(false),
                 disabled_kinds: &workspace.disabled_kinds,
+                modified: (!modified.is_empty()).then_some(&modified),
             })?,
-        )
+        )?;
+        Ok(modified)
     }
     #[cfg(test)]
     pub fn set(&self, values: Value) -> Result<Value> {
@@ -1658,7 +1746,7 @@ impl Rules {
             ));
         }
         Self::resolve_updates(&saved, &mut rules)?;
-        self.store(&rules, &saved.values, &saved.files)?;
+        saved.modified = self.store(&saved, &rules, &saved.values, &saved.files)?;
         saved.rules = rules;
         saved.error = None;
         Ok(saved.rules_reply())
@@ -1709,7 +1797,7 @@ impl Rules {
             })
         });
         compiled.reject_new_diagnostics(&saved.compiled, only_removed_or_moved, |_, _| true)?;
-        self.store(&rules, &values, &files)?;
+        saved.modified = self.store(&saved, &rules, &values, &files)?;
         saved.compiled = compiled;
         saved.files = files;
         saved.rules = rules;
@@ -1736,7 +1824,7 @@ impl Rules {
         // script and regex in the table, nor send all sources over the API.
         let mut rules = saved.rules.clone();
         rules[index].enabled = enabled;
-        self.store(&rules, &saved.values, &saved.files)?;
+        saved.modified = self.store(&saved, &rules, &saved.values, &saved.files)?;
         saved.rules = rules;
         Ok(json!({"id":id,"enabled":enabled}))
     }

@@ -1,6 +1,11 @@
 const ruleDrafts = new Map(Object.entries(startupRuleWorkspace.drafts ?? {}));
 const ruleFolders = {files: [], values: [], script_rules: [], scripts: [], ...startupRuleWorkspace.folders};
 const ruleTreeOrders = startupRuleWorkspace.tree_order ?? {};
+const ruleTreeSortUndo = {};
+const ruleTreeSortOptions = [
+  ['name-asc', '名称升序'], ['name-desc', '名称降序'],
+  ['modified-asc', '修改时间升序'], ['modified-desc', '修改时间降序'],
+];
 const scriptFileKinds = {python: 'Python', javascript: 'JavaScript'};
 const ruleTreeNames = {
   files: ['规则', '新建规则'],
@@ -478,8 +483,58 @@ function flattenRuleTree(children, folder = '') {
 }
 
 function saveRuleTreeOrder(view, order) {
+  delete ruleTreeSortUndo[view.part];
   ruleTreeOrders[view.part] = order;
   send({type: 'rule_tree_order', part: view.part, order});
+}
+
+function sortedRuleTreeOrder(view, mode) {
+  const entries = ruleTreeEntries(view);
+  const {children} = ruleTreeNodes(view, entries);
+  const modified = view.data.modified ?? {};
+  const byTime = mode.startsWith('modified-');
+  const direction = mode.endsWith('-desc') ? -1 : 1;
+  const names = new Intl.Collator('zh-CN', {numeric: true});
+  const dates = new Map();
+  const name = node => node.path?.split('/').at(-1) ?? entries.get(node.key).entry.name;
+
+  function sort(group) {
+    const siblings = children.get(group) ?? [];
+    let latest = '';
+    for (const node of siblings) {
+      let date = '';
+      if (node.path) date = sort(node.path);
+      else if (byTime) {
+        const id = ruleTextIdentity(view.part, entries.get(node.key).entry);
+        if (Object.hasOwn(modified, id)) date = modified[id];
+      }
+      dates.set(node.key, date);
+      if (date > latest) latest = date;
+    }
+    siblings.sort((left, right) => {
+      if (Boolean(left.path) !== Boolean(right.path)) return left.path ? -1 : 1;
+      if (byTime) {
+        const first = dates.get(left.key);
+        const second = dates.get(right.key);
+        if (Boolean(first) !== Boolean(second)) return first ? -1 : 1;
+        return first.localeCompare(second) * direction;
+      }
+      return names.compare(name(left), name(right)) * direction;
+    });
+    return latest;
+  }
+  sort('');
+  return flattenRuleTree(children).map(node => node.key);
+}
+
+function applyRuleTreeSort(view, mode) {
+  const previous = flattenRuleTree(ruleTreeNodes(view).children).map(node => node.key);
+  const next = sortedRuleTreeOrder(view, mode);
+  if (previous.every((key, index) => key === next[index])) return;
+  saveRuleTreeOrder(view, next);
+  ruleTreeSortUndo[view.part] = previous;
+  drawRuleTree(view);
+  view.actions.querySelector('[data-rule-sort]')?.focus({preventScroll: true});
 }
 
 function remapRuleTreeOrder(view, keys) {
@@ -1458,6 +1513,18 @@ function drawRuleTree(view) {
       [ruleTreeNames[part][1], () => addRuleText(view, {group: activeGroup})],
       ['新建文件夹', newFolder],
     ]));
+  }
+  const sort = workspaceButton('排序 ▾', () => ruleTreePrompt(view, '排序方式', 'name-asc',
+    mode => applyRuleTreeSort(view, mode), ruleTreeSortOptions, '应用排序'));
+  sort.dataset.ruleSort = '';
+  sort.disabled = !view.data || Boolean(view.data.error);
+  actions.prepend(sort);
+  if (ruleTreeSortUndo[part]) {
+    actions.append(workspaceButton('撤销排序', () => {
+      saveRuleTreeOrder(view, ruleTreeSortUndo[part]);
+      drawRuleTree(view);
+      view.actions.querySelector('[data-rule-sort]')?.focus({preventScroll: true});
+    }));
   }
   if (view.busy && !view.data) return;
   const tree = ruleTreeNodes(view, entries);

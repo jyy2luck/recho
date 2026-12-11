@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../desktop/src/webview/rule_tree.js', impor
 
 function treeFixture() {
   const requests = [];
-  const functions = runInNewContext(`${source}\n({selectRuleTreeRow, ruleFolderKey, ruleTextKey, moveRuleTreeNodes, deleteRuleTreeNodes});`, {
+  const functions = runInNewContext(`${source}\n({selectRuleTreeRow, ruleFolderKey, ruleTextKey, moveRuleTreeNodes, deleteRuleTreeNodes, sortedRuleTreeOrder});`, {
     startupRuleWorkspace: {folders: {values: ['Source', 'Destination']}},
     ruleData: (_view, action) => requests.push(JSON.parse(JSON.stringify(action))),
   });
@@ -43,4 +43,15 @@ test('moves selected entries together and deletes a selected folder with its con
     order: [[2, null], [3, null], [0, 'Destination'], [1, 'Destination']]});
   deleteRuleTreeNodes(view, [ruleFolderKey('Source'), keys[0], keys[2]]);
   assert.deepEqual(requests.shift(), {part: 'values', type: 'delete_tree', expected: 'revision', positions: [0, 1, 2]});
+});
+
+test('sorts sibling folders first and keeps undated entries after dated entries', () => {
+  const {view, keys, ruleFolderKey, sortedRuleTreeOrder} = treeFixture();
+  view.data.modified = {a: '2026-01-02T12:00:00.000Z', d: '2026-01-03T12:00:00.000Z'};
+  const first = ruleFolderKey('Source');
+  const second = ruleFolderKey('Destination');
+  assert.deepEqual([...sortedRuleTreeOrder(view, 'name-asc')], [second, keys[3], first, keys[0], keys[1], keys[2]]);
+  assert.deepEqual([...sortedRuleTreeOrder(view, 'name-desc')], [first, keys[1], keys[0], second, keys[3], keys[2]]);
+  assert.deepEqual([...sortedRuleTreeOrder(view, 'modified-asc')], [first, keys[0], keys[1], second, keys[3], keys[2]]);
+  assert.deepEqual([...sortedRuleTreeOrder(view, 'modified-desc')], [second, keys[3], first, keys[0], keys[1], keys[2]]);
 });

@@ -449,6 +449,7 @@ impl Rules {
             files_enabled: Some(saved.files.enabled),
             disabled_kinds: &saved.files.disabled_kinds,
             values: &saved.values,
+            modified: None,
         })?
         .hash(&mut hash);
         input.rules_text.hash(&mut hash);
@@ -669,7 +670,7 @@ impl Rules {
             "canImport": can_import,
         });
         if let Some(compiled) = compiled.filter(|_| commit) {
-            self.store(&rules, &values, &files)?;
+            saved.modified = self.store(&saved, &rules, &values, &files)?;
             saved.rules = rules;
             saved.files = files;
             saved.values = values;

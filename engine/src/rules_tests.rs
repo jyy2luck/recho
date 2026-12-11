@@ -20,6 +20,54 @@ fn fixture(breakpoint: u64) -> (tempfile::TempDir, Arc<Rules>) {
     (dir, rules)
 }
 
+#[test]
+fn rule_modification_times_preserve_legacy_entries_and_persist_edits() {
+    let directory = tempfile::tempdir().unwrap();
+    let old = "2000-01-01T00:00:00.000Z";
+    let key = r#"["","First"]"#;
+    let values = json!([
+        {"id":"dated","name":"Dated","kind":"text","text":"original"},
+        {"id":"legacy","name":"Legacy","kind":"text","text":"legacy"},
+    ]);
+    fs::write(
+        directory.path().join("rules.json"),
+        json!({"rules":[],"values":values,"files":[{"name":"First","text":"# original"}],
+            "modified":{"files":{(key):old},"values":{"dated":old}}})
+        .to_string(),
+    )
+    .unwrap();
+    let rules = Rules::open(directory.path(), 1000, 1000);
+    let mut files = rules.get_workspace().unwrap()["files"].clone();
+    let ordered = json!([values[1], values[0]]);
+    let sorted = rules.set_values(ordered.clone(), &values).unwrap();
+    assert_eq!(sorted["modified"], json!({"dated":old}));
+
+    let before = files.clone();
+    files[0]["enabled"] = json!(false);
+    rules
+        .set_files(json!({"enabled":true,"files":files,"expected":{"enabled":true,"files":before}}))
+        .unwrap();
+    assert_eq!(rules.get_workspace().unwrap()["modified"][key], old);
+
+    let before = files.clone();
+    files[0]["text"] = json!("# edited");
+    rules
+        .set_files(json!({"enabled":true,"files":files,"expected":{"enabled":true,"files":before}}))
+        .unwrap();
+    let mut edited = ordered.clone();
+    edited[0]["text"] = json!("edited legacy value");
+    rules.set_values(edited, &ordered).unwrap();
+    let reopened = Rules::open(directory.path(), 1000, 1000);
+    let modified = reopened.get_workspace().unwrap()["modified"].clone();
+    assert!(modified[key].as_str().unwrap() > old);
+    assert!(
+        reopened.get_values()["modified"]["legacy"]
+            .as_str()
+            .unwrap()
+            > old
+    );
+}
+
 #[tokio::test]
 async fn unified_rule_files_migrate_disabled_state_and_execute_mixed_actions() {
     let (directory, rules) = fixture(1000);
