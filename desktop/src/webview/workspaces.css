@@ -402,10 +402,34 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .composer-save-api > label { grid-template-columns: minmax(0, 1fr); }
 .composer-save-api > label > input { min-height: 30px; }
 .composer-save-api > .workspace-toolbar { justify-content: space-between; margin: 0; }
-.composer-save-api > select { width: 100%; background: var(--surface); }
-.composer-save-api option { padding: 5px 8px; }
+.composer-save-api > .workspace-toolbar > .workspace-toolbar { margin: 0; }
+.composer-save-destination { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-save-folders {
+  min-height: 12rem;
+  max-height: min(16rem, 40vh);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.composer-save-folders > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 30px;
+  gap: 6px;
+  padding-inline: 8px;
+  text-align: start;
+  border-color: transparent;
+  border-radius: 6px;
+  background: transparent;
+}
+.composer-save-folders > button:focus-visible { outline-width: 2px; outline-offset: -2px; }
+.composer-save-folders > button > i { flex: none; font-size: 16px; }
+.composer-save-folders > button > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-save-folders > p { margin: 8px; }
 .composer-save-api .composer-save-create > label { flex: 1 1 12rem; display: flex; white-space: nowrap; }
-.composer-save-empty { display: grid; place-content: center; justify-items: center; min-height: 12rem; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); background: var(--surface); }
 .composer-save-api > p { margin: 0; }
 .composer-workspace .workspace-toolbar label { display: flex; align-items: center; }
 .composer-urlbar label:last-of-type { flex: 1 1 220px; }

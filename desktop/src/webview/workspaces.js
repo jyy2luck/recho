@@ -215,6 +215,11 @@ function renderWorkspaceCatalog(kind, target, title = workspaceCatalogNames[kind
   const footer = make('footer', '', 'workspace-toolbar');
   footer.append(previous, next);
   target.replaceChildren(toolbar, table, footer, view.editor);
+  if (kind === 'collections') {
+    view.savedApi = make('section');
+    toolbar.after(view.savedApi);
+    collections.renderSavedApi(view);
+  }
   Object.assign(view, {previous, next, body});
   workspaceCatalogs.set(kind, view);
   loadWorkspaceCatalog(view, 0);

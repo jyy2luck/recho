@@ -256,26 +256,34 @@ function initializeRecords({send, dialog, openTab}) {
     name.required = true;
     name.autofocus = true;
     const heading = make('div', '', 'workspace-toolbar');
-    heading.append(make('span', '保存至'));
-    const addCollection = workspaceIconButton('新建集合', '\ue2cc', () => {
+    const destination = make('span', '', 'composer-save-destination');
+    destination.setAttribute('aria-live', 'polite');
+    const folderActions = make('div', '', 'workspace-toolbar');
+    const goBack = workspaceIconButton('返回上一级', '\ue5c4', () => {
+      const previous = currentFolder;
+      navigateFolder(parentOf(previous), previous);
+    });
+    const addCollection = workspaceIconButton('新建文件夹', '\ue2cc', () => {
       creator.hidden = false;
       folderName.focus();
     });
-    heading.append(addCollection);
-    const folders = make('select');
-    folders.size = 7;
-    folders.setAttribute('aria-label', '保存至');
-    const empty = make('div', '', 'composer-save-empty');
-    empty.append(make('p', '没有任何集合'), workspaceButton('新建集合', () => addCollection.click()));
+    folderActions.append(goBack, addCollection);
+    heading.append(destination, folderActions);
+    const folders = make('div', '', 'composer-save-folders');
+    folders.tabIndex = -1;
+    folders.setAttribute('role', 'group');
+    folders.setAttribute('aria-label', '保存位置的子文件夹');
     const creator = make('div', '', 'workspace-toolbar composer-save-create');
     creator.hidden = true;
-    const folderName = networkInput(creator, '集合名称', '');
+    const folderName = networkInput(creator, '文件夹名称', '');
     const status = make('p', '', 'workspace-error');
     status.setAttribute('role', 'status');
     status.hidden = true;
     const modal = byId('shell-dialog');
     const submit = byId('shell-confirm');
-    const initialFolder = state.folder || preferences.collection_folders?.[state.draft.collectionEntryID];
+    let paths = preferences.folders ?? [];
+    let currentFolder = state.folder || preferences.collection_folders?.[state.draft.collectionEntryID];
+    let browsed = false;
     let busy = false;
     function setStatus(text, error = false) {
       status.textContent = text;
@@ -283,40 +291,69 @@ function initializeRecords({send, dialog, openTab}) {
       status.classList.toggle('workspace-error', error);
     }
     function updateSubmit() {
-      submit.disabled = busy || !folders.value || !name.value.trim();
+      submit.disabled = busy || !paths.includes(currentFolder) || !name.value.trim();
     }
     function setBusy(next) {
       busy = panel.disabled = next;
       for (const control of modal.querySelectorAll('[data-dialog-close]')) control.disabled = next;
       updateSubmit();
     }
-    function showFolders(paths, selected = folders.value || initialFolder) {
-      folders.replaceChildren(...paths.map(path => {
-        const option = make('option', path.split('/').join(' / '));
-        option.value = path;
-        return option;
-      }));
-      if (paths.includes(selected)) folders.value = selected;
-      else folders.selectedIndex = paths.length ? 0 : -1;
-      folders.hidden = !paths.length;
-      empty.hidden = Boolean(paths.length);
+    function parentOf(path) {
+      const parent = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+      return paths.includes(parent) ? parent : '';
+    }
+    function showFolders() {
+      const location = currentFolder ? currentFolder.split('/').join(' / ') : '集合根目录';
+      destination.title = destination.textContent = `保存至 ${location}`;
+      goBack.disabled = !currentFolder;
+      folders.replaceChildren();
+      for (const path of paths) {
+        if (parentOf(path) !== currentFolder) continue;
+        const label = currentFolder ? path.slice(currentFolder.length + 1) : path;
+        const row = workspaceButton('', () => navigateFolder(path));
+        row.title = label;
+        row.dataset.path = path;
+        const folderIcon = make('i', '\ue2c7');
+        const chevron = make('i', '\ue5cc');
+        for (const icon of [folderIcon, chevron]) icon.setAttribute('aria-hidden', 'true');
+        row.append(folderIcon, make('span', label), chevron);
+        folders.append(row);
+      }
+      if (!folders.childElementCount) folders.append(make('p', '没有子文件夹', 'muted'));
       updateSubmit();
+    }
+    function navigateFolder(path, focusPath) {
+      browsed = true;
+      currentFolder = path;
+      showFolders();
+      const next = [...folders.querySelectorAll('button')].find(row => row.dataset.path === focusPath);
+      (next ?? folders.querySelector('button') ?? folders).focus();
+    }
+    function usePaths(next, selected) {
+      paths = next;
+      currentFolder = paths.includes(selected) ? selected : '';
+      if (!browsed && !currentFolder) currentFolder = paths.includes('我的集合') ? '我的集合' : paths[0] ?? '';
+      showFolders();
     }
     function createCollection() {
       if (busy || !folderName.value.trim()) { folderName.focus(); return; }
       setBusy(true);
-      setStatus('正在创建集合…');
-      requestWorkspace(null, {type: 'create_collection', name: folderName.value}, (data, error) => {
-        if (!error) collections.refresh();
+      setStatus('正在创建文件夹…');
+      requestWorkspace(null, {type: 'create_collection', name: folderName.value, parent: currentFolder}, (data, error) => {
+        if (!error) {
+          preferences.folders = data.folders;
+          collections.refresh();
+          const view = workspaceCatalog('collections');
+          if (view) loadWorkspaceCatalog(view, view.offset);
+        }
         if (!panel.isConnected || !modal.open) return;
         setBusy(false);
         setStatus(error ?? '', Boolean(error));
         if (error) { folderName.focus(); return; }
-        preferences.folders = data.folders;
-        showFolders(data.folders, data.folder);
+        paths = data.folders;
         folderName.value = '';
         creator.hidden = true;
-        folders.focus();
+        navigateFolder(data.folder);
       });
     }
     creator.append(workspaceButton('新建', createCollection), workspaceButton('取消新建', () => {
@@ -326,13 +363,13 @@ function initializeRecords({send, dialog, openTab}) {
     folderName.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); createCollection(); }
     });
-    for (const control of [folders, name]) control.addEventListener('input', updateSubmit);
-    panel.append(heading, folders, empty, creator, status);
+    name.addEventListener('input', updateSubmit);
+    panel.append(heading, folders, creator, status);
     dialog(newCopy ? '另存 API' : '保存 API', panel, () => {
-      if (busy || !name.value.trim() || !folders.value) return false;
+      if (busy || !name.value.trim() || !paths.includes(currentFolder)) return false;
       setBusy(true);
       setStatus('正在保存…');
-      const action = {type: 'save_api', draft: state.draft, folder: folders.value, name: name.value, new_copy: newCopy};
+      const action = {type: 'save_api', draft: state.draft, folder: currentFolder, name: name.value, new_copy: newCopy};
       flush(state).catch(() => {}).then(() => requestWorkspace(null, action, (data, error) => {
         if (panel.isConnected && modal.open) {
           setBusy(false);
@@ -343,6 +380,7 @@ function initializeRecords({send, dialog, openTab}) {
           if (!panel.isConnected || !modal.open) report(error, true);
           return;
         }
+        collections.revealSavedApi(data.draft.collectionEntryID, data.folder);
         if (drafts.get(state.draft.id) !== state) return;
         state.draft = data.draft;
         state.folder = data.folder;
@@ -356,7 +394,6 @@ function initializeRecords({send, dialog, openTab}) {
           if (restoreFocus) state.controls.saveApi.focus({preventScroll: true});
         }
         renderWorkbenchTabs();
-        collections.refresh();
         report('API 已保存');
       }));
       return false;
@@ -364,11 +401,12 @@ function initializeRecords({send, dialog, openTab}) {
     const dialogListeners = new AbortController();
     modal.addEventListener('cancel', event => { if (busy && panel.isConnected) event.preventDefault(); }, {signal: dialogListeners.signal});
     modal.addEventListener('close', () => { if (!modal.open || !panel.isConnected) dialogListeners.abort(); }, {signal: dialogListeners.signal});
-    showFolders(preferences.folders ?? []);
+    usePaths(paths, currentFolder);
     requestWorkspace(panel, {type: 'composer_state'}, (data, error) => {
       if (!modal.open || busy) return;
       if (error) setStatus(error, true);
-      else showFolders(preferences.folders = data.folders, folders.value || data.collection_folders?.[state.draft.collectionEntryID]);
+      else usePaths(preferences.folders = data.folders,
+        browsed ? currentFolder : data.collection_folders?.[state.draft.collectionEntryID] ?? currentFolder);
     });
     name.select();
   }

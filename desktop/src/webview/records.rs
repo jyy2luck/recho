@@ -53,6 +53,8 @@ pub(super) enum WorkspaceAction {
     },
     CreateCollection {
         name: String,
+        #[serde(default)]
+        parent: String,
     },
     SelectEnvironment {
         id: String,
@@ -426,12 +428,12 @@ pub(super) async fn workspace(
             })
             .await
         }
-        WorkspaceAction::CreateCollection { name } => {
+        WorkspaceAction::CreateCollection { name, parent } => {
             update_archive(engine, |document| {
                 let (folder, _) = composer::operations::mutate(
                     document,
                     "collection_create",
-                    &json!({"name":name}),
+                    &json!({"name":name,"parent":parent}),
                 )?;
                 Ok(json!({"folder":folder["id"],"folders":composer::folders(document)}))
             })

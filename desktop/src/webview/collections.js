@@ -1,6 +1,7 @@
 function initializeCollections() {
   let sequence = 0;
   let index;
+  let lastSavedApi;
   const pending = new Map();
   const collapsed = new Set();
 
@@ -16,6 +17,7 @@ function initializeCollections() {
       for (const sidebar of document.querySelectorAll('.collection-sidebar, #collection-sidebar')) {
         render(sidebar, sidebar.dataset.kind);
       }
+      renderSavedApi(workspaceCatalog('collections'));
       const environment = workspaceCatalog('environments');
       if (environment && !environment.saving) {
         for (const item of environment.items ?? []) item.active = item.id === index.active;
@@ -36,6 +38,30 @@ function initializeCollections() {
 
   function open(id) {
     read(id, data => records.open({ saved: data.request, collectionId: id }));
+  }
+
+  function revealSavedApi(id, folder) {
+    lastSavedApi = id;
+    const path = folder.split('/');
+    while (path.length) {
+      collapsed.delete(path.join('/'));
+      path.pop();
+    }
+    refresh();
+  }
+
+  function renderSavedApi(view) {
+    if (!view?.savedApi) return;
+    const folder = lastSavedApi && index?.folders.find(folder => folder.requests.some(request => request.id === lastSavedApi));
+    view.savedApi.replaceChildren();
+    view.savedApi.hidden = !folder;
+    if (!folder) return;
+    const item = folder.requests.find(request => request.id === lastSavedApi);
+    const [table, body] = workspaceTable(['最近保存的 API', '方法', 'URL', '保存位置']);
+    const row = body.insertRow();
+    row.insertCell().append(requestItem(item, false));
+    for (const value of [item.method, item.url, folder.id.split('/').join(' / ')]) row.insertCell().textContent = value ?? '';
+    view.savedApi.append(table);
   }
 
   function remove(name, type, id) {
@@ -201,5 +227,5 @@ function initializeCollections() {
     sidebar.append(controls);
   }
 
-  return { render, refresh, receive, open, read, remove, importCollection, requestItem, folders: () => index?.folders ?? [] };
+  return { render, refresh, receive, open, read, remove, importCollection, requestItem, revealSavedApi, renderSavedApi, folders: () => index?.folders ?? [] };
 }
