@@ -367,6 +367,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
         // WebView2's NavigateToString cannot load the bundled page once it exceeds 2 MB.
         WebViewBuilder::new_with_web_context(&mut context)
             .with_https_scheme(true)
+            .with_browser_accelerator_keys(false)
             .with_custom_protocol("recho".into(), move |_, request| {
                 let mut response = http::Response::new(Cow::Borrowed(&[][..]));
                 if request.method() == http::Method::GET && request.uri() == PAGE_URL {

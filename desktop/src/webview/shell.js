@@ -2079,6 +2079,17 @@ byId('window-drag').addEventListener('dblclick', () => action('window-maximize')
   });
 }
 document.addEventListener('keydown', event => {
+  if (event.key.toLowerCase() === 'f' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+      && !event.defaultPrevented && !document.querySelector('dialog[open]')) {
+    const panel = event.target.closest('.composer-results, .detail-phase');
+    const search = panel?.querySelector('[data-body-search]');
+    if (search) {
+      event.preventDefault();
+      if (search.getAttribute('aria-pressed') === 'true') panel.querySelector('.detail-search input').focus();
+      else search.click();
+      return;
+    }
+  }
   if (event.key === 'Escape') {
     const menuOpen = document.querySelector(openDetailsMenus) || !saveModeMenu.hidden;
     const railMenu = document.activeElement.closest('#rail > .chrome-menu[open]');

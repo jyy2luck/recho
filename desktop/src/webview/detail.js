@@ -710,13 +710,24 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       content.append(pre);
     }
     const {search, input} = findInBody(panel, content, tree);
-    toolbar.append(workspaceIconButton('搜索', '\ue8b6', () => {
+    const searchButton = workspaceIconButton('搜索正文（Ctrl+F / ⌘F）', '\ue8b6', () => {
       panel.searchOpen = !panel.searchOpen;
       search.hidden = !panel.searchOpen;
+      searchButton.setAttribute('aria-pressed', panel.searchOpen);
       if (panel.searchOpen) input.focus();
       else if (input.value) { input.value = ''; input.dispatchEvent(new Event('input')); }
       tree?.paint();
-    }));
+    });
+    searchButton.dataset.bodySearch = '';
+    searchButton.setAttribute('aria-keyshortcuts', 'Control+F Meta+F');
+    searchButton.setAttribute('aria-pressed', Boolean(panel.searchOpen));
+    input.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      searchButton.click();
+      searchButton.focus();
+    });
+    toolbar.append(searchButton);
     if (allowWrap && output !== undefined && format !== 'Hex') {
       const button = workspaceIconButton('自动换行', '\ue25b', () => {
         panel.wrap = !panel.wrap;
