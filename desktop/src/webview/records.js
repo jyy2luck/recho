@@ -429,21 +429,27 @@ function initializeRecords({send, dialog, openTab}) {
     split.append(request, divider, results);
     root.append(split);
     const stacked = () => getComputedStyle(split).getPropertyValue('--composer-stacked').trim() === '1';
-    const updateOrientation = () => handle.setAttribute('aria-orientation', stacked() ? 'horizontal' : 'vertical');
+    const updateOrientation = () => {
+      const orientation = stacked() ? 'horizontal' : 'vertical';
+      if (handle.getAttribute('aria-orientation') !== orientation) handle.setAttribute('aria-orientation', orientation);
+    };
     const observer = new ResizeObserver(updateOrientation);
     observer.observe(request);
     state.controls.disposeSplit = () => observer.disconnect();
     const position = value => {
       split.style.setProperty('--composer-request-share', `${value}%`);
-      handle.setAttribute('aria-valuenow', value);
-      updateOrientation();
+      handle.setAttribute('aria-valuenow', Math.round(value));
     };
     position(state.requestShare ?? 50);
     handle.addEventListener('focus', () => position(state.requestShare ?? 50));
-    resizeWith(handle, () => stacked() ? request.clientHeight : request.clientWidth, size => {
-      const total = stacked() ? split.clientHeight : split.clientWidth;
+    let total;
+    resizeWith(handle, () => {
+      const vertical = stacked();
+      total = vertical ? split.clientHeight : split.clientWidth;
+      return request.getBoundingClientRect()[vertical ? 'height' : 'width'];
+    }, size => {
       if (!total) return;
-      state.requestShare = Math.min(72, Math.max(28, Math.round(size / total * 100)));
+      state.requestShare = Math.min(72, Math.max(28, size / total * 100));
       position(state.requestShare);
       return total * state.requestShare / 100;
     }, 1, () => stacked() ? 'y' : 'x');

@@ -447,14 +447,17 @@ function closeInspector() {
 }
 function resizeWith(separator, current, apply, direction, axis = () => 'x') {
   separator.addEventListener('pointerdown', event => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
     separator.setPointerCapture(event.pointerId);
     let initial = current();
     const coordinate = axis() === 'y' ? 'clientY' : 'clientX';
     let start = event[coordinate];
+    let last = start;
     const move = next => {
       const position = next[coordinate];
+      if (next.pointerId !== event.pointerId || position === last) return;
+      last = position;
       const size = apply(initial + direction * (position - start));
       if (size !== undefined) {
         // A clamped splitter can move immediately when the pointer reverses.
@@ -463,7 +466,11 @@ function resizeWith(separator, current, apply, direction, axis = () => 'x') {
       }
     };
     separator.addEventListener('pointermove', move);
-    separator.addEventListener('lostpointercapture', () => separator.removeEventListener('pointermove', move), { once: true });
+    separator.addEventListener('pointerup', move);
+    separator.addEventListener('lostpointercapture', () => {
+      separator.removeEventListener('pointermove', move);
+      separator.removeEventListener('pointerup', move);
+    }, { once: true });
   });
   separator.addEventListener('keydown', event => {
     const [before, after] = axis() === 'y' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
