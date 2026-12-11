@@ -686,6 +686,88 @@ pub(crate) fn curl(draft: &Value, variables: &Map<String, Value>) -> Result<Stri
     Ok(result)
 }
 
+pub(crate) fn request_from_raw(raw: &str, server: &str) -> Result<Value, String> {
+    let (method, target, host) = recho_core::native::parse_raw_request_target(raw)?;
+    let parsed = if !server.trim().is_empty() {
+        Url::parse(server.trim()).ok()
+    } else {
+        Url::parse(&target)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .or_else(|| host.and_then(|host| Url::parse(&format!("http://{host}")).ok()))
+    };
+    let url = parsed
+        .filter(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+        .ok_or("请输入有效的 HTTP/HTTPS 服务器 URL 或 Host 请求头")?;
+    let mut request = draft("rawHTTP");
+    request["name"] = json!(url.host_str());
+    request["url"] = json!(url.origin().ascii_serialization());
+    request["method"] = json!(method);
+    request["body"] = json!(raw);
+    Ok(request)
+}
+
+pub(crate) fn request_code(
+    draft: &Value,
+    variables: &Map<String, Value>,
+) -> Result<String, String> {
+    let request = payload(draft, variables)?;
+    if request["protocol"] == "HTTP/3" {
+        return Err("Python HTTPX 当前支持 HTTP/1.1 和 HTTP/2。".into());
+    }
+    let redirects = redirect_limit(draft)?;
+    let python_bool = |value| if value { "True" } else { "False" };
+    let mut result = String::from("import httpx\n");
+    let content = if let Some(body) = request["bodyBase64"].as_str() {
+        result.push_str("import base64\n");
+        format!("base64.b64decode({})", json!(body))
+    } else {
+        format!("{}.encode('utf-8')", json!(text(&request, "body")))
+    };
+    let mut settings = format!(
+        "http2={}, verify={}, follow_redirects={}",
+        python_bool(request["protocol"] == "HTTP/2"),
+        python_bool(draft["verifyTLS"] != false),
+        python_bool(redirects > 0),
+    );
+    if redirects > 0 {
+        settings.push_str(&format!(", max_redirects={redirects}"));
+    }
+    if let Some(timeout) = draft["requestTimeout"].as_f64().filter(|n| *n > 0.0) {
+        settings.push_str(&format!(", timeout={timeout}"));
+    }
+    if draft["authorizationType"] == "Digest" {
+        let user = render(text(draft, "authorizationUser"), variables)?;
+        let secret = render(text(draft, "authorizationSecret"), variables)?;
+        settings.push_str(&format!(
+            ", auth=httpx.DigestAuth({}, {})",
+            json!(user),
+            json!(secret)
+        ));
+    }
+    result.push_str(&format!(
+        "\nwith httpx.Client({settings}) as client:\n    response = client.request(\n        {},\n        {},\n        headers=[\n",
+        json!(text(&request, "method")), json!(text(&request, "url")),
+    ));
+    for (name, value) in text(&request, "headers")
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+    {
+        result.push_str(&format!(
+            "            ({}, {}.encode('utf-8')),\n",
+            json!(name.trim()),
+            json!(value.trim_start()),
+        ));
+    }
+    result.push_str(&format!("        ],\n        content={content},\n    )\n    print(response.status_code, response.text)\n"));
+    Ok(result)
+}
+
 pub(crate) fn redirect_limit(draft: &Value) -> Result<u64, String> {
     let setting = &draft["redirectLimit"];
     if setting.is_null() {
@@ -704,6 +786,31 @@ pub(crate) fn redirect_limit(draft: &Value) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_import_resolves_origin_and_preserves_request_bytes() {
+        let raw = "POST /item?x=%2f HTTP/1.1\r\nHost: example.test:8080\r\nX-Test: value\r\n\r\n body \r\n";
+        let request = request_from_raw(raw, "").unwrap();
+        assert_eq!(request["url"], "http://example.test:8080");
+        assert_eq!(request["name"], "example.test");
+        assert_eq!(request["body"], raw);
+        assert_eq!(
+            request_from_raw(raw, "https://localhost").unwrap()["url"],
+            "https://localhost"
+        );
+        assert!(request_from_raw(raw, "file:///tmp/test").is_err());
+        assert!(request_from_raw("HTTP/1.1 200 OK", "").is_err());
+    }
+
+    #[test]
+    fn generated_httpx_code_keeps_duplicate_headers_and_expands_values() {
+        let request = request_from_curl("curl -X POST 'https://example.test/' -H 'X-Test: one' -H 'X-Test: two' --data-raw '{{value}}'").unwrap();
+        let code =
+            request_code(&request, &Map::from_iter([("value".into(), json!("a\nb"))])).unwrap();
+        assert!(code.contains("(\"X-Test\", \"one\".encode('utf-8'))"));
+        assert!(code.contains("(\"X-Test\", \"two\".encode('utf-8'))"));
+        assert!(code.contains("content=\"a\\nb\".encode('utf-8')"));
+    }
 
     #[test]
     fn applies_request_settings_after_query_expansion() {

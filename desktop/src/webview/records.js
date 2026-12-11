@@ -15,7 +15,12 @@ function initializeRecords({send, dialog, openTab}) {
   let preferences = {};
   let loaded = false;
   let preparing = false;
-  let nextMethodsList = 0;
+  const httpMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'CONNECT', 'TRACE'];
+
+  function requestHost(url, fallback = '未命名') {
+    try { return new URL(url).hostname || fallback; }
+    catch { return fallback; }
+  }
 
   function prepare(reload = false) {
     if (loaded && !reload || preparing) return;
@@ -33,7 +38,7 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function store(draft, extra = {}) {
-    const state = {draft, notice: '', response: null, events: [], ...extra};
+    const state = {draft, originalDraft: structuredClone(draft), dirty: draft.unsavedChanges === true, notice: '', response: null, events: [], ...extra};
     drafts.set(draft.id, state);
     return state;
   }
@@ -44,7 +49,7 @@ function initializeRecords({send, dialog, openTab}) {
     const existing = collectionId && [...drafts.values()].find(state => state.draft.collectionEntryID === collectionId);
     if (existing) { activate(existing); return existing.draft.id; }
     const draft = {
-      id: networkId(), name: row ? (row.method + ' ' + row.url) : '未命名',
+      id: networkId(), name: requestHost(row?.url, row?.host || undefined),
       kind, url: row?.url ?? '', method: row?.method || 'GET',
       protocolVersion: ['HTTP/2', 'HTTP/3'].includes(row?.protocol?.replace(/\.0$/, '')) ? row.protocol.replace(/\.0$/, '') : 'HTTP/1.1',
       headers: '', authorizationType: '无', authorizationUser: '', authorizationSecret: '', authorizationLocation: 'header',
@@ -92,7 +97,10 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function entries() {
-    return Array.from(drafts.values(), ({draft}) => ({id: draft.id, title: draft.name || '未命名', kind: draft.kind}));
+    return Array.from(drafts.values(), ({draft, dirty}) => ({
+      id: draft.id, title: draft.name || '未命名', kind: draft.kind,
+      unsaved: dirty || (draft.kind === 'protobuf' ? !draft.specificationID : !draft.collectionEntryID),
+    }));
   }
 
   function mount(id, target) {
@@ -117,6 +125,13 @@ function initializeRecords({send, dialog, openTab}) {
     if (state.volatile || state.loading) return;
     clearTimeout(state.saveTimer);
     state.saveTimer = setTimeout(() => flush(state), 250);
+  }
+
+  function markDirty(state) {
+    state.dirty = true;
+    state.draft.unsavedChanges = true;
+    drawWorkbenchTabs();
+    persist(state);
   }
 
   function flush(state, retry = false) {
@@ -207,11 +222,13 @@ function initializeRecords({send, dialog, openTab}) {
       if (state.draft.collectionEntryID !== id) continue;
       if (name === undefined) {
         delete state.draft.collectionEntryID;
+        delete state.originalDraft.collectionEntryID;
         state.folder = undefined;
       } else if (state.draft.name === previousName) {
         state.draft.name = name;
         if (state.controls?.name) state.controls.name.value = name;
       }
+      if (name !== undefined && state.originalDraft.name === previousName) state.originalDraft.name = name;
     }
     renderWorkbenchTabs();
   }
@@ -234,60 +251,244 @@ function initializeRecords({send, dialog, openTab}) {
       saveSpecification(state);
       return;
     }
-    const panel = make('fieldset', '', 'workspace-editor');
+    const panel = make('fieldset', '', 'workspace-editor composer-save-api');
     const name = networkInput(panel, '名称', state.draft.name);
     name.required = true;
-    const originalFolder = preferences.collection_folders?.[state.draft.collectionEntryID];
-    const folders = networkInput(panel, '保存至', state.folder || originalFolder || preferences.folders?.[0], Object.fromEntries((preferences.folders ?? ['我的集合']).map(folder => [folder, folder])));
+    name.autofocus = true;
+    const heading = make('div', '', 'workspace-toolbar');
+    heading.append(make('span', '保存至'));
+    const addCollection = workspaceIconButton('新建集合', '\ue2cc', () => {
+      creator.hidden = false;
+      folderName.focus();
+    });
+    heading.append(addCollection);
+    const folders = make('select');
+    folders.size = 7;
+    folders.setAttribute('aria-label', '保存至');
+    const empty = make('div', '', 'composer-save-empty');
+    empty.append(make('p', '没有任何集合'), workspaceButton('新建集合', () => addCollection.click()));
+    const creator = make('div', '', 'workspace-toolbar composer-save-create');
+    creator.hidden = true;
+    const folderName = networkInput(creator, '集合名称', '');
     const status = make('p', '', 'workspace-error');
-    const save = workspaceButton('保存', () => {
-      if (!name.reportValidity()) return;
-      panel.disabled = true;
-      clearTimeout(state.saveTimer);
-      state.saveTimer = null;
-      requestWorkspace(panel, {type: 'save_api', draft: state.draft, folder: folders.value, name: name.value, new_copy: newCopy}, (data, error) => {
-        panel.disabled = false;
-        status.textContent = error ?? '';
-        if (error) return;
+    status.setAttribute('role', 'status');
+    status.hidden = true;
+    const modal = byId('shell-dialog');
+    const submit = byId('shell-confirm');
+    const initialFolder = state.folder || preferences.collection_folders?.[state.draft.collectionEntryID];
+    let busy = false;
+    function setStatus(text, error = false) {
+      status.textContent = text;
+      status.hidden = !text;
+      status.classList.toggle('workspace-error', error);
+    }
+    function updateSubmit() {
+      submit.disabled = busy || !folders.value || !name.value.trim();
+    }
+    function setBusy(next) {
+      busy = panel.disabled = next;
+      for (const control of modal.querySelectorAll('[data-dialog-close]')) control.disabled = next;
+      updateSubmit();
+    }
+    function showFolders(paths, selected = folders.value || initialFolder) {
+      folders.replaceChildren(...paths.map(path => {
+        const option = make('option', path.split('/').join(' / '));
+        option.value = path;
+        return option;
+      }));
+      if (paths.includes(selected)) folders.value = selected;
+      else folders.selectedIndex = paths.length ? 0 : -1;
+      folders.hidden = !paths.length;
+      empty.hidden = Boolean(paths.length);
+      updateSubmit();
+    }
+    function createCollection() {
+      if (busy || !folderName.value.trim()) { folderName.focus(); return; }
+      setBusy(true);
+      setStatus('正在创建集合…');
+      requestWorkspace(null, {type: 'create_collection', name: folderName.value}, (data, error) => {
+        if (!error) collections.refresh();
+        if (!panel.isConnected || !modal.open) return;
+        setBusy(false);
+        setStatus(error ?? '', Boolean(error));
+        if (error) { folderName.focus(); return; }
+        preferences.folders = data.folders;
+        showFolders(data.folders, data.folder);
+        folderName.value = '';
+        creator.hidden = true;
+        folders.focus();
+      });
+    }
+    creator.append(workspaceButton('新建', createCollection), workspaceButton('取消新建', () => {
+      creator.hidden = true;
+      addCollection.focus();
+    }));
+    folderName.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); createCollection(); }
+    });
+    for (const control of [folders, name]) control.addEventListener('input', updateSubmit);
+    panel.append(heading, folders, empty, creator, status);
+    dialog(newCopy ? '另存 API' : '保存 API', panel, () => {
+      if (busy || !name.value.trim() || !folders.value) return false;
+      setBusy(true);
+      setStatus('正在保存…');
+      const action = {type: 'save_api', draft: state.draft, folder: folders.value, name: name.value, new_copy: newCopy};
+      flush(state).catch(() => {}).then(() => requestWorkspace(null, action, (data, error) => {
+        if (panel.isConnected && modal.open) {
+          setBusy(false);
+          setStatus(error ?? '', Boolean(error));
+          if (!error) modal.close();
+        }
+        if (error) {
+          if (!panel.isConnected || !modal.open) report(error, true);
+          return;
+        }
+        if (drafts.get(state.draft.id) !== state) return;
         state.draft = data.draft;
         state.folder = data.folder;
         state.volatile = false;
         state.dirty = false;
-        byId('shell-dialog').close();
+        state.originalDraft = structuredClone(data.draft);
         if (close) removeDraft(state);
-        else if (state.panel) drawComposer(state);
+        else if (state.panel) {
+          const restoreFocus = [state.controls.saveApi, state.controls.actions].includes(document.activeElement);
+          drawComposer(state);
+          if (restoreFocus) state.controls.saveApi.focus({preventScroll: true});
+        }
         renderWorkbenchTabs();
         collections.refresh();
         report('API 已保存');
-      });
+      }));
+      return false;
+    }, '保存', {primary: true});
+    const dialogListeners = new AbortController();
+    modal.addEventListener('cancel', event => { if (busy && panel.isConnected) event.preventDefault(); }, {signal: dialogListeners.signal});
+    modal.addEventListener('close', () => { if (!modal.open || !panel.isConnected) dialogListeners.abort(); }, {signal: dialogListeners.signal});
+    showFolders(preferences.folders ?? []);
+    requestWorkspace(panel, {type: 'composer_state'}, (data, error) => {
+      if (!modal.open || busy) return;
+      if (error) setStatus(error, true);
+      else showFolders(preferences.folders = data.folders, folders.value || data.collection_folders?.[state.draft.collectionEntryID]);
     });
-    panel.append(save, status);
-    dialog(newCopy ? '另存 API' : '保存 API', panel);
+    name.select();
+  }
+
+  function replaceDraft(state, draft, dirty = true) {
+    const {id, collectionEntryID} = state.draft;
+    if (drafts.get(id) !== state) return;
+    state.draft = {...draft, id};
+    if (collectionEntryID) state.draft.collectionEntryID = collectionEntryID;
+    state.curlImport = null;
+    state.notice = '';
+    state.failed = false;
+    if (dirty) markDirty(state);
+    else {
+      state.dirty = false;
+      delete state.draft.unsavedChanges;
+      persist(state);
+      renderWorkbenchTabs();
+    }
+    if (state.panel) {
+      drawComposer(state);
+      state.controls.actions.focus({preventScroll: true});
+    }
+  }
+
+  function resetRequest(state) {
+    if (state.originalDraft.unsavedChanges && state.draft.collectionEntryID) {
+      collections.read(state.draft.collectionEntryID, ({request}) => replaceDraft(state, request, false));
+    } else {
+      replaceDraft(state, structuredClone(state.originalDraft), state.originalDraft.unsavedChanges === true);
+    }
   }
 
   function importText(text, state) {
     requestWorkspace(null, {type: 'parse_request', text}, (data, error) => {
       if (error) { report(error, true); return; }
-      if (state) {
-        if (drafts.get(state.draft.id) !== state) return;
-        const original = state.draft;
-        state.draft = {...data.draft, id: original.id};
-        if (original.collectionEntryID) state.draft.collectionEntryID = original.collectionEntryID;
-        state.dirty = true;
-        if (state.panel) drawComposer(state);
-        renderWorkbenchTabs();
-        persist(state);
-      } else open({saved: data.draft});
+      if (state) replaceDraft(state, data.draft);
+      else open({saved: data.draft});
     });
   }
 
-  function openRequestImport(state) {
+  function openRequestImport(state, format = 'json') {
     const panel = make('fieldset', '', 'workspace-editor');
-    const input = ruleArea(panel, 'cURL 命令或 Recho 请求 JSON', '', 8);
-    dialog('导入请求', panel, () => {
-      if (!input.value.trim()) return false;
-      importText(input.value, state);
+    const raw = format === 'raw';
+    const title = raw ? '导入报文' : format === 'curl' ? '导入 cURL' : '导入请求 JSON';
+    const input = ruleArea(panel, raw ? 'HTTP/1.x 请求报文' : format === 'curl' ? 'cURL 命令' : 'Recho 请求 JSON', '', 8);
+    const address = raw ? networkInput(panel, '服务器 URL（可选）', '') : null;
+    if (address) address.placeholder = 'https://example.com';
+    const status = make('p', '', 'workspace-error');
+    status.setAttribute('role', 'status');
+    panel.append(status);
+    let waiting = false;
+    dialog(title, panel, () => {
+      if (waiting || !input.value.trim()) return false;
+      waiting = true;
+      status.textContent = '正在导入…';
+      const modal = byId('shell-dialog');
+      requestWorkspace(panel, {type: 'parse_request', text: input.value, format, url: address?.value}, (data, error) => {
+        if (!modal.open) return;
+        waiting = false;
+        status.textContent = error ?? '';
+        if (error) return;
+        modal.close();
+        replaceDraft(state, data.draft);
+      });
+      return false;
     }, '导入');
+  }
+
+  function saveComposerResponse(state) {
+    requestWorkspace(null, {type: 'save_response', id: state.draft.id}, (_, error) => {
+      if (error) report(error, true);
+    });
+  }
+
+  function clearRequest(state) {
+    dialog('清除请求内容', make('p', '清除 URL、参数、请求头、请求体和授权？'), () => {
+      const draft = {...state.draft, method: 'GET', url: '', headers: '', bodyMode: '文本', body: '', bodyFields: [],
+        bodyFile: '', bodyMIME: '', bodyIncomplete: false, authorizationType: '无', authorizationUser: '', authorizationSecret: ''};
+      delete draft.queryFields;
+      delete draft.headerFields;
+      byId('shell-dialog').addEventListener('close', () => replaceDraft(state, draft), {once: true});
+    }, '清除', {danger: true});
+  }
+
+  function showRequestCode(state) {
+    requestWorkspace(null, {type: 'request_code', draft: state.draft}, (data, error) => {
+      if (error) { report(error, true); return; }
+      const panel = make('div', '', 'workspace-editor');
+      const code = ruleArea(panel, 'Python · HTTPX', data.text, 14);
+      code.readOnly = true;
+      dialog('生成代码', panel, () => { copyText(data.text); return false; }, '复制', {primary: true});
+    });
+  }
+
+  function openRequestActions(state, event) {
+    const {draft} = state;
+    const busy = Boolean(state.loading || state.sending || state.curlImport);
+    const http = draft.kind === 'http' || draft.kind === 'rawHTTP';
+    const noExport = busy || draft.kind !== 'http' || !draft.url.trim();
+    const options = http ? [
+      ['下载', () => saveComposerResponse(state), !state.response?.downloadable || busy, '\ue2c4'],
+      ['重置', () => resetRequest(state), !state.dirty || busy, '\ue5d5'],
+      ['清除', () => clearRequest(state), busy, '\ue16c'],
+      ['导入报文', () => openRequestImport(state, 'raw'), busy, '\ue2c3'],
+      ['导入 cURL', () => openRequestImport(state, 'curl'), busy, '\ue890'],
+      ['导出 cURL', () => requestWorkspace(null, {type: 'copy_curl', draft}, (data, error) => {
+        if (error) report(error, true);
+        else { copyText(data.text); report('已复制 cURL'); }
+      }), noExport, '\ue89e'],
+      ['生成代码', () => showRequestCode(state), noExport, '\ue86f'],
+      ['管理 Cookie', () => openCookieJar(state), !draft.url.trim(), '\uea15'],
+      null,
+    ] : [];
+    options.push(
+      ['复制请求 JSON', () => copyText(JSON.stringify(draft, null, 2)), false, '\ue14d'],
+      ['导入请求 JSON', () => openRequestImport(state), busy, '\ue2c6'],
+      ['另存 API', () => saveApi(state, false, true), busy, '\ue161'],
+    );
+    ruleTreeMenu({target: state.panel, items: state.panel}, event, options);
   }
 
   function bound(state, parent, label, key, kind = 'text') {
@@ -295,17 +496,24 @@ function initializeRecords({send, dialog, openTab}) {
     const control = kind === 'lines' ? ruleArea(parent, label, current ?? '', 8) : networkInput(parent, label, current, kind);
     control.addEventListener('input', () => {
       if (kind === 'number' && !Number.isFinite(control.valueAsNumber)) return;
+      const previousUrl = state.draft.url;
       state.draft[key] = kind === 'checkbox' ? control.checked : kind === 'number' ? control.valueAsNumber : control.value;
       if (key === 'body' && state.draft.bodyIncomplete) {
         state.draft.bodyIncomplete = false;
         state.notice = '';
         refreshComposerStatus(state);
       }
-      state.dirty = true;
-      persist(state);
-      if (key === 'name') renderWorkbenchTabs();
+      if (key === 'url') updateDefaultName(state, previousUrl);
+      markDirty(state);
     });
     return control;
+  }
+
+  function updateDefaultName(state, previousUrl) {
+    const {draft, controls} = state;
+    if (draft.collectionEntryID || draft.name !== requestHost(previousUrl)) return;
+    draft.name = requestHost(draft.url);
+    if (controls?.name) controls.name.value = draft.name;
   }
 
   function drawEnvironment(select) {
@@ -331,7 +539,9 @@ function initializeRecords({send, dialog, openTab}) {
     const toolbar = make('header', '', 'workspace-toolbar');
     state.panel = root;
     const controls = state.controls = {};
-    controls.name = bound(state, toolbar, '请求名称', 'name');
+    controls.name = bound(state, toolbar, '', 'name');
+    controls.name.setAttribute('aria-label', '请求名称');
+    controls.name.placeholder = '请求名称';
     const environment = controls.environment = networkInput(toolbar, '环境', '', {'': '无环境'});
     drawEnvironment(environment);
     environment.addEventListener('change', () => requestWorkspace(null, {type: 'select_environment', id: environment.value}, (data, error) => {
@@ -339,19 +549,10 @@ function initializeRecords({send, dialog, openTab}) {
       else preferences.environment = data.environment;
       drawEnvironments();
     }));
-    toolbar.append(workspaceButton('管理环境', () => navigate('environments')), workspaceButton('保存 API', () => saveApi(state)));
-    const actions = make('details', '', 'composer-action-menu');
-    actions.append(make('summary', '请求操作'));
-    const actionItems = make('div', '', 'menu-items');
-    actionItems.append(workspaceButton('复制请求 JSON', () => copyText(JSON.stringify(draft, null, 2))),
-      workspaceButton('导入请求', () => openRequestImport(state)), workspaceButton('另存 API', () => saveApi(state, false, true)));
-    if (draft.kind === 'http') actionItems.append(workspaceButton('复制为 cURL', () =>
-      requestWorkspace(null, {type: 'copy_curl', draft}, (data, error) => {
-        if (error) report(error, true);
-        else copyText(data.text);
-      })));
-    actions.append(actionItems);
-    toolbar.append(actions);
+    controls.saveApi = workspaceButton('保存 API', () => saveApi(state));
+    controls.actions = workspaceButton('请求操作', event => openRequestActions(state, event));
+    controls.actions.setAttribute('aria-haspopup', 'menu');
+    toolbar.append(workspaceButton('管理环境', () => navigate('environments')), controls.saveApi, controls.actions);
     root.append(toolbar);
 
     const status = controls.status = make('p', '', 'composer-status');
@@ -372,22 +573,52 @@ function initializeRecords({send, dialog, openTab}) {
     else target?.replaceChildren(root);
   }
 
+  function appendMethod(state, parent) {
+    const select = selectOptions([]);
+    select.classList.add('composer-method');
+    select.setAttribute('aria-label', '方法');
+    function refresh() {
+      const method = state.draft.method;
+      const methods = method && !httpMethods.includes(method) ? [...httpMethods, method] : httpMethods;
+      select.replaceChildren(...methods.map(name => make('option', name)), make('option', '自定义'));
+      select.lastElementChild.value = '';
+      select.value = method || 'GET';
+    }
+    select.addEventListener('change', () => {
+      if (select.value) {
+        state.draft.method = select.value;
+        markDirty(state);
+        refresh();
+        return;
+      }
+      refresh();
+      const form = make('div', '', 'workspace-editor');
+      const input = networkInput(form, '方法', state.draft.method);
+      input.required = true;
+      input.addEventListener('input', () => input.setCustomValidity(''));
+      dialog('自定义方法', form, () => {
+        const method = input.value.trim();
+        if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method)) {
+          input.setCustomValidity('请输入有效的 HTTP 方法');
+          input.reportValidity();
+          return false;
+        }
+        state.draft.method = method;
+        markDirty(state);
+        refresh();
+      });
+      input.select();
+    });
+    refresh();
+    parent.append(select);
+  }
+
   function drawHttp(state, root, results) {
     const urlbar = make('div', '', 'workspace-toolbar composer-urlbar');
     const raw = state.draft.kind === 'rawHTTP';
-    const httpMethods = make('datalist');
-    if (!raw) {
-      const method = bound(state, urlbar, '方法', 'method');
-      httpMethods.id = 'composer-methods-' + ++nextMethodsList;
-      for (const name of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'CONNECT', 'TRACE']) {
-        const option = make('option');
-        option.value = name;
-        httpMethods.append(option);
-      }
-      method.setAttribute('list', httpMethods.id);
-      method.parentElement.classList.add('composer-method');
-    }
-    const url = state.controls.url = bound(state, urlbar, raw ? '服务器 URL' : '请求 URL', 'url');
+    if (!raw) appendMethod(state, urlbar);
+    const url = state.controls.url = bound(state, urlbar, raw ? '服务器 URL' : '', 'url');
+    url.setAttribute('aria-label', raw ? '服务器 URL' : '请求 URL');
     url.placeholder = 'https://example.com/';
     const sendButton = state.controls.send = workspaceButton('发送', () => transmit(state));
     sendButton.classList.add('button-primary');
@@ -413,7 +644,6 @@ function initializeRecords({send, dialog, openTab}) {
       return;
     }
     root.classList.add('composer-http');
-    root.append(httpMethods);
     const split = make('div', '', 'composer-split');
     const request = make('section', '', 'composer-request');
     request.id = `composer-request-${state.draft.id}`;
@@ -488,16 +718,17 @@ function initializeRecords({send, dialog, openTab}) {
       state.curlImport = null;
       refreshComposerStatus(state);
       if (error) { report(error, true); return; }
+      const previousUrl = state.draft.url;
       Object.assign(state.draft, fields);
       delete state.draft.queryFields;
       delete state.draft.headerFields;
-      state.dirty = true;
+      updateDefaultName(state, previousUrl);
+      markDirty(state);
       if (state.panel) {
         const focused = document.activeElement === state.controls.url;
         drawComposer(state);
         if (focused) state.controls.url.focus();
       }
-      persist(state);
     });
     return true;
   }
@@ -530,46 +761,54 @@ function initializeRecords({send, dialog, openTab}) {
     const [table, rows] = workspaceTable(['启用', '名称', '值', '']);
     table.classList.add('composer-fields');
     table.setAttribute('aria-label', label);
-    const add = workspaceButton(`添加${label}`, () => {
-      const entry = {name: '', value: '', enabled: true};
-      entries.push(entry);
-      update(entries);
-      appendRow(entry).focus();
-    });
-    function appendRow(entry) {
+    function appendRow(entry = {name: '', value: '', enabled: true}, blank = true) {
       const row = rows.insertRow();
       const enabled = make('input');
       const name = make('input');
       const value = make('input');
       enabled.type = 'checkbox';
       enabled.checked = entry.enabled !== false;
+      enabled.disabled = blank;
       name.value = entry.name;
       value.value = entry.value;
+      if (blank) {
+        name.placeholder = '名称';
+        value.placeholder = '值';
+      }
       for (const [field, accessibleName] of [[enabled, `启用${label}`], [name, `${label}名称`], [value, `${label}值`]]) {
         field.setAttribute('aria-label', accessibleName);
         row.insertCell().append(field);
       }
       const remove = workspaceIconButton(`删除${label}`, '\ue872', () => {
         entries.splice(entries.indexOf(entry), 1);
-        const next = row.nextElementSibling ?? row.previousElementSibling;
+        const next = row.nextElementSibling;
         row.remove();
         update(entries);
-        (next?.querySelector('input[type="checkbox"]') ?? add).focus();
+        next?.querySelector('input:not([type="checkbox"])')?.focus();
       });
+      remove.disabled = blank;
       row.insertCell().append(remove);
       row.addEventListener('input', () => {
+        if (blank) {
+          if (!name.value && !value.value) return;
+          blank = false;
+          enabled.disabled = false;
+          remove.disabled = false;
+          entries.push(entry);
+          appendRow();
+        }
         Object.assign(entry, {name: name.value, value: value.value, enabled: enabled.checked});
         update(entries);
       });
-      return name;
     }
     function draw(next) {
       entries = next;
       rows.replaceChildren();
-      for (const entry of entries) appendRow(entry);
+      for (const entry of entries) appendRow(entry, false);
+      appendRow();
     }
     draw(entries);
-    panel.append(table, add);
+    panel.append(table);
     return draw;
   }
 
@@ -589,9 +828,8 @@ function initializeRecords({send, dialog, openTab}) {
       draft.url = draft.url.split('#', 1)[0].split('?', 1)[0] + (query ? '?' + query : '') + suffix;
       url.value = draft.url;
       draft.queryFields = fields;
-      state.dirty = true;
       updateComposerCounts(state);
-      persist(state);
+      markDirty(state);
     });
     const table = panel.firstElementChild;
     url.oninput = () => { if (table.isConnected) draw(parse()); };
@@ -609,9 +847,8 @@ function initializeRecords({send, dialog, openTab}) {
     editableFields(panel, '请求头', entries, fields => {
       draft.headers = serialize(fields);
       draft.headerFields = fields;
-      state.dirty = true;
       updateComposerCounts(state);
-      persist(state);
+      markDirty(state);
     });
   }
 
@@ -633,10 +870,9 @@ function initializeRecords({send, dialog, openTab}) {
             const kind = type.value === 'Multipart' && networkInput(row, '文件', item.isFile, 'checkbox');
             row.addEventListener('input', () => {
               Object.assign(item, {enabled: enabled.checked, name: name.value, value: value.value, isFile: !!kind?.checked});
-              state.dirty = true;
-              persist(state);
+              markDirty(state);
             });
-            row.append(workspaceButton('删除', () => { items.splice(index, 1); state.dirty = true; persist(state); draw(); }));
+            row.append(workspaceButton('删除', () => { items.splice(index, 1); markDirty(state); draw(); }));
             body.append(row);
           }
           body.append(workspaceButton('添加字段', () => { items.push({name: '', value: '', enabled: true}); draw(); }));
@@ -747,8 +983,7 @@ function initializeRecords({send, dialog, openTab}) {
     const apply = workspaceButton('导入脚本', () => {
       if (!fields) return;
       Object.assign(state.draft, fields);
-      state.dirty = true;
-      persist(state);
+      markDirty(state);
       byId('shell-dialog').close();
       if (state.panel) drawComposer(state);
     });
@@ -781,9 +1016,8 @@ function initializeRecords({send, dialog, openTab}) {
       const buttons = Array.from({length: 11}, (_, limit) => {
         const button = workspaceButton(String(limit), () => {
           state.draft.redirectLimit = limit;
-          state.dirty = true;
           for (const [value, control] of buttons.entries()) control.setAttribute('aria-pressed', value === limit);
-          persist(state);
+          markDirty(state);
         });
         button.setAttribute('aria-pressed', limit === (state.draft.redirectLimit ?? (state.draft.followRedirects ? 10 : 0)));
         if (!limit) button.title = '不跟随重定向';
@@ -958,9 +1192,7 @@ function initializeRecords({send, dialog, openTab}) {
         redraw: () => { drawResponse(state); return view.toolbar; },
         copy: copyText,
         copyLabel: view.result.limited ? '复制响应体预览' : null,
-        save: () => requestWorkspace(null, {type: 'save_response', id: state.draft.id}, (_, error) => {
-          if (error) report(error, true);
-        }),
+        save: () => saveComposerResponse(state),
         saveLabel: '保存响应体',
         canSave: response.downloadable !== false,
         allowWrap: true,
@@ -1148,6 +1380,7 @@ function initializeRecords({send, dialog, openTab}) {
         state.draft.specificationID = data.spec.id;
         state.draft.name = data.spec.name;
         state.dirty = false;
+        delete state.draft.unsavedChanges;
         persist(state);
         state.notice = '规范已保存';
         state.failed = false;
@@ -1329,6 +1562,8 @@ function initializeRecords({send, dialog, openTab}) {
         // shortcut: pending local edits take precedence until remote and local drafts can be merged.
         if (!state.loading && !state.saveTimer && !state.pendingSave && !state.saveError) {
           state.draft = draft;
+          state.originalDraft = structuredClone(draft);
+          state.dirty = draft.unsavedChanges === true;
           if (!existing || !openTab) activate(state);
           else {
             if (state.panel) drawComposer(state);
@@ -1383,6 +1618,7 @@ function initializeRecords({send, dialog, openTab}) {
       state.draft.body = draft?.body ?? '';
       state.draft.bodyMode = draft?.base64 ? 'Base64' : '文本';
       state.draft.bodyIncomplete = Boolean(draft?.notice || message.error);
+      state.originalDraft = structuredClone(state.draft);
       state.notice = state.volatile ? '无痕草稿仅在当前会话保留，请先另存 API。' : message.error ?? draft?.notice ?? '';
       state.failed = Boolean(message.error);
       if (state.panel) drawComposer(state);

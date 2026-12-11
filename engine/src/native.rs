@@ -41,6 +41,12 @@ pub fn parse_header_lines(text: &str) -> std::result::Result<Value, String> {
         .map_err(|error| error.to_string())
 }
 
+pub fn parse_raw_request_target(
+    text: &str,
+) -> std::result::Result<(String, String, Option<String>), String> {
+    crate::raw_client::request_target(text).map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
     Request,

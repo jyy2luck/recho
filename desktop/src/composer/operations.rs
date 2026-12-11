@@ -1,7 +1,7 @@
 use super::{
     DEFAULT_FOLDER, VERSIONS, draft, environments, folders, id, normalized,
     payload::{curl, request_from_curl},
-    rows, rows_mut, text,
+    request_host, rows, rows_mut, text,
 };
 use serde_json::{Value, json};
 
@@ -297,7 +297,7 @@ pub(crate) fn mutate(
             } else {
                 None
             };
-            let value = if operation.ends_with("curl") {
+            let mut value = if operation.ends_with("curl") {
                 request_from_curl(text(args, "command"))?
             } else {
                 request(
@@ -307,6 +307,9 @@ pub(crate) fn mutate(
             };
             let entries = rows_mut(document, "requests");
             if let Some(index) = existing {
+                if value != entries[index] {
+                    value["unsavedChanges"] = json!(true);
+                }
                 entries[index] = value.clone();
             } else {
                 entries.push(value.clone());
@@ -402,6 +405,12 @@ fn request(args: &Value, previous: &Value) -> Result<Value, String> {
         }
     }
     let mut result = normalized(&value)?;
+    if previous.is_null()
+        && !edits.contains_key("name")
+        && let Some(host) = request_host(text(&value, "url"))
+    {
+        result["name"] = json!(host);
+    }
     result["id"] = value["id"].clone();
     for key in ["collectionEntryID", "lastResponseID"] {
         if let Some(old) = previous.get(key) {

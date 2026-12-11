@@ -847,8 +847,10 @@ let closeRuleTreeMenu;
 function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
   event?.preventDefault();
   event?.stopPropagation();
+  const trigger = anchor.matches('button[aria-haspopup="menu"]') ? anchor : null;
+  const toggleOff = trigger?.getAttribute('aria-expanded') === 'true';
   closeRuleTreeMenu?.();
-  if (view.busy) return;
+  if (view.busy || toggleOff) return;
   const folder = anchor.matches('summary[data-folder]') ? anchor : null;
   const menu = make('div', '', 'menu-items capture-tab-menu rule-tree-menu');
   menu.setAttribute('role', 'menu');
@@ -858,11 +860,13 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
     listeners.abort();
     menu.remove();
     folder?.removeAttribute('data-rule-menu-open');
+    trigger?.setAttribute('aria-expanded', 'false');
     closeRuleTreeMenu = null;
     if (focus && anchor.isConnected) anchor.focus({preventScroll: true});
   }
   closeRuleTreeMenu = close;
   folder?.setAttribute('data-rule-menu-open', '');
+  trigger?.setAttribute('aria-expanded', 'true');
   let buttons;
   let parentLabel;
   const owner = view.target.closest('dialog') ?? document.body;
@@ -874,7 +878,10 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
   const y = (usePointer && event.clientY) || bounds.bottom;
   function draw(choices, focusLabel) {
     menu.replaceChildren();
-    buttons = choices.map(([label, action, disabled]) => {
+    buttons = [];
+    for (const choice of choices) {
+      if (!choice) { menu.append(make('hr')); continue; }
+      const [label, action, disabled, icon] = choice;
       const nested = Array.isArray(action);
       const button = workspaceButton(label, () => {
         if (nested) {
@@ -883,6 +890,11 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
         } else if (action === back) back();
         else { close(true); action(); }
       });
+      if (icon) {
+        const glyph = make('i', icon, 'menu-action-icon');
+        glyph.setAttribute('aria-hidden', 'true');
+        button.append(glyph);
+      }
       if (nested) {
         button.setAttribute('aria-haspopup', 'menu');
         const arrow = make('span', '›', 'rule-menu-arrow');
@@ -892,12 +904,17 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
       button.setAttribute('role', 'menuitem');
       button.disabled = Boolean(disabled);
       menu.append(button);
-      return button;
-    }).filter(button => !button.disabled);
+      if (!button.disabled) buttons.push(button);
+    }
     menu.style.left = menu.style.top = '0px';
+    menu.style.maxHeight = '';
+    const below = innerHeight - bounds.bottom - 4;
+    const above = bounds.top - 4;
+    const flip = !usePointer && menu.offsetHeight > below && above > below;
+    if (!usePointer) menu.style.maxHeight = `${Math.max(0, flip ? above : below)}px`;
     const origin = menu.getBoundingClientRect();
     menu.style.left = Math.max(4, Math.min(x, innerWidth - origin.width - 4)) - origin.left + 'px';
-    menu.style.top = Math.max(4, Math.min(y, innerHeight - origin.height - 4)) - origin.top + 'px';
+    menu.style.top = Math.max(4, Math.min(flip ? bounds.top - origin.height : y, innerHeight - origin.height - 4)) - origin.top + 'px';
     (buttons.find(button => button.firstChild?.textContent === focusLabel) ?? buttons[0])?.focus({preventScroll: true});
   }
   function back() {
@@ -924,8 +941,8 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
       buttons[(index + buttons.length) % buttons.length]?.focus();
     }
   });
-  document.addEventListener('pointerdown', event => { if (!menu.contains(event.target)) close(); }, {signal});
-  view.items.addEventListener('scroll', () => close(), {signal});
+  document.addEventListener('pointerdown', event => { if (!menu.contains(event.target) && !trigger?.contains(event.target)) close(); }, {signal});
+  view.items.addEventListener('scroll', () => close(), {signal, capture: true});
   window.addEventListener('resize', () => close(), {signal});
 }
 

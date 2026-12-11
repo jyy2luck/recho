@@ -394,7 +394,9 @@ body {
   text-align: center;
 }
 .pane-head .tab.is-active .tab-side { color: var(--text); }
-.pane-head .tab-close { margin-right: 3px; }
+.pane-head .tab-close { display: grid; place-items: center; flex: none; margin-right: 3px; }
+.tab-close::before { content: "\e5cd"; font: 10px/1 "Recho Icons"; }
+.tab-close[data-unsaved]:not(:hover, :focus-visible)::before { content: "\e1eb"; color: var(--accent); font-size: 8px; }
 .pane-head .new-menu > summary { background: var(--bar); color: var(--text); }
 .pane-head .new-menu > summary:hover, .pane-head .new-menu[open] > summary { background: var(--active); }
 .split-button { font-weight: 600; }
@@ -1030,12 +1032,13 @@ function render() {
       const selected = id === key;
       const label = esc(tab.label);
       const count = tab.type === "capture" ? tab.rows.length : undefined;
-      const title = count === undefined ? label : `${label} (${count})`;
+      const unsaved = tab.type === "composer";
+      const title = count === undefined ? label + (unsaved ? "，未保存" : "") : `${label} (${count})`;
       const caption = count === undefined ? `<span class="tab-name">${label}</span>` :
         `<span class="tab-caption" data-width-label="${label} (3000)"><span>${label} <span title="${count}">(${count < 10_000 ? count : "1万+"})</span></span></span>`;
       return `<div class="tab${selected ? " is-active" : ""}" data-tab-id="${key}" role="presentation">
         <button class="tab-open" id="tab-${key}" type="button" role="tab" title="${label}" aria-label="${title}" aria-haspopup="menu" aria-controls="pane-content-${index}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" data-tab="${key}">${icon(tab.icon, true)}${caption}</button>
-        ${key === "capture" ? "" : iconButton("close", "关闭 " + label, `data-close-tab="${key}"`).replace("icon-button", "tab-close")}
+        ${key === "capture" ? "" : `<button type="button" class="tab-close" data-close-tab="${key}" ${unsaved ? "data-unsaved" : ""} title="关闭 ${label}" aria-label="关闭 ${label}"></button>`}
       </div>`;
     }).join("");
     header.innerHTML = paneGroup ? `<div class="tabs" data-tab-group="${index}" role="tablist" aria-label="${split ? name : ""}标签">${track}</div>` +

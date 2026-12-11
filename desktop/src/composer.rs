@@ -58,6 +58,13 @@ fn name(request: &Value) -> &str {
     let value = text(request, "name").trim();
     if value.is_empty() { "未命名" } else { value }
 }
+
+fn request_host(address: &str) -> Option<String> {
+    url::Url::parse(address)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+}
+
 pub(crate) fn normalized(source: &Value) -> Result<Value, String> {
     let kind = source.get("kind").and_then(Value::as_str).unwrap_or("http");
     if !["http", "rawHTTP", "grpc", "protobuf", "websocket"].contains(&kind) {
@@ -72,6 +79,11 @@ pub(crate) fn normalized(source: &Value) -> Result<Value, String> {
             }
             result[key] = value.clone();
         }
+    }
+    if !object.contains_key("name")
+        && let Some(host) = request_host(text(&result, "url"))
+    {
+        result["name"] = json!(host);
     }
     Ok(result)
 }
@@ -116,7 +128,11 @@ pub(super) fn capture_http_draft(
     let mut request = draft("http");
     request["method"] = json!(row.method);
     request["url"] = json!(row.url);
-    request["name"] = json!(format!("{} {}", row.method, row.url));
+    if let Some(host) = request_host(&row.url) {
+        request["name"] = json!(host);
+    } else if !row.host.is_empty() {
+        request["name"] = json!(row.host);
+    }
     request["authorizationType"] = json!("无");
     request["protocolVersion"] = json!(match row.protocol.as_str() {
         "HTTP/2" | "HTTP/2.0" => "HTTP/2",
@@ -218,6 +234,19 @@ mod tests {
     use recho_core::native::Phase;
 
     #[test]
+    fn request_name_defaults_to_host_and_preserves_explicit_names() {
+        let address = "https://example.test:8443/items?page=1";
+        assert_eq!(
+            normalized(&json!({"url": address})).unwrap()["name"],
+            "example.test"
+        );
+        assert_eq!(
+            normalized(&json!({"url": address, "name": "List items"})).unwrap()["name"],
+            "List items"
+        );
+    }
+
+    #[test]
     fn capture_curl_round_trips_request_fields() {
         let row = Row {
             live_id: None,
@@ -258,6 +287,10 @@ mod tests {
             rule_changes: Vec::new(),
             original: Default::default(),
         };
+        assert_eq!(
+            capture_http_draft(&row, &detail, bytes).unwrap()["name"],
+            row.host
+        );
         let command = capture_curl(&row, &detail, &detail.bytes).unwrap();
 
         let mut request = draft("http");

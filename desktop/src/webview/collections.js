@@ -32,8 +32,10 @@ function initializeCollections() {
     callback(message.data);
   }
 
+  function read(id, callback) { request({ type: 'open', id }, callback); }
+
   function open(id) {
-    request({ type: 'open', id }, data => records.open({ saved: data.request, collectionId: id }));
+    read(id, data => records.open({ saved: data.request, collectionId: id }));
   }
 
   function remove(name, type, id) {
@@ -199,5 +201,5 @@ function initializeCollections() {
     sidebar.append(controls);
   }
 
-  return { render, refresh, receive, open, remove, importCollection, requestItem, folders: () => index?.folders ?? [] };
+  return { render, refresh, receive, open, read, remove, importCollection, requestItem, folders: () => index?.folders ?? [] };
 }

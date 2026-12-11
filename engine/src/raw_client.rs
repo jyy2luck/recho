@@ -239,6 +239,15 @@ impl Message {
     }
 }
 
+pub(crate) fn request_target(raw: &str) -> Result<(String, String, Option<String>)> {
+    let request = Message::parse(raw)?;
+    let host = request
+        .values("host")
+        .first()
+        .map(|host| (*host).to_owned());
+    Ok((request.method, request.target, host))
+}
+
 /// Returns the same JSON session shape as /request, plus exact raw response bytes.
 #[cfg(test)]
 pub async fn request(

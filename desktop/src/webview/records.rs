@@ -1,6 +1,8 @@
 use crate::composer::{
     self,
-    payload::{curl, digest_headers, payload, render, request_from_curl},
+    payload::{
+        curl, digest_headers, payload, render, request_code, request_from_curl, request_from_raw,
+    },
     protocol::{
         self,
         socket::{Event as SocketEvent, Socket},
@@ -49,16 +51,24 @@ pub(super) enum WorkspaceAction {
         name: String,
         new_copy: bool,
     },
+    CreateCollection {
+        name: String,
+    },
     SelectEnvironment {
         id: String,
     },
     ParseRequest {
         text: String,
+        format: Option<RequestImportFormat>,
+        url: Option<String>,
     },
     ParseCurl {
         text: String,
     },
     CopyCurl {
+        draft: Value,
+    },
+    RequestCode {
         draft: Value,
     },
     CopyScript {
@@ -109,6 +119,14 @@ pub(super) enum WorkspaceAction {
         #[serde(default)]
         add: bool,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RequestImportFormat {
+    Raw,
+    Curl,
+    Json,
 }
 
 #[derive(Deserialize)]
@@ -392,12 +410,24 @@ pub(super) async fn workspace(
                     .map(str::to_owned)
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 draft["name"] = json!(name);
+                draft.as_object_mut().unwrap().remove("unsavedChanges");
                 let saved = json!({"id":entry,"folder":folder,"request":draft});
                 upsert(document, "collections", saved)?;
                 draft["collectionEntryID"] = json!(entry);
                 document["activeRequestID"] = draft["id"].clone();
                 upsert(document, "requests", draft.clone())?;
                 Ok(json!({"draft":draft,"folder":folder}))
+            })
+            .await
+        }
+        WorkspaceAction::CreateCollection { name } => {
+            update_archive(engine, |document| {
+                let (folder, _) = composer::operations::mutate(
+                    document,
+                    "collection_create",
+                    &json!({"name":name}),
+                )?;
+                Ok(json!({"folder":folder["id"],"folders":composer::folders(document)}))
             })
             .await
         }
@@ -408,14 +438,25 @@ pub(super) async fn workspace(
             })
             .await
         }
-        WorkspaceAction::ParseRequest { text } => {
+        WorkspaceAction::ParseRequest { text, format, url } => {
             let source = text.trim();
-            let draft = if matches!(source.split_whitespace().next(), Some("curl" | "curl.exe")) {
-                request_from_curl(source)?
-            } else {
-                let raw = serde_json::from_str(source)
-                    .map_err(|error| format!("请求 JSON 无效：{error}"))?;
-                composer::import_draft(&raw)?
+            let format = format.unwrap_or_else(|| {
+                if matches!(source.split_whitespace().next(), Some("curl" | "curl.exe")) {
+                    RequestImportFormat::Curl
+                } else {
+                    RequestImportFormat::Json
+                }
+            });
+            let draft = match format {
+                RequestImportFormat::Raw => {
+                    request_from_raw(&text, url.as_deref().unwrap_or_default())?
+                }
+                RequestImportFormat::Curl => request_from_curl(source)?,
+                RequestImportFormat::Json => {
+                    let raw = serde_json::from_str(source)
+                        .map_err(|error| format!("请求 JSON 无效：{error}"))?;
+                    composer::import_draft(&raw)?
+                }
             };
             Ok(json!({"draft":draft}))
         }
@@ -429,6 +470,12 @@ pub(super) async fn workspace(
             let variables = composer::environments(&document);
             composer::collection_settings::apply(&document, &mut draft, None);
             Ok(json!({"text": curl(&draft, &variables)?}))
+        }
+        WorkspaceAction::RequestCode { mut draft } => {
+            let document = composer_archive(engine).await?;
+            let variables = composer::environments(&document);
+            composer::collection_settings::apply(&document, &mut draft, None);
+            Ok(json!({"text":request_code(&draft, &variables)?}))
         }
         WorkspaceAction::CopyScript { draft } => {
             Ok(json!({"text":composer::script_share::encode(&draft)?}))

@@ -254,12 +254,12 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .library-item { display: flex; flex-wrap: wrap; align-items: center; position: relative; padding: 3px 0; gap: 6px; border-bottom: 1px solid var(--line); }
 .library-item > button { flex: 1; min-width: 0; text-align: start; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 .library-item small { flex-basis: 100%; }
-.library-item-menu, .composer-action-menu { position: relative; }
-:is(.library-item-menu, .composer-action-menu) summary { list-style: none; padding: 3px 8px; border: 1px solid transparent; border-radius: 5px; }
-:is(.library-item-menu, .composer-action-menu) summary::-webkit-details-marker { display: none; }
-:is(.library-item-menu, .composer-action-menu):is(:hover, [open]) summary { border-color: var(--focus); background: var(--hover); }
+.library-item-menu { position: relative; }
+.library-item-menu summary { list-style: none; padding: 3px 8px; border: 1px solid transparent; border-radius: 5px; }
+.library-item-menu summary::-webkit-details-marker { display: none; }
+.library-item-menu:is(:hover, [open]) summary { border-color: var(--focus); background: var(--hover); }
 .library-item-menu .menu-items { inset-inline: auto 0; z-index: 3; }
-.composer-action-menu .menu-items { z-index: 3; }
+.menu-action-icon { position: absolute; inset-inline-start: 6px; top: 50%; translate: 0 -50%; font-size: 16px; }
 .sidebar-workspace-row { position: relative; display: flex; align-items: center; gap: 3px; }
 .sidebar-workspace-row > button:first-child { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: start; }
 :is(#sidebar, .document-sidebar) .sidebar-workspace-row details { margin: 0; }
@@ -387,6 +387,9 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .workbench-tab { display: flex; align-items: center; align-self: stretch; max-width: 240px; min-width: 0; padding: 0 2px; border-start-start-radius: 8px; border-start-end-radius: 8px; }
 .workbench-tab > button, .workbench-tab > button:is(:hover, :active) { min-height: 30px; min-width: 0; border-color: transparent; border-radius: 6px; background: transparent; }
 .workbench-tab > button[role="tab"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+.workbench-tab > .workbench-tab-close { display: grid; place-items: center; flex: none; inline-size: 26px; padding: 0; }
+.workbench-tab-close::before { content: '\e5cd'; font: 10px/1 "Material Icons"; }
+.workbench-tab-close[data-unsaved]:not(:hover, :focus-visible)::before { content: '\e1eb'; color: var(--focus); font-size: 8px; }
 .tab-caption { display: inline-grid; max-inline-size: 100%; text-align: center; font-family: Recho Tabular, Geist, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; }
 .tab-caption::before { content: attr(data-width-label); visibility: hidden; }
 .tab-caption::before, .tab-caption > span { grid-area: 1 / 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }

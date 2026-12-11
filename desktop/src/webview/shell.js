@@ -242,7 +242,7 @@ function copyText(text) {
 document.addEventListener('contextmenu', event => {
   if (!event.target.isContentEditable && !event.target.closest('input, textarea')) event.preventDefault();
 });
-function dialog(title, content, confirm, label = '确定', {danger = false} = {}) {
+function dialog(title, content, confirm, label = '确定', {danger = false, primary = false} = {}) {
   const modal = byId('shell-dialog');
   if (modal.open) modal.close();
   byId('shell-dialog-title').textContent = title;
@@ -252,6 +252,9 @@ function dialog(title, content, confirm, label = '确定', {danger = false} = {}
   submit.hidden = !confirm;
   submit.textContent = label;
   submit.classList.toggle('button-danger', danger);
+  submit.classList.toggle('button-primary', primary);
+  submit.disabled = false;
+  for (const control of modal.querySelectorAll('[data-dialog-close]')) control.disabled = false;
   dismiss.textContent = confirm ? '取消' : '关闭';
   modal.returnValue = '';
   confirmDialog = confirm;
@@ -550,7 +553,10 @@ function tabTitle(key) {
     return [group.name, group.rows.size];
   }
   if (kind === 'history') return [id || '全部历史'];
-  if (kind === 'composer') return [records.entries().find(entry => entry.id === id)?.title || '未命名'];
+  if (kind === 'composer') {
+    const entry = records.entries().find(entry => entry.id === id);
+    return [entry?.title || '未命名', undefined, entry?.unsaved];
+  }
   if (kind === 'library') return ['书签与对比池'];
   return [pageNames[id]];
 }
@@ -570,7 +576,10 @@ function setCaptureTabCount(tab, count) {
 
 function drawWorkbenchTabs() {
   const signature = JSON.stringify(tabs.groups.map(({tabs: keys, active}) =>
-    [active, keys.map(key => [key, tabTitle(key)[0]])]));
+    [active, keys.map(key => {
+      const [title, , unsaved] = tabTitle(key);
+      return [key, title, unsaved];
+    })]));
   if (signature === currentTabsSignature) return;
   currentTabsSignature = signature;
   if (!captureTabMenu.hidden) closeCaptureTabMenu();
@@ -582,7 +591,7 @@ function drawWorkbenchTabs() {
     bar.replaceChildren();
     for (const key of group?.tabs ?? []) {
       const [kind, id] = readTab(key);
-      const [title, count] = tabTitle(key);
+      const [title, count, unsaved] = tabTitle(key);
       const selected = group.active === key;
       const row = make('div', '', 'workbench-tab view-tab' + (selected ? ' active' : ''));
       row.dataset.tabId = key;
@@ -606,9 +615,13 @@ function drawWorkbenchTabs() {
       control.tabIndex = selected ? 0 : -1;
       if (kind === 'capture') control.addEventListener('dblclick', () => renameGroup(id));
       row.append(control);
+      if (unsaved) control.setAttribute('aria-label', `${title}，未保存`);
       if (key !== defaultTab) {
-        const close = button('×', 'close-workbench-tab', key);
-        close.setAttribute('aria-label', '关闭 ' + title);
+        const close = button('', 'close-workbench-tab', key);
+        close.className = 'workbench-tab-close';
+        close.toggleAttribute('data-unsaved', unsaved === true);
+        close.title = `关闭 ${title}`;
+        close.setAttribute('aria-label', close.title);
         row.append(close);
       }
       bar.append(row);
