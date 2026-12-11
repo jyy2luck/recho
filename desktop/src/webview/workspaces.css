@@ -487,6 +487,12 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .composer-script-options, .composer-script-tools { margin: 0; }
 .composer-script-tools { margin-inline-start: auto; justify-content: end; }
 .composer-script-editor textarea { min-height: 11rem; }
+.composer-request-content:has(> .composer-documentation) { align-content: stretch; }
+.composer-documentation :is(.workspace-toolbar, .rule-source-editor) { margin: 0; }
+.composer-documentation-tools > span { margin-inline-end: auto; }
+.composer-documentation .rule-source-editor { min-height: 8rem; }
+.composer-documentation .rule-source-editor textarea::placeholder { font: 13px/20px var(--ui-font); }
+.composer-documentation .rule-source-editor:has(textarea[wrap="off"]) :is(textarea, [data-line]) { white-space: pre; }
 .composer-http-settings { gap: 12px; max-width: 36rem; }
 .composer-http-settings > label { grid-template-columns: minmax(0, 1fr) minmax(7rem, 12rem); }
 .composer-http-settings > label:has(input[type="checkbox"]):not([hidden]) {

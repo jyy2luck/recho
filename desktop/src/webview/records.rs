@@ -85,6 +85,12 @@ pub(super) enum WorkspaceAction {
     SaveResponse {
         id: String,
     },
+    SaveDocumentation {
+        source: String,
+    },
+    RenderDocumentation {
+        source: String,
+    },
     PreviewScript {
         text: String,
         target: String,
@@ -480,8 +486,12 @@ pub(super) async fn workspace(
         WorkspaceAction::CopyScript { draft } => {
             Ok(json!({"text":composer::script_share::encode(&draft)?}))
         }
+        WorkspaceAction::RenderDocumentation { source } => {
+            Ok(json!({"html": super::rule_workspace::markdown_preview_html(&source)}))
+        }
         WorkspaceAction::SaveResponse { .. }
         | WorkspaceAction::SaveScript { .. }
+        | WorkspaceAction::SaveDocumentation { .. }
         | WorkspaceAction::OpenScriptInVscode { .. } => Err("此操作需要桌面窗口".into()),
         WorkspaceAction::PreviewScript { text, target } => {
             let (script, summary) = composer::script_share::preview(&text, &target)?;

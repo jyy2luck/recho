@@ -248,11 +248,11 @@ fn value_json_error(text: &str) -> Value {
     json!({"line": line, "column": column, "reason": reason})
 }
 
-fn rule_help_html(markdown: &str) -> String {
+pub(super) fn markdown_preview_html(markdown: &str) -> String {
     let events =
         Parser::new_ext(markdown, Options::ENABLE_TABLES).filter_map(|event| match event {
             Event::Html(text) | Event::InlineHtml(text) => Some(Event::Text(text)),
-            // The help dialog keeps cross-references readable without navigating the workbench.
+            // Keep labels readable without loading resources or navigating the workbench.
             Event::Start(Tag::Link { .. } | Tag::Image { .. })
             | Event::End(TagEnd::Link | TagEnd::Image) => None,
             _ => Some(event),
@@ -291,10 +291,10 @@ pub(super) async fn run(
             Ok(data)
         }
         Action::RewriteHelp => Ok(json!({
-            "html": rule_help_html(include_str!("../../../docs/rewrite-rules.md"))
+            "html": markdown_preview_html(include_str!("../../../docs/rewrite-rules.md"))
         })),
         Action::ScriptHelp => Ok(json!({
-            "html": rule_help_html(include_str!("../../../docs/script-rules.md"))
+            "html": markdown_preview_html(include_str!("../../../docs/script-rules.md"))
         })),
         Action::Save {
             part,
@@ -902,13 +902,17 @@ mod tests {
             include_str!("../../../docs/rewrite-rules.md"),
             include_str!("../../../docs/script-rules.md"),
         ] {
-            let markup = rule_help_html(markdown);
+            let markup = markdown_preview_html(markdown);
             assert!(markup.contains("<h1>"));
             assert!(markup.contains("<table>"));
             assert!(markup.contains("<pre><code"));
             assert!(!markup.contains("<a "));
         }
-        assert!(rule_help_html("<span>示例</span>").contains("&lt;span&gt;"));
+        assert!(markdown_preview_html("<span>示例</span>").contains("&lt;span&gt;"));
+        let untrusted =
+            markdown_preview_html("[链接](javascript:alert(1)) ![图片](https://example.com/a)");
+        assert!(untrusted.contains("链接") && untrusted.contains("图片"));
+        assert!(!untrusted.contains("<a ") && !untrusted.contains("<img "));
     }
 
     #[test]

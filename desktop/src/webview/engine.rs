@@ -1041,7 +1041,7 @@ async fn run(
                     publish(Message::RecordWorkspace { request, data, error });
                     Ok(())
                 }
-                Some(Command::RecordWorkspace { request, action: action @ (records::WorkspaceAction::SaveResponse { .. } | records::WorkspaceAction::SaveScript { .. }) }) => {
+                Some(Command::RecordWorkspace { request, action: action @ (records::WorkspaceAction::SaveResponse { .. } | records::WorkspaceAction::SaveScript { .. } | records::WorkspaceAction::SaveDocumentation { .. }) }) => {
                     let result = if composer_save.is_some() || body_save.is_some() || !file_picker.is_empty() {
                         Err("请先关闭文件选择窗口".into())
                     } else {
@@ -1049,6 +1049,7 @@ async fn run(
                             records::WorkspaceAction::SaveResponse { id } => response_downloads.get(&id)
                                 .ok_or_else(|| "完整响应正文不可下载".to_owned()).and_then(records::ResponseDownload::save),
                             records::WorkspaceAction::SaveScript { draft, field } => Ok(records::save_script(&draft, field)),
+                            records::WorkspaceAction::SaveDocumentation { source } => Ok(response::save(source.into_bytes(), "md", "api.md")),
                             _ => unreachable!(),
                         }
                     };

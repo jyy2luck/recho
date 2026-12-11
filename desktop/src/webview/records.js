@@ -688,7 +688,7 @@ function initializeRecords({send, dialog, openTab}) {
     const choice = workspaceTabList('请求编辑器');
     const panel = make('div', '', 'workspace-editor composer-request-content');
     const tabs = {'参数': drawParameters, '请求体': drawBody, '请求头': drawHeaders, '脚本': drawScripts,
-      '授权': drawAuthorization, '文档': (state, panel) => bound(state, panel, '请求说明', 'description', 'lines'),
+      '授权': drawAuthorization, '文档': drawDocumentation,
       '设置': drawHttpSettings};
     state.controls.requestTabs = {};
     function display(name) {
@@ -1059,6 +1059,94 @@ function initializeRecords({send, dialog, openTab}) {
     });
     form.append(status, summary, preview, apply);
     dialog('导入分享脚本', form);
+  }
+
+  function drawDocumentation(state, panel) {
+    const editor = make('section', '', 'composer-documentation rule-text-editor');
+    const toolbar = make('header', '', 'workspace-toolbar composer-documentation-tools');
+    const search = make('div', '', 'workspace-toolbar composer-documentation-search');
+    const input = make('input');
+    input.type = 'search';
+    input.placeholder = '搜索文档';
+    input.setAttribute('aria-label', '搜索文档');
+    const status = make('span', '', 'muted');
+    status.setAttribute('role', 'status');
+    const source = bound(state, editor, 'API 文档', 'description', 'lines');
+    source.parentElement.firstChild.remove();
+    source.setAttribute('aria-label', 'API 文档');
+    source.placeholder = '使用 Markdown 编写 API 文档';
+    decorateRuleSource(source, 'text');
+    source.wrap = state.documentationWrap ?? 'soft';
+    search.hidden = true;
+    function find(backward) {
+      const query = input.value;
+      if (!query) return;
+      const {value, selectionStart, selectionEnd} = source;
+      const from = backward ? selectionStart - 1 : selectionEnd;
+      let match = backward
+        ? from >= 0 ? value.lastIndexOf(query, from) : -1
+        : value.indexOf(query, from);
+      if (match < 0) match = backward ? value.lastIndexOf(query) : value.indexOf(query);
+      status.textContent = match < 0 ? '没有匹配项' : '';
+      if (match < 0) return;
+      source.focus();
+      source.setSelectionRange(match, match + query.length);
+      const line = value.slice(0, match).split('\n').length;
+      const marker = editor.querySelector(`.rule-source-gutter [data-line="${line}"]`);
+      if (marker) source.scrollTop = marker.offsetTop;
+    }
+    const findButton = workspaceIconButton('搜索文档', '\ue8b6', () => {
+      search.hidden = !search.hidden;
+      findButton.setAttribute('aria-expanded', String(!search.hidden));
+      if (!search.hidden) input.focus();
+    });
+    findButton.setAttribute('aria-expanded', 'false');
+    input.addEventListener('input', () => { status.textContent = ''; });
+    input.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        find(event.shiftKey);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        findButton.click();
+        findButton.focus();
+      }
+    });
+    search.append(input, workspaceIconButton('上一处', '\ue5ce', () => find(true)),
+      workspaceIconButton('下一处', '\ue5cf', () => find(false)), status);
+    const wrap = workspaceIconButton('自动换行', '\ue25b', () => {
+      source.wrap = state.documentationWrap = source.wrap === 'off' ? 'soft' : 'off';
+      wrap.setAttribute('aria-pressed', String(source.wrap !== 'off'));
+    });
+    wrap.setAttribute('aria-pressed', String(source.wrap !== 'off'));
+    const preview = workspaceIconButton('预览 Markdown', '\ue8f4', () =>
+      requestWorkspace(editor, {type: 'render_documentation', source: source.value}, (data, error) => {
+        if (error) return report(error, true);
+        const content = make('article', '', 'rule-help');
+        content.tabIndex = 0;
+        content.innerHTML = data.html;
+        dialog('API 文档预览', content);
+      }));
+    const help = workspaceIconButton('Markdown 帮助', '\ue887', () => {
+      const content = make('article', '', 'rule-help');
+      content.append(make('p', '用 # 写标题，用 - 写列表，用 **粗体** 强调文字。'),
+        make('p', '在代码上下各放一行三个反引号即可插入代码块。'));
+      dialog('Markdown 帮助', content);
+    });
+    const copy = workspaceIconButton('复制 Markdown', '\ue14d', () => copyText(source.value));
+    const download = workspaceIconButton('下载 Markdown', '\ue2c4', () =>
+      requestWorkspace(null, {type: 'save_documentation', source: source.value}, (_, error) => {
+        if (error) report(error, true);
+      }));
+    function updateTools() {
+      for (const button of [preview, copy, download]) button.disabled = !source.value;
+    }
+    updateTools();
+    source.addEventListener('input', updateTools);
+    toolbar.append(make('span', 'Markdown', 'muted'), findButton, wrap, preview, help, copy, download);
+    editor.prepend(toolbar, search);
+    panel.append(editor);
   }
 
   function drawHttpSettings(state, panel, raw) {
