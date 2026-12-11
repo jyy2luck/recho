@@ -493,6 +493,40 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .composer-documentation .rule-source-editor { min-height: 8rem; }
 .composer-documentation .rule-source-editor textarea::placeholder { font: 13px/20px var(--ui-font); }
 .composer-documentation .rule-source-editor:has(textarea[wrap="off"]) :is(textarea, [data-line]) { white-space: pre; }
+.composer-performance {
+  padding: 8px 12px 16px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.composer-performance dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: center;
+  margin: 0;
+}
+.composer-performance dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.composer-performance dd button { margin-inline-start: 6px; }
+.composer-performance h3 {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 16px 0 4px;
+  padding-block-end: 4px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.composer-performance dt { color: var(--muted); }
+.composer-waterfall dd {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 8ch;
+  align-items: center;
+  gap: 8px;
+  text-align: end;
+}
+.composer-waterfall-track { position: relative; min-height: 10px; background: var(--chrome); }
+.composer-waterfall-track span { position: absolute; inset-block: 0; background: var(--key); }
+.composer-traffic-size dd { text-align: end; }
 .composer-http-settings { gap: 12px; max-width: 36rem; }
 .composer-http-settings > label { grid-template-columns: minmax(0, 1fr) minmax(7rem, 12rem); }
 .composer-http-settings > label:has(input[type="checkbox"]):not([hidden]) {

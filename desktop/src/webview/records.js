@@ -1269,6 +1269,59 @@ function initializeRecords({send, dialog, openTab}) {
     send({type: 'cancel_request', request: state.sending});
   }
 
+  function drawPerformance(body, response) {
+    const content = make('div', '', 'composer-performance');
+    const metadata = make('dl');
+    const [started, uploaded, received, finished] = (response.timestamps ?? []).map(time => Date.parse(time));
+    for (const [label, value] of [
+      ['请求 ID', response.request_id],
+      ['协议', response.protocol],
+      ['请求时间', Number.isFinite(started) ? new Date(started).toLocaleString() : null],
+    ]) {
+      const row = make('dd', value || '—');
+      if (label === '请求 ID' && value) row.append(workspaceIconButton('复制请求 ID', '\ue14d', () => copyText(value)));
+      metadata.append(make('dt', label), row);
+    }
+    const summary = (label, value) => {
+      const heading = make('h3', label);
+      heading.append(make('span', value));
+      return heading;
+    };
+    const waterfall = make('dl', '', 'composer-waterfall');
+    const total = Math.max(1, response.duration, finished - started || 0);
+    for (const [label, from, to] of [
+      ['DNS 解析'], ['Socket 连接'], ['TLS 握手'],
+      ['请求阶段', started, uploaded], ['等待响应', uploaded, received], ['接收响应', received, finished],
+    ]) {
+      const duration = to - from;
+      const measured = duration >= 0 && from >= started;
+      const track = make('span', '', 'composer-waterfall-track');
+      track.setAttribute('aria-hidden', 'true');
+      if (measured) {
+        const bar = make('span');
+        bar.style.insetInlineStart = (from - started) / total * 100 + '%';
+        bar.style.inlineSize = duration / total * 100 + '%';
+        track.append(bar);
+      }
+      const row = make('dd');
+      row.append(track, make('span', measured ? `${duration} ms` : '—'));
+      waterfall.append(make('dt', label), row);
+    }
+    const size = bytes => bytes == null ? '—' : formatCaptureSize(bytes);
+    const add = (a, b) => a == null || b == null ? null : a + b;
+    const upload = add(response.request_header_bytes, response.request_body_bytes);
+    const download = add(response.header_bytes, response.body_bytes);
+    const traffic = make('dl', '', 'composer-traffic-size');
+    for (const [label, bytes] of [
+      ['上传', upload], ['请求头文本', response.request_header_bytes], ['请求体', response.request_body_bytes],
+      ['下载', download], ['响应头文本', response.header_bytes], ['响应体（传输）', response.body_bytes],
+      ['响应体（解码）', response.decoded_body_bytes],
+    ]) traffic.append(make('dt', label), make('dd', size(bytes)));
+    content.append(metadata, summary('用时', `${response.duration} ms`), waterfall,
+      summary('报文流量', size(add(upload, download))), traffic);
+    body.append(content);
+  }
+
   function drawResponse(state) {
     const root = state.controls?.results;
     if (!root) return;
@@ -1301,20 +1354,16 @@ function initializeRecords({send, dialog, openTab}) {
     }
     const cookies = (response?.headers || '').split(/\r?\n/)
       .filter(line => /^set-cookie:/i.test(line)).map(line => line.slice(line.indexOf(':') + 1).trim());
-    const times = response?.timestamps ?? [];
-    const performance = response && [
-      ...['请求阶段', '等待响应', '接收响应'].map((label, i) => label + '　' + detailElapsed(times[i], times[i + 1])),
-      '总耗时　' + response.duration + ' ms',
-    ].join('\n');
     const choices = response ? {
-      '响应体': response.body, '响应头': response.headers, '测试': (response.tests ?? []).map(test => typeof test === 'string' ? test : JSON.stringify(test)).join('\n'),
-      '性能': performance,
-      ...(cookies.length ? {'Set-Cookie': cookies.join('\n')} : {}),
+      '响应头': response.headers, '响应体': response.body,
+      '测试': (response.tests ?? []).map(test => typeof test === 'string' ? test : JSON.stringify(test)).join('\n'),
+      '性能': '',
       '控制台': (response.logs ?? []).join('\n'),
+      ...(cookies.length ? {'Set-Cookie': cookies.join('\n')} : {}),
       ...(state.progress ? {'事件流': state.progress.body} : {}),
     } : state.progress ? {'事件流': state.progress.body} : {'消息': state.events.join('\n\n')};
     let tab = state.draft.responseTab;
-    if (!(tab in choices)) tab = Object.keys(choices)[0];
+    if (!Object.hasOwn(choices, tab)) tab = response ? '响应体' : Object.keys(choices)[0];
     for (const key of Object.keys(choices)) {
       const button = workspaceTab(key, body, () => {
         state.draft.responseTab = key;
@@ -1349,6 +1398,8 @@ function initializeRecords({send, dialog, openTab}) {
         canSave: response.downloadable !== false,
         allowWrap: true,
       });
+    } else if (tab === '性能') {
+      drawPerformance(body, response);
     } else {
       const value = choices[tab] || '';
       const fields = tab === '响应头' ? detailHeaderFields(value) : [];

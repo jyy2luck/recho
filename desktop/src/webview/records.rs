@@ -1144,7 +1144,12 @@ mod tests {
         binary["autoSaveHistory"] = json!(false);
         let (progress, _receiver) = tokio::sync::mpsc::channel(1);
         let response = send(&engine, binary, Some((1, progress))).await.unwrap();
+        assert!(response.request_id.is_some());
+        assert!(response.timestamps.iter().all(Option::is_some));
+        assert_eq!(response.request_body_bytes, Some(0));
+        assert!(response.header_bytes.is_some_and(|length| length > 0));
         assert_eq!(response.body_bytes, 4);
+        assert_eq!(response.decoded_body_bytes, Some(4));
         assert_eq!(response.body_encoding, "base64");
         assert_eq!(response.body, "AAGA/w==");
         assert!(response.downloadable);
@@ -1484,6 +1489,7 @@ pub(super) fn load(engine: &DesktopEngine, id: &str) -> Result<CaptureDraft, Str
 
 #[derive(Serialize)]
 pub(super) struct RequestResponse {
+    request_id: Option<String>,
     status: u64,
     protocol: String,
     duration: u64,
@@ -1491,7 +1497,11 @@ pub(super) struct RequestResponse {
     headers: String,
     body: String,
     body_encoding: &'static str,
+    request_header_bytes: Option<usize>,
+    request_body_bytes: Option<u64>,
+    header_bytes: Option<usize>,
     body_bytes: u64,
+    decoded_body_bytes: Option<u64>,
     body_truncated: bool,
     downloadable: bool,
     #[serde(skip)]
@@ -1742,6 +1752,7 @@ pub(super) async fn send(
     let body_truncated =
         body.len() > MAX_RESPONSE_BYTES || response["responseBodyComplete"] == false;
     Ok(RequestResponse {
+        request_id: response["id"].as_str().map(str::to_owned),
         status: response["status"].as_u64().unwrap_or_default(),
         duration: response["duration"].as_u64().unwrap_or_default(),
         timestamps: [
@@ -1755,7 +1766,11 @@ pub(super) async fn send(
         headers: truncate(headers).into(),
         body: truncate(body).into(),
         body_encoding: if binary { "base64" } else { "utf8" },
+        request_header_bytes: response["requestHeaders"].as_str().map(str::len),
+        request_body_bytes: response["requestBytes"].as_u64(),
+        header_bytes: response["responseHeaders"].as_str().map(str::len),
         body_bytes: response["responseBytes"].as_u64().unwrap_or_default(),
+        decoded_body_bytes: response["decodedResponseBytes"].as_u64(),
         body_truncated,
         downloadable: download.is_some(),
         download,

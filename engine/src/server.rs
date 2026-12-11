@@ -3168,6 +3168,9 @@ impl Engine {
                         Ok((_, Some(binary))) => (binary.as_slice(), "base64"),
                         _ => (archive, "base64"),
                     };
+                    if complete && content.is_ok() {
+                        value["decodedResponseBytes"] = json!(bytes.len());
+                    }
                     value["responseBodyBase64"] =
                         json!(base64::engine::general_purpose::STANDARD.encode(bytes));
                     value["responseBodyEncoding"] = json!(encoding);
