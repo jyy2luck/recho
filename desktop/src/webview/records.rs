@@ -127,6 +127,25 @@ pub(super) enum WorkspaceAction {
         #[serde(default)]
         add: bool,
     },
+    CompareComposerRequest {
+        capture: Option<String>,
+        snapshot: ComposerCompareSnapshot,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ComposerCompareSnapshot {
+    id: String,
+    method: String,
+    url: String,
+    status: u16,
+    request_headers: String,
+    request_body: String,
+    request_body_complete: bool,
+    response_headers: String,
+    response_body: String,
+    response_body_complete: bool,
 }
 
 #[derive(Deserialize)]
@@ -569,6 +588,9 @@ pub(super) async fn workspace(
         }
         WorkspaceAction::SaveSpec { id, name, source } => save_spec(engine, id, name, source).await,
         WorkspaceAction::Comparison { ids, add } => compare(engine, ids, add).await,
+        WorkspaceAction::CompareComposerRequest { capture, snapshot } => {
+            compare_composer_request(engine, capture, snapshot).await
+        }
     }
 }
 
@@ -789,6 +811,45 @@ fn comparison_entry(session: &Value) -> Value {
     };
     json!({"id": session["id"], "method": session["method"], "url": session["url"],
         "status": session["status"], "request": part("request"), "response": part("response")})
+}
+
+async fn compare_composer_request(
+    engine: &DesktopEngine,
+    capture: Option<String>,
+    snapshot: ComposerCompareSnapshot,
+) -> Result<Value, String> {
+    checked_id(&json!(snapshot.id))?;
+    let session = if let Some(id) = capture {
+        checked_id(&json!(id))?;
+        engine
+            .request("POST", "/library/snapshots", json!({"ids": [id]}))
+            .await
+            .ok()
+            .and_then(|mut data| data["sessions"].as_array_mut()?.pop())
+    } else {
+        None
+    };
+    let session = session.unwrap_or_else(|| json!({
+        "id": snapshot.id, "method": snapshot.method, "url": snapshot.url,
+        "status": snapshot.status,
+        "requestHeaders": truncate(&snapshot.request_headers),
+        "requestBody": truncate(&snapshot.request_body),
+        "requestBodyComplete": snapshot.request_body_complete && snapshot.request_body.len() <= MAX_RESPONSE_BYTES,
+        "responseHeaders": truncate(&snapshot.response_headers),
+        "responseBody": truncate(&snapshot.response_body),
+        "responseBodyComplete": snapshot.response_body_complete && snapshot.response_body.len() <= MAX_RESPONSE_BYTES,
+    }));
+    let mut archive = engine.request("GET", LIBRARY, Value::Null).await?;
+    let expected = archive["document"].take();
+    let document = add_sessions(expected.clone(), &[session], LibrarySave::ComparePool)?;
+    engine
+        .request(
+            "PUT",
+            LIBRARY,
+            json!({"document": document, "expected": expected}),
+        )
+        .await?;
+    Ok(json!({}))
 }
 
 pub(super) async fn choose_har(export: bool) -> Result<Option<PathBuf>, String> {
@@ -1267,6 +1328,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn composer_comparison_retains_distinct_attempts_at_the_same_url() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(data.path().join("profile"), Some(0))
+            .await
+            .unwrap();
+        let ids: Vec<_> = (0..2).map(|_| composer::id()).collect();
+        for (index, id) in ids.iter().enumerate() {
+            let snapshot = serde_json::from_value(json!({
+                "id": id,
+                "method": "GET",
+                "url": "http://localhost/example",
+                "status": if index == 0 { 200 } else { 0 },
+                "requestHeaders": "",
+                "requestBody": "",
+                "requestBodyComplete": true,
+                "responseHeaders": "",
+                "responseBody": if index == 0 { "hello" } else { "timed out" },
+                "responseBodyComplete": index == 0,
+            }))
+            .unwrap();
+            compare_composer_request(&engine, None, snapshot)
+                .await
+                .unwrap();
+        }
+        let comparison = compare(&engine, ids, false).await.unwrap();
+        assert_eq!(comparison["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(comparison["pair"][0]["response"]["body"], "hello");
+        assert_eq!(comparison["pair"][1]["response"]["body"], "timed out");
+        assert_eq!(comparison["pair"][1]["response"]["truncated"], true);
+        engine.stop().await;
+    }
+
+    #[tokio::test]
     async fn imported_har_can_be_exported_and_saved_as_a_bookmark() {
         let data = tempfile::tempdir().unwrap();
         let engine = DesktopEngine::start(data.path().join("profile"), Some(0))
@@ -1492,6 +1586,7 @@ pub(super) fn load(engine: &DesktopEngine, id: &str) -> Result<CaptureDraft, Str
 #[derive(Serialize)]
 pub(super) struct RequestResponse {
     request_id: Option<String>,
+    request: SentRequest,
     status: u64,
     protocol: String,
     duration: u64,
@@ -1512,6 +1607,15 @@ pub(super) struct RequestResponse {
     error: Option<String>,
     tests: Value,
     logs: Value,
+}
+
+#[derive(Serialize)]
+struct SentRequest {
+    method: String,
+    url: String,
+    headers: String,
+    body: String,
+    complete: bool,
 }
 
 pub(super) struct ResponseDownload {
@@ -1753,8 +1857,19 @@ pub(super) async fn send(
         .and_then(|bytes| ResponseDownload::new(bytes, headers).ok());
     let body_truncated =
         body.len() > MAX_RESPONSE_BYTES || response["responseBodyComplete"] == false;
+    let request_body = text("requestBody");
+    let request_headers = text("requestHeaders");
     Ok(RequestResponse {
         request_id: response["id"].as_str().map(str::to_owned),
+        request: SentRequest {
+            method: text("method").into(),
+            url: text("url").into(),
+            headers: truncate(request_headers).into(),
+            body: truncate(request_body).into(),
+            complete: response["requestBodyComplete"] == true
+                && request_headers.len() <= MAX_RESPONSE_BYTES
+                && request_body.len() <= MAX_RESPONSE_BYTES,
+        },
         status: response["status"].as_u64().unwrap_or_default(),
         duration: response["duration"].as_u64().unwrap_or_default(),
         timestamps: [

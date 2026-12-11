@@ -10,6 +10,7 @@ function initializeRecords({send, dialog, openTab}) {
 
   const drafts = new Map();
   const requests = new Map();
+  const requestHistory = new Map();
   const workspaces = new Map();
   const types = {http: 'HTTP', rawHTTP: 'HTTP 报文', websocket: 'WebSocket', grpc: 'gRPC', protobuf: 'Protobuf'};
   let preferences = {};
@@ -115,6 +116,8 @@ function initializeRecords({send, dialog, openTab}) {
     if (!editor || editor.panel === nextPanel) return;
     editor.controls?.disposeSplit?.();
     editor.responseView?.disposeTree?.();
+    editor.historyView?.responseView?.disposeTree?.();
+    editor.historyView = null;
     editor.panel.remove();
     delete editor.panel;
     delete editor.controls;
@@ -184,6 +187,7 @@ function initializeRecords({send, dialog, openTab}) {
     clearTimeout(state.grpcTimer);
     state.controls?.disposeSplit?.();
     state.responseView?.disposeTree?.();
+    state.historyView?.responseView?.disposeTree?.();
     if (state.socket) socket(state, {type: 'disconnect'});
     if (state.grpc) grpcCall(state, 'cancel');
     if (state.sending) cancelRequest(state);
@@ -414,6 +418,7 @@ function initializeRecords({send, dialog, openTab}) {
   function replaceDraft(state, draft, dirty = true) {
     const {id, collectionEntryID} = state.draft;
     if (drafts.get(id) !== state) return;
+    state.historySelection = null;
     state.draft = {...draft, id};
     if (collectionEntryID) state.draft.collectionEntryID = collectionEntryID;
     state.curlImport = null;
@@ -569,10 +574,154 @@ function initializeRecords({send, dialog, openTab}) {
     }
   }
 
+  function drawRequestHistory(state) {
+    const list = state.controls?.historyList;
+    if (!list) return;
+    const focus = list.contains(document.activeElement) && document.activeElement.dataset.request;
+    list.replaceChildren();
+    if (!requestHistory.size) list.append(make('p', '暂无请求记录', 'workspace-empty muted'));
+    for (const record of [...requestHistory.values()].reverse()) {
+      const {draft, response, id} = record;
+      const url = response?.request?.url || draft.url;
+      const method = response?.request?.method || draft.method;
+      const status = record.pending ? '发送中' : record.error ? '失败' : String(response?.status || '—');
+      const button = workspaceButton('', () => showHistoryRequest(state, record));
+      button.dataset.request = id;
+      button.title = [method + ' ' + url, record.time.toLocaleString(), record.error || status].join('\n');
+      button.setAttribute('aria-label', button.title);
+      button.setAttribute('aria-pressed', String(state.historySelection === record));
+      button.setAttribute('aria-keyshortcuts', 'Shift+F10');
+      const code = make('span', status);
+      if (record.error || response?.status >= 400) code.dataset.statusTone = 'error';
+      else if (response?.status >= 300) code.dataset.statusTone = 'redirect';
+      else if (response?.status) code.dataset.statusTone = 'success';
+      button.append(code, make('span', url));
+      button.addEventListener('contextmenu', event => openHistoryActions(state, record, event));
+      button.addEventListener('keydown', event => {
+        if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
+          openHistoryActions(state, record, event);
+        }
+      });
+      list.append(button);
+      if (focus === String(id)) button.focus({preventScroll: true});
+    }
+  }
+
+  function showHistoryRequest(state, record, focusResponse = false) {
+    const sameRecord = state.historySelection === record;
+    state.historySelection = record;
+    const {historyDetail, composer} = state.controls ?? {};
+    if (!historyDetail) return;
+    state.historyView?.responseView?.disposeTree?.();
+    composer.hidden = !!record;
+    historyDetail.hidden = !record;
+    historyDetail.replaceChildren();
+    for (const button of state.controls.historyList.querySelectorAll('[data-request]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.request === String(record?.id)));
+    }
+    if (!record) {
+      state.historyView = null;
+      return;
+    }
+    const {draft, response, progress, error} = record;
+    const sent = response?.request;
+    const toolbar = make('header', '', 'workspace-toolbar');
+    const request = make('p', [sent?.method || draft.method, sent?.url || draft.url].join(' '));
+    const back = workspaceButton('返回编辑', () => {
+      showHistoryRequest(state, null);
+      state.controls.url.focus({preventScroll: true});
+    });
+    toolbar.append(request, back);
+    const requestView = make('details');
+    requestView.open = true;
+    const original = [sent?.headers ?? draft.headers, sent?.body ?? draft.body].filter(Boolean).join('\n\n');
+    requestView.append(make('summary', '请求报文'), make('pre', original || '—', 'composer-response-text'));
+    if (sent && !sent.complete) requestView.append(make('p', '请求报文预览可能不完整。', 'muted'));
+    const results = make('section', '', 'composer-results');
+    results.setAttribute('aria-label', '响应');
+    results.tabIndex = -1;
+    const historyView = state.historyView = {
+      volatile: true, controls: {results},
+      draft: {...draft, responseTab: focusResponse ? '响应体' : sameRecord ? state.historyView?.draft.responseTab : undefined},
+      response: response && {...response, downloadable: false}, progress, events: [], sending: record.pending,
+    };
+    historyDetail.append(toolbar, requestView);
+    if (error) historyDetail.append(make('p', error, 'workspace-error'));
+    historyDetail.append(results);
+    drawResponse(historyView);
+    if (focusResponse) (results.querySelector('[aria-selected="true"]') ?? results).focus({preventScroll: true});
+  }
+
+  function refreshRequestHistory(record) {
+    for (const state of drafts.values()) {
+      drawRequestHistory(state);
+      if (state.controls?.historyDetail && state.historySelection === record) showHistoryRequest(state, record);
+    }
+  }
+
+  function openHistoryActions(state, record, event) {
+    const draft = structuredClone(record.draft);
+    delete draft.collectionEntryID;
+    const sent = record.response?.request;
+    const copyDraft = sent?.complete && sent.method && sent.url ? {
+      kind: 'http', method: sent.method, url: sent.url, protocolVersion: record.response.protocol,
+      headers: sent.headers, bodyMode: '文本', body: sent.body,
+    } : draft;
+    const options = [
+      ['还原', () => replaceDraft(state, draft), !!(state.sending || state.loading)],
+      null,
+      ['在新标签页打开', () => {
+        const id = open({saved: draft});
+        const tab = drafts.get(id);
+        tab.response = record.response && {...record.response, downloadable: false};
+        tab.progress = record.progress;
+        tab.notice = record.error || '';
+        tab.failed = !!record.error;
+        drawResponse(tab);
+        refreshComposerStatus(tab);
+      }],
+      ['查看响应', () => showHistoryRequest(state, record, true)],
+      ['添加到对比池', () => requestWorkspace(null, {
+        type: 'compare_composer_request',
+        capture: record.response?.request_id,
+        snapshot: {
+          id: record.id,
+          method: sent?.method || draft.method,
+          url: sent?.url || draft.url,
+          requestHeaders: (sent?.headers ?? draft.headers ?? '').slice(0, 16384),
+          requestBody: (sent?.body ?? draft.body ?? '').slice(0, 16384),
+          requestBodyComplete: !!sent?.complete && sent.headers.length <= 16384 && sent.body.length <= 16384,
+          responseHeaders: (record.response?.headers ?? '').slice(0, 16384),
+          responseBody: (record.response?.body ?? record.error ?? '').slice(0, 16384),
+          responseBodyComplete: !!record.response && !record.response.truncated
+            && record.response.headers.length <= 16384 && record.response.body.length <= 16384,
+          status: record.response?.status ?? 0,
+        },
+      }, (_, error) => report(error ?? '已添加到对比池', !!error)), record.pending],
+      null,
+      ['复制 URL', () => copyText(record.response?.request?.url || draft.url)],
+      ['复制 cURL', () => requestWorkspace(null, {type: 'copy_curl', draft: copyDraft}, (data, error) => {
+        if (error) report(error, true);
+        else { copyText(data.text); report('已复制 cURL'); }
+      })],
+      null,
+      ['删除', () => dialog('删除请求记录', make('p', '删除这次发送的请求记录？'), () => {
+        requestHistory.delete(record.request);
+        for (const current of drafts.values()) {
+          if (current.historySelection === record) showHistoryRequest(current, null);
+          drawRequestHistory(current);
+        }
+        report('已删除请求记录');
+      }, '删除', {danger: true})],
+    ];
+    ruleTreeMenu({target: state.panel, items: state.controls.historyList}, event, options);
+  }
+
   function drawComposer(state, target = state.panel?.parentElement) {
     const {draft} = state;
     if (drafts.get(draft.id) !== state) return;
     state.controls?.disposeSplit?.();
+    state.historyView?.responseView?.disposeTree?.();
     const root = make('section', '', 'composer-workspace workspace-editor');
     const toolbar = make('header', '', 'workspace-toolbar');
     state.panel = root;
@@ -607,8 +756,21 @@ function initializeRecords({send, dialog, openTab}) {
     if (results) drawResponse(state);
     if (results && draft.kind !== 'http') root.append(results);
     refreshComposerStatus(state);
-    if (!openTab && editor === state) showWorkbenchPanel(root);
-    else target?.replaceChildren(root);
+    if (draft.kind === 'http' || draft.kind === 'rawHTTP') {
+      const layout = make('div', '', 'composer-history-layout');
+      const sidebar = make('aside', '', 'composer-history-sidebar');
+      sidebar.setAttribute('aria-label', '请求记录');
+      controls.historyList = make('div', '', 'composer-history-list');
+      sidebar.append(make('h3', '请求记录'), controls.historyList);
+      controls.composer = root;
+      controls.historyDetail = make('section', '', 'composer-history-detail');
+      layout.append(sidebar, root, controls.historyDetail);
+      state.panel = layout;
+      drawRequestHistory(state);
+      showHistoryRequest(state, state.historySelection ?? null);
+    }
+    if (!openTab && editor === state) showWorkbenchPanel(state.panel);
+    else target?.replaceChildren(state.panel);
   }
 
   function appendMethod(state, parent) {
@@ -1286,11 +1448,17 @@ function initializeRecords({send, dialog, openTab}) {
   function transmit(state) {
     if (state.sending || state.loading || state.curlImport || state.volatile || !state.draft.url.trim()) return;
     if (state.draft.kind === 'http' && importUrlCurl(state, state.draft.url)) return;
-    const message = {type: 'send_request', request: ++nextRequest, draft: state.draft};
+    const draft = structuredClone(state.draft);
+    const message = {type: 'send_request', request: ++nextRequest, draft};
+    const record = {id: networkId(), request: message.request, draft, time: new Date(), pending: true};
+    requestHistory.set(record.request, record);
     if (!fitsWebview(message)) {
       state.notice = '请求超过 512 KiB 传输上限。HTTP 编辑器可使用文件正文。';
       state.failed = true;
+      record.pending = false;
+      record.error = state.notice;
       refreshComposerStatus(state);
+      refreshRequestHistory(record);
       return;
     }
     state.sending = message.request;
@@ -1301,6 +1469,7 @@ function initializeRecords({send, dialog, openTab}) {
     state.failed = false;
     refreshComposerStatus(state);
     drawResponse(state);
+    refreshRequestHistory(record);
     send(message);
   }
 
@@ -1845,6 +2014,8 @@ function initializeRecords({send, dialog, openTab}) {
       const state = requests.get(message.request);
       if (state?.sending !== message.request) return;
       state.progress = message.progress;
+      const record = requestHistory.get(message.request);
+      if (record) record.progress = message.progress;
       state.notice = [state.progress.status, '正在接收事件流', state.progress.truncated && '仅显示近期内容'].filter(Boolean).join(' · ');
       drawResponse(state);
       refreshComposerStatus(state);
@@ -1852,6 +2023,15 @@ function initializeRecords({send, dialog, openTab}) {
     }
     const state = requests.get(message.request);
     requests.delete(message.request);
+    if (message.type === 'request_result') {
+      const record = requestHistory.get(message.request);
+      if (record) {
+        record.pending = false;
+        record.response = message.response;
+        record.error = message.error || message.response?.error;
+        refreshRequestHistory(record);
+      }
+    }
     if (!state || !drafts.has(state.draft.id)) return;
     if (message.type === "request_draft") {
       state.loading = null;

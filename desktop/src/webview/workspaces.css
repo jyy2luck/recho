@@ -425,6 +425,44 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .composer-save-api > p { margin: 0; }
 .composer-workspace .workspace-toolbar label { display: flex; align-items: center; }
 .composer-urlbar label:last-of-type { flex: 1 1 220px; }
+.composer-history-layout {
+  display: grid;
+  grid-template-columns: clamp(112px, 18%, 240px) minmax(0, 1fr);
+  gap: 8px;
+  min-height: 0;
+  height: 100%;
+}
+.composer-history-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--side);
+  border-inline-end: 1px solid var(--line);
+}
+.composer-history-sidebar > h3 { margin: 0; padding: 6px 12px; font-size: 13px; }
+.composer-history-list { min-height: 0; overflow: auto; padding: 2px 4px; }
+.composer-history-list > button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding-inline: 8px;
+  text-align: start;
+  border-color: transparent;
+  border-radius: 6px;
+  background: transparent;
+}
+.composer-history-list > button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.composer-history-list > button > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-history-detail { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+.composer-history-detail > header { flex-wrap: nowrap; margin: 0; }
+.composer-history-detail > header > p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.composer-history-detail > header > button { flex: none; }
+.composer-history-detail > details { flex: none; max-height: 40%; overflow: auto; }
+.composer-history-detail > details > pre { padding: 4px 8px; }
+.composer-history-detail > p { margin: 0; }
+.composer-history-detail > .composer-results { min-height: 0; }
 .composer-results { border-top: 1px solid var(--line); padding-top: 5px; }
 .composer-results:not(:empty) { display: flex; flex: 1; flex-direction: column; min-height: 10rem; }
 .composer-results > .workspace-view-header { flex: none; }
