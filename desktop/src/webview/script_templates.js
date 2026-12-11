@@ -316,7 +316,6 @@ function drawScriptTemplates(view) {
   const name = make('strong', selected.name, 'rule-editor-name');
   name.title = selected.name;
   const use = workspaceButton('使用模板', () => useScriptTemplate(view, selected));
-  use.classList.add('button-primary');
   toolbar.append(name, use);
   if (selected.group !== undefined) {
     const actions = ruleMenuButton(view, '更多', [

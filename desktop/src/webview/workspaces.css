@@ -109,7 +109,9 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .script-template-heading { padding: 6px 4px; }
 .script-template-group > summary > span { overflow: hidden; text-overflow: ellipsis; }
 .script-template-group > summary > button { float: inline-end; min-height: 24px; }
-.script-template-preview-tools > button { flex: none; }
+.rule-editor-header.script-template-preview-tools { gap: 8px; }
+.script-template-preview-tools > button { flex: none; border-radius: 6px; }
+.script-template-preview-tools > button:focus-visible { outline-width: 2px; }
 .script-template-actions { margin-inline-start: auto; }
 .script-template-prompt-preview { margin: 0; overflow-wrap: anywhere; }
 .rule-tree-menu { max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow: auto; }
