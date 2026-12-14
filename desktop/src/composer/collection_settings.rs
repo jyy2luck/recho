@@ -9,6 +9,7 @@ const AUTH_FIELDS: [&str; 4] = [
     "authorizationSecret",
     "authorizationLocation",
 ];
+const SCRIPT_FIELDS: [&str; 2] = ["beforeScript", "afterScript"];
 
 pub(crate) fn validate(input: &Value) -> Result<Value, String> {
     if !input.is_object() {
@@ -23,6 +24,8 @@ pub(crate) fn validate(input: &Value) -> Result<Value, String> {
         ("authorizationUser", 2048),
         ("authorizationSecret", 4096),
         ("authorizationLocation", 32),
+        ("beforeScript", 48 * 1024),
+        ("afterScript", 48 * 1024),
     ] {
         let Some(value) = input.get(key) else {
             continue;
@@ -33,6 +36,11 @@ pub(crate) fn validate(input: &Value) -> Result<Value, String> {
             .ok_or("集合设置字段格式无效或过长")?;
         if !value.is_empty() {
             clean.insert(key.into(), json!(value));
+        }
+    }
+    if let Some(enabled) = input.get("scriptEnabled") {
+        if enabled.as_bool().ok_or("集合脚本状态无效")? {
+            clean.insert("scriptEnabled".into(), json!(true));
         }
     }
     if !matches!(
@@ -140,6 +148,12 @@ pub(crate) fn effective_settings(document: &Value, path: &str) -> Value {
                 }
             }
         }
+        if settings["scriptEnabled"] == true {
+            result["scriptEnabled"] = json!(true);
+            for key in SCRIPT_FIELDS {
+                result[key] = json!(text(settings, key));
+            }
+        }
     }
     if let Some(description) = document["collectionSettings"][path].get("description") {
         result["description"] = description.clone();
@@ -176,6 +190,13 @@ pub(crate) fn apply(document: &Value, request: &mut Value, folder: Option<&str>)
         }
     }
     request["collectionParameters"] = json!(text(&settings, "parameters"));
+    if request["scriptEnabled"] != true && settings["scriptEnabled"] == true {
+        request["scriptEnabled"] = json!(true);
+        request["scriptLanguage"] = json!("javascript");
+        for key in SCRIPT_FIELDS {
+            request[key] = settings[key].clone();
+        }
+    }
 }
 
 pub(crate) fn apply_parameters(
@@ -242,5 +263,20 @@ mod tests {
         let payload = super::super::payload::payload(&request, &variables).unwrap();
         assert!(!text(&payload, "headers").contains("Authorization:"));
         assert!(validate(&json!({"headers":"bad"})).is_err());
+    }
+
+    #[test]
+    fn enabled_collection_script_is_the_default_for_http_requests() {
+        let document = json!({"collectionSettings":{
+            "API":{"scriptEnabled":true,"beforeScript":"return request;"},
+            "API/Child":{"beforeScript":"disabled script"}
+        }});
+        let mut request = super::super::draft("http");
+        apply(&document, &mut request, Some("API/Child"));
+        assert_eq!(request["scriptLanguage"], "javascript");
+        assert_eq!(request["beforeScript"], "return request;");
+        request["beforeScript"] = json!("own script");
+        apply(&document, &mut request, Some("API/Child"));
+        assert_eq!(request["beforeScript"], "own script");
     }
 }
