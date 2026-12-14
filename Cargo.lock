@@ -3372,8 +3372,10 @@ dependencies = [
 name = "recho"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "arboard",
  "base64 0.22.1",
+ "cbc",
  "core-foundation",
  "digest_auth",
  "futures-util",
@@ -3386,6 +3388,7 @@ dependencies = [
  "qrcode",
  "raw-window-handle",
  "recho-engine",
+ "ring",
  "roxmltree",
  "same-file",
  "serde",

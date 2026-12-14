@@ -1,3 +1,18 @@
+function qrCodeCanvas(code, label) {
+  const qr = make('canvas');
+  qr.width = qr.height = (code.size + 8) * 4;
+  qr.setAttribute('role', 'img');
+  qr.setAttribute('aria-label', label);
+  const context = qr.getContext('2d');
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, qr.width, qr.height);
+  context.fillStyle = '#000';
+  code.modules.forEach((module, index) => {
+    if (module) context.fillRect((4 + index % code.size) * 4, (4 + Math.floor(index / code.size)) * 4, 4, 4);
+  });
+  return qr;
+}
+
 function initializeSettings({send, openCertificates, openPage, saveTheme}) {
   const page = document.getElementById("settings-page");
   const element = (id) => document.getElementById(id) ?? page.querySelector("#" + id);
@@ -432,23 +447,9 @@ function initializeCertificates({send, copyText}) {
     }
     return install;
   }
-  function qrCode(code, label) {
-    const qr = make('canvas');
-    qr.width = qr.height = (code.size + 8) * 4;
-    qr.setAttribute('role', 'img');
-    qr.setAttribute('aria-label', label);
-    const context = qr.getContext('2d');
-    context.fillStyle = '#fff';
-    context.fillRect(0, 0, qr.width, qr.height);
-    context.fillStyle = '#000';
-    code.modules.forEach((module, index) => {
-      if (module) context.fillRect((4 + index % code.size) * 4, (4 + Math.floor(index / code.size)) * 4, 4, 4);
-    });
-    return qr;
-  }
   function appendQr(section, kind, label, addressLabel) {
     const code = network[kind];
-    const qr = qrCode(code, `${label}二维码`);
+    const qr = qrCodeCanvas(code, `${label}二维码`);
     qr.id = `certificate-qr-${kind}`;
     const address = value(addressLabel, code.url);
     const toggle = make('button');

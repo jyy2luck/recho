@@ -6,12 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
 recho-engine = { path = "../engine" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros", "io-util", "process"] }
 http = "1"
 base64 = "0.22"
 digest_auth = "0.3.1"
 roxmltree = "0.21"
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }

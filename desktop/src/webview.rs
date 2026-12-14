@@ -4,6 +4,8 @@ mod library;
 mod local_data;
 mod records;
 mod rule_workspace;
+mod toolbox_crypto;
+mod toolbox_media;
 
 use crate::{
     capture_spaces::{
@@ -60,6 +62,15 @@ enum HostCommand {
     },
     ClipboardWrite {
         text: String,
+    },
+    ToolboxMedia {
+        request: u64,
+        #[serde(flatten)]
+        action: toolbox_media::Action,
+    },
+    ToolboxCrypto {
+        request: u64,
+        operation: toolbox_crypto::Operation,
     },
     Theme {
         theme: Theme,
@@ -265,6 +276,7 @@ enum UiEvent {
     Host(HostCommand),
     Engine(Message),
     Certificate(serde_json::Value),
+    ToolboxMedia(serde_json::Value),
 }
 
 fn page(theme: Theme, columns: Option<&CaptureColumns>, directory: &Path) -> String {
@@ -726,6 +738,35 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                         },
                     );
                 }
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::ToolboxMedia { request, action })) => {
+                let replies = certificate_replies.clone();
+                let worker = std::thread::Builder::new().name("recho-toolbox-media".into());
+                if let Err(error) = worker.spawn(move || {
+                    let (data, error) = match action.execute() {
+                        Ok(data) => (Some(data), None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    let _ = replies.send_event(UiEvent::ToolboxMedia(serde_json::json!({
+                        "type": "toolbox_media", "request": request, "data": data, "error": error,
+                    })));
+                }) {
+                    deliver(
+                        &webview,
+                        &serde_json::json!({"type": "toolbox_media", "request": request, "error": error.to_string()}),
+                    );
+                }
+            }
+            Event::UserEvent(UiEvent::ToolboxMedia(data)) => deliver(&webview, &data),
+            Event::UserEvent(UiEvent::Host(HostCommand::ToolboxCrypto { request, operation })) => {
+                let (result, error) = match toolbox_crypto::run(operation) {
+                    Ok(value) => (Some(value), None),
+                    Err(error) => (None, Some(error)),
+                };
+                deliver(
+                    &webview,
+                    &serde_json::json!({"type": "toolbox_crypto", "request": request, "result": result, "error": error}),
+                );
             }
             Event::UserEvent(UiEvent::Engine(Message::CloseFailed { message })) => {
                 closing = false;
