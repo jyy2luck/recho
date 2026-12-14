@@ -179,11 +179,28 @@ tr.capture-row.selected td:first-child { box-shadow: inset 3px 0 var(--accent); 
 .view-list button { display: flex; width: 100%; margin-bottom: 4px; justify-content: flex-start; padding: 7px 9px; background: transparent; border-color: transparent; }
 .view-list button[aria-pressed=true] { background: var(--active); color: var(--green); font-weight: 600; }
 .view-list .list-heading { margin: 0 8px 8px; color: var(--muted); }
+.collection-demo .list-heading { display: flex; align-items: center; justify-content: space-between; margin-inline: 0; }
+.collection-demo .list-heading .icon-button { justify-content: center; width: 26px; min-width: 26px; min-height: 26px; margin: 0; padding: 0; }
 .collection-demo .view-list input { width: 100%; min-width: 0; margin-bottom: 8px; }
-.collection-demo .view-list button[aria-current="page"] { background: var(--active); }
-.view-list .demo-tree-row { display: grid; align-items: center; gap: 6px; padding: 0; margin: 0; min-height: 26px; }
-.collection-demo .demo-tree-row { grid-template-columns: 20px 52px minmax(0, 1fr); }
-.demo-tree-row > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.demo-tree-row { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; min-width: 0; }
+.demo-tree-row:has([aria-current="page"]) { background: var(--active); border-radius: 6px; }
+.view-list .demo-tree-label { grid-column: 2; display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 6px; min-height: 26px; padding: 2px 6px; margin: 0; text-align: start; }
+.demo-tree-label > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.view-list .demo-tree-disclosure { display: grid; place-items: center; min-height: 26px; margin: 0; padding: 0; border: 0; background: transparent; }
+.demo-tree-disclosure::before, .demo-tree-folder::before {
+  content: "";
+  display: block;
+  inline-size: 16px;
+  block-size: 16px;
+  background: currentColor;
+  forced-color-adjust: none;
+}
+.demo-tree-disclosure::before { clip-path: polygon(37.5% 25%, 62.5% 50%, 37.5% 75%); }
+.demo-tree-disclosure[aria-expanded="true"]::before { transform: rotate(90deg); }
+.demo-tree-folder::before { clip-path: path(evenodd, "M1 3H6L8 5H15V14H1Z M2 4V13H14V6H7.5L5.5 4Z"); }
+.demo-tree-row:has(.demo-tree-disclosure[aria-expanded="true"]) .demo-tree-folder::before {
+  clip-path: path(evenodd, "M1 3H6L8 5H13V7H16L13 14H1Z M2 4V10L3.5 7H12V6H7.5L5.5 4Z M4 8L2 13H12.5L14.5 8Z");
+}
 .demo-tree-branch { margin-inline-start: 15px; border-inline-start: 1px solid var(--line); }
 .demo-tree-method { font: 12px var(--mono); color: var(--muted); }
 .tab.is-preview .tab-name { font-style: italic; }
@@ -795,6 +812,7 @@ const exampleCollections = [
   { name: "项目归档", parent: 0, description: "整理已归档的项目接口。" }
 ];
 let collectionQuery = "";
+const collapsedCollections = new Set();
 const live = { label: "调试", icon: tabsById.capture.icon, type: "capture", rows: [...seed], selected: 134, query: "", facets: {}, filter: "", inspect: true };
 let current = "capture";
 let split = false;
@@ -993,11 +1011,10 @@ function rules() {
 
 function composer(tab) {
   if (tab.label === "Protobuf 规范") return `<div class="view">${toolbar(tab.label)}<div class="view-detail"><textarea aria-label="Protobuf 规范" rows="12" cols="45" placeholder="syntax = &quot;proto3&quot;;">${esc(tab.body || "")}</textarea></div></div>`;
-  const sent = tab.sent ? `<section class="view-detail"><h2>示例响应</h2>${jsonView({ ok: true, url: tab.url })}</section>` : "";
+  const sent = tab.sent ? `<section class="view-detail"><h2>示例响应</h2>${jsonView({ ok: true, url: tab.sent.url })}</section>` : "";
   const history = popup("demo-request-history-" + focusedPane, icon("history", true),
     tab.sent ? button("200 · 24 ms · 480 B", 'data-demo-history', "history") : '<p class="popover-label">暂无请求记录</p>',
     "demo-request-history", "请求记录");
-  if (tab.history) return `<div class="view">${toolbar(tab.method + " " + esc(tab.url), history + button("返回编辑", 'data-demo-history'))}${sent}</div>`;
   return `<div class="view">${toolbar(esc(tab.label), history)}
     <form class="composer-form">
       <select aria-label="请求方法">${["GET", "POST", "PUT", "PATCH", "DELETE"].map((method) => `<option ${tab.method === method ? "selected" : ""}>${method}</option>`).join("")}</select>
@@ -1011,21 +1028,28 @@ function composer(tab) {
 
 function collectionExamples(selected, requestSelected) {
   const query = collectionQuery.trim().toLowerCase();
-  const folderRow = (index, expanded = false) => {
+  const folderRow = (index, expanded) => {
     const {name, request} = exampleCollections[index];
-    const arrow = expanded ? icon("expand_more", true) : "<span></span>";
-    return button(`${arrow}${icon(expanded ? "folder_open" : "folder", true)}<span>${name} (${Number(Boolean(request))})</span>`,
-      `class="demo-tree-row" data-open-collection="${index}"${selected === index ? ' aria-current="page"' : ""}`);
+    const label = (expanded ? "折叠" : "展开") + "「" + name + "」";
+    const disclosure = expanded === undefined ? "" : button("",
+      `class="demo-tree-disclosure" data-toggle-collection="${index}" aria-expanded="${expanded}" aria-label="${esc(label)}" title="${esc(label)}"${query ? " disabled" : ""}`);
+    const folder = button(`<span class="demo-tree-folder" aria-hidden="true"></span><span>${name} (${Number(Boolean(request))})</span>`,
+      `class="demo-tree-label" data-open-collection="${index}"${selected === index ? ' aria-current="page"' : ""}`);
+    return `<div class="demo-tree-row">${disclosure}${folder}</div>`;
   };
   return exampleCollections.map(({ name, request, parent }, index) => {
     if (parent !== undefined) return "";
     const children = exampleCollections.flatMap((child, childIndex) =>
       child.parent === index && (name + " " + child.name).toLowerCase().includes(query) ? [folderRow(childIndex)] : []);
     if ((name + " " + request).toLowerCase().includes(query)) {
-      children.push(button(`<span></span><span class="demo-tree-method">GET</span><span>${request.slice(4)}</span>`,
-        `class="demo-tree-row" data-demo-request="${index}"${requestSelected === index ? ' aria-current="page"' : ""}`));
+      const label = button(`<span class="demo-tree-method">GET</span><span>${request.slice(4)}</span>`,
+        `class="demo-tree-label" data-demo-request="${index}"${requestSelected === index ? ' aria-current="page"' : ""}`);
+      children.push(`<div class="demo-tree-row">${label}</div>`);
     }
-    return children.length ? folderRow(index, true) + `<div class="demo-tree-branch">${children.join("")}</div>` : "";
+    if (!children.length) return "";
+    const expanded = Boolean(query) || !collapsedCollections.has(index);
+    const branch = expanded ? `<div class="demo-tree-branch">${children.join("")}</div>` : "";
+    return folderRow(index, expanded) + branch;
   }).join("") || '<p class="muted">没有匹配的集合或请求</p>';
 }
 
@@ -1051,7 +1075,7 @@ function collectionDemo(tab) {
 
 function collectionLayout(tab, detail) {
   return `<div class="view collection-demo"><div class="view-split">
-    <aside class="view-list" aria-label="集合目录"><div class="list-heading">集合</div>
+    <aside class="view-list" aria-label="集合目录"><div class="list-heading">集合${iconButton("input", "导入集合", 'data-command="import-collection"')}</div>
       <input data-collection-search type="search" aria-label="搜索集合、文件夹和请求" placeholder="搜索集合、文件夹和请求" value="${esc(collectionQuery)}">
       <div data-collection-list>${collectionExamples(tab.collection, tab.collectionRequest)}</div></aside>
     <section>${detail}</section></div></div>`;
@@ -1288,6 +1312,7 @@ const commands = {
   },
   certificate: () => showDialog("安装 CA 证书", "<p>在系统或测试设备中信任 Recho 的本地 CA 后，即可调试 HTTPS 流量。</p><p class='muted'>原型预览</p>", button("返回连接设置", 'data-command="connection"')),
   import: () => showDialog("导入捕获记录", "<p>HAR 或 Charles 会话文件</p><input type='file' accept='.har,.chls,.chlsj' aria-label='选择捕获文件'>"),
+  "import-collection": () => showDialog("导入集合", "<input type='file' accept='.json,.har,.yaml,.yml' aria-label='选择集合文件'>"),
   export: () => showDialog("导出 HAR", "<p>示例捕获记录</p><p class='muted'>原型预览</p>"),
   about: () => showDialog("关于 Recho", "<p>本地抓包、流量调试和 API 测试工具。</p>"),
   mcp: () => showDialog("MCP", "<p>在调试工具中查看连接配置和管理访问令牌。</p>"),
@@ -1351,13 +1376,21 @@ document.addEventListener("click", (event) => {
   const active = opened.get(current);
   if (tab) switchTo(tab, hit.getAttribute("role") === "tab" || nav.contains(hit));
   else if (closing) closeTab(closing);
-  else if (hit.dataset.openCollection !== undefined) {
+  else if (hit.dataset.toggleCollection !== undefined) {
+    const index = Number(hit.dataset.toggleCollection);
+    if (hit.getAttribute("aria-expanded") === "true") collapsedCollections.add(index);
+    else collapsedCollections.delete(index);
+    const list = hit.closest("[data-collection-list]");
+    list.innerHTML = collectionExamples(active.collection, active.collectionRequest);
+    list.querySelector(`[data-toggle-collection="${index}"]`)?.focus({ preventScroll: true });
+  } else if (hit.dataset.openCollection !== undefined) {
     openDemoEntry(Number(hit.dataset.openCollection), "collection", event.detail >= 2);
   } else if (hit.dataset.demoRequest !== undefined) {
     openDemoEntry(Number(hit.dataset.demoRequest), "composer", event.detail >= 2);
   } else if (hit.hasAttribute("data-demo-history")) {
-    active.history = !active.history;
+    Object.assign(active, active.sent, {parts: {...active.sent.parts}});
     renderPanel();
+    panel.querySelector('[name="request-url"]')?.focus();
   } else if (hit.dataset.collectionSection) {
     active.section = hit.dataset.collectionSection;
     renderPanel();
@@ -1435,7 +1468,8 @@ document.addEventListener("change", (event) => {
 document.addEventListener("submit", (event) => {
   if (!event.target.matches(".composer-form")) return;
   event.preventDefault();
-  opened.get(current).sent = true;
+  const tab = opened.get(current);
+  tab.sent = {url: tab.url, method: tab.method, parts: {...tab.parts}};
   renderPanel();
 });
 

@@ -157,7 +157,7 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-workspace-row > button { display: grid; min-width: 0; flex: 1; text-align: left; border-color: transparent; background: transparent; }
 .rule-workspace-row > button[aria-pressed="true"] { background: var(--selected); }
 @media (forced-colors: active) {
-  .rule-workspace-row > button[aria-pressed="true"] { border-color: Highlight; }
+  .rule-workspace-row > button[aria-pressed="true"]:not([data-rule-key]) { border-color: Highlight; }
 }
 .rule-workspace-row :is(.rule-row-title, small) { overflow-wrap: anywhere; }
 .rule-workspace-row small { color: var(--muted); }
@@ -211,32 +211,34 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-workspace-row > button[data-rule-key][aria-pressed="false"] {
   --hover: color-mix(in srgb, var(--selected) 55%, var(--surface));
 }
-@media (forced-colors: active) {
-  .rule-workspace-row > button[data-rule-key][aria-pressed="true"] { border-color: Highlight; }
+.rule-workspace-row > button[data-rule-key]:is([aria-pressed="true"], [data-rule-selected]) {
+  border-color: transparent;
+  background: transparent;
+}
+.rule-workspace-row > button[data-rule-key]:focus-visible, .rule-tree-directory > summary:focus-visible {
+  outline-width: 2px;
+  outline-offset: -2px;
 }
 .rule-tree-folder > summary { min-height: 26px; padding-inline: 4px; line-height: 26px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .rule-tree-directory > summary { padding-block: 1px; border-radius: 5px; }
 :where(.rule-tree-directory > summary):hover { background-color: var(--hover); }
 .rule-tree-directory > summary::-webkit-details-marker { display: none; }
-.rule-tree-directory > summary::before {
-  content: "";
-  width: var(--rule-tree-leading-width);
-  height: 16px;
-  background: currentColor;
-  clip-path: polygon(37.5% 25%, 62.5% 50%, 37.5% 75%);
-  forced-color-adjust: none;
-}
-.rule-tree-directory[open] > summary::before { transform: rotate(90deg); }
 .rule-tree-folder-name { min-width: 0; overflow: hidden; padding-inline-start: 1px; text-overflow: ellipsis; }
 [data-rule-drag], :root:has(.rule-tree-dragging) {
   -webkit-user-select: none;
   user-select: none;
 }
 .rule-tree-dragging, .rule-tree-dragging [data-rule-drag] { cursor: grabbing; }
-[data-rule-select][data-rule-selected] { border-radius: 6px; background: var(--selected); box-shadow: inset 2px 0 var(--focus); }
+[data-tree-node]:where(summary[data-rule-selected], .rule-workspace-row:has(> button:is([aria-pressed="true"], [data-rule-selected]))) {
+  background: var(--selected);
+  box-shadow: inset 2px 0 var(--focus);
+}
 [data-rule-dragged] { opacity: .55; }
 @media (forced-colors: active) {
-  [data-rule-selected] { outline: 1px solid Highlight; outline-offset: -1px; }
+  [data-tree-node]:where(summary[data-rule-selected], .rule-workspace-row:has(> button:is([aria-pressed="true"], [data-rule-selected]))) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
 }
 .rule-tree-rename { grid-column: 2; width: 100%; min-height: 26px; padding: 3px 7px 3px 0; line-height: normal; }
 .rule-tree-create { display: grid; gap: 2px; margin: 0; padding-block: 1px; }
@@ -479,26 +481,6 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .composer-history-address { overflow: hidden; text-overflow: ellipsis; }
 .composer-history-list > button > span:nth-last-child(-n + 2) { color: var(--muted); text-align: end; }
 .composer-history-list > p { margin: 8px; }
-.composer-history-detail { container-type: inline-size; display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
-.composer-history-detail > header { flex: none; flex-wrap: nowrap; align-items: stretch; margin: 0; }
-.composer-history-detail > header > input { flex: 1; min-width: 0; font-family: var(--code-font); }
-.composer-history-method {
-  max-width: min(8rem, 25%);
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--chrome);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
-  line-height: 20px;
-}
-.composer-history-detail > header > button { flex: none; }
-.composer-history-detail .composer-request-content > p { margin: 0; }
-.composer-history-detail .composer-request-content .workspace-table { table-layout: fixed; }
-.composer-history-detail .composer-request-content th:first-child { width: 36%; }
-.composer-history-error { margin: 0; padding: 8px; overflow: auto; overflow-wrap: anywhere; }
 .composer-results { border-top: 1px solid var(--line); padding-top: 5px; }
 .composer-results:not(:empty) { display: flex; flex: 1; flex-direction: column; min-height: 10rem; }
 .composer-results > .workspace-view-header { flex: none; }
@@ -517,7 +499,7 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .composer-http > .workspace-toolbar > label { min-width: 0; white-space: nowrap; }
 .composer-http > header > label:first-child { flex: 1 1 11rem; }
 .composer-urlbar .composer-method { flex: none; width: 6.5rem; font-weight: 600; }
-:is(.composer-http, .composer-history-detail) > .composer-split {
+.composer-http > .composer-split {
   --composer-stacked: 0;
   display: grid;
   flex: 1;
@@ -545,7 +527,7 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 }
 .composer-request-content { align-content: start; padding: 8px; }
 .composer-divider .pane-resize:focus-visible { outline-offset: -2px; }
-:root[data-request-layout="stacked"] :is(.composer-http, .composer-history-detail) > .composer-split {
+:root[data-request-layout="stacked"] .composer-http > .composer-split {
   --composer-stacked: 1;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, var(--composer-request-share, 50%)) 6px minmax(0, 1fr);
@@ -553,7 +535,7 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 :root[data-request-layout="stacked"] .composer-divider { border: 0; border-block: 1px solid var(--line); }
 :root[data-request-layout="stacked"] .composer-divider .pane-resize { cursor: ns-resize; }
 @container (width < 660px) {
-  :is(.composer-http, .composer-history-detail) > .composer-split {
+  .composer-http > .composer-split {
     --composer-stacked: 1;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, var(--composer-request-share, 50%)) 6px minmax(0, 1fr);
@@ -584,7 +566,8 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .composer-script-options, .composer-script-tools { margin: 0; }
 .composer-script-tools { margin-inline-start: auto; justify-content: end; }
 .composer-script-editor textarea { min-height: 11rem; }
-.composer-request-content:has(> .composer-documentation) { align-content: stretch; }
+.composer-request-content:has(> :is(.composer-documentation, .composer-raw-request)) { align-content: stretch; }
+.composer-raw-request .rule-source-editor { min-height: 8rem; }
 .composer-documentation :is(.workspace-toolbar, .rule-source-editor) { margin: 0; }
 .composer-documentation-tools > span { margin-inline-end: auto; }
 .composer-documentation .rule-source-editor { min-height: 8rem; }

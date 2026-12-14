@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../desktop/src/webview/rule_tree.js', impor
 
 function treeFixture() {
   const requests = [];
-  const functions = runInNewContext(`${source}\n({selectRuleTreeRow, ruleFolderKey, ruleTextKey, moveRuleTreeNodes, deleteRuleTreeNodes, sortedRuleTreeOrder});`, {
+  const functions = runInNewContext(`${source}\n({paintRuleTreeSelection, selectRuleTreeRow, ruleFolderKey, ruleTextKey, moveRuleTreeNodes, deleteRuleTreeNodes, sortedRuleTreeOrder});`, {
     startupRuleWorkspace: {folders: {values: ['Source', 'Destination']}},
     ruleData: (_view, action) => requests.push(JSON.parse(JSON.stringify(action))),
   });
@@ -21,6 +21,20 @@ function treeFixture() {
   const view = {part: 'values', data: {values, treeRevision: 'revision'}, editor: {querySelector: () => null}};
   return {...functions, view, keys, requests};
 }
+
+test('does not toggle batch selection markers on first paint', () => {
+  const {view, keys, paintRuleTreeSelection} = treeFixture();
+  const markers = new Map();
+  const controls = keys.map(ruleSelect => ({dataset: {ruleSelect},
+    toggleAttribute: (_, force) => markers.set(ruleSelect, force), setAttribute() {}, removeAttribute() {}}));
+  view.items = {querySelectorAll: () => controls};
+  paintRuleTreeSelection(view);
+  assert.deepEqual([...markers.values()], [false, false, false, false]);
+  view.selected = keys[0];
+  view.ruleSelection = new Set(keys.slice(0, 2));
+  paintRuleTreeSelection(view);
+  assert.deepEqual([...markers.values()], [true, true, false, false]);
+});
 
 test('selects visible ranges and toggles individual rows', () => {
   const {view, keys, selectRuleTreeRow} = treeFixture();

@@ -83,6 +83,16 @@ function placeRulesBesideCapture(layout, capture, rules) {
   layout.select(rules);
 }
 
+function showCollectionOverview(layout) {
+  const overview = 'page:collections';
+  const group = layout.groupOf(overview);
+  if (group >= 0 && group !== layout.focused && layout.groups[group].active !== overview) {
+    layout.move(overview, layout.focused);
+  } else {
+    layout.open(overview);
+  }
+}
+
 function handleViewTabKey(event) {
   const current = event.target.closest('[role="tab"]');
   if (!current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;

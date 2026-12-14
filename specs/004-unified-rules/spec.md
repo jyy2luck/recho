@@ -16,6 +16,7 @@
 4. 粘贴 `api.example.test/data D:\mock_data\response.json` 或用 `file://` 显式指定绝对文件，命中后直接读取并返回当前内容。路径支持中文和带引号的空格。文件缺失返回 404，关联规则行显示读取原因。
 5. 粘贴 `api.example.test/task includeFilter://m:Post resBody://{task.space_not_enough} statusCode://400` 后，POST 由代理直接返回 400 和 Value 正文，GET 沿用正常流转。
 6. 同一行可应用 `reqDelay://1000` 或 `resDelay://2000`，分别在发送请求和交付响应前按毫秒等待。
+7. 首次打开「规则」时，列表没有选中项。单击一项后用整行样式标记当前编辑项。用 Shift 或 Ctrl / ⌘ 多选后，每个选中项显示整行底色和行首标记。
 
 ### User Story 2 — 通过快捷片段编辑规则（P1）
 
@@ -40,6 +41,7 @@
 - **FR-003** 与 Whistle 对齐域名、IP、文件、方法过滤、直接响应和延迟场景。
 - **FR-004** 快捷片段和自动补全使用当前可执行语法。反复点击片段可逐个插入。
 - **FR-005** Values 的类型、文本及脚本引用在保存和重启后可以恢复。
+- **FR-006** Rules 和 Values 的当前编辑项和批量选中项使用设计标准的整行标记。键盘焦点独立显示。
 
 ## Success Criteria
 

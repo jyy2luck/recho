@@ -222,7 +222,19 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 }
 .collection-tree button.collection-tree-label:enabled:hover { border-color: var(--focus); background: var(--hover); }
 .collection-tree-label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.collection-tree-label > :is(i, .collection-method) { flex: 0 0 52px; }
+.collection-tree-label > :is(.collection-folder-icon, .collection-method) { flex: 0 0 52px; }
+.collection-folder-icon::before {
+  content: "";
+  display: block;
+  inline-size: 16px;
+  block-size: 16px;
+  background: currentColor;
+  clip-path: path(evenodd, "M1 3H6L8 5H15V14H1Z M2 4V13H14V6H7.5L5.5 4Z");
+  forced-color-adjust: none;
+}
+.collection-folder-row:has(.collection-disclosure[aria-expanded="true"]) .collection-folder-icon::before {
+  clip-path: path(evenodd, "M1 3H6L8 5H13V7H16L13 14H1Z M2 4V10L3.5 7H12V6H7.5L5.5 4Z M4 8L2 13H12.5L14.5 8Z");
+}
 .collection-count { flex: none; }
 .collection-count, .collection-method { color: var(--muted); font-variant-numeric: tabular-nums; }
 .collection-method { font: 12px var(--code-font); }
@@ -234,7 +246,26 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 }
 [data-collection-drop="before"] { box-shadow: inset 0 2px var(--focus); }
 [data-collection-drop="after"] { box-shadow: inset 0 -2px var(--focus); }
+.collection-folder-row > button.collection-disclosure {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.collection-disclosure:focus-visible { outline-offset: -2px; }
 .collection-disclosure[data-empty] { visibility: hidden; }
+:is(.rule-tree-directory > summary, .collection-disclosure)::before {
+  content: "";
+  inline-size: 16px;
+  block-size: 16px;
+  background: currentColor;
+  clip-path: polygon(37.5% 25%, 62.5% 50%, 37.5% 75%);
+  forced-color-adjust: none;
+}
+:is(.rule-tree-directory[open] > summary, .collection-disclosure[aria-expanded="true"])::before {
+  transform: rotate(90deg);
+}
 .collection-row-menu { opacity: 0; }
 :is(.collection-folder-row, .collection-request-row):is(:hover, :focus-within) .collection-row-menu,
 .collection-row-menu[aria-expanded="true"] { opacity: 1; }

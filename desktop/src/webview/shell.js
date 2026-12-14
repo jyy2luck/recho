@@ -805,16 +805,30 @@ function discardTab(key) {
   tabs.close(key);
 }
 
+function collectionTabWithin(key, id, includeRoot) {
+  const [kind, path] = readTab(key);
+  return kind === 'collection' && (includeRoot && path === id || path.startsWith(`${id}/`));
+}
+
+function removeCollectionTabs(requestIds, folder, includeRoot = true) {
+  const active = selectedTab();
+  const request = records.entries().find(entry => 'composer:' + entry.id === active);
+  if (requestIds.includes(request?.collectionId) || folder && collectionTabWithin(active, folder, includeRoot)) {
+    showCollectionOverview(tabs);
+  }
+  for (const id of requestIds) records.collectionChanged(id);
+  if (folder) updateCollectionTabs(folder, null, includeRoot);
+}
+
 function updateCollectionTabs(id, destination, includeRoot = true) {
   for (const key of tabs.groups.flatMap(group => group.tabs)) {
-    const [kind, path] = readTab(key);
-    if (kind !== 'collection' || !(includeRoot && path === id || path.startsWith(`${id}/`))) continue;
+    if (!collectionTabWithin(key, id, includeRoot)) continue;
     if (!destination) {
       discardTab(key);
       continue;
     }
     const group = tabs.groups[tabs.groupOf(key)];
-    const nextId = destination + path.slice(id.length);
+    const nextId = destination + readTab(key)[1].slice(id.length);
     const replacement = 'collection:' + nextId;
     if (collectionPreviews.delete(key)) collectionPreviews.add(replacement);
     const panel = tabPanels.get(key);

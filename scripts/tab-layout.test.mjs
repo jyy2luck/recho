@@ -22,6 +22,24 @@ test("creating a rule puts it to the right and keeps its capture visible", () =>
   assert.equal(layout.focused, 1);
 });
 
+test("returning to Collections after deletion preserves the other pane's active tab", () => {
+  const showCollectionOverview = runInThisContext("showCollectionOverview;");
+  const layout = createTabLayout();
+  layout.open("capture:default");
+  layout.open("page:collections", 0, {activate: false});
+  layout.open("collection:deleted");
+  layout.select("capture:default");
+  layout.move("collection:deleted", 1);
+
+  showCollectionOverview(layout);
+  layout.close("collection:deleted");
+  assert.deepEqual(layout.groups, [
+    {tabs: ["capture:default"], active: "capture:default"},
+    {tabs: ["page:collections"], active: "page:collections"},
+  ]);
+  assert.equal(layout.focused, 1);
+});
+
 test("single tab cannot split and same-group drag uses the requested insertion point", () => {
   const layout = createTabLayout();
   layout.open("调试");

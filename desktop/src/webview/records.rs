@@ -47,7 +47,7 @@ pub(super) enum WorkspaceAction {
     },
     SaveApi {
         draft: Value,
-        folder: String,
+        folder: Option<String>,
         name: String,
         new_copy: bool,
     },
@@ -452,14 +452,26 @@ pub(super) async fn workspace(
             new_copy,
         } => {
             update_archive(engine, |document| {
-                if !composer::folders(document).contains(&folder) {
-                    return Err("集合不存在".into());
-                }
                 let name = name.trim();
                 if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
                     return Err("名称必须为 1 到 512 字节的文本".into());
                 }
                 let mut draft = validated_draft(&draft)?;
+                let folder = match folder {
+                    Some(folder) if composer::folders(document).contains(&folder) => folder,
+                    Some(_) => return Err("集合不存在".into()),
+                    None if !new_copy => document["collections"]
+                        .as_array()
+                        .and_then(|entries| {
+                            entries
+                                .iter()
+                                .find(|entry| entry["id"] == draft["collectionEntryID"])
+                        })
+                        .and_then(|entry| entry["folder"].as_str())
+                        .ok_or("已保存的 API 不存在")?
+                        .to_owned(),
+                    None => return Err("集合不存在".into()),
+                };
                 let entry = (!new_copy)
                     .then(|| draft["collectionEntryID"].as_str())
                     .flatten()
@@ -1376,6 +1388,64 @@ mod tests {
         assert_eq!(comparison["pair"][0]["response"]["body"], "hello");
         assert_eq!(comparison["pair"][1]["response"]["body"], "timed out");
         assert_eq!(comparison["pair"][1]["response"]["truncated"], true);
+        engine.stop().await;
+    }
+
+    #[tokio::test]
+    async fn saving_a_linked_api_keeps_its_identity_and_closing_discards_later_changes() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(data.path().join("profile"), Some(0))
+            .await
+            .unwrap();
+        let run = |action| Box::pin(workspace(&engine, action));
+        let folder = run(WorkspaceAction::CreateCollection {
+            name: "Endpoints".into(),
+            parent: String::new(),
+        })
+        .await
+        .unwrap()["folder"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let initial = run(WorkspaceAction::SaveApi {
+            draft: json!({"id":"draft-1","url":"http://localhost/original"}),
+            folder: Some(folder.clone()),
+            name: "Original".into(),
+            new_copy: false,
+        })
+        .await
+        .unwrap();
+        let mut draft = initial["draft"].clone();
+        draft["url"] = json!("http://localhost/saved");
+        let saved = run(WorkspaceAction::SaveApi {
+            draft,
+            folder: None,
+            name: "Renamed".into(),
+            new_copy: false,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            saved["draft"]["collectionEntryID"],
+            initial["draft"]["collectionEntryID"]
+        );
+        assert_eq!(saved["folder"], folder);
+
+        let mut draft = saved["draft"].clone();
+        draft["url"] = json!("http://localhost/unsaved");
+        draft["unsavedChanges"] = json!(true);
+        run(WorkspaceAction::PutDraft { draft }).await.unwrap();
+        run(WorkspaceAction::CloseDraft {
+            id: "draft-1".into(),
+        })
+        .await
+        .unwrap();
+        let archive = composer_archive(&engine).await.unwrap();
+        assert_eq!(archive["requests"], json!([]));
+        let entries = archive["collections"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["request"]["name"], "Renamed");
+        assert_eq!(entries[0]["request"]["url"], "http://localhost/saved");
         engine.stop().await;
     }
 

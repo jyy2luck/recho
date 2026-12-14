@@ -1316,9 +1316,10 @@ function focusRuleTreeRow(view, key) {
 }
 
 function paintRuleTreeSelection(view) {
+  const selection = view.ruleSelection;
   for (const row of view.items.querySelectorAll('[data-rule-select]')) {
     const key = row.dataset.ruleSelect;
-    const selected = view.ruleSelection?.has(key) && (view.ruleSelection.size > 1 || key !== view.selected);
+    const selected = selection?.has(key) === true && (selection.size > 1 || key !== view.selected);
     row.toggleAttribute('data-rule-selected', selected);
     if (selected) row.setAttribute('aria-description', '已选入批量操作');
     else row.removeAttribute('aria-description');

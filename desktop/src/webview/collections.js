@@ -147,9 +147,8 @@ function initializeCollections() {
     }, '删除', {danger: true});
     function removeEntry() {
       request({ type, id }, data => {
-        if (type === 'remove_request') records.collectionChanged(id);
-        for (const requestId of data.requestIDs ?? []) records.collectionChanged(requestId);
-        if (folder) updateCollectionTabs(id);
+        if (type === 'remove_request') removeCollectionTabs([id]);
+        if (folder) removeCollectionTabs(data.requestIDs ?? [], id);
         refresh();
         const view = workspaceCatalog(type === 'remove_environment' ? 'environments' : 'collections');
         if (view) {
@@ -384,8 +383,7 @@ function initializeCollections() {
     const label = `将删除「${folder.name}」中的 ${count} 个请求和所有子文件夹。`;
     dialog(`清空「${folder.name}」`, make('p', label), () => {
       records.flushPending().then(() => request({type: 'clear_folder', id: folder.id}, data => {
-        for (const id of data.requestIDs ?? []) records.collectionChanged(id);
-        updateCollectionTabs(folder.id, null, false);
+        removeCollectionTabs(data.requestIDs ?? [], folder.id, false);
         refreshCatalog();
         report(`已清空「${folder.name}」`);
       })).catch(error => report(error.message, true));
@@ -550,12 +548,14 @@ function initializeCollections() {
     const canExpand = Boolean(branches.length || requests.length);
     const searching = Boolean(searchText.trim());
     const expanded = !collapsed.has(folder.id) || searching;
-    const toggle = workspaceIconButton((expanded ? '折叠' : '展开') + '「' + folder.name + '」', expanded ? '\ue5cf' : '\ue5cc', () => {
+    const toggle = workspaceButton('', () => {
       if (expanded) collapsed.add(folder.id);
       else collapsed.delete(folder.id);
       drawDirectories();
     });
-    toggle.classList.add('collection-disclosure');
+    toggle.className = 'collection-disclosure';
+    toggle.title = (expanded ? '折叠' : '展开') + '「' + folder.name + '」';
+    toggle.setAttribute('aria-label', toggle.title);
     toggle.dataset.collectionControl = 'expand:' + folder.id;
     toggle.disabled = !canExpand || searching;
     if (canExpand) toggle.setAttribute('aria-expanded', expanded);
@@ -567,7 +567,7 @@ function initializeCollections() {
     name.dataset.collectionControl = 'folder:' + folder.id;
     name.title = folder.id.split('/').join(' / ');
     if (view.target.dataset.folder === folder.id) name.setAttribute('aria-current', 'page');
-    const icon = make('i', expanded && canExpand ? '\ue2c8' : '\ue2c7');
+    const icon = make('span', '', 'collection-folder-icon');
     icon.setAttribute('aria-hidden', 'true');
     name.append(icon, make('span', folder.name), make('span', '(' + count + ')', 'collection-count'));
     row.append(toggle, name);
@@ -752,7 +752,7 @@ function initializeCollections() {
       more.setAttribute('aria-haspopup', 'menu');
       more.setAttribute('aria-expanded', 'false');
       header.append(make('strong', '集合'), workspaceIconButton('新建集合', '\ue2cc', () => nameFolder()),
-        workspaceIconButton('导入集合', '\ue2c6', openCollectionImport), more);
+        workspaceIconButton('导入集合', '\ue890', openCollectionImport), more);
       sidebar.replaceChildren(header, search, items);
       directoryViews.set(sidebar, view);
     }

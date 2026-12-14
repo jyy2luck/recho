@@ -411,8 +411,27 @@ function highlightScriptLine(line, syntax, delimiter, content) {
   return delimiter;
 }
 
+function highlightHttpLine(line, index, firstBodyLine, content) {
+  if (index === 0) {
+    const request = /^(\S+)([ \t]+\S+[ \t]+)(HTTP\/\d(?:\.\d)?)([ \t]*)$/.exec(line);
+    if (request) {
+      content.append(make('span', request[1], 'rule-code-keyword'), request[2],
+        make('span', request[3], 'rule-code-number'), request[4]);
+      return;
+    }
+  } else if (firstBodyLine === -1 || index < firstBodyLine) {
+    const header = /^([^:\s]+)(:.*)$/.exec(line);
+    if (header) {
+      content.append(make('span', header[1], 'rule-code-string'), header[2]);
+      return;
+    }
+  }
+  content.append(line);
+}
+
 function decorateRuleSource(source, language, operations = ruleOperations) {
   const plain = language === 'text';
+  const http = language === 'http';
   const syntax = scriptSyntax[language];
   const field = source.parentElement;
   const editor = make('span', '', 'rule-source-editor');
@@ -436,7 +455,7 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
   field.classList.add('rule-source-field');
   field.append(editor);
 
-  let lines, styles, renderedStart, renderedEnd;
+  let lines, styles, firstBodyLine, renderedStart, renderedEnd;
   function render() {
     const {clientWidth, clientHeight, scrollTop, scrollLeft} = source;
     if (plain) {
@@ -455,6 +474,7 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
       for (let index = first; index < last; index++) {
         lineNumbers.push(index + 1);
         if (syntax) highlightScriptLine(lines[index], syntax, styles[index], rows);
+        else if (http) highlightHttpLine(lines[index], index, firstBodyLine, rows);
         else highlightRuleLine(lines[index], styles[index], rows, operations);
         rows.append('\n');
       }
@@ -491,20 +511,23 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
       render();
       return;
     }
-    let embedded = false;
-    let delimiter = '';
-    styles = lines.map(line => {
-      if (syntax) {
-        const opened = delimiter;
-        delimiter = highlightScriptLine(line, syntax, delimiter);
-        return opened;
-      }
-      if (embedded ? line.trim() === '```' : line.trimStart().startsWith('```')) {
-        embedded = !embedded;
-        return 'rule-fence';
-      }
-      return embedded ? 'rule-operand' : '';
-    });
+    if (http) firstBodyLine = lines.indexOf('', 1);
+    else {
+      let embedded = false;
+      let delimiter = '';
+      styles = lines.map(line => {
+        if (syntax) {
+          const opened = delimiter;
+          delimiter = highlightScriptLine(line, syntax, delimiter);
+          return opened;
+        }
+        if (embedded ? line.trim() === '```' : line.trimStart().startsWith('```')) {
+          embedded = !embedded;
+          return 'rule-fence';
+        }
+        return embedded ? 'rule-operand' : '';
+      });
+    }
     renderedStart = undefined;
     render();
   }
