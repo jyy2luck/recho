@@ -103,6 +103,7 @@ pub(super) enum Command {
     CatalogDetail {
         kind: CatalogKind,
         id: String,
+        request: Option<u64>,
     },
     Collection {
         request: u64,
@@ -113,6 +114,7 @@ pub(super) enum Command {
         id: Option<String>,
         entry: Value,
         expected: Option<Value>,
+        request: Option<u64>,
     },
     ToolSettings {
         kind: ToolKind,
@@ -459,6 +461,8 @@ pub(super) enum Message {
         entry: Option<Value>,
         error: Option<String>,
         saved: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request: Option<u64>,
     },
     ToolSettings {
         kind: ToolKind,
@@ -906,9 +910,9 @@ async fn run(
                     publish(catalog_page(&engine, kind, offset).await);
                     continue;
                 }
-                Some(Command::CatalogDetail { kind, id }) => {
+                Some(Command::CatalogDetail { kind, id, request }) => {
                     let result = catalog::catalog_detail(&engine, kind, &id).await;
-                    publish(catalog_detail_message(kind, Some(id), false, result));
+                    publish(catalog_detail_message(kind, Some(id), request, false, result));
                     continue;
                 }
                 Some(Command::Collection { request, action }) => {
@@ -930,9 +934,9 @@ async fn run(
                     publish(Message::Collection { request, data, error });
                     Ok(())
                 }
-                Some(Command::SaveCatalogItem { kind, id, entry, expected }) => {
+                Some(Command::SaveCatalogItem { kind, id, entry, expected, request }) => {
                     let result = catalog::save_catalog_item(&engine, kind, id.as_deref(), entry, expected).await;
-                    publish(catalog_detail_message(kind, id, true, result));
+                    publish(catalog_detail_message(kind, id, request, true, result));
                     Ok(())
                 }
                 Some(Command::ToolSettings { kind }) => {
@@ -1550,6 +1554,7 @@ fn catalog_text(value: &Value) -> String {
 fn catalog_detail_message(
     kind: CatalogKind,
     id: Option<String>,
+    request: Option<u64>,
     saving: bool,
     result: Result<Value, String>,
 ) -> Message {
@@ -1560,13 +1565,15 @@ fn catalog_detail_message(
             entry: Some(entry),
             error: None,
             saved: saving,
+            request,
         },
         Err(error) => Message::CatalogDetail {
             kind,
             id,
             entry: None,
             error: Some(error),
-            saved: false,
+            saved: saving,
+            request,
         },
     }
 }

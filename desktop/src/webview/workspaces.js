@@ -47,6 +47,8 @@ const networkSections = {
   },
 };
 const workspaceCatalogs = new Map();
+const workspaceDocumentRequests = new Map();
+let workspaceDocumentRequest = 0;
 let activeNetworkTool;
 let activeAccessTokens;
 
@@ -235,7 +237,15 @@ function inspectWorkspaceCatalog(view, id) {
   view.editId = id;
   view.form = null;
   view.editor.replaceChildren(make('p', '正在读取…', 'muted'));
-  send({type: 'catalog_detail', kind: view.kind, id});
+  requestWorkspaceCatalog(view, {type: 'catalog_detail', kind: view.kind, id});
+}
+
+function requestWorkspaceCatalog(view, action) {
+  if (view.tabKey) {
+    action.request = ++workspaceDocumentRequest;
+    workspaceDocumentRequests.set(action.request, view);
+  }
+  send(action);
 }
 
 function drawWorkspaceCatalog(view) {
@@ -271,6 +281,9 @@ function editWorkspaceCatalog(view, original, parentId = '') {
   const enabled = view.kind === 'rules' ? networkInput(form, '启用规则', original?.enabled, 'checkbox') : null;
   const readRuleDefinition = enabled ? ruleDefinitionFields(form, original) : null;
   const active = view.kind === 'environments' ? networkInput(form, '设为当前环境', original?.active ?? true, 'checkbox') : null;
+  if (view.tabKey) view.active = active;
+  if (active) active.addEventListener('change', () => { view.changedActive = true; });
+  view.changedActive = false;
   const variables = new Map();
   if (view.kind === 'environments') {
     const list = make('div', '', 'workspace-environment-variables');
@@ -279,14 +292,21 @@ function editWorkspaceCatalog(view, original, parentId = '') {
       const enabled = networkInput(row, '启用', variable.enabled ?? true, 'checkbox');
       const key = networkInput(row, '变量名', variable.name);
       const value = networkInput(row, '值', variable.value);
-      const remove = workspaceButton('×', () => { row.remove(); variables.delete(row); });
+      const remove = workspaceButton('×', () => {
+        row.remove();
+        variables.delete(row);
+        if (view.tabKey) pinWorkbenchTab(view.tabKey);
+      });
       remove.setAttribute('aria-label', '删除变量');
       row.append(remove);
       list.append(row);
       variables.set(row, () => ({id: variable.id, name: key.value, value: value.value, enabled: enabled.checked}));
     }
     for (const variable of original?.variables ?? []) appendVariable(variable);
-    form.append(list, workspaceButton('添加变量', () => appendVariable()));
+    form.append(list, workspaceButton('添加变量', () => {
+      appendVariable();
+      if (view.tabKey) pinWorkbenchTab(view.tabKey);
+    }));
   }
   if (original?.requests?.length) {
     const [table, body] = workspaceTable(['已保存请求', '方法', 'URL']);
@@ -309,20 +329,30 @@ function editWorkspaceCatalog(view, original, parentId = '') {
     if (readCollection) entry.settings = readCollection();
     if (enabled) Object.assign(entry, {enabled: enabled.checked}, readRuleDefinition());
     if (active) {
-      entry.active = active.checked;
+      if (!view.tabKey || !original || view.changedActive) entry.active = active.checked;
       entry.variables = Array.from(variables.values(), read => read());
     }
     view.saving = form.disabled = true;
     error.textContent = '';
     const expected = enabled ? original.revision : original ? {...original} : undefined;
     if (expected && !enabled) delete expected.requests;
-    send({type: 'save_catalog_item', kind: view.kind, id: original?.id, entry, expected});
-  }), workspaceButton('取消', () => { view.editId = null; view.form = null; view.editor.replaceChildren(); }));
+    if (view.tabKey) pinWorkbenchTab(view.tabKey);
+    requestWorkspaceCatalog(view, {type: 'save_catalog_item', kind: view.kind, id: original?.id, entry, expected});
+  }), workspaceButton('取消', () => {
+    if (view.tabKey) {
+      if (original) inspectWorkspaceCatalog(view, original.id);
+      else closeWorkbenchTab(view.tabKey);
+      return;
+    }
+    view.editId = null;
+    view.form = null;
+    view.editor.replaceChildren();
+  }));
   if (original && view.kind === 'environments') actions.append(workspaceButton('删除环境', () =>
     collections.remove(original.name, 'remove_environment', original.id)));
   form.append(error, actions);
-  view.editor.replaceChildren(make('h3', original ? '编辑' : '新建'), form);
-  name.focus();
+  view.editor.replaceChildren(make('h3', view.tabKey ? original?.name ?? '新建环境变量' : original ? '编辑' : '新建'), form);
+  if (!view.tabKey || selectedTab() === view.tabKey) name.focus();
 }
 
 function collectionSettingsFields(form, settings) {
@@ -392,18 +422,7 @@ function ruleDefinitionFields(form, rule) {
 
 function renderWorkspace(name, target = byId('workspace-page')) {
   if (name === 'rules') return renderRules(target);
-  if (name !== 'tools') {
-    renderWorkspaceCatalog(name, target);
-    return;
-  }
-  const groups = make('div', '', 'workspace-tool-groups');
-  for (const [label, tools] of toolGroups) {
-    const section = make('section');
-    section.append(make('h3', label));
-    for (const [kind, name] of tools) section.append(workspaceButton(name, () => openTool(kind, name)));
-    groups.append(section);
-  }
-  target.replaceChildren(make('h2', pageNames.tools), groups);
+  renderWorkspaceCatalog(name, target);
 }
 
 function loadNetworkTool(view) {
@@ -1064,6 +1083,25 @@ function receiveWorkspace(message) {
     view.items = items;
     drawWorkspaceCatalog(view);
   } else if (message.type === 'catalog_detail') {
+    if (message.request != null) {
+      const view = workspaceDocumentRequests.get(message.request);
+      workspaceDocumentRequests.delete(message.request);
+      if (message.saved && !message.error) collections.refresh();
+      if (!view?.target.isConnected) return;
+      if (message.saved) {
+        view.saving = false;
+        view.form.disabled = false;
+        if (message.error) {
+          view.editError.textContent = message.error;
+          return;
+        }
+        saveEnvironmentDocument(view, message.entry);
+        report('环境变量已保存');
+      }
+      if (message.error) view.editor.replaceChildren(make('p', message.error, 'workspace-error'));
+      else editWorkspaceCatalog(view, message.entry);
+      return;
+    }
     const view = workspaceCatalog(message.kind);
     if (!view) return;
     if (message.saved && view.saving) {

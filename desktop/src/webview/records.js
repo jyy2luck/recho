@@ -740,6 +740,12 @@ function initializeRecords({send, dialog, openTab}) {
     }
   }
 
+  function updateEnvironments(environments, active) {
+    preferences.environments = environments;
+    preferences.environment = active;
+    drawEnvironments();
+  }
+
   function mountHistoryMenu(state, toolbar, layout) {
     const {controls} = state;
     const list = controls.historyList = make('div', '', 'menu-items capture-tab-menu composer-history-list');
@@ -986,13 +992,16 @@ function initializeRecords({send, dialog, openTab}) {
     drawEnvironment(environment);
     environment.addEventListener('change', () => requestWorkspace(null, {type: 'select_environment', id: environment.value}, (data, error) => {
       if (error) report(error, true);
-      else preferences.environment = data.environment;
+      else {
+        preferences.environment = data.environment;
+        collections.refresh();
+      }
       drawEnvironments();
     }));
     controls.saveApi = workspaceButton('保存', () => saveApi(state));
     controls.actions = workspaceButton('请求操作', event => openRequestActions(state, event));
     controls.actions.setAttribute('aria-haspopup', 'menu');
-    toolbar.append(workspaceButton('管理环境', () => navigate('environments')), controls.saveApi, controls.actions);
+    toolbar.append(workspaceButton('管理环境', () => showNavigation('environments', true)), controls.saveApi, controls.actions);
     root.append(toolbar);
 
     const status = controls.status = make('p', '', 'composer-status');
@@ -2320,5 +2329,5 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   return {open, openCollection, pin, entries, mount, close, save, openProto, openComparison, receive, prepare,
-    saveActive, closeActive, importText, flushPending, collectionChanged, collectionMoved, unmount};
+    saveActive, closeActive, importText, flushPending, collectionChanged, collectionMoved, updateEnvironments, unmount};
 }

@@ -9,7 +9,7 @@ const ruleTreeSortOptions = [
 const scriptFileKinds = {python: 'Python', javascript: 'JavaScript'};
 const ruleTreeNames = {
   files: ['规则', '新建规则'],
-  values: ['Value', '新建 Value'],
+  values: ['规则资源', '新建规则资源'],
 };
 let ruleTreeWidth;
 
@@ -164,7 +164,8 @@ function addRuleText(view, context) {
   cacheRuleDraft(key, {part, previous: null, entry});
   view.search.value = '';
   openRuleTreePath(view, entry.group);
-  const source = selectRuleText(view, key);
+  if (view.navigation) openRuleNavigationItem(view, key, entry.name, false);
+  const source = view.navigation ? null : selectRuleText(view, key);
   drawRuleTree(view);
   view.items.querySelector('[data-rule-key][aria-pressed="true"]')?.scrollIntoView({block: 'nearest', inline: 'nearest'});
   source?.focus({preventScroll: true});
@@ -315,6 +316,7 @@ function saveRuleText(view, key, enable = false) {
       }
     }
     drawRules(view);
+    if (view.entryDocument || view.navigation) updateRuleNavigation(view, new Map([[key, storedKey]]));
     report('已保存');
   }
   if (!item.previous && ruleTreeOrders[part]?.includes(key)) {
@@ -365,6 +367,7 @@ function changeRuleText(view, key, changes) {
       if (source) source.setSelectionRange(0, 0);
     }
     drawRules(view);
+    if (view.entryDocument || view.navigation) updateRuleNavigation(view, new Map([[key, nextKey]]));
   });
 }
 
@@ -762,6 +765,7 @@ function deleteRuleTreeNodes(view, keys) {
     for (const key of removed) view.ruleSelection?.delete(key);
     const focused = view.items.contains(document.activeElement);
     refreshRuleTree(view, removed.has(view.selected) ? null : view.selected);
+    if (view.entryDocument || view.navigation) updateRuleNavigation(view, undefined, removed);
     if (focused) (view.items.querySelector('[data-rule-key][aria-pressed="true"]') ?? view.search).focus({preventScroll: true});
     report('已删除');
   }
@@ -1339,7 +1343,13 @@ function selectRuleTreeRow(view, key, event, anchor = view.selected) {
     view.ruleSelection = event.ctrlKey || event.metaKey ? new Set(previous) : new Set();
     if (view.ruleSelection.has(key)) view.ruleSelection.delete(key);
     else view.ruleSelection.add(key);
-    if (!event.ctrlKey && !event.metaKey && ruleTreeEntries(view).has(key) && view.selected !== key) selectRuleText(view, key);
+    if (!event.ctrlKey && !event.metaKey) {
+      const entry = ruleTreeEntries(view).get(key)?.entry;
+      if (entry && view.navigation && event.detail < 2) {
+        view.selected = key;
+        openRuleNavigationItem(view, key, entry.name, true);
+      } else if (entry && !view.navigation && view.selected !== key) selectRuleText(view, key);
+    }
   }
   paintRuleTreeSelection(view);
 }
@@ -1649,7 +1659,9 @@ function drawRuleTree(view) {
     button.title = entry.name;
     button.dataset.ruleDrag = '';
     button.addEventListener('dblclick', event => {
-      if (!event.shiftKey && !event.ctrlKey && !event.metaKey) saveRuleText(view, key, true);
+      if (event.shiftKey || event.ctrlKey || event.metaKey) return;
+      if (view.navigation) openRuleNavigationItem(view, key, entry.name, false);
+      else saveRuleText(view, key, true);
     });
     const {actions: deletion, open} = ruleRowDelete(view, entry.name, () => deleteRuleTreeNode(view, key));
     row.addEventListener('contextmenu', event => {
@@ -1684,6 +1696,7 @@ function drawRuleTree(view) {
   }
   const hasRows = drawChildren(items, '');
   paintRuleTreeSelection(view);
+  if (view.navigation) syncNavigationSelection();
   if (!hasRows) {
     const empty = query ? '没有符合搜索条件的条目' : '暂无' + ruleTreeNames[part][0];
     items.append(make('p', empty, 'muted workspace-empty'));

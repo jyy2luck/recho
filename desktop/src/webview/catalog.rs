@@ -388,6 +388,13 @@ fn save_workspace_entry(
                 .as_object_mut()
                 .ok_or("配置格式无效")?
                 .remove("requests");
+        } else if matches!(kind, CatalogKind::Environments) && entry.get("active").is_none() {
+            // Active environment can change independently of this document.
+            current.as_object_mut().unwrap().remove("active");
+            expected
+                .as_object_mut()
+                .ok_or("配置格式无效")?
+                .remove("active");
         }
         if current != expected {
             return Err("配置已变更，请重新打开后编辑".into());
@@ -437,7 +444,7 @@ fn save_workspace_entry(
         }
         if entry["active"] == true {
             mutate(document, "environment_select", &json!({"id":id}))?;
-        } else if document["activeEnvironmentID"] == id {
+        } else if entry["active"] == false && document["activeEnvironmentID"] == id {
             mutate(document, "environment_select", &json!({}))?;
         }
     }
@@ -774,5 +781,18 @@ mod tests {
             )
             .is_err()
         );
+        let original = workspace_entry(&mut document, CatalogKind::Environments, "test").unwrap();
+        document["activeEnvironmentID"] = json!("other");
+        let patch = json!({"name": "另一个名字", "variables": original["variables"]});
+        let renamed = save_workspace_entry(
+            &mut document,
+            CatalogKind::Environments,
+            Some("test"),
+            &patch,
+            Some(&original),
+        )
+        .unwrap();
+        assert_eq!(renamed["name"], "另一个名字");
+        assert_eq!(document["activeEnvironmentID"], "other");
     }
 }

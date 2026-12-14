@@ -53,7 +53,9 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
   });
 }
 
-function renderRules(target, {category = 'rules', part = category === 'breakpoint' ? 'rules' : 'files', rewriteKind = 'replaceRequest', capture, source, selections = new Map(), changed = false, focusTabs = false} = {}) {
+function renderRules(target, {category = 'rules', part = category === 'breakpoint' ? 'rules' : 'files', rewriteKind = 'replaceRequest', capture, source, selections = new Map(), changed = false, focusTabs = false, navigation, document: entryDocument} = {}) {
+  target.classList.toggle('rule-navigation', Boolean(navigation));
+  target.classList.toggle('rule-document', Boolean(entryDocument));
   const toolbar = make('header', '', 'workspace-toolbar rule-workspace-toolbar');
   const error = make('p', '', 'workspace-error rule-workspace-error');
   error.setAttribute('role', 'alert');
@@ -61,10 +63,19 @@ function renderRules(target, {category = 'rules', part = category === 'breakpoin
   const sidebar = make('aside', '', 'rule-workspace-sidebar');
   const actions = make('div', '', 'workspace-toolbar rule-item-actions');
   const items = make('div', '', 'rule-workspace-items');
+  items.addEventListener('pointerdown', event => {
+    if (event.button === 0 && event.target.closest('[data-rule-select]')) items.dataset.pointerFocus = '';
+  });
+  items.addEventListener('focusout', event => {
+    if (!items.contains(event.relatedTarget)) delete items.dataset.pointerFocus;
+  });
+  items.addEventListener('keydown', event => {
+    if (['Tab', 'ArrowUp', 'ArrowDown', 'Enter', ' '].includes(event.key)) delete items.dataset.pointerFocus;
+  });
   const editor = make('section', '', 'rule-workspace-editor');
   const search = make('input');
   search.type = 'search';
-  search.placeholder = {values: '搜索 Values', templates: '搜索模板'}[part] || '搜索规则';
+  search.placeholder = {values: '搜索规则资源', templates: '搜索模板'}[part] || '搜索规则';
   search.setAttribute('aria-label', search.placeholder);
   const sidebarControls = make('div', '', 'rule-sidebar-controls');
   sidebarControls.append(search, actions);
@@ -75,7 +86,7 @@ function renderRules(target, {category = 'rules', part = category === 'breakpoin
     area.append(sidebar, ruleTreeDivider(area, sidebar), editor);
   }
   target.replaceChildren(toolbar, error, area);
-  const view = {target, toolbar, area, error, actions, items, editor, search, part, category, rewriteKind, selections, closedGroups: new Set(), capture, changed, focusTabs};
+  const view = {target, toolbar, area, error, actions, items, editor, search, part, category, rewriteKind, selections, closedGroups: new Set(), capture, changed, focusTabs, navigation, entryDocument};
   if (part === 'templates') view.selected = selections.get(part);
   for (const other of ruleViews) if (!other.target.isConnected || other.target === target) ruleViews.delete(other);
   ruleViews.add(view);
@@ -156,9 +167,11 @@ function drawRules(view) {
   view.focusTabs = false;
   toolbar.replaceChildren();
   const switchTab = (nextPart, nextCategory) => switchRuleTab(view, nextPart, nextCategory);
-  if (category !== 'breakpoint') {
+  if (view.navigation) {
+    toolbar.append(make('h2', navigationEntries[view.navigation][0]));
+  } else if (category !== 'breakpoint' && !view.entryDocument) {
     const parts = workspaceTabList('规则工作区');
-    for (const [key, label] of [['files', 'Rules'], ['values', 'Values'], ['templates', '模板管理']]) {
+    for (const [key, label] of [['files', '规则'], ['values', '规则资源'], ['templates', '模板管理']]) {
       const selected = (part === 'rules' ? 'files' : part) === key;
       parts.append(workspaceTab(label, area, () => switchTab(key), selected));
     }
@@ -196,7 +209,7 @@ function drawRules(view) {
     ['导入分享规则…', () => withRuleConfirmation(view, () => importSharedRule(view))],
   ]));
   tools.append(
-    workspaceButton(part === 'values' ? '导出 Values' : '导出规则', () => exportRules(part === 'values')),
+    workspaceButton(part === 'values' ? '导出规则资源' : '导出规则', () => exportRules(part === 'values')),
     workspaceButton('刷新', () => {
       withRuleConfirmation(view, () => {
         if (part === 'rules') {

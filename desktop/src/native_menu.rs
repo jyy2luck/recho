@@ -12,12 +12,14 @@ use std::cell::RefCell;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NetworkSection {
     Ssl,
+    UpstreamTls,
     Access,
     Upstream,
     Gateway,
     Mirror,
     Reverse,
     Condition,
+    ReportServer,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,7 +68,11 @@ pub(super) enum Action {
     Environments,
     History,
     RulesWorkspace,
+    RuleResources,
+    RuleTemplates,
     Tools,
+    ProxyTerminal,
+    Codec,
     Library,
     Mcp,
     McpTokens,
@@ -250,23 +256,21 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     sep(&edit);
     add(&edit, "复制所选 URL", "", Action::CopyUrl);
     let tools = top(mtm, &menu, "工具");
-    add(&tools, "调试工具", "", Action::Tools);
     add(&tools, "书签与对比池", "", Action::Library);
-    add(
-        &tools,
-        "网络环境",
-        "j",
-        Action::Network(NetworkSection::Condition),
-    );
+    add(&tools, "代理终端", "", Action::ProxyTerminal);
+    add(&tools, "编码与格式化", "", Action::Codec);
     add(&tools, "MCP", "", Action::Mcp);
     add(&tools, "访问令牌", "", Action::McpTokens);
     let view = top(mtm, &menu, "视图");
     for (title, key, action) in [
-        ("工作台", "\u{f704}", Action::Capture),
+        ("工作区", "\u{f704}", Action::Capture),
         ("集合", "\u{f705}", Action::Collections),
         ("环境变量", "\u{f706}", Action::Environments),
-        ("历史记录", "\u{f707}", Action::History),
+        ("全部历史", "\u{f707}", Action::History),
         ("规则", "", Action::RulesWorkspace),
+        ("规则资源", "", Action::RuleResources),
+        ("模板管理", "", Action::RuleTemplates),
+        ("工具箱", "", Action::Tools),
     ] {
         add(&view, title, key, action);
     }
@@ -310,25 +314,13 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
         );
     }
     sep(&debug);
-    add(&debug, "SSL 配置", "", Action::Network(NetworkSection::Ssl));
-    add(&debug, "镜像", "", Action::Network(NetworkSection::Mirror));
-    add(&debug, "网关", "", Action::Network(NetworkSection::Gateway));
-    sep(&debug);
-    add(&debug, "规则", "", Action::RulesWorkspace);
-    add(&debug, "断点", "", Action::Rules(RuleCategory::Breakpoint));
     add(&debug, "自动高亮", "", Action::Highlights);
-    sep(&debug);
+    add(&debug, "断点", "", Action::Rules(RuleCategory::Breakpoint));
     add(
         &debug,
-        "反向代理",
+        "报告服务器",
         "",
-        Action::Network(NetworkSection::Reverse),
-    );
-    add(
-        &debug,
-        "访问控制",
-        "",
-        Action::Network(NetworkSection::Access),
+        Action::Network(NetworkSection::ReportServer),
     );
     let proxy = top(mtm, &menu, "代理");
     add(&proxy, "系统代理", "\u{f70f}", Action::SystemProxy);
@@ -344,12 +336,19 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     }
     sep(&proxy);
     add(&proxy, "连接设置", "", Action::Connection);
-    add(
-        &proxy,
-        "二级代理",
-        "",
-        Action::Network(NetworkSection::Upstream),
-    );
+    sep(&proxy);
+    for (title, key, section) in [
+        ("SSL 配置", "", NetworkSection::Ssl),
+        ("上游 TLS 证书", "", NetworkSection::UpstreamTls),
+        ("访问控制", "", NetworkSection::Access),
+        ("二级代理", "", NetworkSection::Upstream),
+        ("网关", "", NetworkSection::Gateway),
+        ("镜像", "", NetworkSection::Mirror),
+        ("反向代理", "", NetworkSection::Reverse),
+        ("网络环境", "j", NetworkSection::Condition),
+    ] {
+        add(&proxy, title, key, Action::Network(section));
+    }
     let certificates = top(mtm, &menu, "证书");
     for (page, label) in CertificatePage::MENU {
         add(&certificates, label, "", Action::Certificates(page));
@@ -475,6 +474,8 @@ impl Action {
             Self::CloseTab => "close-tab",
             Self::CopyUrl => "copy-url",
             Self::Tools => "tools",
+            Self::ProxyTerminal => "proxy_terminal",
+            Self::Codec => "codec",
             Self::Library => "library",
             Self::Mcp => "mcp",
             Self::McpTokens => "tokens",
@@ -492,6 +493,8 @@ impl Action {
             Self::Environments => return ("page", json!("environments")),
             Self::History => return ("page", json!("history")),
             Self::RulesWorkspace => return ("page", json!("rules")),
+            Self::RuleResources => return ("page", json!("values")),
+            Self::RuleTemplates => return ("page", json!("templates")),
             Self::ThemeColor(color) => return ("theme-color", json!(color)),
             Self::Appearance(appearance) => return ("theme-appearance", json!(appearance)),
             Self::CaptureSaveMode(mode) => {
@@ -513,12 +516,14 @@ impl Action {
             },
             Self::Network(section) => match section {
                 NetworkSection::Ssl => "ssl",
+                NetworkSection::UpstreamTls => "upstream_tls",
                 NetworkSection::Access => "access",
                 NetworkSection::Upstream => "upstream",
                 NetworkSection::Gateway => "gateway",
                 NetworkSection::Mirror => "mirror",
                 NetworkSection::Reverse => "reverse",
                 NetworkSection::Condition => "network_condition",
+                NetworkSection::ReportServer => "report_server",
             },
             Self::ProxyProtocol(protocol) => {
                 return (

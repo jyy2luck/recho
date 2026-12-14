@@ -181,7 +181,7 @@ tr.capture-row.selected td:first-child { box-shadow: inset 3px 0 var(--accent); 
 .view-list .list-heading { margin: 0 8px 8px; color: var(--muted); }
 .collection-demo .list-heading { display: flex; align-items: center; justify-content: space-between; margin-inline: 0; }
 .collection-demo .list-heading .icon-button { justify-content: center; width: 26px; min-width: 26px; min-height: 26px; margin: 0; padding: 0; }
-.collection-demo .view-list input { width: 100%; min-width: 0; margin-bottom: 8px; }
+.collection-demo.view-list input { width: 100%; min-width: 0; margin-bottom: 8px; }
 .demo-tree-row { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; min-width: 0; }
 .demo-tree-row:has([aria-current="page"]) { background: var(--active); border-radius: 6px; }
 .view-list .demo-tree-label { grid-column: 2; display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 6px; min-height: 26px; padding: 2px 6px; margin: 0; text-align: start; }
@@ -444,6 +444,18 @@ body {
   --rail-alignment: flex-start;
   --rail-label-display: inline;
 }
+.a-body:has(#demo-navigation:not([hidden])) {
+  grid-template-columns: var(--rail-width) min(260px, 34vw) minmax(0, 1fr);
+}
+#demo-navigation { min-height: 0; overflow: auto; background: var(--soft); }
+#demo-navigation .view-list { min-height: 100%; }
+#demo-navigation [aria-current="page"]:not(.demo-tree-label) { background: var(--active); }
+#demo-navigation .demo-toolbox-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#demo-navigation .demo-toolbox-grid button { flex-direction: column; align-items: center; padding: 7px 2px; text-align: center; white-space: normal; }
+#demo-navigation details { margin-block: 8px; }
+#demo-navigation summary { padding: 4px; cursor: pointer; }
+.demo-toolbox-field { display: grid; gap: 6px; margin-block-start: 8px; }
+.demo-document-source { width: 100%; font-family: var(--mono); }
 .app-nav {
   flex-direction: column;
   align-items: stretch;
@@ -463,6 +475,7 @@ body {
 }
 .app-nav > button:hover, .app-nav > .popup > summary:hover { background: var(--soft); }
 .app-nav > .popup[open] > summary { background: var(--active); }
+.app-nav > button[data-demo-nav][aria-expanded=true] { background: var(--active); }
 .app-nav > .popup > .popover { inset: auto auto 0 calc(100% + 5px); min-width: min(194px, calc(100vw - var(--rail-width) - 8px)); }
 .app-nav .ico { font-size: 16px; }
 .rail-label { display: var(--rail-label-display, none); }
@@ -754,6 +767,7 @@ body {
 <body>
 <div class="a-body">
   <nav id="app-nav" class="app-nav" aria-label="工作区入口"></nav>
+  <aside id="demo-navigation" aria-label="工作区侧栏" hidden></aside>
   <main id="split-layout" aria-label="工作台"><section class="work-pane" data-pane="0"><header class="pane-head" hidden></header><div id="pane-content-0" class="pane-content" role="region"></div></section><div class="split-divider" role="separator" tabindex="0" aria-label="调整分屏宽度" aria-controls="pane-content-0" aria-orientation="vertical" aria-valuemin="38" aria-valuemax="66" aria-valuenow="56" aria-valuetext="左侧占 56%"></div><section class="work-pane" data-pane="1"><header class="pane-head" hidden></header><div id="pane-content-1" class="pane-content" role="region"></div></section></main>
 </div>
 <footer class="status" aria-label="工作台状态"></footer>
@@ -770,10 +784,24 @@ const tabsById = {
   capture: { label: "调试", icon: "radio_button_checked" },
   collections: { label: "集合", icon: "layers" },
   environments: { label: "环境变量", icon: "functions" },
-  history: { label: "历史", icon: "history" },
-  rules: { label: "规则", icon: "subject" },
-  tools: { label: "调试工具", icon: "build" }
+  history: { label: "全部历史", icon: "history" },
+  rules: { label: "规则", icon: "fact_check" },
+  values: { label: "规则资源", icon: "inventory_2" },
+  templates: { label: "模板管理", icon: "view_quilt" },
+  tools: { label: "工具箱", icon: "build" }
 };
+const navigationExamples = {
+  environments: [["开发环境", "BASE_URL=https://api.recho.test"], ["测试环境", "BASE_URL=https://test.recho.test"]],
+  history: [["全部日期"], ["2026-12-14"]],
+  values: [["模拟用户 JSON", '{\n  "name": "Recho"\n}'], ["请求脚本", "def onRequest(context, request):\n    return request"]],
+  templates: [["默认请求示例", "api.recho.test reqScript://{example}"], ["默认响应示例", "api.recho.test resScript://{example}"]]
+};
+const demoToolboxGroups = [
+  ["编解码", [["Base64", "description"], ["URL", "link"], ["JWT", "code"], ["JSON 转义", "code"], ["Unicode", "translate"]]],
+  ["哈希与加密", [["Hash", "tag"], ["HMAC", "https"], ["AES", "lock"]]],
+  ["视图", [["JSON", "code"], ["XML", "code"], ["Hex", "description"], ["图片", "image"], ["色彩", "palette"]]],
+  ["其他", [["时间戳", "schedule"], ["UUID", "functions"], ["正则表达式", "search"], ["二维码", "qr_code"], ["IP 查询", "language"]]]
+];
 const seed = [
   [128, "GET", "/v1/bootstrap", "api", 200, 42, "2.4 KB"],
   [129, "GET", "/v1/config", "api", 200, 76, "4.8 KB"],
@@ -841,14 +869,17 @@ const divider = layout.querySelector(".split-divider");
 let panel = paneContents[0];
 const dialog = document.querySelector("#shell-dialog");
 const nav = document.querySelector(".app-nav");
+const navigation = document.querySelector("#demo-navigation");
 const footer = document.querySelector(".status");
 
 function renderChrome() {
   const railLabel = (label) => `<span class="rail-label">${label}</span>`;
   const toggleLabel = railExpanded ? "收起应用侧栏" : "展开应用侧栏";
   nav.innerHTML = Object.entries(tabsById).map(([id, tab]) => {
-    const label = id === "capture" ? "工作区" : id === "history" ? "全部历史" : tab.label;
-    return button(railLabel(label), `data-tab="${id}" aria-label="${label}" title="${label}"`, id === "capture" ? "dashboard" : tab.icon);
+    const label = id === "capture" ? "工作区" : tab.label;
+    const interaction = id === "capture" ? 'data-tab="capture"' :
+      `data-demo-nav="${id}" aria-controls="demo-navigation" aria-expanded="${!navigation.hidden && navigation.dataset.kind === id}"`;
+    return button(railLabel(label), `${interaction} aria-label="${label}" title="${label}"`, id === "capture" ? "dashboard" : tab.icon);
   }).join("") + '<span class="rail-spacer"></span>' +
     popup("connection-menu", `<span class="rail-status" aria-hidden="true">${icon("link")}<span class="status-dot ${running ? "" : "off"}"></span></span>` + railLabel("连接"),
       `<p class="popover-label">代理地址 127.0.0.1:${port}</p>` +
@@ -860,7 +891,7 @@ function renderChrome() {
       button("导出 HAR", 'data-command="export"', "file_download") +
       "<hr>" + button("连接设置", 'data-command="connection"', "settings") +
       button("安装 CA 证书", 'data-command="certificate"', "verified_user") +
-      button("调试工具", 'data-tab="tools"', "build") +
+      button("工具箱", 'data-demo-nav="tools"', "build") +
       "<hr>" + button("切换浅色／深色", 'data-command="appearance"', "contrast") +
       button("关于 Recho", 'data-command="about"', "info_outline"),
       "app-menu", "菜单") +
@@ -1070,15 +1101,66 @@ function collectionDemo(tab) {
     detail = toolbar(example.name) + localTabs("集合设置", ["概览", ...Object.keys(settings)], section, "collection-section") +
       `<div class="view-detail" role="tabpanel" aria-label="${section}">${section === "概览" ? overview : configuration}</div>`;
   }
-  return collectionLayout(tab, detail);
+  return `<div class="view collection-demo">${detail}</div>`;
 }
 
-function collectionLayout(tab, detail) {
-  return `<div class="view collection-demo"><div class="view-split">
-    <aside class="view-list" aria-label="集合目录"><div class="list-heading">集合${iconButton("input", "导入集合", 'data-command="import-collection"')}</div>
+function showDemoNavigation(kind) {
+  navigation.hidden = !navigation.hidden && navigation.dataset.kind === kind;
+  navigation.dataset.kind = kind;
+  let section = navigation.querySelector(`[data-demo-panel="${kind}"]`);
+  if (!section) {
+    section = document.createElement("section");
+    section.dataset.demoPanel = kind;
+    section.className = "view-list";
+    navigation.append(section);
+    if (kind === "collections") {
+      section.classList.add("collection-demo");
+      section.innerHTML = `<div class="list-heading">集合${iconButton("input", "导入集合", 'data-command="import-collection"')}</div>
       <input data-collection-search type="search" aria-label="搜索集合、文件夹和请求" placeholder="搜索集合、文件夹和请求" value="${esc(collectionQuery)}">
-      <div data-collection-list>${collectionExamples(tab.collection, tab.collectionRequest)}</div></aside>
-    <section>${detail}</section></div></div>`;
+      <div data-collection-list>${collectionExamples()}</div>`;
+    } else if (kind === "tools") {
+      section.innerHTML = `<div class="list-heading">工具箱</div>${demoToolboxGroups.map(([label, tools]) =>
+        `<details open><summary>${label}</summary><div class="demo-toolbox-grid">${tools.map(([name, graphic]) =>
+          button(name, `data-demo-tool="${name}"`, graphic)).join("")}</div></details>`).join("")}`;
+    } else {
+      const entries = kind === "rules" ? ruleCards : navigationExamples[kind];
+      section.innerHTML = `<div class="list-heading">${tabsById[kind].label}</div>${entries.map(([label], index) =>
+        button(esc(label), `data-demo-item="${kind}-${index}"`, tabsById[kind].icon)).join("")}`;
+    }
+  }
+  for (const child of navigation.children) child.hidden = child !== section;
+  for (const control of nav.querySelectorAll("button[data-demo-nav][aria-controls]")) {
+    control.setAttribute("aria-expanded", String(!navigation.hidden && control.dataset.demoNav === kind));
+  }
+  syncDemoNavigation();
+}
+
+function syncDemoNavigation() {
+  const tab = opened.get(current);
+  for (const row of navigation.querySelectorAll("[data-demo-item], [data-open-collection], [data-demo-request]")) {
+    const {demoItem, openCollection, demoRequest} = row.dataset;
+    const selected = demoItem !== undefined ? demoItem === current :
+      openCollection !== undefined ? Number(openCollection) === tab.collection : Number(demoRequest) === tab.collectionRequest;
+    if (selected) row.setAttribute("aria-current", "page");
+    else row.removeAttribute("aria-current");
+  }
+}
+
+function demoDocument(tab) {
+  const {category, index} = tab;
+  const name = esc(tab.label);
+  if (category === "history") {
+    const records = index === 0 ? archived : archived.slice(-1);
+    return `<div class="view">${toolbar(name)}<div class="view-detail">${records.length
+      ? keyValues(records.map((count, row) => ["归档 " + (row + 1), count + " 条捕获记录"]))
+      : '<p class="muted">暂无归档记录</p>'}</div></div>`;
+  }
+  const value = category === "rules" ? ruleCards[index][1] : tab.value;
+  const checkbox = category === "rules" ?
+    `<label><input type="checkbox" data-enable-rule="${index}" ${enabledRules[index] ? "checked" : ""}> 启用规则</label>` : "";
+  return `<div class="view">${toolbar(name, checkbox)}<div class="view-detail">
+    <textarea class="demo-document-source" rows="12" data-demo-source aria-label="编辑${name}">${esc(value)}</textarea>
+  </div></div>`;
 }
 
 function renderPanel(target = panel, id = current) {
@@ -1091,27 +1173,12 @@ function renderPanel(target = panel, id = current) {
   target.className = "pane-content sheet";
   const renderers = {
     rules,
-    composer: () => collectionLayout(tab, composer(tab)),
-    history: () => `<div class="view">${toolbar("历史") }<div class="view-detail">${archived.length ? keyValues(archived.map((count, index) => ["归档 " + (index + 1), count + " 条捕获记录"])) : '<div class="muted">暂无归档记录</div>'}</div></div>`,
+    composer: () => composer(tab),
     collections: () => collectionDemo(tab),
     collection: () => collectionDemo(tab),
-    environments: () => `<div class="view">${toolbar("环境变量")}<div class="view-detail">${keyValues([["BASE_URL", "https://api.recho.test"]])}</div></div>`,
-    tools: () => `<div class="view">${toolbar("调试工具")}
-      <div class="view-detail">${button("连接设置", 'data-command="connection"', "settings")} ${button("MCP", 'data-command="mcp"', "terminal")} ${button("脚本控制台", 'data-command="rule-tools"', "code")}</div></div>`
+    "navigation-document": () => demoDocument(tab)
   };
-  const sidebar = target.querySelector(".collection-demo .view-list");
   target.innerHTML = renderers[tab.type]();
-  const nextSidebar = target.querySelector(".collection-demo .view-list");
-  if (sidebar && nextSidebar) {
-    nextSidebar.replaceWith(sidebar);
-    for (const row of sidebar.querySelectorAll("[data-open-collection], [data-demo-request]")) {
-      const selected = row.dataset.demoRequest !== undefined
-        ? Number(row.dataset.demoRequest) === tab.collectionRequest
-        : Number(row.dataset.openCollection) === tab.collection;
-      if (selected) row.setAttribute("aria-current", "page");
-      else row.removeAttribute("aria-current");
-    }
-  }
   target.querySelector(".collection-demo .local-tabs")?.addEventListener("keydown", handleViewTabKey);
 }
 
@@ -1155,6 +1222,7 @@ function render() {
     else paneContents[index].replaceChildren();
   });
   renderChrome();
+  syncDemoNavigation();
   renderFooter();
 }
 
@@ -1166,6 +1234,7 @@ function focusPane(index, refresh = true) {
   panel = paneContents[index];
   if (refresh) {
     paneElements.forEach((pane, paneIndex) => pane.classList.toggle("is-focused", paneIndex === index));
+    syncDemoNavigation();
     renderFooter();
   }
 }
@@ -1206,18 +1275,12 @@ function closeTab(id) {
   renderTabLayout(true);
 }
 
-function openDemoEntry(index, kind, pin = false) {
-  const id = (kind === "collection" ? "collection-" : "collection-request-") + index;
+function openDemoItem(id, entry, pin) {
   const existing = opened.get(id);
   if (existing) {
     if (pin) existing.preview = false;
   } else {
     const preview = tabLayout.groups[focusedPane].tabs.find(key => opened.get(key)?.preview);
-    const example = exampleCollections[index];
-    const entry = kind === "collection"
-      ? {type: kind, label: example.name, icon: "folder_open", collection: index}
-      : {type: kind, label: example.request.slice(4), icon: "description", collectionRequest: index,
-          method: "GET", url: "https://api.recho.test/" + (index ? "health" : "projects")};
     opened.set(id, {...entry, preview: !pin});
     tabLayout.open(id);
     if (preview && !pin) {
@@ -1227,6 +1290,22 @@ function openDemoEntry(index, kind, pin = false) {
     }
   }
   switchTo(id);
+}
+
+function openDemoEntry(index, kind, pin) {
+  const id = (kind === "collection" ? "collection-" : "collection-request-") + index;
+  const example = exampleCollections[index];
+  const entry = kind === "collection"
+    ? {type: kind, label: example.name, collection: index}
+    : {type: kind, label: example.request.slice(4), collectionRequest: index, method: "GET",
+        url: "https://api.recho.test/" + (index ? "health" : "projects")};
+  openDemoItem(id, {...entry, icon: tabsById.collections.icon}, pin);
+}
+
+function pinDemoPreview(tab) {
+  if (!tab.preview) return;
+  tab.preview = false;
+  document.getElementById("tab-" + current)?.parentElement.classList.remove("is-preview");
 }
 
 function note(message) {
@@ -1241,6 +1320,13 @@ function showDialog(title, content, extra = "") {
   dialog.innerHTML = `<header><h2 id="dialog-title">${title}</h2>${iconButton("close", "关闭", 'data-command="dismiss"')}</header>
     <div class="dialog-body">${content}</div><footer>${extra}${button("关闭", 'data-command="dismiss"')}</footer>`;
   if (!dialog.open) dialog.showModal();
+}
+
+function showDemoTool(name) {
+  const fields = name === "图片" ? '<label class="demo-toolbox-field">图片文件<input type="file" accept="image/*" autofocus></label>'
+    : name === "色彩" ? '<label class="demo-toolbox-field">颜色<input type="color" autofocus></label>'
+    : '<label class="demo-toolbox-field">输入<textarea rows="4" autofocus></textarea></label>';
+  showDialog(esc(name), fields);
 }
 
 function connection() {
@@ -1376,6 +1462,15 @@ document.addEventListener("click", (event) => {
   const active = opened.get(current);
   if (tab) switchTo(tab, hit.getAttribute("role") === "tab" || nav.contains(hit));
   else if (closing) closeTab(closing);
+  else if (hit.dataset.demoNav) showDemoNavigation(hit.dataset.demoNav);
+  else if (hit.dataset.demoTool) showDemoTool(hit.dataset.demoTool);
+  else if (hit.dataset.demoItem) {
+    const [category, indexText] = hit.dataset.demoItem.split("-");
+    const index = Number(indexText);
+    const [title, value] = (category === "rules" ? ruleCards : navigationExamples[category])[index];
+    openDemoItem(hit.dataset.demoItem, {type: "navigation-document", category, index, value,
+      label: category === "history" && index === 0 ? "全部历史" : title, icon: tabsById[category].icon}, event.detail >= 2);
+  }
   else if (hit.dataset.toggleCollection !== undefined) {
     const index = Number(hit.dataset.toggleCollection);
     if (hit.getAttribute("aria-expanded") === "true") collapsedCollections.add(index);
@@ -1447,14 +1542,19 @@ document.addEventListener("input", (event) => {
   } else if (field.hasAttribute("data-collection-setting")) {
     active.settings ??= {};
     active.settings[active.section] = field.value;
-    if (active.preview) {
-      active.preview = false;
-      document.getElementById("tab-" + current)?.parentElement.classList.remove("is-preview");
-    }
-  } else if (field.name === "request-url") active.url = field.value;
+    pinDemoPreview(active);
+  } else if (field.hasAttribute("data-demo-source")) {
+    if (active.category === "rules") ruleCards[active.index][1] = field.value;
+    else active.value = field.value;
+    pinDemoPreview(active);
+  } else if (field.name === "request-url") {
+    active.url = field.value;
+    pinDemoPreview(active);
+  }
   else if (field.name === "composer-text") {
     active.parts ??= {};
     active.parts[active.editor || "参数"] = field.value;
+    pinDemoPreview(active);
   } else if (field.dataset.ruleText !== undefined) ruleCards[Number(field.dataset.ruleText)][1] = field.value;
   else if (field.getAttribute("aria-label") === "Protobuf 规范") active.body = field.value;
 });

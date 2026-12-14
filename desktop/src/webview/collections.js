@@ -51,6 +51,9 @@ function initializeCollections() {
         for (const item of environment.items ?? []) item.active = item.id === index.active;
         drawWorkspaceCatalog(environment);
       }
+      records.updateEnvironments(index.environments, index.active);
+      updateEnvironmentDocuments(index.active);
+      syncNavigationSelection();
       for (const callback of subscribers) callback(index);
     });
   }
@@ -132,9 +135,13 @@ function initializeCollections() {
     if (!folder) return;
     const item = folder.requests.find(request => request.id === lastSavedApi);
     const [table, body] = workspaceTable(['最近保存的 API', '方法', 'URL', '保存位置']);
+    table.classList.add('collection-recent-api');
     const row = body.insertRow();
     row.insertCell().append(requestItem(item, false));
-    for (const value of [item.method, item.url, folder.id.split('/').join(' / ')]) row.insertCell().textContent = value ?? '';
+    for (const value of [item.method, item.url, folder.id.split('/').join(' / ')]) {
+      const cell = row.insertCell();
+      cell.textContent = cell.title = value ?? '';
+    }
     view.savedApi.append(table);
   }
 
@@ -149,6 +156,7 @@ function initializeCollections() {
       request({ type, id }, data => {
         if (type === 'remove_request') removeCollectionTabs([id]);
         if (folder) removeCollectionTabs(data.requestIDs ?? [], id);
+        if (type === 'remove_environment') removeEnvironmentDocument(id);
         refresh();
         const view = workspaceCatalog(type === 'remove_environment' ? 'environments' : 'collections');
         if (view) {
@@ -745,6 +753,7 @@ function initializeCollections() {
       view = {target: sidebar, items, search};
       attachCollectionDrag(view);
       const more = workspaceIconButton('更多集合操作', '\ue5d3', event => ruleTreeMenu(view, event, [
+        ['集合总览', () => openWorkbenchTab('page', 'collections')],
         ['从剪贴板导入', () => action('import-clipboard')],
         ['导入工作区…', () => transferWorkspace(true)],
         ['导出工作区…', () => transferWorkspace(false)],
@@ -761,31 +770,37 @@ function initializeCollections() {
 
   function render(sidebar, kind) {
     if (kind === 'collections') return renderDirectory(sidebar);
-    sidebar.replaceChildren();
-    if (!index) return sidebar.append(make('p', '正在读取…', 'muted'));
-    const inspect = (id, parent) => {
-      const view = workspaceCatalog(kind);
-      if (!view) return;
-      if (id) inspectWorkspaceCatalog(view, id);
-      else editWorkspaceCatalog(view, null, parent);
-    };
     if (kind === 'environments') {
-      const select = (label, id) => {
-        const option = workspaceButton(label, () => request({ type: 'select_environment', id }));
-        option.setAttribute('aria-pressed', (index.active ?? null) === id);
-        return option;
-      };
-      const list = make('div', '', 'side-items');
-      list.append(select('无环境', null));
-      for (const environment of index.environments) {
+      const focused = sidebar.contains(document.activeElement) ? document.activeElement : null;
+      const header = make('header', '', 'collection-sidebar-header');
+      const create = workspaceIconButton('新建环境变量', '\ue145', () => openEnvironment());
+      header.append(make('strong', '环境变量'), create);
+      const list = make('div', '', 'navigation-environments');
+      if (!index?.environments.length) {
+        list.append(make('p', index ? '暂无环境变量' : '正在读取…', 'muted'));
+      }
+      for (const environment of index?.environments ?? []) {
         const row = make('div', '', 'sidebar-workspace-row');
-        const edit = workspaceButton('编辑', () => inspect(environment.id));
-        edit.setAttribute('aria-label', `编辑 ${environment.name}`);
-        row.append(select(environment.name, environment.id), edit);
+        const name = previewButton(environment.name, preview => openEnvironment(environment, preview));
+        name.dataset.environment = environment.id;
+        name.title = environment.name;
+        const active = index.active === environment.id;
+        const select = workspaceIconButton((active ? '取消使用 ' : '设为当前环境 ') + environment.name,
+          active ? '\ue86c' : '\ue836', () => request({type: 'select_environment', id: active ? null : environment.id}));
+        select.dataset.environmentChoice = environment.id;
+        select.setAttribute('aria-pressed', String(active));
+        row.append(name, select);
         list.append(row);
       }
-      list.append(workspaceButton('新建环境变量', () => inspect()));
-      sidebar.append(list);
+      sidebar.replaceChildren(header, list);
+      if (focused) {
+        const controls = [...list.querySelectorAll('button')];
+        const replacement = focused.dataset.environment !== undefined
+          ? controls.find(button => button.dataset.environment === focused.dataset.environment)
+          : focused.dataset.environmentChoice && controls.find(button =>
+            button.dataset.environmentChoice === focused.dataset.environmentChoice);
+        (replacement ?? create).focus({preventScroll: true});
+      }
       return;
     }
   }

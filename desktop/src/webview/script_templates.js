@@ -315,6 +315,7 @@ function editNewScriptTemplate(view) {
 function drawScriptTemplates(view) {
   const {actions, items, editor, search} = view;
   const {groups, entries} = scriptTemplates;
+  if (view.navigation) view.target.toggleAttribute('data-template-creation', Boolean(view.templateDraft));
   const query = search.value.trim().toLowerCase();
   const matches = entry => !query || entry.name.toLowerCase().includes(query) || entry.group?.toLowerCase().includes(query);
   const builtIn = builtInScriptTemplates.filter(matches);
@@ -338,13 +339,20 @@ function drawScriptTemplates(view) {
   function rows(container, entries) {
     for (const entry of entries) {
       const row = make('div', '', 'rule-workspace-row');
-      const button = workspaceButton('', () => withRuleConfirmation(view, () => {
+      const button = workspaceButton('', event => {
+        if (view.navigation) {
+          if (event.detail < 2) openRuleNavigationItem(view, entry.id, entry.name, true);
+          return;
+        }
+        withRuleConfirmation(view, () => {
         view.templateDraft = null;
         view.dirty = false;
         view.selected = entry.id;
         drawScriptTemplates(view);
         [...items.querySelectorAll('button')].find(control => control.dataset.template === entry.id)?.focus();
-      }));
+        });
+      });
+      if (view.navigation) button.addEventListener('dblclick', () => openRuleNavigationItem(view, entry.id, entry.name, false));
       button.dataset.template = entry.id;
       button.setAttribute('aria-pressed', String(!view.templateDraft && entry.id === view.selected));
       button.append(make('span', entry.name, 'rule-row-title'));
@@ -390,6 +398,10 @@ function drawScriptTemplates(view) {
   if (!hasMatches) items.append(make('p', '没有匹配的模板', 'script-template-heading muted'));
   items.scrollTop = scroll;
   if (view.templateDraft) return editNewScriptTemplate(view);
+  if (view.navigation) {
+    syncNavigationSelection();
+    return;
+  }
   if (!selected) {
     if (hasMatches) editor.append(make('p', '选择模板以预览', 'muted'));
     return;

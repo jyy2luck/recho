@@ -1,11 +1,6 @@
 let currentDocument;
 const byId = id => (id === 'workspace-page' && currentDocument) || document.getElementById(id);
-const pageNames = { capture: '工作区', collections: '集合', environments: '环境变量', history: '历史', rules: '规则', tools: '调试工具', settings: '设置' };
-const toolGroups = [
-  ['调试', [['highlights', '自动高亮'], ['rule-workspace', '规则'], ['breakpoint', '断点'], ['report_server', '报告服务器']]],
-  ['代理', [['ssl', 'SSL 配置'], ['upstream_tls', '上游 TLS 证书'], ['access', '访问控制'], ['upstream', '二级代理'], ['gateway', '网关'], ['mirror', '镜像'], ['reverse', '反向代理'], ['network_condition', '网络环境']]],
-  ['本地工具', [['proxy_terminal', '代理终端'], ['codec', '编码与格式化'], ['mcp', 'MCP'], ['tokens', '访问令牌'], ['certificate', '安装 CA 证书']]],
-];
+const pageNames = { capture: '工作区', collections: '集合', environments: '环境变量', history: '全部历史', rules: '规则', settings: '设置' };
 const quickGroups = [
   ['protocol', ['HTTP', 'HTTPS', 'WebSocket', 'SSE']],
   ['version', ['HTTP1', 'HTTP2', 'HTTP3']],
@@ -554,7 +549,7 @@ function isTrafficTab(key) {
 function openWorkbenchTab(kind, id = '', preview = false) {
   const key = kind + ':' + (id ?? '');
   const openingPreview = preview && tabs.groupOf(key) < 0;
-  if (kind === 'collection') {
+  if (kind !== 'composer') {
     if (openingPreview) collectionPreviews.add(key);
     else if (!preview) collectionPreviews.delete(key);
   }
@@ -589,12 +584,16 @@ function tabTitle(key) {
     const group = ensureGroup(id);
     return [group.name, group.rows.size];
   }
-  if (kind === 'history') return [id || '全部历史'];
+  if (kind === 'history') return [id || '全部历史', undefined, false, collectionPreviews.has(key), 'history'];
   if (kind === 'composer') {
     const entry = records.entries().find(entry => entry.id === id);
-    return [entry?.title || '未命名', undefined, entry?.unsaved, entry?.preview];
+    return [entry?.title || '未命名', undefined, entry?.unsaved, entry?.preview, entry?.collectionId ? 'collections' : undefined];
   }
-  if (kind === 'collection') return [collections.folder(id)?.name ?? id.split('/').at(-1), undefined, false, collectionPreviews.has(key)];
+  if (kind === 'collection') return [collections.folder(id)?.name ?? id.split('/').at(-1), undefined, false, collectionPreviews.has(key), 'collections'];
+  if (kind === 'item') {
+    const document = navigationDocuments.get(id);
+    return [document?.title, undefined, false, collectionPreviews.has(key), document?.navigation];
+  }
   if (kind === 'library') return ['书签与对比池'];
   return [pageNames[id]];
 }
@@ -629,13 +628,14 @@ function drawWorkbenchTabs() {
     bar.replaceChildren();
     for (const key of group?.tabs ?? []) {
       const [kind, id] = readTab(key);
-      const [title, count, unsaved, preview] = tabTitle(key);
+      const [title, count, unsaved, preview, iconKind] = tabTitle(key);
       const selected = group.active === key;
       const row = make('div', '', 'workbench-tab view-tab' + (selected ? ' active' : ''));
       row.dataset.tabId = key;
       row.toggleAttribute('data-preview', preview === true);
       row.setAttribute('role', 'presentation');
       const control = button(title, 'workbench-tab', key);
+      if (iconKind) control.prepend(navigationIcon(iconKind));
       control.dataset.title = title;
       control.title = title;
       if (count !== undefined) {
@@ -685,6 +685,7 @@ function updateWorkbenchFocus() {
     send({type: 'capture_group', group: id});
   }
   updateActions();
+  syncNavigationSelection();
 }
 
 function mountWorkspacePage(key, host, ruleOptions) {
@@ -700,6 +701,8 @@ function mountWorkspacePage(key, host, ruleOptions) {
       else renderWorkspace(id, panel);
     } else if (kind === 'collection') {
       panel.disposeCollection = mountCollectionDetail(panel, id);
+    } else if (kind === 'item') {
+      navigationDocuments.get(id)?.mount(panel);
     }
     if (kind === 'page' && id === 'environments') {
       const sidebar = make('aside', '', 'document-sidebar collection-sidebar');
@@ -801,6 +804,9 @@ function discardTabPanel(key) {
 
 function discardTab(key) {
   collectionPreviews.delete(key);
+  const [kind, id] = readTab(key);
+  if (kind === 'item') navigationDocuments.delete(id);
+  if (kind === 'history') history.tabs.delete(id || null);
   discardTabPanel(key);
   tabs.close(key);
 }
@@ -938,11 +944,14 @@ function renderMenus() {
   const menus = [
     ['文件', [...newTabItems, ['import-har', '导入 HAR / Charles…'], ['export-har', '导出所选 HAR…'], ['save-tab', '保存'], ['close-tab', '关闭标签'], ['exit', '退出']]],
     ['编辑', [['copy-url', '复制所选 URL']]],
-    ['视图', [...Object.entries(pageNames).map(([id, name]) => ['page', name, id]), ['sidebar', '显示侧边栏']]],
-    ['工具', [['tools', '调试工具'], ['library', '书签与对比池'], ['mcp', 'MCP'], ['tokens', '访问令牌']]],
-    ['调试', [['capture', '开始／停止调试'], ['archive', '归档捕获'], ['clear', '清空捕获'], ['archive-mode', '抓包保存'], ['capture-settings', '实时保留设置'], ...toolGroups[0][1], ...toolGroups[1][1]]],
+    ['视图', ['capture', ...Object.keys(navigationEntries), 'settings'].map(id => ['page', navigationEntries[id]?.[0] ?? pageNames[id], id]).concat([['sidebar', '显示侧边栏']])],
+    ['工具', [['library', '书签与对比池'], ['proxy_terminal', '代理终端'], ['codec', '编码与格式化'], ['mcp', 'MCP'], ['tokens', '访问令牌']]],
+    ['调试', [['capture', '开始／停止调试'], ['archive', '归档捕获'], ['clear', '清空捕获'], ['capture-settings', '抓包保存设置'],
+      ['highlights', '自动高亮'], ['breakpoint', '断点'], ['report_server', '报告服务器']]],
     ['代理', [['connection', '连接设置'], ['system-proxy', '系统代理'], ['restore-proxy', '恢复系统代理'],
-      ...[['http', 'HTTP'], ['https', 'HTTPS'], ['socks', 'SOCKS5'], ['auto', '随调试启动启用系统代理']].map(([key, label]) => ['proxy-preference', label, key])]],
+      ...[['http', 'HTTP'], ['https', 'HTTPS'], ['socks', 'SOCKS5'], ['auto', '随调试启动启用系统代理']].map(([key, label]) => ['proxy-preference', label, key]),
+      ['ssl', 'SSL 配置'], ['upstream_tls', '上游 TLS 证书'], ['access', '访问控制'], ['upstream', '二级代理'],
+      ['gateway', '网关'], ['mirror', '镜像'], ['reverse', '反向代理'], ['network_condition', '网络环境']]],
     ['证书', [['certificate', '查看 CA 证书', 'details'], ['certificate', '安装 CA 证书到本机'],
       ['certificate-device', '安装 CA 证书到 Android 设备', 'android'], ['certificate-device', '安装 CA 证书到 iOS 设备', 'ios'],
       ['certificate-device', '安装 CA 证书到 Firefox', 'firefox'], ['certificate-device', '安装 CA 证书到 Java VM', 'java'],
@@ -1484,14 +1493,13 @@ function renderSidebar() {
     sidebar.append(catalog);
     collections.render(catalog, page);
     collections.refresh();
-  } else if (page === 'tools') {
-    for (const [title, items] of toolGroups) sidebar.append(sidebarSection(title, items));
   }
 }
 function renderHistoryDateSelection() {
-  for (const entry of document.querySelectorAll('#history-dates [data-action="history-date"]')) {
+  const [kind, id] = readTab(selectedTab() ?? '');
+  for (const entry of document.querySelectorAll(':is(#history-dates, .history-date-list) [data-action="history-date"]')) {
     const date = entry.dataset.value;
-    entry.setAttribute('aria-pressed', date ? history.selected.has(date) : history.date === null && !history.selected.size);
+    entry.setAttribute('aria-pressed', Boolean(date && history.selected.has(date) || kind === 'history' && (date ?? '') === id));
   }
   updateActions();
 }
@@ -1513,11 +1521,11 @@ function selectHistoryDate(date, event = {}) {
     }
   }
   renderHistoryDateSelection();
-  if (!date || !event.shiftKey && !event.metaKey && !event.ctrlKey) openHistoryTab(date ?? null);
+  if ((!date || !event.shiftKey && !event.metaKey && !event.ctrlKey) && event.detail < 2) openHistoryTab(date ?? null, true);
 }
-function openHistoryTab(date) {
+function openHistoryTab(date, preview = false) {
   if (!history.tabs.has(date)) history.tabs.set(date, {});
-  openWorkbenchTab('history', date);
+  openWorkbenchTab('history', date, preview);
 }
 
 function capturePathKey(row) {
@@ -1809,13 +1817,15 @@ function loadHistory(offset = 0) {
   });
 }
 function receiveHistory(message) {
+  if (message.request === 0) {
+    if (!message.error) updateNavigationHistory(message.days);
+    return;
+  }
   if (page !== 'history' || message.request !== history.request) return;
   history.loading = false;
   byId('history-page').textContent = `第 ${Math.floor(history.offset / 100) + 1} 页`;
   if (message.error) { updateActions(); return report(message.error, true); }
-  history.days = message.days;
-  const dates = new Set(message.days.map(day => day.date));
-  for (const selected of history.selected) if (!dates.has(selected)) history.selected.delete(selected);
+  updateNavigationHistory(message.days);
   history.hasMore = message.has_more;
   installRows(message.rows);
   if (history.restore) {
@@ -1826,7 +1836,7 @@ function receiveHistory(message) {
   renderSidebar();
 }
 function prepareHistoryDeletion(target, key = visibleTraffic) {
-  if (!key?.startsWith('history:') || history.deleting) return;
+  if (history.deleting || !target.dates?.length && !key?.startsWith('history:')) return;
   history.deleting = true;
   updateActions();
   send({ type: 'prepare_history_delete', ...target });
@@ -1904,8 +1914,8 @@ function restoreTrafficLayout() {
 }
 
 function navigate(next) {
+  if (Object.hasOwn(navigationEntries, next)) return showNavigation(next);
   if (next === 'capture') return openWorkbenchTab('capture', 'default');
-  if (next === 'history') return openHistoryTab(history.date);
   return openWorkbenchTab('page', next);
 }
 function captureSettings(mode = captureMode()) {
@@ -1998,10 +2008,13 @@ function selectedAction(action, rows = focusedCaptures()?.getSelected() ?? []) {
 function action(name, value, target, event) {
   switch (name) {
     case 'page': return navigate(value, value === 'capture');
-    case 'tools': return navigate('tools');
+    case 'tools': return showNavigation('tools');
     case 'dismiss-error': return report('', true);
     case 'dismiss-notice': return report('');
-    case 'sidebar': sidebarVisible = !sidebarVisible; return updateSidebarVisibility();
+    case 'sidebar':
+      if (!byId('navigation-sidebar').hidden) return showNavigation();
+      sidebarVisible = !sidebarVisible;
+      return updateSidebarVisibility();
     case 'rail-toggle': {
       const expanded = target.getAttribute('aria-expanded') === 'false';
       target.setAttribute('aria-expanded', expanded);
@@ -2026,7 +2039,7 @@ function action(name, value, target, event) {
       return;
     case 'clear-group': return clearGroup(value);
     case 'rename-group': return renameGroup(value);
-    case 'archive-mode': case 'capture-settings': return captureSettings();
+    case 'capture-settings': return captureSettings();
     case 'quick':
       if (value) quick[target.dataset.filter] = quick[target.dataset.filter] === value ? '' : value;
       else for (const key of Object.keys(quick)) delete quick[key];
@@ -2149,10 +2162,11 @@ document.addEventListener('click', event => {
     if (railMenu?.contains(document.activeElement)) railMenu.firstElementChild.focus({preventScroll: true});
     detailsMenu.parentElement.open = false;
   }
-  const control = event.target.closest('[data-action],[data-page]');
+  const control = event.target.closest('[data-action],[data-page],[data-nav]');
   if (captureTabMenu.contains(control)) closeCaptureTabMenu(true);
   if (control?.closest('#menus')) byId('app-menu').open = false;
-  if (control?.dataset.page) navigate(control.dataset.page, control.dataset.page === 'capture');
+  if (control?.dataset.nav) showNavigation(control.dataset.nav);
+  else if (control?.dataset.page) navigate(control.dataset.page, control.dataset.page === 'capture');
   else if (control?.dataset.action) action(control.dataset.action, control.dataset.value, control, event);
   closeMenus(event.target);
   const choseCaptureSetting = saveModeMenu.contains(control);
@@ -2226,13 +2240,13 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     prepareHistoryDeletion({ ids: captures.getSelected().map(row => row.id) });
   }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && event.target.closest('#history-dates') && !history.deleting) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && event.target.closest('#history-dates, .history-date-list') && !history.deleting) {
     event.preventDefault();
     history.selected = new Set(history.days.map(day => day.date));
     history.anchor ??= history.days[0]?.date ?? null;
     renderHistoryDateSelection();
   }
-  const shortcutPage = { F1: 'capture', F2: 'collections', F3: 'environments', F4: 'history' }[event.key];
+  const shortcutPage = { F1: 'capture', F2: 'collections', F3: 'environments', F4: 'history', F6: 'tools' }[event.key];
   if (shortcutPage && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); navigate(shortcutPage, shortcutPage === 'capture'); }
   if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.repeat) return;
   const key = event.key.toLowerCase();
@@ -2303,6 +2317,7 @@ window.rechoReceive = message => {
     case 'window_close_requested': return closeWindow();
     case 'close_failed': closePending = false; return report(message.message, true);
     case 'clipboard_read': return message.collection_id ? collections.paste(message) : importClipboard(message);
+    case 'toolbox_media': return receiveToolboxMedia(message);
     case 'window_maximized': {
       byId('window-resize').hidden = message.maximized;
       const control = document.querySelector('[data-action="window-maximize"]');
@@ -2363,6 +2378,7 @@ window.rechoReceive = message => {
     case 'clipboard_written':
       report(message.error ? `无法访问剪贴板：${message.error}` : '已复制', Boolean(message.error));
       break;
+    case 'toolbox_crypto': receiveToolboxCrypto(message); break;
     case 'request_draft': case 'request_result': case 'request_progress': case 'record_workspace': case 'composer_changed': case 'composer_socket': records.receive(message); break;
     case 'collection': collections.receive(message); break;
     case 'library': case 'library_changed': library.receive(message); break;
@@ -2378,6 +2394,7 @@ window.rechoReceive = message => {
         captures.clearSelection();
         loadHistory();
       }
+      else if (byId('navigation-sidebar').querySelector('[data-panel="history"]')) refreshNavigationHistory();
       secondaryTraffic?.receive(message);
       break;
     case 'cache_cleared':
