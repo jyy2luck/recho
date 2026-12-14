@@ -604,6 +604,7 @@ async fn run(
     let mut history_delete: Option<(String, HistoryDeletePlan)> = None;
     let mut pending_requests = FuturesUnordered::new();
     let mut response_downloads = BTreeMap::<String, records::ResponseDownload>::new();
+    let mut request_code_preview: Option<(u64, &'static str, String)> = None;
     let mut composer_save: Option<(u64, response::SaveHandle)> = None;
     let mut script_directory = None;
     let mut repeating: Option<Pin<Box<dyn Future<Output = String> + '_>>> = None;
@@ -1041,7 +1042,7 @@ async fn run(
                     publish(Message::RecordWorkspace { request, data, error });
                     Ok(())
                 }
-                Some(Command::RecordWorkspace { request, action: action @ (records::WorkspaceAction::SaveResponse { .. } | records::WorkspaceAction::SaveScript { .. } | records::WorkspaceAction::SaveDocumentation { .. }) }) => {
+                Some(Command::RecordWorkspace { request, action: action @ (records::WorkspaceAction::SaveResponse { .. } | records::WorkspaceAction::SaveScript { .. } | records::WorkspaceAction::SaveDocumentation { .. } | records::WorkspaceAction::SaveRequestCode { .. }) }) => {
                     let result = if composer_save.is_some() || body_save.is_some() || !file_picker.is_empty() {
                         Err("请先关闭文件选择窗口".into())
                     } else {
@@ -1050,6 +1051,13 @@ async fn run(
                                 .ok_or_else(|| "完整响应正文不可下载".to_owned()).and_then(records::ResponseDownload::save),
                             records::WorkspaceAction::SaveScript { draft, field } => Ok(records::save_script(&draft, field)),
                             records::WorkspaceAction::SaveDocumentation { source } => Ok(response::save(source.into_bytes(), "md", "api.md")),
+                            records::WorkspaceAction::SaveRequestCode { generation } => request_code_preview.as_ref()
+                                .filter(|&&(current, _, _)| current == generation)
+                                .map(|&(_, extension, ref source)| {
+                                    let name = if extension == "java" { "Main.java".into() } else { format!("request.{extension}") };
+                                    response::save(source.as_bytes().to_vec(), extension, &name)
+                                })
+                                .ok_or_else(|| "代码预览已过期，请重新生成".to_owned()),
                             _ => unreachable!(),
                         }
                     };
@@ -1057,6 +1065,35 @@ async fn run(
                         Ok(save) => composer_save = Some((request, save)),
                         Err(error) => publish(Message::RecordWorkspace { request, data: None, error: Some(error) }),
                     }
+                    Ok(())
+                }
+                Some(Command::RecordWorkspace { request, action: records::WorkspaceAction::CopyRequestCode { generation } }) => {
+                    let error = match request_code_preview.as_ref() {
+                        Some((current, _, source)) if *current == generation => {
+                            publish(Message::Clipboard { text: source.clone() });
+                            None
+                        }
+                        _ => Some("代码预览已过期，请重新生成".into()),
+                    };
+                    publish(Message::RecordWorkspace { request, data: None, error });
+                    Ok(())
+                }
+                Some(Command::RecordWorkspace { request, action: action @ records::WorkspaceAction::RequestCode { .. } }) => {
+                    request_code_preview = None;
+                    let records::WorkspaceAction::RequestCode { format, .. } = &action else { unreachable!() };
+                    let extension = crate::composer::codegen::FORMATS.iter().find_map(|&(id, _, extension)|
+                        (id == format.as_deref().unwrap_or("python-httpx")).then_some(extension));
+                    let (data, error) = match Box::pin(records::workspace(&engine, action)).await {
+                        Ok(mut data) => {
+                            if let (Some(extension), Some(source)) = (extension, data["text"].as_str()) {
+                                request_code_preview = Some((request, extension, source.to_owned()));
+                                data["generation"] = json!(request);
+                            }
+                            (Some(data), None)
+                        }
+                        Err(error) => (None, Some(error)),
+                    };
+                    publish(Message::RecordWorkspace { request, data, error });
                     Ok(())
                 }
                 Some(Command::RecordWorkspace { request, action }) => {

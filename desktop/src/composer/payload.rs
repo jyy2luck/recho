@@ -626,13 +626,37 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
 }
 
 pub(crate) fn curl(draft: &Value, variables: &Map<String, Value>) -> Result<String, String> {
+    curl_command(draft, variables, false)
+}
+
+pub(super) fn curl_for_code(
+    draft: &Value,
+    variables: &Map<String, Value>,
+) -> Result<String, String> {
+    curl_command(draft, variables, true)
+}
+
+fn curl_command(
+    draft: &Value,
+    variables: &Map<String, Value>,
+    code: bool,
+) -> Result<String, String> {
     let request = payload(draft, variables)?;
-    if request.get("bodyBase64").is_some() {
+    let body = text(&request, "body");
+    let binary = request["bodyBase64"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| (code && body.contains('\0')).then(|| STANDARD.encode(body)));
+    if !code && binary.is_some() {
         return Err("二进制正文请导出请求 JSON 后使用 API 编辑器发送".into());
     }
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let prefix = binary.as_deref().map_or_else(String::new, |bytes| {
+        format!("printf '%s' {} | base64 -d | ", quote(bytes))
+    });
+    let globoff = if code { " --globoff" } else { "" };
     let mut result = format!(
-        "curl -X {} {}",
+        "{prefix}curl{globoff} -X {} {}",
         quote(text(&request, "method")),
         quote(text(&request, "url"))
     );
@@ -672,7 +696,7 @@ pub(crate) fn curl(draft: &Value, variables: &Map<String, Value>) -> Result<Stri
     {
         result.push_str(&format!(" --max-time {seconds}"));
     }
-    if !text(&request, "body").is_empty() {
+    if !body.is_empty() || binary.is_some() {
         for name in ["Content-Type", "Accept"] {
             if !text(&request, "headers")
                 .lines()
@@ -681,7 +705,11 @@ pub(crate) fn curl(draft: &Value, variables: &Map<String, Value>) -> Result<Stri
                 result.push_str(&format!(" -H '{}:'", name));
             }
         }
-        result.push_str(&format!(" --data-raw {}", quote(text(&request, "body"))));
+        if binary.is_some() {
+            result.push_str(" --data-binary @-");
+        } else {
+            result.push_str(&format!(" --data-raw {}", quote(body)));
+        }
     }
     Ok(result)
 }

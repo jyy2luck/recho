@@ -3,6 +3,7 @@ use recho_core::native::{Detail, Row};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+pub(crate) mod codegen;
 pub(crate) mod collection_settings;
 pub(crate) mod operations;
 pub(crate) mod payload;

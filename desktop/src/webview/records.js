@@ -562,14 +562,99 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function showRequestCode(state) {
-    requestWorkspace(null, {type: 'request_code', draft: state.draft}, (data, error) => {
-      if (error) { report(error, true); return; }
-      const panel = make('div', '', 'workspace-editor');
-      const code = ruleArea(panel, 'Python · HTTPX', data.text, 14);
-      code.readOnly = true;
-      dialog('生成代码', panel, () => { copyText(data.text); return false; }, '复制', {primary: true});
+    const draft = structuredClone(state.draft);
+    const panel = make('section', '', 'request-code');
+    const toolbar = make('div', '', 'workspace-toolbar');
+    const client = networkInput(toolbar, '客户端', 'python-httpx', {});
+    client.disabled = true;
+    const status = make('p', '正在读取客户端…');
+    status.setAttribute('role', 'status');
+    const code = make('pre', '', 'request-code-preview');
+    code.tabIndex = 0;
+    code.setAttribute('aria-label', '生成代码预览');
+    const wrap = workspaceIconButton('自动换行', '\ue25b', () => {
+      const wrapped = code.toggleAttribute('data-wrap');
+      wrap.setAttribute('aria-pressed', String(wrapped));
+    });
+    wrap.setAttribute('aria-pressed', 'false');
+    let generation;
+    let revision = 0;
+    const download = workspaceIconButton('下载代码', '\ue2c4', () =>
+      requestWorkspace(null, {type: 'save_request_code', generation}, (_, error) => {
+        if (error) report(error, true);
+      }));
+    toolbar.append(wrap, download);
+    panel.append(toolbar, status, code);
+    dialog('生成代码', panel, () => {
+      requestWorkspace(null, {type: 'copy_request_code', generation}, (_, error) => {
+        if (error) report(error, true);
+      });
+      return false;
+    }, '复制', {primary: true});
+    const copy = byId('shell-confirm');
+    copy.disabled = download.disabled = true;
+
+    function showSource(text, extension) {
+      const lines = text.split('\n');
+      const rows = document.createDocumentFragment();
+      code.style.setProperty('--request-code-digits', String(lines.length).length + 'ch');
+      const syntax = extension === 'py' ? scriptSyntax.python
+        : extension === 'js' || extension === 'mjs' ? scriptSyntax.javascript
+        : generatedRequestSyntax;
+      let delimiter = '';
+      for (const line of lines) {
+        const row = make('span', '', 'request-code-line');
+        const content = make('span');
+        delimiter = highlightScriptLine(line, syntax, delimiter, content);
+        row.append(content);
+        rows.append(row);
+      }
+      code.replaceChildren(rows);
+      code.scrollTop = code.scrollLeft = 0;
+    }
+
+    function generate() {
+      const current = ++revision;
+      const format = client.value;
+      generation = undefined;
+      code.replaceChildren();
+      status.classList.remove('workspace-error');
+      status.textContent = '正在生成代码…';
+      copy.disabled = download.disabled = true;
+      requestWorkspace(panel, {type: 'request_code', draft, format}, (data, error) => {
+        if (current !== revision) return;
+        status.classList.toggle('workspace-error', Boolean(error));
+        status.textContent = error ?? '';
+        if (error) return;
+        showSource(data.text, client.selectedOptions[0].dataset.extension);
+        generation = data.generation;
+        copy.disabled = download.disabled = false;
+      });
+    }
+    client.addEventListener('change', generate);
+    requestWorkspace(panel, {type: 'request_code_formats'}, (formats, error) => {
+      if (error) {
+        status.textContent = error;
+        status.classList.add('workspace-error');
+        return;
+      }
+      for (const [id, title, extension] of formats) {
+        const option = make('option', title);
+        option.value = id;
+        option.dataset.extension = extension;
+        client.append(option);
+      }
+      client.value = 'python-httpx';
+      client.disabled = false;
+      client.focus();
+      generate();
     });
   }
+
+  const generatedRequestSyntax = {
+    keywords: new Set('as await boolean byte case catch class const def defer else enum extends final for foreach from func fun if import interface let new null package print private public require return static string switch throw try type use val var void while'.split(' ')),
+    tokens: /(?<comment>\/\/.*|#.*)|(?<block>\/\*)|(?<string>["']|\x60)|(?<number>\b(?:0x[\da-f]+|\d+(?:\.\d+)?)\b)|(?<word>[\p{ID_Start}_][\p{ID_Continue}_]*)/giu,
+  };
 
   function openRequestActions(state, event) {
     const {draft} = state;

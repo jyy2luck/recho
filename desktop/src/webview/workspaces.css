@@ -573,6 +573,39 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .composer-documentation .rule-source-editor { min-height: 8rem; }
 .composer-documentation .rule-source-editor textarea::placeholder { font: 13px/20px var(--ui-font); }
 .composer-documentation .rule-source-editor:has(textarea[wrap="off"]) :is(textarea, [data-line]) { white-space: pre; }
+#shell-dialog:has(.request-code) { width: min(860px, calc(100vw - 32px)); border-radius: 12px; }
+#shell-dialog:has(.request-code) > form > :is(header, footer) { padding-inline: 24px; }
+.request-code { display: grid; gap: 8px; }
+.request-code > :is(.workspace-toolbar, p) { margin: 0; }
+.request-code > p:empty { display: none; }
+.request-code .workspace-toolbar > label { margin-inline-end: auto; }
+.request-code-preview {
+  margin: 0;
+  min-height: 200px;
+  height: min(50dvh, 540px);
+  overflow: auto;
+  counter-reset: request-code-line;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  font: 13px/20px var(--code-font);
+  tab-size: 4;
+}
+.request-code-line { display: flex; min-height: 20px; }
+.request-code-line::before {
+  content: counter(request-code-line);
+  counter-increment: request-code-line;
+  box-sizing: content-box;
+  flex: 0 0 var(--request-code-digits, 1ch);
+  padding-inline: 8px;
+  border-inline-end: 1px solid var(--line);
+  background: var(--chrome);
+  color: var(--muted);
+  text-align: end;
+  user-select: none;
+}
+.request-code-line > span { min-width: 0; padding-inline: 8px; }
+.request-code-preview[data-wrap] .request-code-line > span { white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer-performance {
   padding: 8px 12px 16px;
   line-height: 1.5;

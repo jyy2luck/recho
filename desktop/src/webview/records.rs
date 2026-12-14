@@ -1,8 +1,6 @@
 use crate::composer::{
     self,
-    payload::{
-        curl, digest_headers, payload, render, request_code, request_from_curl, request_from_raw,
-    },
+    payload::{curl, digest_headers, payload, render, request_from_curl, request_from_raw},
     protocol::{
         self,
         socket::{Event as SocketEvent, Socket},
@@ -72,6 +70,15 @@ pub(super) enum WorkspaceAction {
     },
     RequestCode {
         draft: Value,
+        #[serde(default)]
+        format: Option<String>,
+    },
+    RequestCodeFormats,
+    SaveRequestCode {
+        generation: u64,
+    },
+    CopyRequestCode {
+        generation: u64,
     },
     CopyScript {
         draft: Value,
@@ -529,11 +536,14 @@ pub(super) async fn workspace(
             composer::collection_settings::apply(&document, &mut draft, None);
             Ok(json!({"text": curl(&draft, &variables)?}))
         }
-        WorkspaceAction::RequestCode { mut draft } => {
+        WorkspaceAction::RequestCodeFormats => Ok(json!(composer::codegen::FORMATS)),
+        WorkspaceAction::RequestCode { mut draft, format } => {
             let document = composer_archive(engine).await?;
             let variables = composer::environments(&document);
             composer::collection_settings::apply(&document, &mut draft, None);
-            Ok(json!({"text":request_code(&draft, &variables)?}))
+            Ok(
+                json!({"text":composer::codegen::generate(&draft, &variables, format.as_deref().unwrap_or("python-httpx"))?}),
+            )
         }
         WorkspaceAction::CopyScript { draft } => {
             Ok(json!({"text":composer::script_share::encode(&draft)?}))
@@ -543,6 +553,8 @@ pub(super) async fn workspace(
         }
         WorkspaceAction::SaveResponse { .. }
         | WorkspaceAction::SaveScript { .. }
+        | WorkspaceAction::SaveRequestCode { .. }
+        | WorkspaceAction::CopyRequestCode { .. }
         | WorkspaceAction::SaveDocumentation { .. }
         | WorkspaceAction::OpenScriptInVscode { .. } => Err("此操作需要桌面窗口".into()),
         WorkspaceAction::PreviewScript { text, target } => {
