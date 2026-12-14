@@ -4,6 +4,7 @@ use recho_core::native::DesktopEngine;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod collection_output;
 mod collection_transfer;
 mod workspace_transfer;
 
@@ -17,6 +18,50 @@ pub(super) enum CollectionAction {
     Open {
         id: String,
     },
+    Detail {
+        id: String,
+    },
+    SaveSettings {
+        id: String,
+        settings: Value,
+        expected: Value,
+    },
+    CreateFolder {
+        name: String,
+        parent: Option<String>,
+    },
+    RenameFolder {
+        id: String,
+        name: String,
+    },
+    DuplicateFolder {
+        id: String,
+        parent: Option<String>,
+    },
+    ClearFolder {
+        id: String,
+    },
+    Move {
+        kind: CollectionNodeKind,
+        id: String,
+        parent: String,
+        anchor: Option<String>,
+        #[serde(default)]
+        after: bool,
+    },
+    CreateRequest {
+        id: String,
+        kind: String,
+    },
+    ImportRequest {
+        id: String,
+        text: String,
+        format: String,
+        url: Option<String>,
+    },
+    PreviewDescription {
+        source: String,
+    },
     Rename {
         id: String,
         name: String,
@@ -29,11 +74,13 @@ pub(super) enum CollectionAction {
     },
     Import {
         text: Option<String>,
+        name: Option<String>,
         #[serde(default)]
         workspace: bool,
     },
     Export {
         id: String,
+        format: Option<String>,
     },
     ExportWorkspace,
     SelectEnvironment {
@@ -44,10 +91,20 @@ pub(super) enum CollectionAction {
     },
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CollectionNodeKind {
+    Folder,
+    Request,
+}
+
 pub(super) async fn collection_action(
     engine: &DesktopEngine,
     action: CollectionAction,
 ) -> Result<Value, String> {
+    if let CollectionAction::PreviewDescription { source } = &action {
+        return Ok(json!({"html":super::rule_workspace::markdown_preview_html(source)}));
+    }
     let response = engine.request("GET", WORKSPACE, Value::Null).await?;
     let previous = &response["document"];
     let mut document = previous.clone();
@@ -65,25 +122,102 @@ pub(super) async fn collection_action(
             );
         }
         CollectionAction::Open { id } => ("collection_api_get", json!({"id":id})),
+        CollectionAction::Detail { id } => {
+            return workspace_entry(&mut document, CatalogKind::Collections, &id);
+        }
+        CollectionAction::SaveSettings {
+            id,
+            settings,
+            expected,
+        } => {
+            let name = id.rsplit('/').next().unwrap_or_default();
+            let result = save_workspace_entry(
+                &mut document,
+                CatalogKind::Collections,
+                Some(&id),
+                &json!({"name":name,"settings":settings}),
+                Some(&expected),
+            )?;
+            store_collection(engine, previous, document).await?;
+            return Ok(result);
+        }
+        CollectionAction::CreateFolder { name, parent } => {
+            ("collection_create", json!({"name":name,"parent":parent}))
+        }
+        CollectionAction::RenameFolder { id, name } => {
+            if name.contains('/') {
+                return Err("集合名称不能包含 /".into());
+            }
+            if Some(name.trim()) == id.rsplit('/').next() {
+                return workspace_entry(&mut document, CatalogKind::Collections, &id);
+            }
+            ("collection_update", json!({"id":id,"name":name}))
+        }
+        CollectionAction::DuplicateFolder { id, parent } => {
+            ("collection_duplicate", json!({"id":id,"parent":parent}))
+        }
+        CollectionAction::ClearFolder { id } => ("collection_clear", json!({"id":id})),
+        CollectionAction::Move {
+            kind,
+            id,
+            parent,
+            anchor,
+            after,
+        } => (
+            match kind {
+                CollectionNodeKind::Folder => "collection_move_folder",
+                CollectionNodeKind::Request => "collection_move_request",
+            },
+            json!({"id":id,"parent":parent,"anchor":anchor,"after":after}),
+        ),
+        CollectionAction::CreateRequest { id, kind } => {
+            if !matches!(kind.as_str(), "http" | "rawHTTP" | "websocket") {
+                return Err("不支持的请求类型".into());
+            }
+            let request = crate::composer::draft(&kind);
+            (
+                "collection_store_request",
+                json!({"collectionId":id,"request":request}),
+            )
+        }
+        CollectionAction::ImportRequest {
+            id,
+            text,
+            format,
+            url,
+        } => {
+            use super::records::{RequestImportFormat, parse_request};
+            let format = match format.as_str() {
+                "curl" => RequestImportFormat::Curl,
+                "raw" => RequestImportFormat::Raw,
+                "auto" => RequestImportFormat::from_clipboard(&text),
+                _ => return Err("不支持的请求导入格式".into()),
+            };
+            let request = parse_request(&text, format, url.as_deref())?;
+            (
+                "collection_store_request",
+                json!({"collectionId":id,"request":request}),
+            )
+        }
+        CollectionAction::PreviewDescription { .. } => unreachable!(),
         CollectionAction::Rename { id, name } => (
             "collection_api_update",
             json!({"id":id,"request":{"name":name.trim()}}),
         ),
         CollectionAction::RemoveRequest { id } => ("collection_api_delete", json!({"id":id})),
-        CollectionAction::RemoveFolder { id } => {
-            if id == crate::composer::DEFAULT_FOLDER {
-                return Err("默认集合无法删除".into());
-            }
-            ("collection_delete", json!({"id":id}))
-        }
-        CollectionAction::Import { text, workspace } => {
+        CollectionAction::RemoveFolder { id } => ("collection_delete", json!({"id":id})),
+        CollectionAction::Import {
+            text,
+            name,
+            workspace,
+        } => {
             let Some(text) = collection_transfer::read(text).await? else {
                 return Ok(Value::Null);
             };
             let result = if workspace {
                 workspace_transfer::import(&mut document, &text)?
             } else {
-                collection_transfer::import(&mut document, &text)?
+                collection_transfer::import_file(&mut document, &text, name.as_deref())?
             };
             engine
                 .request(
@@ -94,8 +228,13 @@ pub(super) async fn collection_action(
                 .await?;
             return Ok(result);
         }
-        CollectionAction::Export { id } => {
-            return collection_transfer::export(&document, &id).await;
+        CollectionAction::Export { id, format } => {
+            return match format.as_deref() {
+                None | Some("recho") => collection_transfer::export(&document, &id).await,
+                Some("markdown") => collection_output::markdown(&document, &id).await,
+                Some("postman") => collection_output::postman(&document, &id).await,
+                Some(_) => Err("不支持的集合导出格式".into()),
+            };
         }
         CollectionAction::ExportWorkspace => {
             return collection_transfer::write(
@@ -107,20 +246,7 @@ pub(super) async fn collection_action(
         CollectionAction::SelectEnvironment { id } => ("environment_select", json!({"id":id})),
         CollectionAction::RemoveEnvironment { id } => ("environment_delete", json!({"id":id})),
     };
-    let (mut result, changed) = mutate(&mut document, operation, &arguments)?;
-    if operation == "collection_delete" {
-        let folder = arguments["id"].as_str().unwrap_or_default();
-        result["requestIDs"] = json!(
-            crate::composer::rows(previous, "collections")
-                .iter()
-                .filter(|entry| collection_transfer::contains(
-                    folder,
-                    crate::composer::text(entry, "folder")
-                ))
-                .map(|entry| &entry["id"])
-                .collect::<Vec<_>>()
-        );
-    }
+    let (result, changed) = mutate(&mut document, operation, &arguments)?;
     if operation == "collection_api_update" {
         let id = &arguments["id"];
         let old_name = previous["collections"]
@@ -137,7 +263,18 @@ pub(super) async fn collection_action(
             }
         }
     }
-    if changed && document != *previous {
+    if changed {
+        store_collection(engine, previous, document).await?;
+    }
+    Ok(result)
+}
+
+async fn store_collection(
+    engine: &DesktopEngine,
+    previous: &Value,
+    document: Value,
+) -> Result<(), String> {
+    if document != *previous {
         engine
             .request(
                 "PUT",
@@ -146,7 +283,7 @@ pub(super) async fn collection_action(
             )
             .await?;
     }
-    Ok(result)
+    Ok(())
 }
 
 pub(super) fn rule_categories(rule: &Value) -> Vec<&'static str> {
@@ -428,6 +565,166 @@ fn apply_rule_edit(rule: &mut Value, mut entry: Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn collection_moves_preserve_order_and_saved_request_links() {
+        let profile = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(profile.path().into(), Some(0))
+            .await
+            .unwrap();
+        let before = engine.request("GET", WORKSPACE, Value::Null).await.unwrap();
+        let mut document = before["document"].clone();
+        document["collectionFolders"] = json!([
+            "Alpha",
+            "Alpha/Sub",
+            "Alpha/Sub/Nested",
+            "Beta",
+            "Beta/Tail",
+            "Beta/Claimed",
+            "Alpha/Claimed"
+        ]);
+        document["collectionSettings"] = json!({"Alpha/Sub":{"description":"kept"}, "Alpha/Sub/Nested":{"headers":"X-Test: kept"}});
+        document["environments"] = json!([{"id":"env","sourceCollection":"Alpha/Sub/Nested"}]);
+        document["collections"] = json!([
+            {"id":"first","folder":"Alpha","request":{"body":"keep"}},
+            {"id":"second","folder":"Beta","request":{}},
+            {"id":"nested","folder":"Alpha/Sub/Nested","request":{"name":"Nested"}}
+        ]);
+        document["requests"] = json!([{"id":"draft","collectionEntryID":"first","body":"edits","unsavedChanges":true}]);
+        store_collection(&engine, &before["document"], document)
+            .await
+            .unwrap();
+        for (kind, id, parent, anchor, after) in [
+            (
+                CollectionNodeKind::Request,
+                "first",
+                "Beta",
+                Some("second"),
+                true,
+            ),
+            (
+                CollectionNodeKind::Folder,
+                "Alpha/Sub",
+                "Beta",
+                Some("Beta/Tail"),
+                false,
+            ),
+            (CollectionNodeKind::Folder, "Beta", "", Some("Alpha"), false),
+        ] {
+            collection_action(
+                &engine,
+                CollectionAction::Move {
+                    kind,
+                    id: id.into(),
+                    parent: parent.into(),
+                    anchor: anchor.map(str::to_owned),
+                    after,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let expected = engine.request("GET", WORKSPACE, Value::Null).await.unwrap();
+        for (kind, id, parent, anchor) in [
+            (
+                CollectionNodeKind::Folder,
+                "Beta/Sub",
+                "Beta/Sub/Nested",
+                None,
+            ),
+            (CollectionNodeKind::Folder, "Beta/Sub", "Beta/Sub", None),
+            (CollectionNodeKind::Folder, "Alpha/Claimed", "Beta", None),
+            (
+                CollectionNodeKind::Folder,
+                "Beta/Sub",
+                "",
+                Some("Beta/Tail"),
+            ),
+            (
+                CollectionNodeKind::Request,
+                "first",
+                "Alpha",
+                Some("second"),
+            ),
+            (CollectionNodeKind::Request, "first", "", None),
+        ] {
+            assert!(
+                collection_action(
+                    &engine,
+                    CollectionAction::Move {
+                        kind,
+                        id: id.into(),
+                        parent: parent.into(),
+                        anchor: anchor.map(str::to_owned),
+                        after: false,
+                    }
+                )
+                .await
+                .is_err()
+            );
+        }
+        let unchanged = engine.request("GET", WORKSPACE, Value::Null).await.unwrap();
+        assert_eq!(unchanged["document"], expected["document"]);
+        engine.stop().await;
+        let reopened = DesktopEngine::start(profile.path().into(), Some(0))
+            .await
+            .unwrap();
+        let data = collection_action(&reopened, CollectionAction::List)
+            .await
+            .unwrap();
+        let folders = data["folders"].as_array().unwrap();
+        let roots: Vec<_> = folders
+            .iter()
+            .filter(|folder| folder["parent"] == "")
+            .map(|folder| &folder["id"])
+            .collect();
+        assert_eq!(roots, [&json!("Beta"), &json!("Alpha")]);
+        let children: Vec<_> = folders
+            .iter()
+            .filter(|folder| folder["parent"] == "Beta")
+            .map(|folder| &folder["id"])
+            .collect();
+        assert_eq!(
+            children,
+            [
+                &json!("Beta/Sub"),
+                &json!("Beta/Tail"),
+                &json!("Beta/Claimed")
+            ]
+        );
+        let beta = folders
+            .iter()
+            .find(|folder| folder["id"] == "Beta")
+            .unwrap();
+        assert_eq!(beta["requests"][0]["id"], "second");
+        assert_eq!(beta["requests"][1]["id"], "first");
+        let saved = reopened
+            .request("GET", WORKSPACE, Value::Null)
+            .await
+            .unwrap();
+        let document = &saved["document"];
+        assert_eq!(
+            document["collectionSettings"]["Beta/Sub"]["description"],
+            "kept"
+        );
+        assert_eq!(
+            document["collectionSettings"]["Beta/Sub/Nested"]["headers"],
+            "X-Test: kept"
+        );
+        assert_eq!(
+            document["environments"][0]["sourceCollection"],
+            "Beta/Sub/Nested"
+        );
+        assert_eq!(
+            document["requests"][0],
+            json!({"id":"draft","collectionEntryID":"first","body":"edits","unsavedChanges":true})
+        );
+        let moved = collection_action(&reopened, CollectionAction::Open { id: "first".into() })
+            .await
+            .unwrap();
+        assert_eq!(moved["request"]["body"], "keep");
+        reopened.stop().await;
+    }
 
     #[test]
     fn rule_edit_preserves_unedited_actions_and_detects_definition_changes() {

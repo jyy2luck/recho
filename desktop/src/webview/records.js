@@ -44,11 +44,19 @@ function initializeRecords({send, dialog, openTab}) {
     return state;
   }
 
-  function open({raw = false, row = null, saved = null, collectionId = null, kind = 'http'} = {}) {
+  function openCollection(collectionId, preview) {
+    const state = [...drafts.values()].find(state => state.draft.collectionEntryID === collectionId);
+    if (!state) return;
+    if (!preview) pin(state.draft.id);
+    activate(state);
+    return state.draft.id;
+  }
+
+  function open({raw = false, row = null, saved = null, collectionId = null, kind = 'http', preview = false} = {}) {
     if (raw || kind === 'raw') kind = 'rawHTTP';
     if (saved) kind = saved.kind ?? kind;
-    const existing = collectionId && [...drafts.values()].find(state => state.draft.collectionEntryID === collectionId);
-    if (existing) { activate(existing); return existing.draft.id; }
+    const existing = collectionId && openCollection(collectionId, preview);
+    if (existing) return existing;
     const draft = {
       id: networkId(), name: requestHost(row?.url, row?.host || undefined),
       kind, url: row?.url ?? '', method: row?.method || 'GET',
@@ -63,7 +71,7 @@ function initializeRecords({send, dialog, openTab}) {
     };
     if (saved) draft.id = networkId();
     if (collectionId) draft.collectionEntryID = collectionId;
-    const state = store(draft, {volatile: Boolean(row?.incognito)});
+    const state = store(draft, {volatile: Boolean(row?.incognito), preview: Boolean(collectionId && preview)});
     if (row && kind === 'http') {
       state.loading = ++nextRequest;
       requests.set(state.loading, state);
@@ -98,8 +106,9 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function entries() {
-    return Array.from(drafts.values(), ({draft, dirty}) => ({
+    return Array.from(drafts.values(), ({draft, dirty, preview}) => ({
       id: draft.id, title: draft.name || '未命名', kind: draft.kind,
+      collectionId: draft.collectionEntryID, preview,
       unsaved: dirty || (draft.kind === 'protobuf' ? !draft.specificationID : !draft.collectionEntryID),
     }));
   }
@@ -115,8 +124,9 @@ function initializeRecords({send, dialog, openTab}) {
   function unmount(nextPanel) {
     if (!editor || editor.panel === nextPanel) return;
     editor.controls?.disposeSplit?.();
+    editor.controls?.closeHistoryMenu?.();
     editor.responseView?.disposeTree?.();
-    editor.historyView?.responseView?.disposeTree?.();
+    disposeHistoryView(editor.historyView);
     editor.historyView = null;
     editor.panel.remove();
     delete editor.panel;
@@ -125,16 +135,26 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function persist(state) {
-    if (state.volatile || state.loading) return;
+    if (state.volatile || state.loading || state.preview) return;
     clearTimeout(state.saveTimer);
     state.saveTimer = setTimeout(() => flush(state), 250);
   }
 
   function markDirty(state) {
+    state.preview = false;
     state.dirty = true;
     state.draft.unsavedChanges = true;
     drawWorkbenchTabs();
     persist(state);
+  }
+
+  function pin(id) {
+    const state = drafts.get(id);
+    if (!state?.preview) return false;
+    state.preview = false;
+    persist(state);
+    drawWorkbenchTabs();
+    return true;
   }
 
   function flush(state, retry = false) {
@@ -186,13 +206,14 @@ function initializeRecords({send, dialog, openTab}) {
     clearTimeout(state.saveTimer);
     clearTimeout(state.grpcTimer);
     state.controls?.disposeSplit?.();
+    state.controls?.closeHistoryMenu?.();
     state.responseView?.disposeTree?.();
-    state.historyView?.responseView?.disposeTree?.();
+    disposeHistoryView(state.historyView);
     if (state.socket) socket(state, {type: 'disconnect'});
     if (state.grpc) grpcCall(state, 'cancel');
     if (state.sending) cancelRequest(state);
     drafts.delete(state.draft.id);
-    if (!state.volatile) requestWorkspace(null, {type: 'close_draft', id: state.draft.id}, (_, error) => {
+    if (!state.volatile && (!state.preview || state.sending || state.response)) requestWorkspace(null, {type: 'close_draft', id: state.draft.id}, (_, error) => {
       if (error) report(error, true);
     });
     if (openTab) {
@@ -221,10 +242,18 @@ function initializeRecords({send, dialog, openTab}) {
     return true;
   }
 
+  function collectionMoved(id, folder) {
+    for (const state of drafts.values()) {
+      if (state.draft.collectionEntryID === id) state.folder = folder;
+    }
+    if (preferences.collection_folders) preferences.collection_folders[id] = folder;
+  }
+
   function collectionChanged(id, name, previousName) {
     for (const state of drafts.values()) {
       if (state.draft.collectionEntryID !== id) continue;
       if (name === undefined) {
+        if (state.preview) { removeDraft(state); continue; }
         delete state.draft.collectionEntryID;
         delete state.originalDraft.collectionEntryID;
         state.folder = undefined;
@@ -279,7 +308,7 @@ function initializeRecords({send, dialog, openTab}) {
     folders.setAttribute('aria-label', '保存位置的子文件夹');
     const creator = make('div', '', 'workspace-toolbar composer-save-create');
     creator.hidden = true;
-    const folderName = networkInput(creator, '文件夹名称', '');
+    const folderName = networkInput(creator, '名称', '');
     const status = make('p', '', 'workspace-error');
     status.setAttribute('role', 'status');
     status.hidden = true;
@@ -307,8 +336,10 @@ function initializeRecords({send, dialog, openTab}) {
       return paths.includes(parent) ? parent : '';
     }
     function showFolders() {
-      const location = currentFolder ? currentFolder.split('/').join(' / ') : '集合根目录';
-      destination.title = destination.textContent = `保存至 ${location}`;
+      const location = currentFolder ? currentFolder.split('/').join(' / ') : '';
+      destination.title = destination.textContent = location ? '保存至 ' + location : '选择集合';
+      addCollection.title = currentFolder ? '新建文件夹' : '新建集合';
+      addCollection.setAttribute('aria-label', addCollection.title);
       goBack.disabled = !currentFolder;
       folders.replaceChildren();
       for (const path of paths) {
@@ -323,7 +354,7 @@ function initializeRecords({send, dialog, openTab}) {
         row.append(folderIcon, make('span', label), chevron);
         folders.append(row);
       }
-      if (!folders.childElementCount) folders.append(make('p', '没有子文件夹', 'muted'));
+      if (!folders.childElementCount) folders.append(make('p', currentFolder ? '没有子文件夹' : '暂无集合', 'muted'));
       updateSubmit();
     }
     function navigateFolder(path, focusPath) {
@@ -336,13 +367,12 @@ function initializeRecords({send, dialog, openTab}) {
     function usePaths(next, selected) {
       paths = next;
       currentFolder = paths.includes(selected) ? selected : '';
-      if (!browsed && !currentFolder) currentFolder = paths.includes('我的集合') ? '我的集合' : paths[0] ?? '';
       showFolders();
     }
     function createCollection() {
       if (busy || !folderName.value.trim()) { folderName.focus(); return; }
       setBusy(true);
-      setStatus('正在创建文件夹…');
+      setStatus(currentFolder ? '正在创建文件夹…' : '正在创建集合…');
       requestWorkspace(null, {type: 'create_collection', name: folderName.value, parent: currentFolder}, (data, error) => {
         if (!error) {
           preferences.folders = data.folders;
@@ -371,6 +401,7 @@ function initializeRecords({send, dialog, openTab}) {
     panel.append(heading, folders, creator, status);
     dialog(newCopy ? '另存 API' : '保存 API', panel, () => {
       if (busy || !name.value.trim() || !paths.includes(currentFolder)) return false;
+      pin(state.draft.id);
       setBusy(true);
       setStatus('正在保存…');
       const action = {type: 'save_api', draft: state.draft, folder: currentFolder, name: name.value, new_copy: newCopy};
@@ -389,6 +420,7 @@ function initializeRecords({send, dialog, openTab}) {
         state.draft = data.draft;
         state.folder = data.folder;
         state.volatile = false;
+        state.preview = false;
         state.dirty = false;
         state.originalDraft = structuredClone(data.draft);
         if (close) removeDraft(state);
@@ -574,9 +606,90 @@ function initializeRecords({send, dialog, openTab}) {
     }
   }
 
+  function mountHistoryMenu(state, toolbar, layout) {
+    const {controls} = state;
+    const list = controls.historyList = make('div', '', 'menu-items capture-tab-menu composer-history-list');
+    list.id = 'composer-history-' + state.draft.id;
+    list.setAttribute('role', 'menu');
+    list.setAttribute('aria-label', '请求记录');
+    list.tabIndex = -1;
+    let listeners;
+    const button = controls.historyButton = workspaceIconButton('请求记录', '\ue889', () => {
+      if (list.hidden) open();
+      else close(true);
+    });
+    button.setAttribute('aria-haspopup', 'menu');
+    button.setAttribute('aria-controls', list.id);
+    const choices = () => [...list.querySelectorAll('button')];
+    function close(restoreFocus = false) {
+      list.hidden = true;
+      button.setAttribute('aria-expanded', 'false');
+      listeners?.abort();
+      if (controls.historyActions === closeRuleTreeMenu) closeRuleTreeMenu?.();
+      controls.historyActions = null;
+      if (restoreFocus) button.focus({preventScroll: true});
+    }
+    controls.positionHistoryMenu = () => {
+      const {right, top, bottom} = button.getBoundingClientRect();
+      const below = innerHeight - bottom - 8;
+      const above = top - 8;
+      list.style.maxHeight = Math.max(0, Math.min(360, Math.max(below, above))) + 'px';
+      const flip = list.offsetHeight > below && above > below;
+      list.style.left = Math.max(4, Math.min(right - list.offsetWidth, innerWidth - list.offsetWidth - 4)) + 'px';
+      list.style.top = (flip ? top - list.offsetHeight - 4 : bottom + 4) + 'px';
+    };
+    function open(last = false) {
+      closeRuleTreeMenu?.();
+      list.hidden = false;
+      button.setAttribute('aria-expanded', 'true');
+      drawRequestHistory(state);
+      const items = choices();
+      const selected = items.find(item => item.getAttribute('aria-current') === 'true');
+      (last ? items.at(-1) ?? list : selected ?? items[0] ?? list).focus({preventScroll: true});
+      listeners = new AbortController();
+      const {signal} = listeners;
+      const outside = event => {
+        if (!list.contains(event.target) && !button.contains(event.target) && !event.target.closest?.('.rule-tree-menu')) close();
+      };
+      document.addEventListener('pointerdown', outside, {signal, capture: true});
+      document.addEventListener('focusin', outside, {signal});
+      document.addEventListener('scroll', event => {
+        if (!list.contains(event.target)) close();
+      }, {signal, capture: true});
+      window.addEventListener('resize', () => close(), {signal});
+    }
+    button.addEventListener('keydown', event => {
+      if (list.hidden && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+        event.preventDefault();
+        open(event.key === 'ArrowUp');
+      }
+    });
+    list.addEventListener('keydown', event => {
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        close(true);
+      } else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        const items = choices();
+        const index = items.indexOf(document.activeElement);
+        const offset = event.key === 'ArrowUp' ? -1 : 1;
+        const next = event.key === 'Home' ? items[0] : event.key === 'End' ? items.at(-1)
+          : items[(index + offset + items.length) % items.length];
+        next?.focus();
+      }
+    });
+    controls.closeHistoryMenu = close;
+    close();
+    toolbar.append(button);
+    layout.append(list);
+  }
+
   function drawRequestHistory(state) {
     const list = state.controls?.historyList;
-    if (!list) return;
+    if (!list || list.hidden) return;
     const focus = list.contains(document.activeElement) && document.activeElement.dataset.request;
     list.replaceChildren();
     if (!requestHistory.size) list.append(make('p', '暂无请求记录', 'workspace-empty muted'));
@@ -585,17 +698,25 @@ function initializeRecords({send, dialog, openTab}) {
       const url = response?.request?.url || draft.url;
       const method = response?.request?.method || draft.method;
       const status = record.pending ? '发送中' : record.error ? '失败' : String(response?.status || '—');
-      const button = workspaceButton('', () => showHistoryRequest(state, record));
+      const duration = response?.duration == null ? '—' : response.duration + ' ms';
+      const size = response?.body_bytes == null ? '—' : formatCaptureSize(response.body_bytes);
+      const button = workspaceButton('', () => {
+        state.controls.closeHistoryMenu();
+        showHistoryRequest(state, record);
+        state.historyView.controls.url.focus({preventScroll: true});
+      });
       button.dataset.request = id;
-      button.title = [method + ' ' + url, record.time.toLocaleString(), record.error || status].join('\n');
+      button.title = [method + ' ' + url, record.time.toLocaleString(), record.error || [status, duration, size].join(' · ')].join('\n');
       button.setAttribute('aria-label', button.title);
-      button.setAttribute('aria-pressed', String(state.historySelection === record));
+      button.setAttribute('role', 'menuitem');
+      button.tabIndex = -1;
+      if (state.historySelection === record) button.setAttribute('aria-current', 'true');
       button.setAttribute('aria-keyshortcuts', 'Shift+F10');
       const code = make('span', status);
       if (record.error || response?.status >= 400) code.dataset.statusTone = 'error';
       else if (response?.status >= 300) code.dataset.statusTone = 'redirect';
       else if (response?.status) code.dataset.statusTone = 'success';
-      button.append(code, make('span', url));
+      button.append(code, make('span', url, 'composer-history-address'), make('span', duration), make('span', size));
       button.addEventListener('contextmenu', event => openHistoryActions(state, record, event));
       button.addEventListener('keydown', event => {
         if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
@@ -605,51 +726,137 @@ function initializeRecords({send, dialog, openTab}) {
       list.append(button);
       if (focus === String(id)) button.focus({preventScroll: true});
     }
+    state.controls.positionHistoryMenu();
   }
 
   function showHistoryRequest(state, record, focusResponse = false) {
-    const sameRecord = state.historySelection === record;
     state.historySelection = record;
-    const {historyDetail, composer} = state.controls ?? {};
+    const {historyDetail, composer, historyButton, historyList, name} = state.controls ?? {};
     if (!historyDetail) return;
-    state.historyView?.responseView?.disposeTree?.();
     composer.hidden = !!record;
     historyDetail.hidden = !record;
-    historyDetail.replaceChildren();
-    for (const button of state.controls.historyList.querySelectorAll('[data-request]')) {
-      button.setAttribute('aria-pressed', String(button.dataset.request === String(record?.id)));
+    for (const button of historyList.querySelectorAll('[data-request]')) {
+      if (button.dataset.request === String(record?.id)) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
     }
+    let view = state.historyView;
     if (!record) {
+      name.parentElement.after(historyButton);
+      disposeHistoryView(view);
       state.historyView = null;
+      historyDetail.replaceChildren();
       return;
     }
-    const {draft, response, progress, error} = record;
-    const sent = response?.request;
+    const {response, progress, error} = record;
+    if (view?.record !== record || view.root !== historyDetail) {
+      disposeHistoryView(view);
+      const previous = view?.record === record ? view : null;
+      historyDetail.replaceChildren();
+      view = state.historyView = createHistoryView(state, record, previous);
+    } else if (view.response?.request !== response?.request) {
+      view.drawRequest();
+    }
+    view.response = response && {...response, downloadable: false};
+    view.progress = progress;
+    view.historyError = error;
+    view.sending = record.pending;
+    if (focusResponse) view.draft.responseTab = '响应体';
+    drawResponse(view);
+    const {results} = view.controls;
+    if (focusResponse) (results.querySelector('[aria-selected="true"]') ?? results).focus({preventScroll: true});
+  }
+
+  function disposeHistoryView(view) {
+    view?.controls.disposeSplit?.();
+    view?.responseView?.disposeTree?.();
+  }
+
+  function createHistoryView(state, record, previous) {
+    const {draft} = record;
+    const raw = draft.kind === 'rawHTTP' ? draft.body ?? '' : null;
+    const boundary = raw?.match(/\r?\n\r?\n/);
+    const head = boundary ? raw.slice(0, boundary.index) : raw;
+    const [start, ...rawHeaders] = head?.split(/\r?\n/) ?? [];
+    const draftMethod = start?.trim().split(/\s+/, 1)[0] || draft.method;
+    const draftHeaders = raw === null ? draft.headers : rawHeaders.join('\r\n');
+    const draftBody = raw === null ? draft.body : boundary ? raw.slice(boundary.index + boundary[0].length) : '';
+    const root = state.controls.historyDetail;
     const toolbar = make('header', '', 'workspace-toolbar');
-    const request = make('p', [sent?.method || draft.method, sent?.url || draft.url].join(' '));
+    const method = make('span', '', 'composer-history-method');
+    const url = make('input');
+    url.type = 'text';
+    url.readOnly = true;
+    url.setAttribute('aria-label', '请求 URL');
     const back = workspaceButton('返回编辑', () => {
       showHistoryRequest(state, null);
       state.controls.url.focus({preventScroll: true});
     });
-    toolbar.append(request, back);
-    const requestView = make('details');
-    requestView.open = true;
-    const original = [sent?.headers ?? draft.headers, sent?.body ?? draft.body].filter(Boolean).join('\n\n');
-    requestView.append(make('summary', '请求报文'), make('pre', original || '—', 'composer-response-text'));
-    if (sent && !sent.complete) requestView.append(make('p', '请求报文预览可能不完整。', 'muted'));
+    toolbar.append(method, url, state.controls.historyButton, back);
     const results = make('section', '', 'composer-results');
     results.setAttribute('aria-label', '响应');
     results.tabIndex = -1;
-    const historyView = state.historyView = {
-      volatile: true, controls: {results},
-      draft: {...draft, responseTab: focusResponse ? '响应体' : sameRecord ? state.historyView?.draft.responseTab : undefined},
-      response: response && {...response, downloadable: false}, progress, events: [], sending: record.pending,
+    const view = {
+      root, record, volatile: true, controls: {results, url}, events: [],
+      draft: {...draft, responseTab: previous?.draft.responseTab},
+      requestShare: previous?.requestShare,
+      requestTab: previous?.requestTab ?? (draft.kind === 'rawHTTP' ? '报文' : '请求头'),
     };
-    historyDetail.append(toolbar, requestView);
-    if (error) historyDetail.append(make('p', error, 'workspace-error'));
-    historyDetail.append(results);
-    drawResponse(historyView);
-    if (focusResponse) (results.querySelector('[aria-selected="true"]') ?? results).focus({preventScroll: true});
+    root.append(toolbar);
+    const request = appendComposerSplit(view, root, results, `composer-history-request-${state.draft.id}`);
+    const choice = workspaceTabList('请求详情');
+    const panel = make('div', '', 'workspace-editor composer-request-content');
+    panel.tabIndex = 0;
+    const tabs = {};
+    function display(name) {
+      view.requestTab = name;
+      for (const [key, tab] of Object.entries(tabs)) selectWorkspaceTab(tab, panel, key === name);
+      view.drawRequest();
+      panel.scrollTop = 0;
+    }
+    for (const name of ['参数', '请求体', '请求头', '报文']) {
+      const tab = tabs[name] = workspaceTab(name, panel, () => display(name), view.requestTab === name);
+      choice.append(tab);
+    }
+    view.drawRequest = () => {
+      const sent = record.response?.request;
+      method.title = method.textContent = sent?.method || draftMethod || '—';
+      url.title = url.value = sent?.url || draft.url;
+      const headers = sent?.headers ?? draftHeaders ?? '';
+      const body = sent?.body ?? draftBody ?? '';
+      const params = [...detailQuery(url.value)];
+      const fields = detailHeaderFields(headers);
+      for (const [label, count] of [['参数', params.length], ['请求头', fields.length]]) {
+        tabs[label].textContent = label;
+        if (count) tabs[label].append(make('span', ` (${count})`, 'composer-tab-count'));
+      }
+      panel.replaceChildren();
+      if (sent && !sent.complete) panel.append(make('p', '请求报文预览可能不完整。', 'muted'));
+      if (view.requestTab === '参数') appendReadOnlyFields(panel, params, '没有查询参数');
+      else if (view.requestTab === '请求头') appendReadOnlyFields(panel, fields, '没有请求头');
+      else if (view.requestTab === '请求体') appendHistoryText(panel, body, '没有请求体');
+      else {
+        const message = !sent && raw !== null ? raw : [headers, body].filter(Boolean).join('\n\n');
+        appendHistoryText(panel, message, '没有请求报文');
+      }
+    };
+    request.append(choice, panel);
+    view.drawRequest();
+    return view;
+  }
+
+  function appendHistoryText(panel, text, empty) {
+    panel.append(text ? make('pre', text, 'composer-response-text') : make('p', empty, 'workspace-empty muted'));
+  }
+
+  function appendReadOnlyFields(panel, fields, empty) {
+    if (!fields.length) { panel.append(make('p', empty, 'workspace-empty muted')); return; }
+    const [table, rows] = workspaceTable(['名称', '值']);
+    for (const [name, value] of fields) {
+      const row = rows.insertRow();
+      row.insertCell().textContent = name;
+      row.insertCell().textContent = value;
+    }
+    panel.append(table);
   }
 
   function refreshRequestHistory(record) {
@@ -714,14 +921,21 @@ function initializeRecords({send, dialog, openTab}) {
         report('已删除请求记录');
       }, '删除', {danger: true})],
     ];
-    ruleTreeMenu({target: state.panel, items: state.controls.historyList}, event, options);
+    const commands = options.map(option => {
+      if (!option) return null;
+      const [label, action, disabled] = option;
+      return [label, () => { state.controls.closeHistoryMenu(true); action(); }, disabled];
+    });
+    ruleTreeMenu({target: state.panel, items: state.controls.historyList}, event, commands);
+    state.controls.historyActions = closeRuleTreeMenu;
   }
 
   function drawComposer(state, target = state.panel?.parentElement) {
     const {draft} = state;
     if (drafts.get(draft.id) !== state) return;
     state.controls?.disposeSplit?.();
-    state.historyView?.responseView?.disposeTree?.();
+    state.controls?.closeHistoryMenu?.();
+    disposeHistoryView(state.historyView);
     const root = make('section', '', 'composer-workspace workspace-editor');
     const toolbar = make('header', '', 'workspace-toolbar');
     state.panel = root;
@@ -729,6 +943,15 @@ function initializeRecords({send, dialog, openTab}) {
     controls.name = bound(state, toolbar, '', 'name');
     controls.name.setAttribute('aria-label', '请求名称');
     controls.name.placeholder = '请求名称';
+    const isHttp = draft.kind === 'http' || draft.kind === 'rawHTTP';
+    if (isHttp) {
+      const layout = make('div', '', 'composer-history-layout');
+      controls.composer = root;
+      controls.historyDetail = make('section', '', 'composer-history-detail');
+      layout.append(root, controls.historyDetail);
+      state.panel = layout;
+      mountHistoryMenu(state, toolbar, layout);
+    }
     const environment = controls.environment = networkInput(toolbar, '环境', '', {'': '无环境'});
     drawEnvironment(environment);
     environment.addEventListener('change', () => requestWorkspace(null, {type: 'select_environment', id: environment.value}, (data, error) => {
@@ -756,17 +979,7 @@ function initializeRecords({send, dialog, openTab}) {
     if (results) drawResponse(state);
     if (results && draft.kind !== 'http') root.append(results);
     refreshComposerStatus(state);
-    if (draft.kind === 'http' || draft.kind === 'rawHTTP') {
-      const layout = make('div', '', 'composer-history-layout');
-      const sidebar = make('aside', '', 'composer-history-sidebar');
-      sidebar.setAttribute('aria-label', '请求记录');
-      controls.historyList = make('div', '', 'composer-history-list');
-      sidebar.append(make('h3', '请求记录'), controls.historyList);
-      controls.composer = root;
-      controls.historyDetail = make('section', '', 'composer-history-detail');
-      layout.append(sidebar, root, controls.historyDetail);
-      state.panel = layout;
-      drawRequestHistory(state);
+    if (isHttp) {
       showHistoryRequest(state, state.historySelection ?? null);
     }
     if (!openTab && editor === state) showWorkbenchPanel(state.panel);
@@ -844,9 +1057,34 @@ function initializeRecords({send, dialog, openTab}) {
       return;
     }
     root.classList.add('composer-http');
+    const request = appendComposerSplit(state, root, results, `composer-request-${state.draft.id}`);
+    const choice = workspaceTabList('请求编辑器');
+    const panel = make('div', '', 'workspace-editor composer-request-content');
+    const tabs = {'参数': drawParameters, '请求体': drawBody, '请求头': drawHeaders, '脚本': drawScripts,
+      '授权': drawAuthorization, '文档': drawDocumentation,
+      '设置': drawHttpSettings};
+    state.controls.requestTabs = {};
+    function display(name) {
+      state.draft.editorTab = name;
+      for (const [key, tab] of Object.entries(state.controls.requestTabs)) selectWorkspaceTab(tab, panel, key === name);
+      panel.replaceChildren();
+      tabs[name](state, panel);
+      panel.scrollTop = 0;
+      persist(state);
+    }
+    for (const name of Object.keys(tabs)) {
+      const tab = state.controls.requestTabs[name] = workspaceTab(name, panel, () => display(name));
+      choice.append(tab);
+    }
+    request.append(choice, panel);
+    updateComposerCounts(state);
+    display(tabs[state.draft.editorTab] ? state.draft.editorTab : '参数');
+  }
+
+  function appendComposerSplit(state, root, results, requestId) {
     const split = make('div', '', 'composer-split');
     const request = make('section', '', 'composer-request');
-    request.id = `composer-request-${state.draft.id}`;
+    request.id = requestId;
     const divider = make('div', '', 'pane-divider composer-divider');
     const handle = make('div', '', 'pane-resize');
     handle.setAttribute('role', 'separator');
@@ -884,28 +1122,7 @@ function initializeRecords({send, dialog, openTab}) {
       return total * state.requestShare / 100;
     }, 1, () => stacked() ? 'y' : 'x');
     handle.addEventListener('dblclick', () => position(state.requestShare = 50));
-
-    const choice = workspaceTabList('请求编辑器');
-    const panel = make('div', '', 'workspace-editor composer-request-content');
-    const tabs = {'参数': drawParameters, '请求体': drawBody, '请求头': drawHeaders, '脚本': drawScripts,
-      '授权': drawAuthorization, '文档': drawDocumentation,
-      '设置': drawHttpSettings};
-    state.controls.requestTabs = {};
-    function display(name) {
-      state.draft.editorTab = name;
-      for (const [key, tab] of Object.entries(state.controls.requestTabs)) selectWorkspaceTab(tab, panel, key === name);
-      panel.replaceChildren();
-      tabs[name](state, panel);
-      panel.scrollTop = 0;
-      persist(state);
-    }
-    for (const name of Object.keys(tabs)) {
-      const tab = state.controls.requestTabs[name] = workspaceTab(name, panel, () => display(name));
-      choice.append(tab);
-    }
-    request.append(choice, panel);
-    updateComposerCounts(state);
-    display(tabs[state.draft.editorTab] ? state.draft.editorTab : '参数');
+    return request;
   }
 
   function importUrlCurl(state, text) {
@@ -1539,8 +1756,13 @@ function initializeRecords({send, dialog, openTab}) {
     view.disposeTree = null;
     root.replaceChildren();
     const response = state.response;
+    if (state.historyError) {
+      const error = make('p', state.historyError, 'workspace-error composer-history-error');
+      error.setAttribute('role', 'status');
+      root.append(error);
+    }
     if (!response && !state.progress && !state.events.length) {
-      if (state.draft.kind === 'http') {
+      if (!state.historyError && (state.draft.kind === 'http' || state.record)) {
         root.setAttribute('aria-label', '响应');
         root.append(make('p', state.sending ? '正在等待响应…' : '尚未收到响应', 'workspace-empty muted'));
       }
@@ -1610,16 +1832,9 @@ function initializeRecords({send, dialog, openTab}) {
       drawPerformance(body, response);
     } else {
       const value = choices[tab] || '';
-      const fields = tab === '响应头' ? detailHeaderFields(value) : [];
-      if (fields.length) {
+      if (tab === '响应头') {
         if (response.truncated && response.body_truncated === false) body.append(make('p', '响应头预览已截断。'));
-        const [table, rows] = workspaceTable(['名称', '值']);
-        for (const [name, value] of fields) {
-          const row = rows.insertRow();
-          row.insertCell().textContent = name;
-          row.insertCell().textContent = value;
-        }
-        body.append(table);
+        appendReadOnlyFields(body, detailHeaderFields(value), '没有响应头');
       } else body.append(make('pre', value || '—', 'composer-response-text'));
       const copy = workspaceIconButton('复制', '\ue14d', () => copyText(value));
       copy.disabled = !value;
@@ -1691,7 +1906,7 @@ function initializeRecords({send, dialog, openTab}) {
       drawGrpcMethods(state);
       controls.grpcMethod.addEventListener('change', () => {
         state.draft.grpcMethod = controls.grpcMethod.value;
-        persist(state);
+        if (!pin(state.draft.id)) persist(state);
         refreshComposerStatus(state);
       });
       const body = bound(state, root, '请求消息 JSON', 'body', 'lines');
@@ -2057,6 +2272,6 @@ function initializeRecords({send, dialog, openTab}) {
     refreshComposerStatus(state);
   }
 
-  return {open, entries, mount, close, save, openProto, openComparison, receive, prepare,
-    saveActive, closeActive, importText, flushPending, collectionChanged, unmount};
+  return {open, openCollection, pin, entries, mount, close, save, openProto, openComparison, receive, prepare,
+    saveActive, closeActive, importText, flushPending, collectionChanged, collectionMoved, unmount};
 }

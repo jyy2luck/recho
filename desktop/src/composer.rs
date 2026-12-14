@@ -10,7 +10,6 @@ pub(crate) mod protocol;
 pub(crate) mod script_share;
 use payload::curl;
 
-pub(super) const DEFAULT_FOLDER: &str = "我的集合";
 const VERSIONS: [&str; 4] = ["AUTO", "HTTP/1.1", "HTTP/2", "HTTP/3"];
 const RAW_BODY: &str = "GET / HTTP/1.1\r\nUser-Agent: recho/0.1.0\r\n\r\n";
 const PYTHON_SCRIPT: &str = "def onRequest(context, request):\n    return request\n\ndef onResponse(context, response):\n    return response\n";
@@ -189,16 +188,14 @@ pub(super) fn folders(document: &Value) -> Vec<String> {
     let mut values = rows(document, "collectionFolders")
         .iter()
         .filter_map(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
         .map(str::to_owned)
         .collect::<Vec<_>>();
     for entry in rows(document, "collections") {
         let folder = text(entry, "folder");
-        if !folder.is_empty() && !values.iter().any(|item| item == folder) {
+        if !folder.trim().is_empty() && !values.iter().any(|item| item == folder) {
             values.push(folder.into());
         }
-    }
-    if values.is_empty() {
-        values.push(DEFAULT_FOLDER.into());
     }
     values
 }

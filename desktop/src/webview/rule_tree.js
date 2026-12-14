@@ -994,7 +994,7 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
     buttons = [];
     for (const choice of choices) {
       if (!choice) { menu.append(make('hr')); continue; }
-      const [label, action, disabled, icon] = choice;
+      const [label, action, disabled, icon, shortcut] = choice;
       const nested = Array.isArray(action);
       const button = workspaceButton(label, () => {
         if (nested) {
@@ -1014,6 +1014,7 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
         arrow.setAttribute('aria-hidden', 'true');
         button.append(arrow);
       }
+      if (shortcut) button.append(make('kbd', shortcut, 'menu-shortcut'));
       button.setAttribute('role', 'menuitem');
       button.disabled = Boolean(disabled);
       menu.append(button);

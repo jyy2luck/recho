@@ -175,7 +175,7 @@ mod tests {
     use super::*;
 
     fn workspace() -> Value {
-        json!({"requests":[],"collections":[],"collectionFolders":[composer::DEFAULT_FOLDER],"environments":[],"specifications":[]})
+        json!({"requests":[],"collections":[],"collectionFolders":[],"environments":[],"specifications":[]})
     }
 
     #[test]

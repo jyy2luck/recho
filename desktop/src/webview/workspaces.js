@@ -204,7 +204,12 @@ function renderWorkspaceCatalog(kind, target, title = workspaceCatalogNames[kind
   const next = workspaceButton('下一页', () => loadWorkspaceCatalog(view, view.offset + 200));
   const toolbar = make('header', '', 'workspace-toolbar');
   toolbar.append(make('h2', title), workspaceButton('刷新', () => loadWorkspaceCatalog(view, view.offset)), state);
-  if (kind === 'collections' || kind === 'environments') toolbar.append(workspaceButton(kind === 'collections' ? '新建集合' : '新建环境', () => editWorkspaceCatalog(view, null)));
+  if (kind === 'collections') {
+    const create = workspaceButton('新建集合', () => collections.create());
+    create.classList.add('collection-create-fallback');
+    toolbar.append(create);
+  }
+  if (kind === 'environments') toolbar.append(workspaceButton('新建环境', () => editWorkspaceCatalog(view, null)));
   if (kind === 'rules') {
     const categories = selectOptions([['', '全部'], ['rewrite', '重写'], ['breakpoint', '断点'], ['script', '脚本']], category);
     categories.setAttribute('aria-label', '规则类型');
@@ -240,7 +245,9 @@ function drawWorkspaceCatalog(view) {
     const row = view.body.insertRow();
     if (view.kind === 'library') row.insertCell().textContent = item.name || item.id;
     else {
-      const name = workspaceButton(item.name || item.id, () => inspectWorkspaceCatalog(view, item.id));
+      const label = item.name || item.id;
+      const name = view.kind === 'collections' ? collections.folderButton(label, item.id)
+        : workspaceButton(label, () => inspectWorkspaceCatalog(view, item.id));
       name.className = 'workspace-row-name';
       row.insertCell().append(name);
     }
@@ -322,6 +329,11 @@ function collectionSettingsFields(form, settings) {
   const description = ruleArea(form, '集合说明', settings.description ?? '', 4);
   const headers = ruleArea(form, '公共 HTTP 请求头（每行 名称: 值）', settings.headers ?? '', 3);
   const parameters = ruleArea(form, '公共 HTTP 查询参数（每行 名称=值）', settings.parameters ?? '', 3);
+  const readAuth = collectionAuthorizationFields(form, settings);
+  return () => ({...settings, description: description.value, headers: headers.value, parameters: parameters.value, ...readAuth()});
+}
+
+function collectionAuthorizationFields(form, settings) {
   const auth = networkInput(form, '公共 HTTP 授权', settings.authorizationType ?? 'Inherit',
     {Inherit: '继承父集合', '无': '无', Basic: 'Basic', Bearer: 'Bearer', Digest: 'Digest', 'API Key': 'API Key'});
   const user = networkInput(form, '用户名', settings.authorizationUser);
@@ -336,7 +348,7 @@ function collectionSettingsFields(form, settings) {
   }
   auth.addEventListener('change', updateAuth);
   updateAuth();
-  return () => ({description: description.value, headers: headers.value, parameters: parameters.value,
+  return () => ({
     authorizationType: auth.value, authorizationUser: user.parentElement.hidden ? '' : user.value,
     authorizationSecret: secret.parentElement.hidden ? '' : secret.value,
     authorizationLocation: location.parentElement.hidden ? '' : location.value});

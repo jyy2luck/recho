@@ -242,6 +242,15 @@ function copyText(text) {
 document.addEventListener('contextmenu', event => {
   if (!event.target.isContentEditable && !event.target.closest('input, textarea')) event.preventDefault();
 });
+for (const type of ['dragover', 'drop']) {
+  document.addEventListener(type, event => {
+    if (event.dataTransfer && Array.from(event.dataTransfer.types).includes('Files') &&
+        !event.target.closest('.collection-import-drop')) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'none';
+    }
+  });
+}
 function dialog(title, content, confirm, label = '确定', {danger = false, primary = false} = {}) {
   const modal = byId('shell-dialog');
   if (modal.open) modal.close();
@@ -382,7 +391,7 @@ const settings = initializeSettings({
   send, openCertificates: () => certificates.open(), openPage: () => navigate('settings'),
   saveTheme: setThemePreference,
 });
-const records = initializeRecords({ send, dialog, openTab: id => openWorkbenchTab('composer', id) });
+const records = initializeRecords({ send, dialog, openTab: openComposerTab });
 const library = initializeLibrary();
 const collections = initializeCollections();
 const presets = initializePresets({ send, getConditions: () => captureConditions(true), applyConditions, dialog, report, copyText });
@@ -513,6 +522,8 @@ const newTabItems = [
 ];
 const tabs = createTabLayout();
 const tabPanels = new Map();
+const collectionPreviews = new Set();
+const collectionSidebars = [];
 const trafficLayouts = new Map();
 const layoutRoot = byId('workspace-layout');
 const trafficRoot = byId('workspace');
@@ -540,10 +551,36 @@ function isTrafficTab(key) {
   return key?.startsWith('capture:') || key?.startsWith('history:');
 }
 
-function openWorkbenchTab(kind, id = '') {
+function openWorkbenchTab(kind, id = '', preview = false) {
   const key = kind + ':' + (id ?? '');
+  const openingPreview = preview && tabs.groupOf(key) < 0;
+  if (kind === 'collection') {
+    if (openingPreview) collectionPreviews.add(key);
+    else if (!preview) collectionPreviews.delete(key);
+  }
+  let previous;
+  if (openingPreview) {
+    const requestPreviews = new Set(records.entries().filter(entry => entry.preview).map(entry => 'composer:' + entry.id));
+    previous = tabs.groups[tabs.focused].tabs.find(tab => collectionPreviews.has(tab) || requestPreviews.has(tab));
+  }
   tabs.open(key);
+  if (previous) {
+    tabs.move(key, tabs.focused, previous);
+    const [kind, id] = readTab(previous);
+    if (kind === 'composer') return records.close(id);
+    discardTab(previous);
+  }
   refreshWorkbench();
+}
+
+function openComposerTab(id) {
+  openWorkbenchTab('composer', id, records.entries().some(entry => entry.id === id && entry.preview));
+}
+
+function pinWorkbenchTab(key) {
+  const [kind, id] = readTab(key);
+  if (kind === 'composer') records.pin(id);
+  if (collectionPreviews.delete(key)) drawWorkbenchTabs();
 }
 
 function tabTitle(key) {
@@ -555,8 +592,9 @@ function tabTitle(key) {
   if (kind === 'history') return [id || '全部历史'];
   if (kind === 'composer') {
     const entry = records.entries().find(entry => entry.id === id);
-    return [entry?.title || '未命名', undefined, entry?.unsaved];
+    return [entry?.title || '未命名', undefined, entry?.unsaved, entry?.preview];
   }
+  if (kind === 'collection') return [collections.folder(id)?.name ?? id.split('/').at(-1), undefined, false, collectionPreviews.has(key)];
   if (kind === 'library') return ['书签与对比池'];
   return [pageNames[id]];
 }
@@ -577,8 +615,8 @@ function setCaptureTabCount(tab, count) {
 function drawWorkbenchTabs() {
   const signature = JSON.stringify(tabs.groups.map(({tabs: keys, active}) =>
     [active, keys.map(key => {
-      const [title, , unsaved] = tabTitle(key);
-      return [key, title, unsaved];
+      const [title, , unsaved, preview] = tabTitle(key);
+      return [key, title, unsaved, preview];
     })]));
   if (signature === currentTabsSignature) return;
   currentTabsSignature = signature;
@@ -591,10 +629,11 @@ function drawWorkbenchTabs() {
     bar.replaceChildren();
     for (const key of group?.tabs ?? []) {
       const [kind, id] = readTab(key);
-      const [title, count, unsaved] = tabTitle(key);
+      const [title, count, unsaved, preview] = tabTitle(key);
       const selected = group.active === key;
       const row = make('div', '', 'workbench-tab view-tab' + (selected ? ' active' : ''));
       row.dataset.tabId = key;
+      row.toggleAttribute('data-preview', preview === true);
       row.setAttribute('role', 'presentation');
       const control = button(title, 'workbench-tab', key);
       control.dataset.title = title;
@@ -616,6 +655,7 @@ function drawWorkbenchTabs() {
       if (kind === 'capture') control.addEventListener('dblclick', () => renameGroup(id));
       row.append(control);
       if (unsaved) control.setAttribute('aria-label', `${title}，未保存`);
+      else if (preview) control.setAttribute('aria-label', `${title}，预览`);
       if (key !== defaultTab) {
         const close = button('', 'close-workbench-tab', key);
         close.className = 'workbench-tab-close';
@@ -627,7 +667,9 @@ function drawWorkbenchTabs() {
       bar.append(row);
     }
     bar.scrollLeft = scroll;
-    if (focused) [...bar.querySelectorAll('[role="tab"]')].find(tab => tab.dataset.value === focused)?.focus({preventScroll: true});
+    if (focused && index === tabs.focused) {
+      [...bar.querySelectorAll('[role="tab"]')].find(tab => tab.dataset.value === focused)?.focus({preventScroll: true});
+    }
   }
 }
 
@@ -656,21 +698,45 @@ function mountWorkspacePage(key, host, ruleOptions) {
       if (id === 'settings') settings.mount(panel);
       else if (id === 'rules' && ruleOptions) renderRules(panel, ruleOptions);
       else renderWorkspace(id, panel);
-      if (id === 'collections' || id === 'environments') {
-        const sidebar = make('aside', '', 'document-sidebar');
-        sidebar.dataset.kind = id;
-        sidebar.classList.add('collection-sidebar');
-        const wrapper = make('div', '', 'document-catalog');
-        panel.replaceWith(wrapper);
-        wrapper.append(sidebar, panel);
-        collections.render(sidebar, id);
-        collections.refresh();
-      }
+    } else if (kind === 'collection') {
+      panel.disposeCollection = mountCollectionDetail(panel, id);
+    }
+    if (kind === 'page' && id === 'environments') {
+      const sidebar = make('aside', '', 'document-sidebar collection-sidebar');
+      sidebar.dataset.kind = id;
+      const wrapper = make('div', '', 'document-catalog');
+      panel.replaceWith(wrapper);
+      wrapper.append(sidebar, panel);
+      collections.render(sidebar, id);
+      collections.refresh();
     }
   }
   const workspace = panel.closest('.document-catalog') ?? panel;
   keepPanel(workspace, host);
   if (kind === 'composer') records.mount(id, panel);
+}
+
+function updateCollectionSidebar(host, key, pane) {
+  const [kind, id] = readTab(key ?? '');
+  const visible = kind === 'composer' || kind === 'collection' || kind === 'page' && id === 'collections';
+  host.toggleAttribute('data-collection', visible);
+  let sidebar = collectionSidebars[pane];
+  if (!visible) {
+    if (sidebar) sidebar.hidden = true;
+    return;
+  }
+  if (!sidebar) {
+    sidebar = make('aside', '', 'document-sidebar collection-sidebar');
+    sidebar.dataset.kind = 'collections';
+    sidebar.setAttribute('aria-label', '集合目录');
+    host.prepend(sidebar);
+    collectionSidebars[pane] = sidebar;
+    collections.render(sidebar, 'collections');
+    collections.refresh();
+  }
+  sidebar.hidden = false;
+  const request = kind === 'composer' ? records.entries().find(entry => entry.id === id)?.collectionId : '';
+  collections.selectDirectory(sidebar, kind === 'collection' ? id : '', request ?? '');
 }
 
 function refreshWorkbench(ruleOptions) {
@@ -694,6 +760,7 @@ function refreshWorkbench(ruleOptions) {
   for (const index of [0, 1]) {
     const host = byId('workbench-pane-' + index);
     const key = cases[index];
+    updateCollectionSidebar(host, key, index);
     if (key === mainTraffic && key) {
       keepPanel(trafficRoot, host);
       activateTraffic(key);
@@ -722,14 +789,44 @@ function renderWorkbenchTabs() {
   refreshWorkbench();
 }
 
-function discardTab(key) {
+function discardTabPanel(key) {
   const panel = tabPanels.get(key);
   if (panel) {
     for (const view of ruleViews) if (view.target === panel) ruleViews.delete(view);
+    panel.disposeCollection?.();
     (panel.closest('.document-catalog') ?? panel).remove();
     tabPanels.delete(key);
   }
+}
+
+function discardTab(key) {
+  collectionPreviews.delete(key);
+  discardTabPanel(key);
   tabs.close(key);
+}
+
+function updateCollectionTabs(id, destination, includeRoot = true) {
+  for (const key of tabs.groups.flatMap(group => group.tabs)) {
+    const [kind, path] = readTab(key);
+    if (kind !== 'collection' || !(includeRoot && path === id || path.startsWith(`${id}/`))) continue;
+    if (!destination) {
+      discardTab(key);
+      continue;
+    }
+    const group = tabs.groups[tabs.groupOf(key)];
+    const nextId = destination + path.slice(id.length);
+    const replacement = 'collection:' + nextId;
+    if (collectionPreviews.delete(key)) collectionPreviews.add(replacement);
+    const panel = tabPanels.get(key);
+    if (panel) {
+      tabPanels.delete(key);
+      tabPanels.set(replacement, panel);
+      panel.renameCollection(nextId);
+    }
+    group.tabs[group.tabs.indexOf(key)] = replacement;
+    if (group.active === key) group.active = replacement;
+  }
+  refreshWorkbench();
 }
 
 function focusTab(key) {
@@ -775,11 +872,13 @@ function closeWorkbenchTab(key) {
 
 function moveWorkbenchTab(key) {
   if (!tabs.move(key, 1 - tabs.groupOf(key))) return;
+  pinWorkbenchTab(key);
   refreshWorkbench();
   focusTab(key);
 }
 
 installTabDragging(layoutRoot, tabs, key => {
+  pinWorkbenchTab(key);
   refreshWorkbench();
   focusTab(key);
 });
@@ -2004,7 +2103,9 @@ function importClipboard(message) {
   function importText(text) {
     let value;
     try { value = JSON.parse(text.trim()); } catch { /* cURL and invalid JSON are handled by the request importer. */ }
-    if (value?.format === 'recho-collection' || typeof value?.info?.schema === 'string') collections.importCollection(text);
+    if (value?.format === 'recho-collection' || typeof value?.info?.schema === 'string' ||
+        value?.openapi || value?.swagger || value?.log?.entries || value?.__export_format ||
+        value?.type === 'collection.insomnia.rest/5.0') collections.importCollection(text);
     else records.importText(text);
   }
   if (message.text?.trim()) return importText(message.text);
@@ -2187,7 +2288,7 @@ window.rechoReceive = message => {
     case 'menu_action': return action(message.name, message.value ?? undefined);
     case 'window_close_requested': return closeWindow();
     case 'close_failed': closePending = false; return report(message.message, true);
-    case 'clipboard_read': return importClipboard(message);
+    case 'clipboard_read': return message.collection_id ? collections.paste(message) : importClipboard(message);
     case 'window_maximized': {
       byId('window-resize').hidden = message.maximized;
       const control = document.querySelector('[data-action="window-maximize"]');

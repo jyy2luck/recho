@@ -179,6 +179,17 @@ tr.capture-row.selected td:first-child { box-shadow: inset 3px 0 var(--accent); 
 .view-list button { display: flex; width: 100%; margin-bottom: 4px; justify-content: flex-start; padding: 7px 9px; background: transparent; border-color: transparent; }
 .view-list button[aria-pressed=true] { background: var(--active); color: var(--green); font-weight: 600; }
 .view-list .list-heading { margin: 0 8px 8px; color: var(--muted); }
+.collection-demo .view-list input { width: 100%; min-width: 0; margin-bottom: 8px; }
+.collection-demo .view-list button[aria-current="page"] { background: var(--active); }
+.view-list .demo-tree-row { display: grid; align-items: center; gap: 6px; padding: 0; margin: 0; min-height: 26px; }
+.collection-demo .demo-tree-row { grid-template-columns: 20px 52px minmax(0, 1fr); }
+.demo-tree-row > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.demo-tree-branch { margin-inline-start: 15px; border-inline-start: 1px solid var(--line); }
+.demo-tree-method { font: 12px var(--mono); color: var(--muted); }
+.tab.is-preview .tab-name { font-style: italic; }
+.collection-demo-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 16px; }
+.collection-demo-overview button { display: flex; width: 100%; justify-content: space-between; margin-bottom: 4px; }
+.collection-demo textarea { width: 100%; }
 .view-detail { padding: 13px 18px; min-width: 0; }
 .view-detail h2 { font-size: 14px; margin: 5px 0 13px; }
 .rule-card { padding: 13px; margin: 0 0 10px; border: 1px solid var(--line); border-radius: 7px; }
@@ -778,6 +789,12 @@ const seed = [
 const workflows = ["手动归档", "自动归档", "无痕抓包"];
 const protocols = ["HTTP", "HTTP 报文", "WebSocket", "gRPC", "Protobuf 规范", "临时捕获"];
 const ruleGroups = ["开发环境", "模拟响应"];
+const exampleCollections = [
+  { name: "项目 API", request: "GET 项目列表", description: "管理项目与成员。" },
+  { name: "监控 API", request: "GET 健康检查", description: "检查服务状态。" },
+  { name: "项目归档", parent: 0, description: "整理已归档的项目接口。" }
+];
+let collectionQuery = "";
 const live = { label: "调试", icon: tabsById.capture.icon, type: "capture", rows: [...seed], selected: 134, query: "", facets: {}, filter: "", inspect: true };
 let current = "capture";
 let split = false;
@@ -977,7 +994,11 @@ function rules() {
 function composer(tab) {
   if (tab.label === "Protobuf 规范") return `<div class="view">${toolbar(tab.label)}<div class="view-detail"><textarea aria-label="Protobuf 规范" rows="12" cols="45" placeholder="syntax = &quot;proto3&quot;;">${esc(tab.body || "")}</textarea></div></div>`;
   const sent = tab.sent ? `<section class="view-detail"><h2>示例响应</h2>${jsonView({ ok: true, url: tab.url })}</section>` : "";
-  return `<div class="view">${toolbar(tab.label)}
+  const history = popup("demo-request-history-" + focusedPane, icon("history", true),
+    tab.sent ? button("200 · 24 ms · 480 B", 'data-demo-history', "history") : '<p class="popover-label">暂无请求记录</p>',
+    "demo-request-history", "请求记录");
+  if (tab.history) return `<div class="view">${toolbar(tab.method + " " + esc(tab.url), history + button("返回编辑", 'data-demo-history'))}${sent}</div>`;
+  return `<div class="view">${toolbar(esc(tab.label), history)}
     <form class="composer-form">
       <select aria-label="请求方法">${["GET", "POST", "PUT", "PATCH", "DELETE"].map((method) => `<option ${tab.method === method ? "selected" : ""}>${method}</option>`).join("")}</select>
       <input name="request-url" type="text" value="${esc(tab.url)}" placeholder="输入请求 URL" aria-label="请求 URL" required>
@@ -986,6 +1007,54 @@ function composer(tab) {
     ${localTabs("请求编辑器", ["参数", "请求头", "请求体"], tab.editor || "参数", "editor")}
     <div class="view-detail"><textarea name="composer-text" aria-label="${tab.editor || "参数"}" rows="4" cols="45" placeholder="${tab.editor || "参数"}">${esc(tab.parts?.[tab.editor || "参数"] || "")}</textarea></div>
     ${sent}</div>`;
+}
+
+function collectionExamples(selected, requestSelected) {
+  const query = collectionQuery.trim().toLowerCase();
+  const folderRow = (index, expanded = false) => {
+    const {name, request} = exampleCollections[index];
+    const arrow = expanded ? icon("expand_more", true) : "<span></span>";
+    return button(`${arrow}${icon(expanded ? "folder_open" : "folder", true)}<span>${name} (${Number(Boolean(request))})</span>`,
+      `class="demo-tree-row" data-open-collection="${index}"${selected === index ? ' aria-current="page"' : ""}`);
+  };
+  return exampleCollections.map(({ name, request, parent }, index) => {
+    if (parent !== undefined) return "";
+    const children = exampleCollections.flatMap((child, childIndex) =>
+      child.parent === index && (name + " " + child.name).toLowerCase().includes(query) ? [folderRow(childIndex)] : []);
+    if ((name + " " + request).toLowerCase().includes(query)) {
+      children.push(button(`<span></span><span class="demo-tree-method">GET</span><span>${request.slice(4)}</span>`,
+        `class="demo-tree-row" data-demo-request="${index}"${requestSelected === index ? ' aria-current="page"' : ""}`));
+    }
+    return children.length ? folderRow(index, true) + `<div class="demo-tree-branch">${children.join("")}</div>` : "";
+  }).join("") || '<p class="muted">没有匹配的集合或请求</p>';
+}
+
+function collectionDemo(tab) {
+  const selected = tab.collection;
+  const example = exampleCollections[selected];
+  const section = tab.section ?? "概览";
+  const settings = {
+    "参数": "公共 HTTP 查询参数（每行 名称=值）", "请求头": "公共 HTTP 请求头（每行 名称: 值）",
+    "脚本": "集合 JavaScript", "授权": "公共 HTTP 授权"
+  };
+  let detail = '<p class="view-note">选择一个集合打开详情。</p>';
+  if (example) {
+    const configuration = `<label>${settings[section]}<textarea rows="5" data-collection-setting>${esc(tab.settings?.[section] ?? "")}</textarea></label>`;
+    const overview = `<div class="collection-demo-overview"><section><h2>API 请求</h2>
+      ${[0, 1, 2].map(index => button("新建 " + protocols[index], `data-new="${index}"`, "add")).join("")}
+      </section><section><h2>集合说明</h2><p>${example.description}</p></section></div>`;
+    detail = toolbar(example.name) + localTabs("集合设置", ["概览", ...Object.keys(settings)], section, "collection-section") +
+      `<div class="view-detail" role="tabpanel" aria-label="${section}">${section === "概览" ? overview : configuration}</div>`;
+  }
+  return collectionLayout(tab, detail);
+}
+
+function collectionLayout(tab, detail) {
+  return `<div class="view collection-demo"><div class="view-split">
+    <aside class="view-list" aria-label="集合目录"><div class="list-heading">集合</div>
+      <input data-collection-search type="search" aria-label="搜索集合、文件夹和请求" placeholder="搜索集合、文件夹和请求" value="${esc(collectionQuery)}">
+      <div data-collection-list>${collectionExamples(tab.collection, tab.collectionRequest)}</div></aside>
+    <section>${detail}</section></div></div>`;
 }
 
 function renderPanel(target = panel, id = current) {
@@ -998,14 +1067,28 @@ function renderPanel(target = panel, id = current) {
   target.className = "pane-content sheet";
   const renderers = {
     rules,
-    composer: () => composer(tab),
+    composer: () => collectionLayout(tab, composer(tab)),
     history: () => `<div class="view">${toolbar("历史") }<div class="view-detail">${archived.length ? keyValues(archived.map((count, index) => ["归档 " + (index + 1), count + " 条捕获记录"])) : '<div class="muted">暂无归档记录</div>'}</div></div>`,
-    collections: () => `<div class="view">${toolbar("集合", button("新建 HTTP", 'data-new="0"', "add"))}<div class="view-note">暂无请求集合</div></div>`,
+    collections: () => collectionDemo(tab),
+    collection: () => collectionDemo(tab),
     environments: () => `<div class="view">${toolbar("环境变量")}<div class="view-detail">${keyValues([["BASE_URL", "https://api.recho.test"]])}</div></div>`,
     tools: () => `<div class="view">${toolbar("调试工具")}
       <div class="view-detail">${button("连接设置", 'data-command="connection"', "settings")} ${button("MCP", 'data-command="mcp"', "terminal")} ${button("脚本控制台", 'data-command="rule-tools"', "code")}</div></div>`
   };
+  const sidebar = target.querySelector(".collection-demo .view-list");
   target.innerHTML = renderers[tab.type]();
+  const nextSidebar = target.querySelector(".collection-demo .view-list");
+  if (sidebar && nextSidebar) {
+    nextSidebar.replaceWith(sidebar);
+    for (const row of sidebar.querySelectorAll("[data-open-collection], [data-demo-request]")) {
+      const selected = row.dataset.demoRequest !== undefined
+        ? Number(row.dataset.demoRequest) === tab.collectionRequest
+        : Number(row.dataset.openCollection) === tab.collection;
+      if (selected) row.setAttribute("aria-current", "page");
+      else row.removeAttribute("aria-current");
+    }
+  }
+  target.querySelector(".collection-demo .local-tabs")?.addEventListener("keydown", handleViewTabKey);
 }
 
 function renderFooter() {
@@ -1032,11 +1115,11 @@ function render() {
       const selected = id === key;
       const label = esc(tab.label);
       const count = tab.type === "capture" ? tab.rows.length : undefined;
-      const unsaved = tab.type === "composer";
+      const unsaved = tab.type === "composer" && tab.collectionRequest === undefined;
       const title = count === undefined ? label + (unsaved ? "，未保存" : "") : `${label} (${count})`;
       const caption = count === undefined ? `<span class="tab-name">${label}</span>` :
         `<span class="tab-caption" data-width-label="${label} (3000)"><span>${label} <span title="${count}">(${count < 10_000 ? count : "1万+"})</span></span></span>`;
-      return `<div class="tab${selected ? " is-active" : ""}" data-tab-id="${key}" role="presentation">
+      return `<div class="tab${selected ? " is-active" : ""}${tab.preview ? " is-preview" : ""}" data-tab-id="${key}" role="presentation">
         <button class="tab-open" id="tab-${key}" type="button" role="tab" title="${label}" aria-label="${title}" aria-haspopup="menu" aria-controls="pane-content-${index}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" data-tab="${key}">${icon(tab.icon, true)}${caption}</button>
         ${key === "capture" ? "" : `<button type="button" class="tab-close" data-close-tab="${key}" ${unsaved ? "data-unsaved" : ""} title="关闭 ${label}" aria-label="关闭 ${label}"></button>`}
       </div>`;
@@ -1097,6 +1180,29 @@ function closeTab(id) {
   tabLayout.close(id);
   opened.delete(id);
   renderTabLayout(true);
+}
+
+function openDemoEntry(index, kind, pin = false) {
+  const id = (kind === "collection" ? "collection-" : "collection-request-") + index;
+  const existing = opened.get(id);
+  if (existing) {
+    if (pin) existing.preview = false;
+  } else {
+    const preview = tabLayout.groups[focusedPane].tabs.find(key => opened.get(key)?.preview);
+    const example = exampleCollections[index];
+    const entry = kind === "collection"
+      ? {type: kind, label: example.name, icon: "folder_open", collection: index}
+      : {type: kind, label: example.request.slice(4), icon: "description", collectionRequest: index,
+          method: "GET", url: "https://api.recho.test/" + (index ? "health" : "projects")};
+    opened.set(id, {...entry, preview: !pin});
+    tabLayout.open(id);
+    if (preview && !pin) {
+      tabLayout.move(id, focusedPane, preview);
+      tabLayout.close(preview);
+      opened.delete(preview);
+    }
+  }
+  switchTo(id);
 }
 
 function note(message) {
@@ -1245,7 +1351,18 @@ document.addEventListener("click", (event) => {
   const active = opened.get(current);
   if (tab) switchTo(tab, hit.getAttribute("role") === "tab" || nav.contains(hit));
   else if (closing) closeTab(closing);
-  else if (hit.dataset.new !== undefined) newTab(Number(hit.dataset.new));
+  else if (hit.dataset.openCollection !== undefined) {
+    openDemoEntry(Number(hit.dataset.openCollection), "collection", event.detail >= 2);
+  } else if (hit.dataset.demoRequest !== undefined) {
+    openDemoEntry(Number(hit.dataset.demoRequest), "composer", event.detail >= 2);
+  } else if (hit.hasAttribute("data-demo-history")) {
+    active.history = !active.history;
+    renderPanel();
+  } else if (hit.dataset.collectionSection) {
+    active.section = hit.dataset.collectionSection;
+    renderPanel();
+    panel.querySelector('[data-collection-section][aria-selected="true"]')?.focus();
+  } else if (hit.dataset.new !== undefined) newTab(Number(hit.dataset.new));
   else if (row !== undefined) {
     active.selected = Number(row);
     active.inspect = true;
@@ -1291,6 +1408,16 @@ document.addEventListener("input", (event) => {
     active.query = field.value;
     panel.querySelector(".table-wrap").innerHTML = rowTable(displayRows(active), active);
     renderFooter();
+  } else if (field.hasAttribute("data-collection-search")) {
+    collectionQuery = field.value;
+    field.nextElementSibling.innerHTML = collectionExamples(active.collection, active.collectionRequest);
+  } else if (field.hasAttribute("data-collection-setting")) {
+    active.settings ??= {};
+    active.settings[active.section] = field.value;
+    if (active.preview) {
+      active.preview = false;
+      document.getElementById("tab-" + current)?.parentElement.classList.remove("is-preview");
+    }
   } else if (field.name === "request-url") active.url = field.value;
   else if (field.name === "composer-text") {
     active.parts ??= {};

@@ -1,5 +1,5 @@
 use super::{
-    DEFAULT_FOLDER, VERSIONS, draft, environments, folders, id, normalized,
+    VERSIONS, draft, environments, folders, id, normalized,
     payload::{curl, request_from_curl},
     request_host, rows, rows_mut, text,
 };
@@ -156,7 +156,6 @@ pub(crate) fn mutate(
             if can_select(&folder, document).is_ok() {
                 return Err("集合已存在".into());
             }
-            // Materialize the default folder before adding another.
             let mut existing = folders(document);
             existing.push(folder.clone());
             document["collectionFolders"] = json!(existing);
@@ -184,41 +183,76 @@ pub(crate) fn mutate(
             if let Some((parent, _)) = target.rsplit_once('/') {
                 can_select(parent, document)?;
             }
-            let rename = |folder: &str| {
-                if folder == identity || folder.starts_with(&format!("{identity}/")) {
-                    format!("{target}{}", &folder[identity.len()..])
-                } else {
-                    folder.into()
-                }
-            };
-            let names = folders(document)
-                .iter()
-                .map(|folder| rename(folder))
-                .collect::<Vec<_>>();
-            document["collectionFolders"] = json!(names);
-            for entry in rows_mut(document, "collections") {
-                entry["folder"] = json!(rename(text(entry, "folder")));
-            }
-            for entry in rows_mut(document, "environments") {
-                if entry["sourceCollection"].is_string() {
-                    entry["sourceCollection"] = json!(rename(text(entry, "sourceCollection")));
-                }
-            }
-            if let Some(settings) = document["collectionSettings"].as_object_mut() {
-                *settings = std::mem::take(settings)
-                    .into_iter()
-                    .map(|(path, entry)| (rename(&path), entry))
-                    .collect();
-            }
+            let paths = folders(document);
+            remap_collection_paths(document, &paths, identity, &target)?;
             Ok((collection(document, &target), true))
         }
-        "collection_delete" => {
+        "collection_move_folder" => {
+            let parent = text(args, "parent");
+            let anchor = args["anchor"].as_str();
+            let mut paths = folders(document);
+            let source = paths
+                .iter()
+                .position(|path| path == identity)
+                .ok_or("集合不存在")?;
+            if !parent.is_empty() {
+                can_select(parent, document)?;
+                if in_collection(parent, identity) {
+                    return Err("不能移入当前集合或其子文件夹".into());
+                }
+            }
+            if let Some(anchor) = anchor {
+                can_select(anchor, document)?;
+                if anchor == identity || parent_path(anchor) != parent {
+                    return Err("集合落点无效".into());
+                }
+            }
+            let name = paths[source].rsplit('/').next().unwrap();
+            let target = if parent.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{parent}/{name}")
+            };
+            let path = paths.remove(source);
+            let position = anchor.map_or(paths.len(), |anchor| {
+                paths.iter().position(|path| path == anchor).unwrap()
+                    + usize::from(args["after"] == true)
+            });
+            paths.insert(position, path);
+            remap_collection_paths(document, &paths, identity, &target)?;
+            Ok((collection(document, &target), true))
+        }
+        "collection_move_request" => {
+            let source = existing("collections", document)?;
+            let parent = text(args, "parent");
+            can_select(parent, document)?;
+            let entries = rows_mut(document, "collections");
+            let anchor = args["anchor"]
+                .as_str()
+                .map(|anchor| {
+                    entries
+                        .iter()
+                        .position(|entry| entry["id"] == anchor && entry["folder"] == parent)
+                        .filter(|index| *index != source)
+                        .ok_or("请求落点无效")
+                })
+                .transpose()?;
+            let mut entry = entries.remove(source);
+            entry["folder"] = json!(parent);
+            let position = anchor.map_or(entries.len(), |anchor| {
+                anchor - usize::from(source < anchor) + usize::from(args["after"] == true)
+            });
+            entries.insert(position, entry);
+            Ok((json!({"id":identity, "folder":parent}), true))
+        }
+        "collection_delete" | "collection_clear" => {
             can_select(identity, document)?;
+            let clear = operation == "collection_clear";
             let descendant = format!("{identity}/");
             let keep = |folder: &str| folder != identity && !folder.starts_with(&descendant);
             let names = folders(document)
                 .into_iter()
-                .filter(|folder| keep(folder))
+                .filter(|folder| keep(folder) || clear && folder == identity)
                 .collect::<Vec<_>>();
             document["collectionFolders"] = json!(names);
             let mut removed = Vec::new();
@@ -231,14 +265,75 @@ pub(crate) fn mutate(
             });
             detach(document, &removed);
             for entry in rows_mut(document, "environments") {
-                if !keep(text(entry, "sourceCollection")) {
+                let source = text(entry, "sourceCollection");
+                if !keep(source) && !(clear && source == identity) {
                     entry["sourceCollection"] = Value::Null;
                 }
             }
             if let Some(settings) = document["collectionSettings"].as_object_mut() {
-                settings.retain(|folder, _| keep(folder));
+                settings.retain(|folder, _| keep(folder) || clear && folder == identity);
             }
-            Ok((json!({"deleted":identity}), true))
+            Ok((json!({"deleted":identity,"requestIDs":removed}), true))
+        }
+        "collection_duplicate" => {
+            can_select(identity, document)?;
+            let (previous_parent, name) = identity.rsplit_once('/').unwrap_or(("", identity));
+            let parent = args["parent"].as_str().unwrap_or(previous_parent);
+            if !parent.is_empty() {
+                can_select(parent, document)?;
+            }
+            let mut paths = folders(document);
+            let name = &name[..name.floor_char_boundary(480)];
+            let prefix = if parent.is_empty() {
+                String::new()
+            } else {
+                format!("{parent}/")
+            };
+            let target = (1..)
+                .map(|number| format!("{prefix}{name} 副本 {number}"))
+                .find(|candidate| !paths.contains(candidate))
+                .unwrap();
+            let descendant = format!("{identity}/");
+            let copy_path = |path: &str| {
+                (path == identity || path.starts_with(&descendant))
+                    .then(|| format!("{target}{}", &path[identity.len()..]))
+            };
+            let copies = paths
+                .iter()
+                .filter_map(|path| copy_path(path))
+                .collect::<Vec<_>>();
+            paths.extend(copies);
+            document["collectionFolders"] = json!(paths);
+            for key in ["collections", "environments"] {
+                let field = if key == "collections" {
+                    "folder"
+                } else {
+                    "sourceCollection"
+                };
+                let entries = rows_mut(document, key);
+                let copies = entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let path = copy_path(text(entry, field))?;
+                        let mut copy = entry.clone();
+                        copy["id"] = json!(id());
+                        if key == "environments" && entry["name"] == entry[field] {
+                            copy["name"] = json!(path);
+                        }
+                        copy[field] = json!(path);
+                        Some(copy)
+                    })
+                    .collect::<Vec<_>>();
+                entries.extend(copies);
+            }
+            if let Some(settings) = document["collectionSettings"].as_object_mut() {
+                let copies = settings
+                    .iter()
+                    .filter_map(|(path, settings)| Some((copy_path(path)?, settings.clone())))
+                    .collect::<Vec<_>>();
+                settings.extend(copies);
+            }
+            Ok((collection(document, &target), true))
         }
         "collection_api_get"
         | "collection_api_update"
@@ -276,13 +371,16 @@ pub(crate) fn mutate(
             rows_mut(document, "collections")[index] = entry.clone();
             Ok((entry, true))
         }
-        "collection_api_add" | "collection_api_create" => {
-            let folder = args["collectionId"].as_str().unwrap_or(DEFAULT_FOLDER);
+        "collection_api_add" | "collection_api_create" | "collection_store_request" => {
+            let folder = args["collectionId"]
+                .as_str()
+                .filter(|path| !path.trim().is_empty())
+                .ok_or("请选择保存请求的集合或文件夹")?;
             can_select(folder, document)?;
-            let request = if operation == "collection_api_create" {
-                request_from_curl(text(args, "command"))?
-            } else {
-                request(args, &Value::Null)?
+            let request = match operation {
+                "collection_api_create" => request_from_curl(text(args, "command"))?,
+                "collection_store_request" => normalized(&args["request"])?,
+                _ => request(args, &Value::Null)?,
             };
             let value = json!({"id":id(),"folder":folder,"request":request});
             rows_mut(document, "collections").push(value.clone());
@@ -419,11 +517,64 @@ fn request(args: &Value, previous: &Value) -> Result<Value, String> {
     }
     Ok(result)
 }
+fn parent_path(folder: &str) -> &str {
+    folder.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+fn in_collection(path: &str, folder: &str) -> bool {
+    path == folder
+        || path
+            .strip_prefix(folder)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
+fn remap_collection_paths(
+    document: &mut Value,
+    paths: &[String],
+    source: &str,
+    target: &str,
+) -> Result<(), String> {
+    let rename = |path: &str| {
+        if in_collection(path, source) {
+            format!("{target}{}", &path[source.len()..])
+        } else {
+            path.to_owned()
+        }
+    };
+    if source != target
+        && paths
+            .iter()
+            .any(|path| in_collection(path, target) && !in_collection(path, source))
+    {
+        return Err("目标位置已有同名集合".into());
+    }
+    document["collectionFolders"] =
+        json!(paths.iter().map(|path| rename(path)).collect::<Vec<_>>());
+    if source == target {
+        return Ok(());
+    }
+    for entry in rows_mut(document, "collections") {
+        entry["folder"] = json!(rename(text(entry, "folder")));
+    }
+    for entry in rows_mut(document, "environments") {
+        if entry["sourceCollection"].is_string() {
+            entry["sourceCollection"] = json!(rename(text(entry, "sourceCollection")));
+        }
+    }
+    if let Some(settings) = document["collectionSettings"].as_object_mut() {
+        *settings = std::mem::take(settings)
+            .into_iter()
+            .map(|(path, entry)| (rename(&path), entry))
+            .collect();
+    }
+    Ok(())
+}
+
 fn collection(document: &Value, folder: &str) -> Value {
     let (parent, name) = folder.rsplit_once('/').unwrap_or(("", folder));
     let requests = rows(document,"collections").iter().filter(|entry| text(entry,"folder") == folder).map(|entry| {
         let request = &entry["request"];
-        json!({"id":entry["id"],"name":request["name"],"method":request["method"],"url":request["url"]})
+        json!({"id":entry["id"],"name":request["name"],"method":request["method"],"url":request["url"],"kind":request["kind"]})
     }).collect::<Vec<_>>();
     json!({"id":folder,"name":name,"parent":parent,"requests":requests})
 }
@@ -443,12 +594,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn collection_root_requires_a_destination_and_treats_legacy_collection_as_ordinary() {
+        let mut document = json!({"collectionFolders":[""],"collections":[]});
+        assert!(folders(&document).is_empty());
+        for args in [json!({}), json!({"collectionId":""})] {
+            assert!(mutate(&mut document, "collection_api_add", &args).is_err());
+        }
+
+        // Earlier workspaces could infer their collection from a saved request.
+        document["collections"] = json!([{"id":"existing","folder":"我的集合","request":{}}]);
+        assert_eq!(folders(&document), ["我的集合"]);
+        mutate(
+            &mut document,
+            "collection_create",
+            &json!({"name":"Another"}),
+        )
+        .unwrap();
+        assert_eq!(folders(&document), ["我的集合", "Another"]);
+        assert!(
+            mutate(
+                &mut document,
+                "collection_move_request",
+                &json!({"id":"existing","parent":""}),
+            )
+            .is_err()
+        );
+        mutate(
+            &mut document,
+            "collection_move_folder",
+            &json!({"id":"我的集合","parent":"Another"}),
+        )
+        .unwrap();
+        assert_eq!(document["collections"][0]["folder"], "Another/我的集合");
+        mutate(&mut document, "collection_delete", &json!({"id":"Another"})).unwrap();
+        assert!(folders(&document).is_empty());
+    }
+
+    #[test]
     fn collection_mcp_edits_nested_folders_and_converts_curl_without_sending() {
-        let mut document = json!({"collectionFolders":[DEFAULT_FOLDER],"collections":[]});
+        let mut document = json!({"collectionFolders":["API"],"collections":[]});
         let (folder, _) = mutate(
             &mut document,
             "collection_folder_create",
-            &json!({"parent":DEFAULT_FOLDER,"name":"Nested"}),
+            &json!({"parent":"API","name":"Nested"}),
         )
         .unwrap();
         let folder = &folder["id"];
@@ -471,10 +659,44 @@ mod tests {
     }
 
     #[test]
+    fn duplicates_collection_entries_and_clears_only_the_selected_tree() {
+        let mut document = json!({
+            "collectionFolders":["Original", "Original/Child", "Other"],
+            "collectionSettings":{"Original":{"headers":"X-Test: original"}, "Original/Child":{"parameters":"a=1"}},
+            "collections":[{"id":"entry","folder":"Original/Child","request":draft("websocket")}],
+            "requests":[{"id":"draft","collectionEntryID":"entry"}]
+        });
+        let (copy, _) = mutate(
+            &mut document,
+            "collection_duplicate",
+            &json!({"id":"Original"}),
+        )
+        .unwrap();
+        let copy_path = copy["id"].as_str().unwrap();
+        let child_copy = format!("{copy_path}/Child");
+        assert_eq!(
+            document["collectionSettings"][&child_copy]["parameters"],
+            "a=1"
+        );
+        let (cleared, _) =
+            mutate(&mut document, "collection_clear", &json!({"id":"Original"})).unwrap();
+        assert_eq!(cleared["requestIDs"], json!(["entry"]));
+        assert_eq!(
+            document["collectionSettings"]["Original"]["headers"],
+            "X-Test: original"
+        );
+        assert!(document["collectionSettings"]["Original/Child"].is_null());
+        assert!(document["requests"][0]["collectionEntryID"].is_null());
+        assert_eq!(document["collections"][0]["folder"], child_copy);
+        assert_ne!(document["collections"][0]["id"], "entry");
+        assert!(folders(&document).contains(&"Original".to_owned()));
+    }
+
+    #[test]
     fn adds_environment_and_collection_without_mutating_on_invalid_request() {
         let mut document = json!({
             "version": 1, "requests": [], "environments": [], "collections": [],
-            "collectionFolders": [DEFAULT_FOLDER]
+            "collectionFolders": ["API"]
         });
         let (environment, changed) = apply_once(
             &mut document,
@@ -497,14 +719,14 @@ mod tests {
         mutate(
             &mut document,
             "collection_create",
-            &json!({"name":"folder","parent":DEFAULT_FOLDER}),
+            &json!({"name":"folder","parent":"API"}),
         )
         .unwrap();
         let (value, _) = mutate(
             &mut document,
             "collection_api_add",
             &json!({
-                "collectionId":format!("{DEFAULT_FOLDER}/folder"),
+                "collectionId":"API/folder",
                 "request":{"url":"http://127.0.0.1/","headers":{"X-Hello":["one","two"]}}
             }),
         )

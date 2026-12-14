@@ -2,6 +2,8 @@ use crate::composer::{self, normalized, operations::mutate, rows, text};
 use serde_json::{Value, json};
 use std::{fs::File, io::Read};
 
+mod formats;
+
 const FORMAT: &str = "recho-collection";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
@@ -78,16 +80,24 @@ pub(super) async fn export(document: &Value, root: &str) -> Result<Value, String
 
 pub(super) async fn write(bundle: &Value, name: &str) -> Result<Value, String> {
     let bytes = serde_json::to_vec_pretty(bundle).map_err(|error| error.to_string())?;
+    write_text(&bytes, "json", name).await
+}
+
+pub(super) async fn write_text(
+    bytes: &[u8],
+    extension: &'static str,
+    name: &str,
+) -> Result<Value, String> {
     if bytes.len() > MAX_BYTES {
         return Err("导出文件超过 16 MiB".into());
     }
-    let Some(path) = crate::files::pick_named("json", name.into())
+    let Some(path) = crate::files::pick_named(extension, name.into())
         .await
         .map_err(|error| error.to_string())??
     else {
         return Ok(Value::Null);
     };
-    recho_core::native::write_local_file(&path, &bytes)?;
+    recho_core::native::write_local_file(&path, bytes)?;
     Ok(json!({"name":path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()}))
 }
 
@@ -99,8 +109,26 @@ pub(super) fn parse(source: &str) -> Result<Value, String> {
         .map_err(|error| format!("导入 JSON 无效：{error}"))
 }
 
-pub(super) fn import(document: &mut Value, source: &str) -> Result<Value, String> {
-    let value = parse(source)?;
+pub(super) fn import_file(
+    document: &mut Value,
+    source: &str,
+    name: Option<&str>,
+) -> Result<Value, String> {
+    if source.len() > MAX_BYTES {
+        return Err("导入文件超过 16 MiB".into());
+    }
+    let value = parse(source).or_else(|json_error| {
+        serde_saphyr::from_str(source.trim_start_matches('\u{feff}')).map_err(|error| {
+            if name.is_some_and(|name| {
+                name.to_ascii_lowercase().ends_with(".yaml")
+                    || name.to_ascii_lowercase().ends_with(".yml")
+            }) {
+                format!("导入 YAML 无效：{error}")
+            } else {
+                json_error
+            }
+        })
+    })?;
     let mut next = document.clone();
     let mut warnings = Vec::new();
     let native = value["format"] == FORMAT;
@@ -134,9 +162,13 @@ pub(super) fn import(document: &mut Value, source: &str) -> Result<Value, String
             add_request(&mut next, &folder, request)?;
         }
         root
-    } else if text(&value["info"], "schema")
-        .trim_end_matches('/')
-        .ends_with("/v2.1.0/collection.json")
+    } else if ["/v2.0.0/collection.json", "/v2.1.0/collection.json"]
+        .iter()
+        .any(|schema| {
+            text(&value["info"], "schema")
+                .trim_end_matches('/')
+                .ends_with(schema)
+        })
     {
         let name = postman_name(text(&value["info"], "name"));
         let root = create_folder(&mut next, "", &name)?;
@@ -158,8 +190,17 @@ pub(super) fn import(document: &mut Value, source: &str) -> Result<Value, String
             warnings.push("Postman 脚本及示例响应未导入".to_owned());
         }
         root
+    } else if value["log"]["entries"].is_array() {
+        formats::har(&mut next, &value["log"], name, &mut warnings)?
+    } else if value["openapi"].is_string() || value["swagger"] == "2.0" {
+        formats::openapi(&mut next, &value, &mut warnings)?
+    } else if value["_type"] == "export" || text(&value, "type") == "collection.insomnia.rest/5.0" {
+        formats::insomnia(&mut next, &value, &mut warnings)?
     } else {
-        return Err("请选择 Recho 集合或 Postman v2.1 集合文件".into());
+        return Err(
+            "不支持的集合格式。请选择 Recho、Postman、Insomnia、Swagger / OpenAPI 或 HAR 文件。"
+                .into(),
+        );
     };
     let variables = rows(&value, if native { "variables" } else { "variable" });
     if !variables.is_empty() {
@@ -188,17 +229,30 @@ pub(super) fn import(document: &mut Value, source: &str) -> Result<Value, String
             };
             entries.push(json!({"id":composer::id(),"name":key,"value":value,"enabled":enabled}));
         }
-        next["environments"]
-            .as_array_mut()
-            .ok_or("环境存储无效")?
-            .push(json!({
-                "id":composer::id(),"name":root,"sourceCollection":root,"variables":entries
-            }));
-        warnings.push(format!("发送前请选择环境「{root}」以使用集合变量"));
+        save_environment(&mut next, &root, entries, &mut warnings)?;
     }
     let count = rows(&next, "collections").len() - rows(document, "collections").len();
     *document = next;
     Ok(json!({"name":root,"requests":count,"warnings":warnings}))
+}
+
+fn save_environment(
+    document: &mut Value,
+    root: &str,
+    variables: Vec<Value>,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    if variables.is_empty() {
+        return Ok(());
+    }
+    document["environments"]
+        .as_array_mut()
+        .ok_or("环境存储无效")?
+        .push(json!({
+            "id":composer::id(),"name":root,"sourceCollection":root,"variables":variables
+        }));
+    warnings.push(format!("发送前请选择环境「{root}」以使用集合变量"));
+    Ok(())
 }
 
 pub(super) fn list<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
@@ -416,16 +470,17 @@ fn postman_url(input: &Value) -> Result<String, String> {
 }
 
 fn postman_request(name: &str, input: &Value, inherited_auth: &Value) -> Result<Value, String> {
-    let address = postman_url(if input.is_string() {
+    let url = if input.is_string() {
         input
     } else {
         &input["url"]
-    })?;
+    };
+    let address = postman_url(url)?;
     let address = address.trim();
-    if address.is_empty() {
+    if address.is_empty() && !url.is_string() && !url["raw"].is_string() {
         return Err("缺少 Postman 请求 URL".into());
     }
-    if !address.contains("{{") {
+    if !address.is_empty() && !address.contains("{{") {
         let url = url::Url::parse(address).map_err(|_| "Postman 请求 URL 无效")?;
         if !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()
@@ -461,7 +516,7 @@ fn postman_request(name: &str, input: &Value, inherited_auth: &Value) -> Result<
         rows(auth, auth_type)
             .iter()
             .find(|value| value["key"] == key)
-            .map_or("", |value| text(value, "value"))
+            .map_or_else(|| text(&auth[auth_type], key), |value| text(value, "value"))
     };
     match auth_type {
         "" => {}
@@ -549,8 +604,12 @@ fn postman_request(name: &str, input: &Value, inherited_auth: &Value) -> Result<
 mod tests {
     use super::*;
 
+    fn import(document: &mut Value, source: &str) -> Result<Value, String> {
+        import_file(document, source, None)
+    }
+
     fn workspace() -> Value {
-        json!({"requests":[],"collections":[],"collectionFolders":[composer::DEFAULT_FOLDER],"environments":[]})
+        json!({"requests":[],"collections":[],"collectionFolders":[],"environments":[]})
     }
 
     #[test]
@@ -621,5 +680,116 @@ mod tests {
         );
         assert!(import(&mut document, r#"{"openapi":"3.0.0"}"#).is_err());
         assert_eq!(document, original);
+    }
+
+    #[test]
+    fn import_openapi_yaml_keeps_server_and_request_examples() {
+        let mut document = workspace();
+        let source = r#"
+openapi: 3.1.0
+info:
+  title: Store API
+servers:
+  - url: https://{region}.example.test/v1
+    variables:
+      region:
+        default: local
+paths:
+  /orders/{id}:
+    parameters:
+      - in: path
+        name: id
+        schema:
+          default: 12
+    post:
+      summary: Update order
+      requestBody:
+        content:
+          application/json:
+            example:
+              status: queued
+      responses:
+        200:
+          description: Success
+"#;
+        assert_eq!(
+            import_file(&mut document, source, Some("openapi.yml")).unwrap()["requests"],
+            1
+        );
+        let request = &document["collections"][0]["request"];
+        assert_eq!(request["name"], "Update order");
+        assert_eq!(request["method"], "POST");
+        assert_eq!(request["url"], "https://local.example.test/v1/orders/12");
+        assert_eq!(request["bodyMIME"], "application/json");
+        assert_eq!(request["body"], r#"{"status":"queued"}"#);
+    }
+
+    #[test]
+    fn import_insomnia_json_and_yaml_keeps_request_folders() {
+        let mut document = workspace();
+        let source = json!({"_type":"export","__export_format":4,"resources":[
+            {"_type":"request","parentId":"fld_1","name":"One","method":"POST","url":"{{ _.origin }}/one",
+             "body":{"mimeType":"application/x-www-form-urlencoded","params":[{"name":"tag","value":"new"}]}},
+            {"_type":"request_group","parentId":"wrk_1","_id":"fld_1","name":"Orders"},
+            {"_type":"workspace","_id":"wrk_1","name":"Store"},
+            {"_type":"environment","parentId":"wrk_1","data":{"origin":"https://example.test"}}
+        ]});
+        assert_eq!(
+            import(&mut document, &source.to_string()).unwrap()["requests"],
+            1
+        );
+        assert_eq!(document["collections"][0]["folder"], "Store/Orders");
+        assert_eq!(
+            document["collections"][0]["request"]["url"],
+            "{{ origin }}/one"
+        );
+        assert_eq!(
+            document["environments"][0]["variables"][0]["value"],
+            "https://example.test"
+        );
+        assert_eq!(
+            document["collections"][0]["request"]["bodyFields"][0]["value"],
+            "new"
+        );
+        let source = r#"
+type: collection.insomnia.rest/5.0
+name: Messages
+collection:
+  - name: Realtime
+    children:
+      - name: Chat
+        url: wss://example.test/chat
+        parameters:
+          - name: channel
+            value: general
+"#;
+        assert_eq!(
+            import_file(&mut document, source, Some("message.yml")).unwrap()["requests"],
+            1
+        );
+        assert_eq!(document["collections"][1]["folder"], "Messages/Realtime");
+        let request = &document["collections"][1]["request"];
+        assert_eq!(request["kind"], "websocket");
+        assert_eq!(request["url"], "wss://example.test/chat?channel=general");
+    }
+
+    #[test]
+    fn import_har_keeps_headers_and_binary_request_body() {
+        let mut document = workspace();
+        let source = json!({"log":{"version":"1.2","entries":[{
+            "request":{"method":"POST","url":"https://example.test/order","httpVersion":"HTTP/2",
+                "headers":[{"name":":authority","value":"example.test"},{"name":"x-order","value":"42"}],
+                "postData":{"mimeType":"application/octet-stream","text":"AA==","encoding":"base64"}},
+            "response":{"status":200}
+        }]}});
+        let result =
+            import_file(&mut document, &source.to_string(), Some("One order.har")).unwrap();
+        assert_eq!(result["name"], "One order");
+        assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+        let request = &document["collections"][0]["request"];
+        assert_eq!(request["headers"], "x-order: 42");
+        assert_eq!(request["protocolVersion"], "HTTP/2");
+        assert_eq!(request["bodyMode"], "Base64");
+        assert_eq!(request["body"], "AA==");
     }
 }

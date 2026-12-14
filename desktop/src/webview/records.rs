@@ -156,6 +156,35 @@ pub(super) enum RequestImportFormat {
     Json,
 }
 
+impl RequestImportFormat {
+    pub(super) fn from_clipboard(source: &str) -> Self {
+        let source = source.trim();
+        if matches!(source.split_whitespace().next(), Some("curl" | "curl.exe")) {
+            Self::Curl
+        } else if source.starts_with('{') || source.starts_with('[') {
+            Self::Json
+        } else {
+            Self::Raw
+        }
+    }
+}
+
+pub(super) fn parse_request(
+    text: &str,
+    format: RequestImportFormat,
+    url: Option<&str>,
+) -> Result<Value, String> {
+    match format {
+        RequestImportFormat::Raw => request_from_raw(text, url.unwrap_or_default()),
+        RequestImportFormat::Curl => request_from_curl(text.trim()),
+        RequestImportFormat::Json => {
+            let raw = serde_json::from_str(text.trim())
+                .map_err(|error| format!("请求 JSON 无效：{error}"))?;
+            composer::import_draft(&raw)
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum GrpcAction {
@@ -474,17 +503,7 @@ pub(super) async fn workspace(
                     RequestImportFormat::Json
                 }
             });
-            let draft = match format {
-                RequestImportFormat::Raw => {
-                    request_from_raw(&text, url.as_deref().unwrap_or_default())?
-                }
-                RequestImportFormat::Curl => request_from_curl(source)?,
-                RequestImportFormat::Json => {
-                    let raw = serde_json::from_str(source)
-                        .map_err(|error| format!("请求 JSON 无效：{error}"))?;
-                    composer::import_draft(&raw)?
-                }
-            };
+            let draft = parse_request(&text, format, url.as_deref())?;
             Ok(json!({"draft":draft}))
         }
         WorkspaceAction::ParseCurl { text } => {

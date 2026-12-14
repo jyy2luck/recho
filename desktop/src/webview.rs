@@ -52,7 +52,9 @@ enum HostCommand {
     MenuState {
         state: crate::native_menu::WebState,
     },
-    ClipboardRead,
+    ClipboardRead {
+        collection_id: Option<String>,
+    },
     ProxyTerminal {
         port: u16,
     },
@@ -309,6 +311,7 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>, directory: &Path) -> Str
         settings_css = include_str!("webview/settings.css"),
         workspaces_css = include_str!("webview/workspaces.css"),
         rule_values_css = include_str!("webview/rule_values.css"),
+        collection_detail_css = include_str!("webview/collection_detail.css"),
         captures_html = include_str!("webview/captures.html"),
         detail_html = include_str!("webview/detail.html"),
         settings_html = include_str!("webview/settings.html"),
@@ -317,6 +320,7 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>, directory: &Path) -> Str
         detail_js = include_str!("webview/detail.js"),
         library_js = include_str!("webview/library.js"),
         collections_js = include_str!("webview/collections.js"),
+        collection_detail_js = include_str!("webview/collection_detail.js"),
         settings_js = include_str!("webview/settings.js"),
         workspaces_js = include_str!("webview/workspaces.js"),
         script_templates_js = include_str!("webview/script_templates.js"),
@@ -453,18 +457,37 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
             url == "about:blank"
         })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_drag_drop_handler(|_| true)
         .with_ipc_handler(move |request| {
-            if request.body().len() > 512 * 1024 {
+            let payload = request.body();
+            let large = payload.len() > 512 * 1024;
+            // Collection JSON or YAML may grow to twice its size when escaped for IPC.
+            if large
+                && (!payload.starts_with(r#"{"type":"collection","request":"#)
+                    || payload.len() > 32 * 1024 * 1024 + 4096)
+            {
                 return;
             }
-            if let Ok(command) = serde_json::from_str::<HostCommand>(request.body()) {
+            if !large && let Ok(command) = serde_json::from_str::<HostCommand>(payload) {
                 let _ = ipc_replies.send_event(UiEvent::Host(command));
                 return;
             }
-            let Ok(command) = serde_json::from_str::<Command>(request.body()) else {
+            let Ok(command) = serde_json::from_str::<Command>(payload) else {
                 return;
             };
+            if large
+                && !matches!(
+                    command,
+                    Command::Collection {
+                        action: catalog::CollectionAction::Import {
+                            workspace: false,
+                            ..
+                        },
+                        ..
+                    }
+                )
+            {
+                return;
+            }
             if matches!(command, Command::Ready) {
                 let _ = ipc_replies.send_event(UiEvent::PageReady);
             }
@@ -476,6 +499,11 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                     error: Some(message),
                 },
                 Command::RecordWorkspace { request, .. } => Message::RecordWorkspace {
+                    request: *request,
+                    data: None,
+                    error: Some(message),
+                },
+                Command::Collection { request, .. } => Message::Collection {
                     request: *request,
                     data: None,
                     error: Some(message),
@@ -663,7 +691,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                 }
             }
             Event::UserEvent(UiEvent::Engine(Message::Closed)) => *control_flow = ControlFlow::Exit,
-            Event::UserEvent(UiEvent::Host(HostCommand::ClipboardRead)) => {
+            Event::UserEvent(UiEvent::Host(HostCommand::ClipboardRead { collection_id })) => {
                 let (text, error) = match arboard::Clipboard::new()
                     .and_then(|mut clipboard| clipboard.get_text())
                 {
@@ -673,7 +701,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                 };
                 deliver(
                     &webview,
-                    &serde_json::json!({"type": "clipboard_read", "text": text, "error": error}),
+                    &serde_json::json!({"type": "clipboard_read", "text": text, "error": error, "collection_id": collection_id}),
                 );
             }
             Event::UserEvent(UiEvent::Host(HostCommand::ClipboardWrite { text }))

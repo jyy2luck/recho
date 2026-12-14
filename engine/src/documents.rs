@@ -15,7 +15,7 @@ fn defaults(kind: &str) -> Value {
     } else if kind == "library" {
         json!({"version":2,"bookmarks":[],"folders":[],"comparisonPool":[],"comparisonPair":[]})
     } else {
-        json!({"version":1,"requests":[],"captures":[{"id":"default","name":"调试","group":"default","sessions":[],"search":"","conditions":[],"matchAll":true,"protocolFilter":"All","statusFilter":"All","hostFilter":"","selectedIDs":[],"hiddenIDs":[],"sortField":"时间","ascending":false,"columnNames":["方法","URL","应用程序","状态","耗时","大小"]}],"activeCaptureID":"default","highlights":[],"environments":[],"collections":[],"collectionFolders":["我的集合"],"scriptTemplates":[],"specifications":[],"protocolHistory":[]})
+        json!({"version":1,"requests":[],"captures":[{"id":"default","name":"调试","group":"default","sessions":[],"search":"","conditions":[],"matchAll":true,"protocolFilter":"All","statusFilter":"All","hostFilter":"","selectedIDs":[],"hiddenIDs":[],"sortField":"时间","ascending":false,"columnNames":["方法","URL","应用程序","状态","耗时","大小"]}],"activeCaptureID":"default","highlights":[],"environments":[],"collections":[],"collectionFolders":[],"scriptTemplates":[],"specifications":[],"protocolHistory":[]})
     }
 }
 fn validate(kind: &str, value: &Value) -> Result<()> {
@@ -72,6 +72,12 @@ fn validate(kind: &str, value: &Value) -> Result<()> {
     }
     Ok(())
 }
+fn has_collection_folder(entry: &Value) -> bool {
+    entry["folder"]
+        .as_str()
+        .is_some_and(|path| !path.trim().is_empty())
+}
+
 pub fn read(directory: &Path, kind: &str) -> Result<Value> {
     if !["workspace", "library", "platform"].contains(&kind) {
         return Err(Error::bad("Unknown local archive"));
@@ -97,6 +103,14 @@ pub fn read(directory: &Path, kind: &str) -> Result<Value> {
         value["bookmarks"] = bookmarks;
     }
     validate(kind, &value)?;
+    if kind == "workspace" {
+        // Keep legacy root-level requests accessible with their existing IDs.
+        for entry in value["collections"].as_array_mut().unwrap() {
+            if !has_collection_folder(entry) {
+                entry["folder"] = json!("我的集合");
+            }
+        }
+    }
     Ok(value)
 }
 pub fn write(directory: &Path, kind: &str, input: Value) -> Result<Value> {
@@ -111,6 +125,15 @@ pub fn write(directory: &Path, kind: &str, input: Value) -> Result<Value> {
         .get("document")
         .ok_or_else(|| Error::bad("Archive document required"))?;
     validate(kind, next)?;
+    if kind == "workspace"
+        && next["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| !has_collection_folder(entry))
+    {
+        return Err(Error::bad("Saved requests require a collection folder"));
+    }
     let bytes = serde_json::to_vec(next)?;
     if bytes.len() > LIMIT {
         return Err(Error::bad("Local archive exceeds 64 MiB"));
@@ -122,6 +145,45 @@ pub fn write(directory: &Path, kind: &str, input: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_root_starts_empty_and_legacy_requests_keep_their_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let empty = read(directory.path(), "workspace").unwrap();
+        assert_eq!(empty["collectionFolders"], json!([]));
+
+        let mut legacy = empty.clone();
+        legacy["collectionFolders"] = json!(["我的集合", "我的集合/子目录"]);
+        legacy["collections"] = json!([
+            {"id":"root","request":{"name":"旧版请求"}},
+            {"id":"nested","folder":"我的集合/子目录","request":{"name":"子目录请求"}}
+        ]);
+        legacy["requests"] = json!([{"id":"draft","collectionEntryID":"root"}]);
+        let error = write(
+            directory.path(),
+            "workspace",
+            json!({"expected":empty,"document":legacy}),
+        )
+        .unwrap_err();
+        assert_eq!(error.status, 400);
+        std::fs::write(
+            directory.path().join("workspace.json"),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let migrated = read(directory.path(), "workspace").unwrap();
+        legacy["collections"][0]["folder"] = json!("我的集合");
+        assert_eq!(migrated, legacy);
+        write(
+            directory.path(),
+            "workspace",
+            json!({"expected":migrated,"document":migrated}),
+        )
+        .unwrap();
+        assert_eq!(read(directory.path(), "workspace").unwrap(), migrated);
+    }
+
     #[test]
     fn archives_preserve_unknown_fields_reject_conflicts_and_never_replace_corruption() {
         let dir = tempfile::tempdir().unwrap();
