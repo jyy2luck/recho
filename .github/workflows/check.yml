@@ -1,5 +1,10 @@
 name: Check
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
 
 jobs:
   native:
@@ -25,5 +30,3 @@ jobs:
       - name: Check Windows
         if: runner.os == 'Windows'
         run: ./scripts/check.ps1
-      - name: Build release
-        run: cargo build --release --locked -p recho
