@@ -11,6 +11,7 @@ function initializeRecords({send, dialog, openTab}) {
   const drafts = new Map();
   const requests = new Map();
   const requestHistory = new Map();
+  const collectionResponses = new Map();
   const workspaces = new Map();
   const types = {http: 'HTTP', rawHTTP: 'HTTP 报文', websocket: 'WebSocket', grpc: 'gRPC', protobuf: 'Protobuf'};
   let preferences = {};
@@ -48,6 +49,10 @@ function initializeRecords({send, dialog, openTab}) {
     const state = [...drafts.values()].find(state => state.draft.collectionEntryID === collectionId);
     if (!state) return;
     if (!preview) pin(state.draft.id);
+    if (state.draft.kind === 'http' && state.draft.editorTab !== '参数') {
+      state.draft.editorTab = '参数';
+      if (state.panel) drawComposer(state);
+    }
     activate(state);
     return state.draft.id;
   }
@@ -70,8 +75,15 @@ function initializeRecords({send, dialog, openTab}) {
       ...saved,
     };
     if (saved) draft.id = networkId();
-    if (collectionId) draft.collectionEntryID = collectionId;
-    const state = store(draft, {volatile: Boolean(row?.incognito), preview: Boolean(collectionId && preview)});
+    if (collectionId) {
+      draft.collectionEntryID = collectionId;
+      if (kind === 'http') draft.editorTab = '参数';
+    }
+    const cached = collectionResponses.get(collectionId);
+    const state = store(draft, {
+      volatile: Boolean(row?.incognito), preview: Boolean(collectionId && preview),
+      ...(cached && {response: cached.response, progress: cached.progress, responseDownloadId: 'collection:' + collectionId}),
+    });
     if (row && kind === 'http') {
       state.loading = ++nextRequest;
       requests.set(state.loading, state);
@@ -252,10 +264,15 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function collectionChanged(id, name, previousName) {
+    if (name === undefined) collectionResponses.delete(id);
     for (const state of drafts.values()) {
       if (state.draft.collectionEntryID !== id) continue;
       if (name === undefined) {
         if (state.preview) { removeDraft(state); continue; }
+        if (state.response && state.responseDownloadId === 'collection:' + id) {
+          state.response.downloadable = false;
+          drawResponse(state);
+        }
         delete state.draft.collectionEntryID;
         delete state.originalDraft.collectionEntryID;
         state.folder = undefined;
@@ -546,7 +563,7 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function saveComposerResponse(state) {
-    requestWorkspace(null, {type: 'save_response', id: state.draft.id}, (_, error) => {
+    requestWorkspace(null, {type: 'save_response', id: state.responseDownloadId ?? state.draft.id}, (_, error) => {
       if (error) report(error, true);
     });
   }
@@ -1705,6 +1722,7 @@ function initializeRecords({send, dialog, openTab}) {
       return;
     }
     state.sending = message.request;
+    state.responseDownloadId = draft.collectionEntryID ? 'collection:' + draft.collectionEntryID : draft.id;
     requests.set(state.sending, state);
     state.notice = '正在发送请求';
     state.response = null;
@@ -2291,6 +2309,9 @@ function initializeRecords({send, dialog, openTab}) {
       state.response = message.response;
       const response = state.response;
       const failure = message.error || response?.error;
+      if (response && !failure && state.draft.collectionEntryID) {
+        collectionResponses.set(state.draft.collectionEntryID, {response, progress: state.progress});
+      }
       state.failed = Boolean(failure);
       state.notice = failure ?? '';
       drawResponse(state);

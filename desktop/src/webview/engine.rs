@@ -912,8 +912,19 @@ async fn run(
                     continue;
                 }
                 Some(Command::Collection { request, action }) => {
+                    let removed_request = match &action {
+                        catalog::CollectionAction::RemoveRequest { id } => Some(id.clone()),
+                        _ => None,
+                    };
                     let (data, error) = match catalog::collection_action(&engine, action).await {
-                        Ok(data) => (Some(data), None),
+                        Ok(data) => {
+                            for id in removed_request.as_deref().into_iter()
+                                .chain(data["requestIDs"].as_array().into_iter().flatten().filter_map(Value::as_str))
+                            {
+                                response_downloads.remove(&format!("collection:{id}"));
+                            }
+                            (Some(data), None)
+                        }
                         Err(error) => (None, Some(error)),
                     };
                     publish(Message::Collection { request, data, error });
@@ -1140,8 +1151,13 @@ async fn run(
                     if request_handles.len() >= 100 {
                         publish(Message::RequestResult { request, response: None, error: Some("最多同时发送 100 个请求".into()) });
                     } else {
-                        let id = crate::composer::text(&draft, "id").to_owned();
-                        response_downloads.remove(&id);
+                        let id = if let Some(id) = draft["collectionEntryID"].as_str() {
+                            format!("collection:{id}")
+                        } else {
+                            let id = crate::composer::text(&draft, "id").to_owned();
+                            response_downloads.remove(&id);
+                            id
+                        };
                         let (handle, registration) = AbortHandle::new_pair();
                         request_handles.insert(request, handle);
                         let engine = &engine;
