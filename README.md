@@ -47,3 +47,11 @@ open app/build/release/recho.app
 ## 验证
 
 macOS 运行 `./scripts/check.sh`，Windows 运行 `./scripts/check.ps1`。完整检查还需要 Node.js、Python 3 和 OpenSSL。
+
+## 许可证
+
+Recho 的原创代码和文档采用 MIT 或 Apache-2.0 双许可。你可以任选其一，按所选条款商用、修改和再分发。[MIT](LICENSE-MIT) · [Apache-2.0](LICENSE-APACHE)
+
+Recho 名称和应用图标适用独立的品牌条款。发布修改版时须更换产品名称和图标，可以用文字注明基于 Recho。[品牌条款](LICENSE-BRAND)
+
+第三方依赖和随附字体沿用各自的许可证。[NOTICE](NOTICE) · [字体来源](desktop/assets/fonts/SOURCES.md)

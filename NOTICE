@@ -1,0 +1,11 @@
+Recho
+Copyright (c) 2026 Recho contributors
+
+Recho's original code and documentation are available under either the MIT
+License (LICENSE-MIT) or the Apache License, Version 2.0 (LICENSE-APACHE),
+at your option. The Recho name and application icon follow LICENSE-BRAND.
+
+Third-party Rust dependencies and bundled fonts retain their own licenses.
+See desktop/assets/fonts/SOURCES.md in the source repository or fonts/SOURCES.md
+in the distributed license bundle for the fonts' sources, copyright notices,
+and license files.

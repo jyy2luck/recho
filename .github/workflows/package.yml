@@ -35,8 +35,11 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           ./scripts/build.ps1
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -LiteralPath app/build/release/recho.exe -DestinationPath $env:PACKAGE_PATH -Force
+          $licenses = 'app/build/release/licenses'
+          New-Item -ItemType Directory -Force dist,"$licenses/fonts" | Out-Null
+          Copy-Item -LiteralPath LICENSE-MIT,LICENSE-APACHE,LICENSE-BRAND,NOTICE -Destination $licenses
+          Copy-Item -LiteralPath desktop/assets/fonts/NOTICE,desktop/assets/fonts/SOURCES.md,desktop/assets/fonts/Geist-OFL.txt -Destination "$licenses/fonts"
+          Compress-Archive -LiteralPath app/build/release/recho.exe,$licenses -DestinationPath $env:PACKAGE_PATH -Force
       - uses: actions/upload-artifact@v7
         with:
           path: ${{ env.PACKAGE_PATH }}
