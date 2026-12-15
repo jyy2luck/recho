@@ -111,6 +111,45 @@ function sameRuleText(first, second) {
     (first.group || '') === (second.group || '');
 }
 
+function storedRuleText(view, key) {
+  return view.data?.[view.part]?.find(entry => ruleTextKey(view.part, entry) === key);
+}
+
+function ruleDraftConflict(draft, stored) {
+  return Boolean(draft?.previous && JSON.stringify(draft.previous) !== JSON.stringify(stored));
+}
+
+function showRuleDraftConflict(view) {
+  if (view.navigation) return;
+  const stored = storedRuleText(view, view.selected);
+  const conflict = ruleDraftConflict(ruleDrafts.get(view.selected), stored);
+  const state = !conflict ? '' : stored ? 'changed' : 'deleted';
+  if (state === (view.ruleConflictState ?? '')) return;
+  view.ruleConflictState = state;
+  view.conflict.replaceChildren();
+  if (state === 'deleted') {
+    view.conflict.textContent = '已保存的条目已删除，当前草稿已保留。';
+  } else if (state === 'changed') {
+    view.conflict.append('已保存版本已变更，当前草稿已保留。 ',
+      workspaceButton('放弃草稿', () => {
+        const key = view.selected;
+        withRuleConfirmation(view, () => {
+          cacheRuleDraft(key, null);
+          redrawRuleDraft(view, key);
+        }, '放弃当前草稿并显示已保存的版本？');
+      }));
+  }
+}
+
+function redrawRuleDraft(view, key) {
+  for (const other of ruleViews) {
+    if (other.part !== view.part || !other.target.isConnected || other.cancelTreeRename) continue;
+    if (other.selected === key && other.editor.querySelector('[data-rule-source]')) refreshRuleTree(other, key, true);
+    else drawRules(other);
+  }
+  drawWorkbenchTabs();
+}
+
 function ruleNameTaken(view, name, group, except) {
   for (const [key, {previous, entry}] of ruleTreeEntries(view)) {
     if (key !== except && [entry, previous].some(item => item?.name === name && (item.group || '') === (group || ''))) return true;
@@ -172,6 +211,7 @@ function selectRuleText(view, key) {
   view.sourceAction?.remove();
   view.sourceAction = null;
   view.selected = item ? key : null;
+  showRuleDraftConflict(view);
   editor.ruleSave = null;
   editor.replaceChildren();
   for (const button of view.items.querySelectorAll('[data-rule-key]')) {
@@ -227,9 +267,11 @@ function selectRuleText(view, key) {
     const current = ruleTreeEntries(view).get(key);
     if (!current) return;
     const entry = {...current.entry, text: source.value};
-    const dirty = !current.previous || !sameRuleText(current.previous, entry);
+    const stored = storedRuleText(view, key);
+    const dirty = !stored || !sameRuleText(stored, entry);
     cacheRuleDraft(key, dirty ? {...current, part, entry} : null);
     ruleRowDraft(view, key, dirty);
+    showRuleDraftConflict(view);
     drawWorkbenchTabs();
   });
   source.addEventListener('keydown', event => {
@@ -250,6 +292,11 @@ function updateRuleTreeData(view, data) {
 function saveRuleText(view, key, enable = false) {
   const item = ruleTreeEntries(view).get(key);
   if (view.busy || !item) return;
+  const stored = storedRuleText(view, key);
+  if (ruleDraftConflict(item, stored)) {
+    showRuleDraftConflict(view);
+    return;
+  }
   const {part} = view;
   const entry = enable && part === 'files' ? {...item.entry, enabled: true} : item.entry;
   if (!ruleDrafts.has(key) && entry.enabled === item.previous?.enabled) return;
@@ -325,7 +372,13 @@ function changeRuleText(view, key, changes) {
     drawRuleTree(view);
     return;
   }
-  ruleData(view, {type: 'save', part, previous: item.previous, entry: {...item.previous, ...changes}}, data => {
+  const stored = storedRuleText(view, key);
+  if (!stored) {
+    view.error.textContent = '列表已更新，请重试';
+    refreshOpenRuleViews();
+    return;
+  }
+  ruleData(view, {type: 'save', part, previous: stored, entry: {...stored, ...changes}}, data => {
     const draft = ruleDrafts.get(key);
     if (changes.group !== undefined) rememberRuleFolders(view, item.previous.group, changes.group);
     updateRuleTreeData(view, data);
@@ -334,7 +387,8 @@ function changeRuleText(view, key, changes) {
     remapRuleTreeOrder(view, new Map([[key, nextKey]]));
     if (draft) {
       if (key !== nextKey) cacheRuleDraft(key, null);
-      cacheRuleDraft(nextKey, {part, previous, entry: {...draft.entry, ...changes}});
+      const base = ruleDraftConflict(draft, stored) ? {...draft.previous, ...changes} : previous;
+      cacheRuleDraft(nextKey, {part, previous: base, entry: {...draft.entry, ...changes}});
     }
     if (view.selected === key && nextKey !== key) {
       const source = selectRuleText(view, nextKey);
@@ -342,7 +396,7 @@ function changeRuleText(view, key, changes) {
     }
     drawRules(view);
     if (view.entryDocument || view.navigation) updateRuleNavigation(view, new Map([[key, nextKey]]));
-  });
+  }, undefined, {listOperation: true});
 }
 
 function ruleRowDraft(view, key, dirty) {
@@ -541,15 +595,14 @@ function submitRuleTree(view, action, done) {
     done();
   }, () => {
     if (source) source.readOnly = false;
-
-  });
+  }, {listOperation: true});
 }
 
-function refreshRuleTree(view, key = view.selected) {
+function refreshRuleTree(view, key = view.selected, keepPosition = false) {
   const before = view.editor.querySelector('[data-rule-source]');
   const focused = document.activeElement === before;
   const source = selectRuleText(view, key);
-  if (before && source && source.value === before.value) {
+  if (before && source && (keepPosition || source.value === before.value)) {
     if (focused) source.focus({preventScroll: true});
     source.setSelectionRange(before.selectionStart, before.selectionEnd, before.selectionDirection);
     source.scrollTop = before.scrollTop;
@@ -873,6 +926,10 @@ function renameRuleTreeRow(view, anchor, label, name, apply) {
     if (folder) anchor.replaceChildren(...contents);
     else input.replaceWith(anchor);
     if (restoreFocus) anchor.focus({preventScroll: true});
+    if (view.refreshAfterRename) {
+      view.refreshAfterRename = false;
+      refreshOpenRuleViews();
+    }
   }
   view.cancelTreeRename = close;
   input.addEventListener('click', event => event.stopPropagation());
@@ -1478,6 +1535,8 @@ function drawRuleTree(view) {
   const entries = ruleTreeEntries(view);
   const query = view.search.value.trim().toLowerCase();
   const isRule = part === 'files';
+  const enabledRules = isRule && new Set((view.data?.files ?? [])
+    .filter(entry => entry.enabled !== false).map(entry => ruleTextKey(part, entry)));
   const selected = entries.get(view.selected)?.entry;
   const activeGroup = selected?.group || '';
   const editorName = view.editor.querySelector('.rule-editor-name');
@@ -1611,7 +1670,7 @@ function drawRuleTree(view) {
     if (isRule) {
       checkbox = make('input');
       checkbox.type = 'checkbox';
-      const enabledBefore = Boolean(previous && previous.enabled !== false);
+      const enabledBefore = enabledRules.has(key);
       checkbox.checked = enabledBefore;
       checkbox.setAttribute('aria-label', '启用 ' + entry.name);
       checkbox.addEventListener('change', () => {

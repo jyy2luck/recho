@@ -426,6 +426,7 @@ pub(super) enum Message {
         data: Option<Value>,
         error: Option<String>,
     },
+    RuleWorkspaceChanged,
     PendingBreakpoints {
         entries: Value,
     },
@@ -615,6 +616,7 @@ async fn run(
     let (progress_out, mut progress_in) = mpsc::channel(8);
     let mut composer_sockets = records::Sockets::default();
     let mut previous_breakpoints = Value::Null;
+    let mut rule_changes = engine.rule_workspace_changes();
     let mut transfer = Some(rule_workspace::Transfer::default());
     type PendingRule<'a> =
         Pin<Box<dyn Future<Output = (u64, rule_workspace::Transfer, Result<Value, String>)> + 'a>>;
@@ -622,6 +624,10 @@ async fn run(
 
     loop {
         let result = tokio::select! {
+            Ok(()) = rule_changes.changed() => {
+                publish(Message::RuleWorkspaceChanged);
+                Ok(())
+            }
             _ = tick.tick() => {
                 Box::pin(records::poll_workspace_operations(&engine, |name, value| {
                     publish(Message::ComposerChanged {
@@ -1121,7 +1127,7 @@ async fn run(
                     publish(Message::RecordWorkspace { request, data, error });
                     Ok(())
                 }
-                Some(Command::RuleWorkspace { request, action: action @ rule_workspace::Action::ScriptLogs { .. } }) => {
+                Some(Command::RuleWorkspace { request, action: action @ (rule_workspace::Action::ScriptLogs { .. } | rule_workspace::Action::Sync) }) => {
                     let result = rule_workspace::run(&engine, &mut rule_workspace::Transfer::default(), action).await;
                     let (data, error) = match result {
                         Ok(data) => (Some(data), None),

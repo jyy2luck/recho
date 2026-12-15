@@ -639,6 +639,17 @@ impl DesktopEngine {
         self.running.engine.rules.pending_summary()
     }
 
+    pub async fn rule_workspace_snapshot(&self) -> std::result::Result<(Value, Value), String> {
+        let rules = self.running.engine.rules.clone();
+        tokio::task::spawn_blocking(move || rules.workspace_snapshot())
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn rule_workspace_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.running.engine.rules.workspace_changes()
+    }
+
     pub fn pending_workspace_operations(&self) -> Value {
         self.running.engine.ui.pending()
     }

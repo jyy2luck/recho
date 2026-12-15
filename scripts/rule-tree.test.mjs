@@ -69,3 +69,50 @@ test('sorts sibling folders first and keeps undated entries after dated entries'
   assert.deepEqual([...sortedRuleTreeOrder(view, 'modified-asc')], [first, keys[0], keys[1], second, keys[3], keys[2]]);
   assert.deepEqual([...sortedRuleTreeOrder(view, 'modified-desc')], [second, keys[3], first, keys[0], keys[1], keys[2]]);
 });
+
+test('external saves update open rules and values while preserving a conflicted draft', () => {
+  const rules = readFileSync(new URL('../desktop/src/webview/rules.js', import.meta.url), 'utf8');
+  const requests = [];
+  const {ruleViews, ruleDrafts, ruleTextKey, receiveRules, ruleRequest} = runInNewContext(`${source}\n${rules}
+    drawRules = view => showRuleDraftConflict(view);
+    refreshRuleTree = (view, key) => { view.displayed = ruleTreeEntries(view).get(key).entry.text; };
+    ({ruleViews, ruleDrafts, ruleTextKey, receiveRules, ruleRequest});`, {
+    startupRuleWorkspace: {},
+    document: {getElementById: () => ({addEventListener() {}})},
+    navigationDocuments: new Map(),
+    drawWorkbenchTabs() {},
+    workspaceButton() {},
+    TextEncoder,
+    send: message => requests.push(message),
+  });
+  function open(part, entry) {
+    const view = {part, data: {[part]: [entry], treeRevision: 'before'}, selected: ruleTextKey(part, entry),
+      target: {isConnected: true}, editor: {querySelector: () => true}, displayed: entry.text,
+      conflict: {append(message) { this.firstChild = message; }, replaceChildren() { this.firstChild = null; }}};
+    ruleViews.add(view);
+    return view;
+  }
+  const file = {name: 'Rule', text: '# original'};
+  const value = {id: 'resource', name: 'Resource', text: 'original'};
+  const rule = open('files', file);
+  const resource = open('values', value);
+  resource.displayed = 'my draft';
+  ruleDrafts.set(resource.selected, {part: 'values', previous: value, entry: {...value, text: resource.displayed}});
+
+  ruleRequest({type: 'load', part: 'files'}, () => {});
+  receiveRules({type: 'rule_workspace_changed'});
+  assert.equal(requests.length, 1);
+  receiveRules({type: 'rule_workspace', request: requests.shift().request});
+  const sync = requests.shift();
+  assert.equal(sync.action.type, 'sync');
+  receiveRules({type: 'rule_workspace', request: sync.request, data: {
+    files: {files: [{...file, text: '# external', enabled: false}], treeRevision: 'after'},
+    values: {values: [{...value, text: 'external'}], treeRevision: 'after'},
+  }});
+  assert.equal(rule.displayed, '# external');
+  assert.equal(rule.data.files[0].enabled, false);
+  assert.equal(resource.data.values[0].text, 'external');
+  assert.equal(resource.displayed, 'my draft');
+  assert.equal(ruleDrafts.get(resource.selected).previous, value);
+  assert.match(resource.conflict.firstChild, /当前草稿已保留/);
+});

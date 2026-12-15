@@ -140,6 +140,10 @@ function updateRuleNavigation(view, keys = new Map(), removed = new Set()) {
   }
   for (const sidebar of ruleViews) {
     if (sidebar !== view && sidebar.navigation === navigation && !sidebar.busy) {
+      if (sidebar.cancelTreeRename) {
+        sidebar.refreshAfterRename = true;
+        continue;
+      }
       sidebar.data = view.data;
       drawRules(sidebar);
     }

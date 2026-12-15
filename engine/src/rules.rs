@@ -10,7 +10,7 @@ use chrono::Utc;
 use rquickjs::{Context, Runtime, function::Func};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 use uuid::Uuid;
 
 mod crypto;
@@ -1384,6 +1384,7 @@ struct RulesFile<'a> {
 pub struct Rules {
     path: PathBuf,
     saved: Mutex<Saved>,
+    changes: watch::Sender<()>,
     pending: Mutex<BTreeMap<String, Entry>>,
     breakpoint_ms: u64,
     script_ms: u64,
@@ -1476,6 +1477,7 @@ impl Rules {
         Arc::new(Self {
             path,
             saved: Mutex::new(saved),
+            changes: watch::Sender::new(()),
             pending: Mutex::new(BTreeMap::new()),
             breakpoint_ms,
             script_ms,
@@ -1497,6 +1499,15 @@ impl Rules {
 
     pub fn get_workspace(&self) -> Result<Value> {
         Ok(self.saved.lock().unwrap().workspace_reply())
+    }
+
+    pub(crate) fn workspace_snapshot(&self) -> (Value, Value) {
+        let saved = self.saved.lock().unwrap();
+        (saved.workspace_reply(), saved.values_reply())
+    }
+
+    pub(crate) fn workspace_changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
     }
 
     pub fn set_workspace(&self, input: Value) -> Result<Value> {
@@ -1608,6 +1619,7 @@ impl Rules {
                 modified: (!modified.is_empty()).then_some(&modified),
             })?,
         )?;
+        self.changes.send_replace(());
         Ok(modified)
     }
     #[cfg(test)]

@@ -16,6 +16,7 @@ let pendingBreakpoints = [];
 let breakpointView;
 const deferredBreakpoints = new Set();
 const ruleViews = new Set();
+let ruleRefreshPending = false;
 
 function ruleRequest(action, callback) {
   const request = ++ruleSequence;
@@ -29,7 +30,7 @@ function ruleRequest(action, callback) {
   send(message);
 }
 
-function ruleData(view, action, callback = () => {}, finished = () => {}) {
+function ruleData(view, action, callback = () => {}, finished = () => {}, {listOperation = false} = {}) {
   view.error.textContent = '';
   view.busy = true;
   view.target.setAttribute('aria-busy', 'true');
@@ -37,13 +38,19 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
     view.busy = false;
     view.target.removeAttribute('aria-busy');
     finished(error || data?.error);
+    const stale = isRuleWorkspaceConflict(error);
+    if (stale) ruleRefreshPending = true;
     if (!view.toolbar.isConnected) return;
-    view.error.textContent = error || data?.error || '';
+    view.error.textContent = stale ? (listOperation ? '列表已更新，请重试' : '工作区已更新，请核对后重试') : error || data?.error || '';
     if (!error) {
       if (!data?.error && ['save', 'move', 'save_tree', 'reorder_tree', 'delete_tree', 'rewrite_kind', 'use_script_template'].includes(action.type)) view.changed = true;
       callback(data);
     }
   });
+}
+
+function isRuleWorkspaceConflict(error) {
+  return error?.startsWith('409: ');
 }
 
 function renderRules(target, {category = 'rules', part = 'files', rewriteKind = 'replaceRequest', capture, source, selections = new Map(), changed = false, focusTabs = false, navigation, document: entryDocument} = {}) {
@@ -52,6 +59,8 @@ function renderRules(target, {category = 'rules', part = 'files', rewriteKind = 
   const toolbar = make('header', '', 'workspace-toolbar rule-workspace-toolbar');
   const error = make('p', '', 'workspace-error rule-workspace-error');
   error.setAttribute('role', 'alert');
+  const conflict = make('p', '', 'workspace-error rule-workspace-error');
+  conflict.setAttribute('role', 'status');
   const area = make('div', '', 'rule-workspace-split');
   const sidebar = make('aside', '', 'rule-workspace-sidebar');
   const actions = make('div', '', 'workspace-toolbar rule-item-actions');
@@ -77,8 +86,8 @@ function renderRules(target, {category = 'rules', part = 'files', rewriteKind = 
     area.classList.add('rule-text-workspace');
     area.append(sidebar, ruleTreeDivider(area, sidebar), editor);
   }
-  target.replaceChildren(toolbar, error, area);
-  const view = {target, toolbar, area, error, actions, items, editor, search, part, category, rewriteKind, selections, closedGroups: new Set(), capture, changed, focusTabs, navigation, entryDocument};
+  target.replaceChildren(toolbar, error, conflict, area);
+  const view = {target, toolbar, area, error, conflict, actions, items, editor, search, part, category, rewriteKind, selections, closedGroups: new Set(), capture, changed, focusTabs, navigation, entryDocument};
   if (part === 'templates') view.selected = selections.get(part);
   for (const other of ruleViews) if (!other.target.isConnected || other.target === target) ruleViews.delete(other);
   ruleViews.add(view);
@@ -101,6 +110,59 @@ function loadRules(view, after) {
     drawRules(view);
     after?.();
   });
+}
+
+function syncOpenRuleViews() {
+  if (!ruleRefreshPending || ruleCallbacks.size) return;
+  ruleRefreshPending = false;
+  if (![...ruleViews].some(view => view.target.isConnected && view.part !== 'templates')) return;
+  ruleRequest({type: 'sync'}, (data, error) => {
+    if (ruleCallbacks.size || ruleRefreshPending) {
+      ruleRefreshPending = true;
+    } else if (!error) {
+      applyRuleSnapshots(data);
+    }
+  });
+}
+
+function refreshOpenRuleViews() {
+  ruleRefreshPending = true;
+  syncOpenRuleViews();
+}
+
+function applyRuleSnapshots(data) {
+  const entries = {};
+  for (const part of ['files', 'values']) {
+    entries[part] = new Map(data[part][part].map(entry => [ruleTextKey(part, entry), entry]));
+  }
+  for (const view of ruleViews) {
+    const {part, selected, data: previous} = view;
+    const next = data[part];
+    if (!next || !view.target.isConnected) continue;
+    if (view.cancelTreeRename) {
+      view.refreshAfterRename = true;
+      continue;
+    }
+    const changed = key => JSON.stringify(previous?.[key]) !== JSON.stringify(next[key]);
+    if (!Object.keys(next).some(key => key !== part && changed(key))) continue;
+    const before = storedRuleText(view, selected);
+    const current = entries[part].get(selected);
+    const hasDraft = ruleDrafts.has(selected);
+    view.data = next;
+    reconcileRuleDrafts(view);
+    const editorChanged = !before || !current || !sameRuleText(before, current) ||
+      changed('valueCompletions') || changed('diagnostics') || changed('valueReferencesById');
+    if (!hasDraft && editorChanged && view.editor.querySelector('[data-rule-source]')) {
+      refreshRuleTree(view, selected, true);
+    } else {
+      drawRules(view);
+    }
+  }
+  for (const item of navigationDocuments.values()) {
+    const entry = entries[ruleNavigationParts[item.navigation]]?.get(item.entryId);
+    if (entry) item.title = entry.name;
+  }
+  drawWorkbenchTabs();
 }
 
 function withRuleConfirmation(view, callback, message) {
@@ -146,6 +208,7 @@ function drawRules(view) {
   const focusTabs = toolbar.contains(document.activeElement) && document.activeElement.matches('.view-tab') ||
     view.focusTabs && document.activeElement === document.body;
   view.focusTabs = false;
+  showRuleDraftConflict(view);
   toolbar.replaceChildren();
   const switchTab = (nextPart, nextCategory) => switchRuleTab(view, nextPart, nextCategory);
   if (view.navigation) {
@@ -854,10 +917,15 @@ function showNextBreakpoint() {
 }
 
 function receiveRules(message) {
+  if (message.type === 'rule_workspace_changed') {
+    refreshOpenRuleViews();
+    return true;
+  }
   if (message.type === 'rule_workspace') {
     const callback = ruleCallbacks.get(message.request);
     ruleCallbacks.delete(message.request);
     callback?.(message.data, message.error);
+    syncOpenRuleViews();
     return true;
   }
   if (message.type !== 'pending_breakpoints') return false;

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const FILES: &str = "/rule-workspace";
 const VALUES: &str = "/rules/values";
+const STALE_WORKSPACE: &str = "409: 规则工作区已变更";
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,6 +75,7 @@ pub(super) enum Action {
     Load {
         part: Part,
     },
+    Sync,
     Save {
         part: Part,
         previous: Option<Value>,
@@ -251,22 +253,17 @@ pub(super) async fn run(
             let mut data = load(engine, part).await?;
             if matches!(part, Part::Files) {
                 let values = engine.request("GET", VALUES, Value::Null).await?;
-                data["valueCompletions"] = Value::Array(
-                    values["values"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|entry| {
-                            json!({
-                                "group": entry["group"],
-                                "name": entry["name"],
-                                "kind": entry["kind"],
-                            })
-                        })
-                        .collect(),
-                );
+                add_value_completions(&mut data, &values);
             }
             Ok(data)
+        }
+        Action::Sync => {
+            let (mut files, mut values) = engine.rule_workspace_snapshot().await?;
+            add_file_features(engine, &mut files).await?;
+            add_value_completions(&mut files, &values);
+            Part::Files.add_tree_revision(&mut files);
+            Part::Values.add_tree_revision(&mut values);
+            Ok(json!({"files": files, "values": values}))
         }
         Action::RewriteHelp => Ok(json!({
             "html": markdown_preview_html(include_str!("../../../docs/rewrite-rules.md"))
@@ -313,7 +310,7 @@ pub(super) async fn run(
             let current = load(engine, part).await?;
             let (_, list) = part.endpoint();
             if current[list].as_array() != Some(&expected) {
-                return Err("列表已变更，请刷新后重试".into());
+                return Err(STALE_WORKSPACE.into());
             }
             write(engine, part, current, entries).await
         }
@@ -324,7 +321,7 @@ pub(super) async fn run(
         } => {
             let current = load(engine, part).await?;
             if current["treeRevision"].as_str() != Some(&expected) {
-                return Err("列表已变更，请刷新后重试".into());
+                return Err(STALE_WORKSPACE.into());
             }
             let (_, list) = part.endpoint();
             let entries = current[list].as_array().ok_or("工作区数据无效")?;
@@ -354,7 +351,7 @@ pub(super) async fn run(
         } => {
             let current = load(engine, part).await?;
             if current["treeRevision"].as_str() != Some(&expected) {
-                return Err("列表已变更，请刷新后重试".into());
+                return Err(STALE_WORKSPACE.into());
             }
             let entries = current[part.endpoint().1]
                 .as_array()
@@ -744,13 +741,29 @@ async fn load(engine: &DesktopEngine, part: Part) -> Result<Value, String> {
         .request("GET", part.endpoint().0, Value::Null)
         .await?;
     if matches!(part, Part::Files) {
-        let settings = engine.request("GET", "/settings", Value::Null).await?;
-        data["features"] = json!({
-            "rewrite":settings["rewriteEnabled"], "breakpoint":settings["breakpointEnabled"], "script":settings["scriptEnabled"],
-        });
+        add_file_features(engine, &mut data).await?;
     }
     part.add_tree_revision(&mut data);
     Ok(data)
+}
+
+async fn add_file_features(engine: &DesktopEngine, data: &mut Value) -> Result<(), String> {
+    let settings = engine.request("GET", "/settings", Value::Null).await?;
+    data["features"] = json!({
+        "rewrite":settings["rewriteEnabled"], "breakpoint":settings["breakpointEnabled"], "script":settings["scriptEnabled"],
+    });
+    Ok(())
+}
+
+fn add_value_completions(files: &mut Value, values: &Value) {
+    files["valueCompletions"] = Value::Array(
+        values["values"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| json!({"group": entry["group"], "name": entry["name"], "kind": entry["kind"]}))
+            .collect(),
+    );
 }
 
 fn replace_entry(
@@ -764,7 +777,7 @@ fn replace_entry(
             entries
                 .iter()
                 .position(|entry| entry == previous)
-                .ok_or("条目已变更，请刷新后保存")
+                .ok_or(STALE_WORKSPACE)
         })
         .transpose()?;
     let Some(entry) = entry else {
@@ -860,7 +873,10 @@ mod tests {
     fn stale_entries_do_not_overwrite_rules() {
         let mut entries = vec![json!({"name":"现有","text":"new"})];
         let previous = json!({"name":"现有","text":"old"});
-        assert!(replace_entry(&mut entries, Part::Files, Some(&previous), None).is_err());
+        assert_eq!(
+            replace_entry(&mut entries, Part::Files, Some(&previous), None).unwrap_err(),
+            STALE_WORKSPACE
+        );
         let previous = entries[0].clone();
         assert_eq!(
             replace_entry(
@@ -872,6 +888,48 @@ mod tests {
             .unwrap(),
             r#"["","改名"]"#
         );
+    }
+
+    #[tokio::test]
+    async fn workspace_sync_reports_external_rule_and_value_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(directory.path().into(), Some(0))
+            .await
+            .unwrap();
+        let mut changes = engine.rule_workspace_changes();
+        let files = engine.request("GET", FILES, Value::Null).await.unwrap();
+        let values = engine.request("GET", VALUES, Value::Null).await.unwrap();
+
+        engine
+            .request(
+                "PUT",
+                FILES,
+                json!({
+                    "files": [{"name": "Rule", "text": "# updated rule", "enabled": false}],
+                    "enabled": true,
+                    "expected": {"files": files["files"], "enabled": files["enabled"]}
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        engine
+            .request("PUT", VALUES, json!({
+                "values": [{"id": "resource", "name": "Resource", "kind": "text", "text": "updated value"}],
+                "expected": values["values"]
+            }))
+            .await
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+
+        let synced = run(&engine, &mut Transfer::default(), Action::Sync)
+            .await
+            .unwrap();
+        assert_eq!(synced["files"]["files"][0]["text"], "# updated rule");
+        assert_eq!(synced["files"]["files"][0]["enabled"], false);
+        assert_eq!(synced["files"]["valueCompletions"][0]["name"], "Resource");
+        assert_eq!(synced["values"]["values"][0]["text"], "updated value");
     }
 
     #[tokio::test]
