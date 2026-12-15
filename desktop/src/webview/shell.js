@@ -644,7 +644,9 @@ function drawWorkbenchTabs() {
         const label = make('span', `${title} `);
         label.append(make('span', '', 'tab-count'));
         caption.append(label);
-        control.replaceChildren(caption);
+        const pulse = make('i', '\ue1b8');
+        pulse.setAttribute('aria-hidden', 'true');
+        control.replaceChildren(pulse, caption);
         setCaptureTabCount(control, count);
       }
       control.setAttribute('role', 'tab');
@@ -1915,7 +1917,12 @@ function restoreTrafficLayout() {
 
 function navigate(next) {
   if (Object.hasOwn(navigationEntries, next)) return showNavigation(next);
-  if (next === 'capture') return openWorkbenchTab('capture', 'default');
+  if (next === 'capture') {
+    showNavigation();
+    sidebarVisible = true;
+    updateSidebarVisibility();
+    return openWorkbenchTab('capture', activeGroup);
+  }
   return openWorkbenchTab('page', next);
 }
 function captureSettings(mode = captureMode()) {
@@ -2246,8 +2253,7 @@ document.addEventListener('keydown', event => {
     history.anchor ??= history.days[0]?.date ?? null;
     renderHistoryDateSelection();
   }
-  const shortcutPage = { F1: 'capture', F2: 'collections', F3: 'environments', F4: 'history', F6: 'tools' }[event.key];
-  if (shortcutPage && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); navigate(shortcutPage, shortcutPage === 'capture'); }
+
   if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.repeat) return;
   const key = event.key.toLowerCase();
   const editing = event.target.closest('input,textarea,select,[contenteditable="true"]');
