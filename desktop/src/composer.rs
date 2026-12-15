@@ -105,10 +105,13 @@ pub(crate) fn import_draft(source: &Value) -> Result<Value, String> {
 
 pub(crate) fn environments(doc: &Value) -> Map<String, Value> {
     let env_id = text(doc, "activeEnvironmentID");
-    rows(doc, "environments")
-        .iter()
-        .find(|entry| text(entry, "id") == env_id)
+    ["global", env_id]
         .into_iter()
+        .filter_map(|id| {
+            rows(doc, "environments")
+                .iter()
+                .find(|entry| text(entry, "id") == id)
+        })
         .flat_map(|entry| rows(entry, "variables"))
         .filter(|item| {
             item["enabled"] != false && item["name"].is_string() && item["value"].is_string()

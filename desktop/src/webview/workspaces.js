@@ -280,33 +280,77 @@ function editWorkspaceCatalog(view, original, parentId = '') {
   const readCollection = view.kind === 'collections' ? collectionSettingsFields(form, original?.settings ?? {}) : null;
   const enabled = view.kind === 'rules' ? networkInput(form, '启用规则', original?.enabled, 'checkbox') : null;
   const readRuleDefinition = enabled ? ruleDefinitionFields(form, original) : null;
-  const active = view.kind === 'environments' ? networkInput(form, '设为当前环境', original?.active ?? true, 'checkbox') : null;
-  if (view.tabKey) view.active = active;
-  if (active) active.addEventListener('change', () => { view.changedActive = true; });
-  view.changedActive = false;
+  const environment = view.kind === 'environments';
   const variables = new Map();
-  if (view.kind === 'environments') {
+  const readVariables = () => [...variables.values()].map(read => read()).filter(item => item.name || item.value || item.id);
+  if (environment) {
+    const fixed = original?.id === 'global';
+    form.classList.add('environment-sheet');
+    form.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat && !event.isComposing) view.save();
+      }
+    });
+    name.readOnly = fixed;
+    name.parentElement.remove();
+    name.placeholder = '环境名称';
+    name.setAttribute('aria-label', '环境名称');
+    const header = make('header', '', 'workspace-toolbar');
     const list = make('div', '', 'workspace-environment-variables');
+    const save = workspaceIconButton('保存 (Ctrl+S)', '\ue161', () => view.save());
+    const update = () => {
+      view.target.dataset.dirty = String(!original || name.value !== original.name ||
+        JSON.stringify(readVariables()) !== baseline);
+      save.disabled = view.target.dataset.dirty !== 'true';
+      drawWorkbenchTabs();
+    };
     function appendVariable(variable = {}) {
       const row = make('div', '', 'workspace-environment-variable');
       const enabled = networkInput(row, '启用', variable.enabled ?? true, 'checkbox');
-      const key = networkInput(row, '变量名', variable.name);
+      const key = networkInput(row, '名称', variable.name);
       const value = networkInput(row, '值', variable.value);
-      const remove = workspaceButton('×', () => {
-        row.remove();
+      for (const [field, title] of [[enabled, '启用'], [key, '名称'], [value, '值']]) {
+        field.setAttribute('aria-label', title);
+        field.placeholder = title + ' ' + (variables.size + 1);
+      }
+      const remove = workspaceIconButton('删除变量', '\ue872', () => {
         variables.delete(row);
-        if (view.tabKey) pinWorkbenchTab(view.tabKey);
+        row.remove();
+        if (!list.children.length) appendVariable();
+        form.dispatchEvent(new Event('input', {bubbles: true}));
       });
-      remove.setAttribute('aria-label', '删除变量');
-      row.append(remove);
-      list.append(row);
+      row.replaceChildren(enabled, key, value, remove);
       variables.set(row, () => ({id: variable.id, name: key.value, value: value.value, enabled: enabled.checked}));
+      list.append(row);
+      row.addEventListener('input', () => {
+        if (row === list.lastElementChild && (key.value || value.value)) appendVariable();
+      });
+      return key;
     }
-    for (const variable of original?.variables ?? []) appendVariable(variable);
-    form.append(list, workspaceButton('添加变量', () => {
-      appendVariable();
-      if (view.tabKey) pinWorkbenchTab(view.tabKey);
-    }));
+    const clear = () => {
+      list.replaceChildren();
+      variables.clear();
+      appendVariable().focus();
+      form.dispatchEvent(new Event('input', {bubbles: true}));
+    };
+    const more = workspaceIconButton('更多', '\ue5d3', event => ruleTreeMenu(view, event, [
+      ['重置', () => editWorkspaceCatalog(view, original), false, '\ue5d5'],
+      ['清除', clear, false, '\ue16c'], null,
+      ['删除', () => collections.remove(original.name, 'remove_environment', original.id), fixed || !original, '\ue872'],
+    ]));
+    more.setAttribute('aria-haspopup', 'menu');
+    header.append(name, save, more);
+    const tools = make('div', '', 'workspace-toolbar');
+    tools.append(make('span', '变量'), workspaceIconButton('添加变量', '\ue145', () => appendVariable().focus()),
+      workspaceIconButton('清除变量', '\ue872', clear));
+    form.append(header, tools, list);
+    for (const item of original?.variables ?? []) appendVariable(item);
+    appendVariable();
+    const baseline = JSON.stringify(readVariables());
+    form.addEventListener('input', update);
+    update();
   }
   if (original?.requests?.length) {
     const [table, body] = workspaceTable(['已保存请求', '方法', 'URL']);
@@ -321,24 +365,29 @@ function editWorkspaceCatalog(view, original, parentId = '') {
   error.setAttribute('role', 'alert');
   view.editError = error;
   const actions = make('footer', '', 'workspace-toolbar');
-  actions.append(workspaceButton('保存', () => {
+  view.save = () => {
+    if (view.saving) return;
     const invalid = form.querySelector('input:invalid');
     if (invalid) { invalid.reportValidity(); return; }
     const entry = {name: name.value};
     if (parent) entry.parent = parent.value.trim();
     if (readCollection) entry.settings = readCollection();
     if (enabled) Object.assign(entry, {enabled: enabled.checked}, readRuleDefinition());
-    if (active) {
-      if (!view.tabKey || !original || view.changedActive) entry.active = active.checked;
-      entry.variables = Array.from(variables.values(), read => read());
-    }
+    if (environment) entry.variables = readVariables();
     view.saving = form.disabled = true;
     error.textContent = '';
     const expected = enabled ? original.revision : original ? {...original} : undefined;
     if (expected && !enabled) delete expected.requests;
     if (view.tabKey) pinWorkbenchTab(view.tabKey);
     requestWorkspaceCatalog(view, {type: 'save_catalog_item', kind: view.kind, id: original?.id, entry, expected});
-  }), workspaceButton('取消', () => {
+  };
+  if (environment) {
+    form.append(error);
+    view.editor.replaceChildren(form);
+    if (!original) name.focus();
+    return;
+  }
+  actions.append(workspaceButton('保存', view.save), workspaceButton('取消', () => {
     if (view.tabKey) {
       if (original) inspectWorkspaceCatalog(view, original.id);
       else closeWorkbenchTab(view.tabKey);
@@ -348,10 +397,8 @@ function editWorkspaceCatalog(view, original, parentId = '') {
     view.form = null;
     view.editor.replaceChildren();
   }));
-  if (original && view.kind === 'environments') actions.append(workspaceButton('删除环境', () =>
-    collections.remove(original.name, 'remove_environment', original.id)));
   form.append(error, actions);
-  view.editor.replaceChildren(make('h3', view.tabKey ? original?.name ?? '新建环境变量' : original ? '编辑' : '新建'), form);
+  view.editor.replaceChildren(make('h3', original ? '编辑' : '新建'), form);
   if (!view.tabKey || selectedTab() === view.tabKey) name.focus();
 }
 

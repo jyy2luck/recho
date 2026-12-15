@@ -149,7 +149,7 @@ function updateRuleNavigation(view, keys = new Map(), removed = new Set()) {
 
 function openEnvironment(environment, preview = false) {
   const entryId = environment?.id ?? '';
-  openNavigationDocument({navigation: 'environments', entryId, title: environment?.name ?? '新建环境变量', mount(target) {
+  openNavigationDocument({navigation: 'environments', entryId, title: environment?.name ?? '新建环境', mount(target) {
     const view = {kind: 'environments', target, editor: target, editId: entryId,
       tabKey: 'item:environments:' + entryId};
     target.classList.add('environment-document');

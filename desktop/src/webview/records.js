@@ -726,7 +726,7 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function drawEnvironment(select) {
-    select.replaceChildren(...[['', '无环境'], ...(preferences.environments ?? []).map(env => [env.id, env.name])].map(([value, label]) => {
+    select.replaceChildren(...[['', '无环境'], ...(preferences.environments ?? []).filter(env => env.id !== 'global').map(env => [env.id, env.name])].map(([value, label]) => {
       const option = make('option', label);
       option.value = value;
       return option;

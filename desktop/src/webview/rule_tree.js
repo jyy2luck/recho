@@ -1007,6 +1007,7 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
         } else if (action === back) back();
         else { close(true); action(); }
       });
+      if (label === '删除') button.classList.add('button-danger');
       if (icon) {
         const glyph = make('i', icon, 'menu-action-icon');
         glyph.setAttribute('aria-hidden', 'true');
@@ -1060,7 +1061,7 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
     }
   });
   document.addEventListener('pointerdown', event => { if (!menu.contains(event.target) && !trigger?.contains(event.target)) close(); }, {signal});
-  view.items.addEventListener('scroll', () => close(), {signal, capture: true});
+  (view.items ?? view.target).addEventListener('scroll', () => close(), {signal, capture: true});
   window.addEventListener('resize', () => close(), {signal});
 }
 

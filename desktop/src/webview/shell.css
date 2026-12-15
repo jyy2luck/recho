@@ -644,3 +644,6 @@ dialog { max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); overflo
 .certificate-value { margin: 4px 0; overflow-wrap: anywhere; }
 .certificate-controls { display: flex; flex-wrap: wrap; gap: 5px; }
 .certificate-error { color: var(--danger); }
+
+.workbench-tab[data-star] { position: relative; }
+.workbench-tab[data-star] > .workbench-tab-close::after { content: '*'; position: absolute; top: 1px; right: 4px; font-weight: bold; pointer-events: none; }

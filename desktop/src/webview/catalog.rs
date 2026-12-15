@@ -83,6 +83,20 @@ pub(super) enum CollectionAction {
         format: Option<String>,
     },
     ExportWorkspace,
+    MoveEnvironment {
+        id: String,
+        target: String,
+    },
+    CopyEnvironment {
+        id: String,
+    },
+    RenameEnvironment {
+        id: String,
+        name: String,
+    },
+    ExportEnvironment {
+        id: String,
+    },
     SelectEnvironment {
         id: Option<String>,
     },
@@ -242,6 +256,30 @@ pub(super) async fn collection_action(
                 "recho-workspace.json",
             )
             .await;
+        }
+        CollectionAction::MoveEnvironment { id, target } => {
+            ("environment_move", json!({"id":id,"target":target}))
+        }
+        CollectionAction::RenameEnvironment { id, name } => {
+            ("environment_update", json!({"id":id,"name":name}))
+        }
+        CollectionAction::CopyEnvironment { id } => {
+            let (mut env, _) = mutate(&mut document, "environment_get_by_id", &json!({"id":id}))?;
+            env["id"] = json!(uuid::Uuid::new_v4().to_string());
+            env["name"] = json!(format!("{} 副本", env["name"].as_str().unwrap_or_default()));
+            for var in env["variables"].as_array_mut().ok_or("无效的环境变量")? {
+                var["id"] = json!(uuid::Uuid::new_v4().to_string());
+            }
+            document["environments"]
+                .as_array_mut()
+                .unwrap()
+                .push(env.clone());
+            store_collection(engine, previous, document).await?;
+            return Ok(env);
+        }
+        CollectionAction::ExportEnvironment { id } => {
+            let (env, _) = mutate(&mut document, "environment_get_by_id", &json!({"id":id}))?;
+            return collection_transfer::write(&env, "environment.json").await;
         }
         CollectionAction::SelectEnvironment { id } => ("environment_select", json!({"id":id})),
         CollectionAction::RemoveEnvironment { id } => ("environment_delete", json!({"id":id})),
@@ -719,7 +757,12 @@ mod tests {
             "X-Test: kept"
         );
         assert_eq!(
-            document["environments"][0]["sourceCollection"],
+            document["environments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == "env")
+                .unwrap()["sourceCollection"],
             "Beta/Sub/Nested"
         );
         assert_eq!(

@@ -104,6 +104,10 @@ pub fn read(directory: &Path, kind: &str) -> Result<Value> {
     }
     validate(kind, &value)?;
     if kind == "workspace" {
+        let entries = value["environments"].as_array_mut().unwrap();
+        if !entries.iter().any(|e| e["id"] == "global") {
+            entries.insert(0, json!({"id":"global","name":"全局","variables":[]}));
+        }
         // Keep legacy root-level requests accessible with their existing IDs.
         for entry in value["collections"].as_array_mut().unwrap() {
             if !has_collection_folder(entry) {

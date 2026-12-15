@@ -773,7 +773,7 @@ function initializeCollections() {
     if (kind === 'environments') {
       const focused = sidebar.contains(document.activeElement) ? document.activeElement : null;
       const header = make('header', '', 'collection-sidebar-header');
-      const create = workspaceIconButton('新建环境变量', '\ue145', () => openEnvironment());
+      const create = workspaceIconButton('新建环境', '\ue145', () => openEnvironment());
       header.append(make('strong', '环境变量'), create);
       const list = make('div', '', 'navigation-environments');
       if (!index?.environments.length) {
@@ -785,16 +785,60 @@ function initializeCollections() {
         name.dataset.environment = environment.id;
         name.title = environment.name;
         const active = index.active === environment.id;
-        const select = workspaceIconButton((active ? '取消使用 ' : '设为当前环境 ') + environment.name,
-          active ? '\ue86c' : '\ue836', () => request({type: 'select_environment', id: active ? null : environment.id}));
-        select.dataset.environmentChoice = environment.id;
-        select.setAttribute('aria-pressed', String(active));
-        row.append(name, select);
+        const id = environment.id;
+        const fixed = id === 'global';
+        const activate = () => request({type: 'select_environment', id: active ? null : id});
+        name.prepend(make('i', fixed ? '\ue80b' : '\ue1db'));
+        row.append(name);
+        if (fixed) row.append(make('i', '\ue897'));
+        else {
+          const select = make('input');
+          select.type = 'checkbox';
+          select.checked = active;
+          select.dataset.environmentChoice = id;
+          select.setAttribute('aria-label', '激活 ' + environment.name);
+          select.addEventListener('click', event => {
+            event.preventDefault();
+            activate();
+          });
+          row.append(select);
+          row.draggable = true;
+          row.ondragstart = event => event.dataTransfer.setData('application/x-recho-environment', id);
+          row.ondragover = event => {
+            if (event.dataTransfer.types.includes('application/x-recho-environment')) event.preventDefault();
+          };
+          row.ondrop = event => {
+            event.preventDefault();
+            const from = event.dataTransfer.getData('application/x-recho-environment');
+            if (from && from !== id) request({type: 'move_environment', id: from, target: id});
+          };
+        }
+        const rename = () => {
+          const form = make('div', '', 'workspace-editor');
+          const input = networkInput(form, '名称', environment.name);
+          dialog('重命名环境', form, () => request({type: 'rename_environment', id, name: input.value}, () => {
+            const panel = tabPanels.get('item:environments:' + id);
+            if (panel) {
+              navigationDocuments.get('environments:' + id).title = input.value.trim();
+              inspectWorkspaceCatalog(panel.environmentEditor, id);
+              drawWorkbenchTabs();
+            }
+            refresh();
+          }));
+          input.select();
+        };
+        row.oncontextmenu = event => ruleTreeMenu({target: sidebar}, event, [
+          ...fixed ? [] : [[active ? '取消激活' : '激活', activate], null],
+          ['复制', () => request({type: 'copy_environment', id})],
+          ['导出', () => request({type: 'export_environment', id})], null,
+          ['重命名', rename, fixed || tabPanels.get('item:environments:' + id)?.dataset.dirty === 'true'],
+          ['删除', () => remove(environment.name, 'remove_environment', id), fixed],
+        ], name);
         list.append(row);
       }
       sidebar.replaceChildren(header, list);
       if (focused) {
-        const controls = [...list.querySelectorAll('button')];
+        const controls = [...list.querySelectorAll('button,input')];
         const replacement = focused.dataset.environment !== undefined
           ? controls.find(button => button.dataset.environment === focused.dataset.environment)
           : focused.dataset.environmentChoice && controls.find(button =>

@@ -592,7 +592,8 @@ function tabTitle(key) {
   if (kind === 'collection') return [collections.folder(id)?.name ?? id.split('/').at(-1), undefined, false, collectionPreviews.has(key), 'collections'];
   if (kind === 'item') {
     const document = navigationDocuments.get(id);
-    return [document?.title, undefined, false, collectionPreviews.has(key), document?.navigation];
+    const dirty = ruleDrafts.has(document?.entryId) || tabPanels.get(key)?.dataset.dirty === 'true';
+    return [document?.title, undefined, dirty, collectionPreviews.has(key), document?.navigation];
   }
   if (kind === 'library') return ['书签与对比池'];
   return [pageNames[id]];
@@ -632,6 +633,7 @@ function drawWorkbenchTabs() {
       const selected = group.active === key;
       const row = make('div', '', 'workbench-tab view-tab' + (selected ? ' active' : ''));
       row.dataset.tabId = key;
+      row.toggleAttribute('data-star', kind === 'item' && unsaved);
       row.toggleAttribute('data-preview', preview === true);
       row.setAttribute('role', 'presentation');
       const control = button(title, 'workbench-tab', key);
@@ -661,7 +663,7 @@ function drawWorkbenchTabs() {
       if (key !== defaultTab) {
         const close = button('', 'close-workbench-tab', key);
         close.className = 'workbench-tab-close';
-        close.toggleAttribute('data-unsaved', unsaved === true);
+        close.toggleAttribute('data-unsaved', kind !== 'item' && unsaved === true);
         close.title = `关闭 ${title}`;
         close.setAttribute('aria-label', close.title);
         row.append(close);
@@ -888,7 +890,14 @@ function closeWorkbenchTab(key) {
     focusTab(selectedTab());
   };
   const rule = [...ruleViews].find(view => view.target === tabPanels.get(key));
-  if (rule?.dirty || rule?.busy) withRuleConfirmation(rule, close);
+  if (tabPanels.get(key)?.environmentEditor && tabTitle(key)[2]) {
+    dialog('放弃修改？', make('p', '关闭后将丢失未保存的环境修改。'), close, '放弃', {danger: true});
+  } else if (ruleDrafts.get(rule?.selected)?.script) {
+    withRuleConfirmation(rule, () => {
+      cacheRuleDraft(rule.selected, null);
+      close();
+    }, '放弃未保存的模板规则？');
+  } else if (rule?.dirty || rule?.busy) withRuleConfirmation(rule, close);
   else close();
 }
 

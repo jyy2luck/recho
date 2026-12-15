@@ -686,3 +686,14 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .composer-http-settings > button { justify-self: start; }
 .composer-redirects { min-width: 0; margin: 0; padding: 0; border: 0; }
 .composer-redirects button { min-width: 28px; }
+
+.environment-sheet.workspace-editor { display: block; min-width: 0; padding: 0; border: 0; }
+.environment-sheet > .workspace-toolbar { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.environment-sheet > .workspace-toolbar > :first-child { flex: 1; min-width: 0; }
+.environment-sheet header input { background: transparent; border-color: transparent; font-weight: 600; }
+.environment-sheet .workspace-environment-variables { gap: 0; padding: 0 8px; }
+.environment-sheet .workspace-environment-variable { display: grid; grid-template-columns: 26px 1fr 1fr 26px; gap: 0; justify-items: center; border-bottom: 1px solid var(--line); }
+.environment-sheet .workspace-environment-variable input[type=text] { width: 100%; min-width: 0; border-radius: 0; border-color: transparent; border-inline-start-color: var(--line); background: transparent; }
+.environment-sheet input[type=text]:is(:focus, :hover) { border-color: var(--focus); }
+.navigation-environments .sidebar-workspace-row { align-items: center; padding-inline-end: 6px; }
+.navigation-environments [data-environment] { display: flex; align-items: center; gap: 6px; }

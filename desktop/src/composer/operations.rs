@@ -37,6 +37,15 @@ pub(crate) fn mutate(
     args: &Value,
 ) -> Result<(Value, bool), String> {
     let identity = text(args, "id");
+    if identity == "global"
+        && (matches!(
+            operation,
+            "environment_delete" | "environment_select" | "environment_move"
+        ) || operation == "environment_update"
+            && args.get("name").is_some_and(|name| name != "全局"))
+    {
+        return Err("全局环境固定启用，不能重命名、删除或移动".into());
+    }
     let operation = match operation {
         "collection_folder_create" if text(args, "parent").is_empty() => {
             return Err("请选择父集合".into());
@@ -105,6 +114,17 @@ pub(crate) fn mutate(
             }
             rows_mut(document, "environments")[index] = value.clone();
             Ok((value, true))
+        }
+        "environment_move" => {
+            let from = existing("environments", document)?;
+            let entries = rows_mut(document, "environments");
+            let to = entries
+                .iter()
+                .position(|item| item["id"] == args["target"] && item["id"] != "global")
+                .ok_or("无效的目标环境")?;
+            let entry = entries.remove(from);
+            entries.insert(to, entry);
+            Ok((Value::Null, true))
         }
         "environment_delete" => {
             let index = existing("environments", document)?;
@@ -690,6 +710,38 @@ mod tests {
         assert_eq!(document["collections"][0]["folder"], child_copy);
         assert_ne!(document["collections"][0]["id"], "entry");
         assert!(folders(&document).contains(&"Original".to_owned()));
+    }
+
+    #[test]
+    fn global_environment_is_fixed_and_local_overrides_are_exclusive() {
+        let mut doc = json!({"environments":[{"id":"global","name":"全局","variables":[{"name":"shared","value":"default"},{"name":"base","value":"yes"}]},{"id":"a","variables":[{"name":"shared","value":"local"}]},{"id":"b","variables":[]}]});
+        for action in [
+            "environment_delete",
+            "environment_update",
+            "environment_select",
+            "environment_move",
+        ] {
+            assert!(
+                mutate(
+                    &mut doc,
+                    action,
+                    &json!({"id":"global","name":"bad","target":"a"})
+                )
+                .is_err()
+            );
+        }
+        mutate(&mut doc, "environment_select", &json!({"id":"a"})).unwrap();
+        mutate(
+            &mut doc,
+            "environment_move",
+            &json!({"id":"a","target":"b"}),
+        )
+        .unwrap();
+        assert_eq!(doc["environments"][2]["id"], "a");
+        assert_eq!(crate::composer::environments(&doc)["shared"], "local");
+        assert_eq!(crate::composer::environments(&doc)["base"], "yes");
+        mutate(&mut doc, "environment_select", &json!({"id":"b"})).unwrap();
+        assert_eq!(crate::composer::environments(&doc)["shared"], "default");
     }
 
     #[test]
