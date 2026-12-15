@@ -10,7 +10,7 @@ use chrono::Utc;
 use rquickjs::{Context, Runtime, function::Func};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 use uuid::Uuid;
 
 mod crypto;
@@ -237,7 +237,7 @@ fn validate_values(input: Value) -> Result<Vec<RuleValue>> {
             ValueKind::Json => serde_json::from_str::<Value>(&value.text)
                 .map(|_| ())
                 .map_err(Error::bad),
-            ValueKind::Javascript => javascript(&value.text, None, None, None, 100).map(|_| ()),
+            ValueKind::Javascript => validate_javascript(&value.text),
             ValueKind::Python => crate::python::validate(&value.text),
         };
         result.map_err(|error| Error::bad(format!("Value {:?}: {error}", value.name)))?;
@@ -376,6 +376,8 @@ pub struct Action {
     #[serde(skip_serializing_if = "Option::is_none")]
     python_reuse: Option<bool>,
     #[serde(skip)]
+    pass_on_error: bool,
+    #[serde(skip)]
     resolved: ResolvedValues,
     #[serde(skip_serializing_if = "Option::is_none")]
     breakpoint: Option<bool>,
@@ -385,6 +387,23 @@ pub struct Action {
     status: Option<u16>,
 }
 impl Action {
+    pub(crate) fn script_options(&mut self, pass_on_error: bool, no_python_reuse: bool) {
+        self.pass_on_error = pass_on_error;
+        if no_python_reuse && self.python().is_some() {
+            self.python_reuse = Some(false);
+        }
+    }
+
+    fn script_result<T>(&self, result: Result<T>) -> Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if self.pass_on_error && (error.status == 504 || error.script_failure) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn resolve(&mut self, values: &ValueSources<'_>) -> Result<()> {
         self.resolved = ResolvedValues {
             body: self
@@ -548,7 +567,7 @@ impl Action {
             }
         }
         if let Some(source) = &self.script {
-            javascript(source, None, None, None, 100)?;
+            validate_javascript(source)?;
         }
         Ok(())
     }
@@ -1113,25 +1132,34 @@ fn validate(values: Value) -> Result<Vec<Rule>> {
 #[path = "rules_tests.rs"]
 mod tests;
 
-fn javascript(
+fn validate_javascript(source: &str) -> Result<()> {
+    javascript(
+        source,
+        None,
+        None,
+        None,
+        Instant::now() + Duration::from_millis(100),
+    )
+}
+
+fn javascript<T: serde::de::DeserializeOwned>(
     source: &str,
     request: Option<&RequestData>,
     response: Option<&ResponseData>,
     log: Option<&ScriptLog>,
-    timeout: u64,
-) -> Result<Value> {
+    deadline: Instant,
+) -> Result<T> {
     let runtime = Runtime::new().map_err(Error::bad)?;
     // Resource limits contain accidents in trusted local scripts.
     runtime.set_memory_limit(32 * 1024 * 1024);
     runtime.set_max_stack_size(512 * 1024);
-    let deadline = Instant::now() + Duration::from_millis(timeout);
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
     let context = Context::full(&runtime).map_err(Error::bad)?;
     context.with(|ctx| {
         let code = if let Some(log) = log {
             crypto::install(&ctx).map_err(Error::bad)?;
-            let log = log.clone();
-            ctx.globals().set("__recho_console", Func::from(move |text: String| log.write(text.as_bytes())))
+            let console = log.clone();
+            ctx.globals().set("__recho_console", Func::from(move |text: String| console.write(text.as_bytes())))
                 .map_err(Error::bad)?;
             ctx.eval::<(), _>(r#"
                 (() => {
@@ -1146,18 +1174,26 @@ fn javascript(
                     globalThis.console = {log: print, info: print, warn: print, error: print, debug: print};
                 })()
             "#).map_err(Error::bad)?;
-            format!("\"use strict\";\nglobalThis.request = {}; globalThis.response = {};\nconst noCodegen = function() {{ throw new Error('Code generation from strings disallowed'); }}; Function.prototype.constructor = noCodegen; globalThis.Function = noCodegen; globalThis.eval = noCodegen;\n{source}\n;JSON.stringify({{request, response}})", serde_json::to_string(&request)?, serde_json::to_string(&response)?)
+            log.stage("input");
+            for (name, bytes) in [("request", serde_json::to_vec(&request)?), ("response", serde_json::to_vec(&response)?)] {
+                let value = ctx.json_parse(bytes).map_err(Error::bad)?;
+                ctx.globals().set(name, value).map_err(Error::bad)?;
+            }
+            log.stage("script");
+            let output = if response.is_some() { "response" } else { "request" };
+            format!("\"use strict\";\nconst noCodegen = function() {{ throw new Error('Code generation from strings disallowed'); }}; Function.prototype.constructor = noCodegen; globalThis.Function = noCodegen; globalThis.eval = noCodegen;\n{source}\n;JSON.stringify({output})")
         } else {
             format!("new Function({}); 'null'", serde_json::to_string(&format!("\"use strict\";\n{source}"))?)
         };
         let result: rquickjs::Result<String> = ctx.eval(code);
         match result {
-            Ok(encoded) => Ok(serde_json::from_str(&encoded)?),
+            Ok(encoded) => {
+                if let Some(log) = log { log.stage("output"); }
+                Ok(serde_json::from_str(&encoded)?)
+            },
             Err(error) => {
                 if Instant::now() >= deadline {
-                    let message = format!("Script execution timed out after {timeout} ms");
-                    if let Some(log) = log { log.fail(&message); }
-                    return Err(Error::bad(message));
+                    return Err(Error::bad("Script execution timed out"));
                 }
                 let exception = ctx.catch();
                 let (message, stack) = if let Some(exception) = exception.as_exception() {
@@ -1169,7 +1205,7 @@ fn javascript(
                 if let Some(log) = log {
                     log.fail(&format!("{message}\n{}", stack.unwrap_or_default()));
                 }
-                Err(Error::bad(message))
+                Err(Error::script_failure(message))
             }
         }
     })
@@ -1351,6 +1387,7 @@ pub struct Rules {
     pending: Mutex<BTreeMap<String, Entry>>,
     breakpoint_ms: u64,
     script_ms: u64,
+    js_slots: Arc<Semaphore>,
     python_workers: crate::python::WorkerPool,
     settings: Mutex<crate::settings::Settings>,
 }
@@ -1442,6 +1479,7 @@ impl Rules {
             pending: Mutex::new(BTreeMap::new()),
             breakpoint_ms,
             script_ms,
+            js_slots: Arc::new(Semaphore::new(4)),
             python_workers: crate::python::WorkerPool::default(),
             settings: Mutex::new(crate::settings::Settings::default()),
         })
@@ -2070,31 +2108,12 @@ impl Rules {
                 }
                 let mut scripted = None;
                 if let Some(source) = change.python() {
-                    let (executable, python_timeout, reuse) = {
-                        let settings = self.settings.lock().unwrap();
-                        (
-                            settings.python_executable.clone(),
-                            settings.python_timeout_ms,
-                            change.python_reuse == Some(true) && !settings.incognito,
-                        )
+                    let Some((updated, _, context)) = self
+                        .run_python(rule, change, source, &req, None, shared)
+                        .await?
+                    else {
+                        continue;
                     };
-                    let (updated, _, context) = crate::python::execute_for_rule(
-                        Some(crate::python::RuleHook {
-                            id: &rule.id,
-                            value_id: change
-                                .python_value
-                                .as_deref()
-                                .or(change.resolved.script_id.as_deref()),
-                            reuse: reuse.then_some(&self.python_workers),
-                        }),
-                        &executable,
-                        source,
-                        &req,
-                        None,
-                        &shared.get(&rule.id).cloned().unwrap_or(Value::Null),
-                        python_timeout,
-                    )
-                    .await?;
                     scripted = Some(updated.validate()?);
                     shared[&rule.id] = context;
                 }
@@ -2109,12 +2128,14 @@ impl Rules {
                             .as_deref()
                             .or(change.resolved.script_id.as_deref()),
                     );
-                    let result =
-                        javascript(source, Some(current), None, Some(&log), self.script_ms)?;
-                    scripted = Some(
-                        serde_json::from_value::<RequestData>(result["request"].clone())?
-                            .validate()?,
-                    );
+                    let Some(updated) = change.script_result(
+                        self.run_javascript::<RequestData>(source, current, None, log)
+                            .await,
+                    )?
+                    else {
+                        continue;
+                    };
+                    scripted = Some(updated.validate()?);
                 }
                 if let Some(updated) = scripted {
                     RuleChange::request(changes, rule, true, &req, &updated, true);
@@ -2194,31 +2215,12 @@ impl Rules {
             }
             let mut scripted = None;
             if let Some(source) = change.python() {
-                let (executable, python_timeout, reuse) = {
-                    let settings = self.settings.lock().unwrap();
-                    (
-                        settings.python_executable.clone(),
-                        settings.python_timeout_ms,
-                        change.python_reuse == Some(true) && !settings.incognito,
-                    )
+                let Some((_, updated, context)) = self
+                    .run_python(rule, change, source, req, Some(&res), shared)
+                    .await?
+                else {
+                    continue;
                 };
-                let (_, updated, context) = crate::python::execute_for_rule(
-                    Some(crate::python::RuleHook {
-                        id: &rule.id,
-                        value_id: change
-                            .python_value
-                            .as_deref()
-                            .or(change.resolved.script_id.as_deref()),
-                        reuse: reuse.then_some(&self.python_workers),
-                    }),
-                    &executable,
-                    source,
-                    req,
-                    Some(&res),
-                    &shared.get(&rule.id).cloned().unwrap_or(Value::Null),
-                    python_timeout,
-                )
-                .await?;
                 let updated = updated
                     .ok_or_else(|| Error::bad("Python response hook returned no response"))?;
                 scripted = Some(if upgrading {
@@ -2239,9 +2241,13 @@ impl Rules {
                         .as_deref()
                         .or(change.resolved.script_id.as_deref()),
                 );
-                let result =
-                    javascript(source, Some(req), Some(current), Some(&log), self.script_ms)?;
-                let updated = serde_json::from_value::<ResponseData>(result["response"].clone())?;
+                let Some(updated) = change.script_result(
+                    self.run_javascript::<ResponseData>(source, req, Some(current), log)
+                        .await,
+                )?
+                else {
+                    continue;
+                };
                 scripted = Some(if upgrading {
                     updated.validate_for_upgrade()?
                 } else {
@@ -2262,7 +2268,94 @@ impl Rules {
         }
         Ok(res)
     }
+    async fn run_python(
+        &self,
+        rule: &Rule,
+        change: &Action,
+        source: &str,
+        request: &RequestData,
+        response: Option<&ResponseData>,
+        shared: &Value,
+    ) -> Result<Option<(RequestData, Option<ResponseData>, Value)>> {
+        let (executable, timeout, reuse) = {
+            let settings = self.settings.lock().unwrap();
+            (
+                settings.python_executable.clone(),
+                settings.python_timeout_ms,
+                change.python_reuse.unwrap_or(true) && !settings.incognito,
+            )
+        };
+        let hook = crate::python::RuleHook {
+            id: &rule.id,
+            value_id: change
+                .python_value
+                .as_deref()
+                .or(change.resolved.script_id.as_deref()),
+            pool: &self.python_workers,
+            reuse,
+        };
+        change.script_result(
+            crate::python::execute_for_rule(
+                Some(hook),
+                &executable,
+                source,
+                request,
+                response,
+                shared.get(&rule.id).unwrap_or(&Value::Null),
+                timeout,
+            )
+            .await,
+        )
+    }
+
+    async fn run_javascript<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        source: &str,
+        request: &RequestData,
+        response: Option<&ResponseData>,
+        log: ScriptLog,
+    ) -> Result<T> {
+        let deadline = Instant::now() + Duration::from_millis(self.script_ms);
+        let run = async {
+            let slot = self
+                .js_slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(Error::bad)?;
+            let source = source.to_owned();
+            let request = request.clone();
+            let response = response.cloned();
+            let log = log.clone();
+            tokio::task::spawn_blocking(move || {
+                // Native calls can outlive the caller's timeout. Hold capacity until they exit.
+                let _slot = slot;
+                if Instant::now() >= deadline {
+                    return Err(Error::bad("Script execution timed out"));
+                }
+                log.stage("runtime");
+                javascript(
+                    &source,
+                    Some(&request),
+                    response.as_ref(),
+                    Some(&log),
+                    deadline,
+                )
+            })
+            .await
+            .map_err(Error::bad)?
+        };
+        match tokio::time::timeout_at(deadline.into(), run).await {
+            Ok(result) if Instant::now() < deadline => result,
+            _ => Err(log.timeout(format!(
+                "Script execution timed out after {} ms",
+                self.script_ms
+            ))),
+        }
+    }
+
     pub fn close(&self) {
+        self.js_slots.close();
         self.pending.lock().unwrap().clear();
         self.python_workers.close();
     }

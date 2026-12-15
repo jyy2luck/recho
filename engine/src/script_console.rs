@@ -3,9 +3,10 @@ use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Instant,
 };
 
 static LOGS: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
@@ -45,6 +46,7 @@ pub(crate) struct ScriptLog {
     phase: &'static str,
     rule_id: Option<String>,
     value_id: Option<String>,
+    stages: Arc<Mutex<Vec<(&'static str, Instant)>>>,
 }
 
 impl ScriptLog {
@@ -60,7 +62,29 @@ impl ScriptLog {
             phase,
             rule_id: rule_id.map(str::to_owned),
             value_id: value_id.map(str::to_owned),
+            stages: Arc::new(Mutex::new(vec![("queue", Instant::now())])),
         }
+    }
+
+    pub(crate) fn stage(&self, name: &'static str) {
+        self.stages.lock().unwrap().push((name, Instant::now()));
+    }
+
+    pub(crate) fn timeout(&self, message: String) -> crate::wire::Error {
+        let stages = self.stages.lock().unwrap();
+        let now = Instant::now();
+        let times = stages
+            .iter()
+            .enumerate()
+            .map(|(i, (name, start))| {
+                let end = stages.get(i + 1).map_or(now, |stage| stage.1);
+                format!("{name} {} ms", (end - *start).as_millis())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let message = format!("{message} ({times})");
+        self.fail(&message);
+        crate::wire::Error::new(504, message)
     }
 
     pub(crate) fn write(&self, text: &[u8]) {

@@ -41,6 +41,7 @@ pub struct Error {
     pub status: u16,
     pub message: String,
     pub(crate) missing_value: bool,
+    pub(crate) script_failure: bool,
 }
 
 impl Error {
@@ -49,10 +50,17 @@ impl Error {
             status,
             message: message.to_string(),
             missing_value: false,
+            script_failure: false,
         }
     }
     pub fn bad(message: impl fmt::Display) -> Self {
         Self::new(400, message)
+    }
+    pub(crate) fn script_failure(message: impl fmt::Display) -> Self {
+        Self {
+            script_failure: true,
+            ..Self::bad(message)
+        }
     }
     pub(crate) fn missing_value(message: impl fmt::Display) -> Self {
         Self {

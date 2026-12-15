@@ -17,6 +17,19 @@ api.example.com/search reqScript://{A.check} resScript://{A.format}
 
 Python 使用 `onRequest(context, request)` 和 `onResponse(context, response)`。JavaScript 直接读取和修改当前阶段的 `request` 或 `response` 对象。脚本页顶部可打开脚本控制台和 Python 环境设置。
 
+抓包规则中的 Python 和 JavaScript 各自最多并发执行 4 个脚本，默认分别限时 5000 毫秒和 100 毫秒。排队时间计入限时。超时后，脚本控制台会显示各阶段的耗时。JavaScript 的原生函数可能在超时后才结束，期间仍占用并发名额，执行结果会被丢弃。
+
+Python 默认复用同一规则文件、脚本条目、源码、解释器和执行阶段的进程。每次执行都会重新加载脚本源码，导入的模块可能保留状态。进程空闲 120 秒或累计调用 256 次后回收。隐私模式下每次都启动新进程。
+
+在规则行末追加以下属性即可调整该行脚本的行为。
+
+| 行属性 | 用途 |
+| --- | --- |
+| `lineProps://noPythonReuse` | 每次启动新的 Python 进程，适用于需要隔离模块状态的脚本。 |
+| `lineProps://passOnScriptError` | 脚本超时或抛出异常时记录错误，保留进入该脚本前的报文并继续后续规则。Python 主动返回 `None` 或报文校验失败仍会中断。 |
+
+默认情况下脚本失败会中断请求。只在允许放行原始内容的调试规则上使用 `passOnScriptError`，涉及脱敏或访问控制的规则应保持默认行为。
+
 通过 MCP 的 `rule_workspace_create` 同时创建文本规则和脚本资源。用 `rules_list` 读取工作区，用 `rule_files_set` 和 `rule_values_set` 提交带原始快照的修改。
 
 MCP 的 `rule_workspace_create` 可以一次保存文本规则和它引用的脚本 Values。传入 `file` 的名称与规则文本，以及 `values` 中各脚本的名称、语言和代码。规则默认停用，传入 `file.enabled: true` 时保存并启用。

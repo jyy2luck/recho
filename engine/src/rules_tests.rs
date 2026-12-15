@@ -408,6 +408,62 @@ async fn mocks_and_javascript_use_request_and_response_without_host_globals() {
 }
 
 #[tokio::test]
+async fn javascript_queue_has_a_deadline_and_does_not_block_the_runtime() {
+    let directory = tempfile::tempdir().unwrap();
+    let rules = Rules::open(directory.path(), 1000, 100);
+    let slots = rules.js_slots.acquire_many(4).await.unwrap();
+    let req = request();
+    let log = || ScriptLog::new(&req.url, "request", None, None);
+    let error = rules
+        .run_javascript::<RequestData>("", &req, None, log())
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, 504);
+    assert!(error.message.contains("queue") && !error.message.contains("runtime"));
+    drop(slots);
+
+    let slow = rules.run_javascript::<RequestData>("while(true) {}", &req, None, log());
+    tokio::pin!(slow);
+    tokio::select! {
+        biased;
+        result = &mut slow => panic!("JS blocked the event loop: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+    }
+    assert!(slow.await.unwrap_err().message.contains("script "));
+}
+
+#[tokio::test]
+async fn script_options_only_pass_through_failed_scripts_on_the_selected_line() {
+    let directory = tempfile::tempdir().unwrap();
+    let rules = Rules::open(directory.path(), 1000, 1000);
+    rules.set_values(json!([
+        {"id":"throw","name":"oops","kind":"javascript","text":"response.body = 'partial'; throw Error('fail');"},
+        {"id":"py","name":"py","kind":"python","text":"import builtins\nn=getattr(builtins,'n',0)+1\nbuiltins.n=n\ndef onRequest(ctx,req):\n    req.body=str(n)\n    return req"}
+    ]), &json!([])).unwrap();
+    let files = rules.get_files();
+    rules.set_files(json!({
+        "expected":{"files":files["files"],"enabled":true},"enabled":true,
+        "files":[{"name":"opt-in","enabled":true,"text":"example.test reqScript://{py} resScript://{oops} lineProps://passOnScriptError\nother.test reqScript://{py} resScript://{oops} lineProps://noPythonReuse"}]
+    })).unwrap();
+    for (host, expected, pass) in [
+        ("example.test", "1", true),
+        ("example.test", "2", true),
+        ("other.test", "1", false),
+    ] {
+        let mut req = request();
+        req.url = format!("http://{host}/x");
+        let (req, selected, _, _) = rules.prepare_with_files(req, &mut Vec::new()).unwrap();
+        let (req, _) = rules.apply_request(req, &selected).await.unwrap();
+        assert_eq!(req.body.as_deref(), Some(expected));
+        let result = rules.apply_response(&req, response(), &selected).await;
+        if pass {
+            assert_eq!(result.unwrap().body.as_deref(), Some("old old"));
+        } else {
+            assert!(result.unwrap_err().script_failure);
+        }
+    }
+}
+#[tokio::test]
 async fn script_time_and_output_limits_fail_explicitly() {
     let (_dir, rules) = fixture(1000);
     for (source, message) in [
@@ -690,7 +746,8 @@ async fn capture_python_rules_beyond_free_quota_keep_their_own_console_output() 
             Some(crate::python::RuleHook {
                 id: "console-local-error",
                 value_id: None,
-                reuse: None,
+                pool: &rules.python_workers,
+                reuse: false,
             }),
             crate::python::default_executable(),
             "def onRequest(context, request):\n    raise ValueError('local console failure')\n",

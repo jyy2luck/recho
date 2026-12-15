@@ -11,15 +11,17 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::Semaphore,
+    sync::{Notify, Semaphore},
 };
 
 const OUTPUT_LIMIT: usize = 40 * 1024 * 1024;
-const WORKER_IDLE: Duration = Duration::from_secs(2);
+const WORKER_IDLE: Duration = Duration::from_secs(120);
+const WORKER_LIMIT: usize = 4;
 const WORKER_MAX_CALLS: usize = 256;
 
 pub(crate) struct WorkerPool {
     available: Semaphore,
+    returned: Notify,
     idle: Arc<Mutex<Vec<Worker>>>,
     reaper: Once,
 }
@@ -27,7 +29,8 @@ pub(crate) struct WorkerPool {
 impl Default for WorkerPool {
     fn default() -> Self {
         Self {
-            available: Semaphore::new(4),
+            available: Semaphore::new(WORKER_LIMIT),
+            returned: Notify::new(),
             idle: Arc::default(),
             reaper: Once::new(),
         }
@@ -37,6 +40,7 @@ impl Default for WorkerPool {
 struct Worker {
     executable: String,
     rule: String,
+    value_id: Option<String>,
     phase: &'static str,
     source: String,
     child: Child,
@@ -50,7 +54,8 @@ struct Worker {
 pub(crate) struct RuleHook<'a> {
     pub id: &'a str,
     pub value_id: Option<&'a str>,
-    pub reuse: Option<&'a WorkerPool>,
+    pub pool: &'a WorkerPool,
+    pub reuse: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -77,18 +82,17 @@ impl WorkerPool {
     async fn exchange(
         &self,
         executable: &str,
-        rule: &str,
+        rule: RuleHook<'_>,
         phase: &'static str,
         source: &str,
         payload: impl FnOnce() -> Result<Vec<u8>>,
         log: &ScriptLog,
     ) -> Result<(u8, Vec<u8>, String)> {
-        let _slot = self.available.acquire().await.map_err(Error::bad)?;
         self.reaper.call_once(|| {
             let idle = Arc::downgrade(&self.idle);
             tokio::spawn(async move {
                 loop {
-                    tokio::time::sleep(WORKER_IDLE).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                     let Some(idle) = idle.upgrade() else { break };
                     idle.lock()
                         .unwrap()
@@ -96,15 +100,27 @@ impl WorkerPool {
                 }
             });
         });
+        log.stage("input");
         let payload = payload()?;
+        let matches = |worker: &Worker| {
+            worker.executable == executable
+                && worker.rule == rule.id
+                && worker.value_id.as_deref() == rule.value_id
+                && worker.phase == phase
+                && worker.source == source
+                && worker.last_used.elapsed() < WORKER_IDLE
+        };
+        // Give a busy worker a brief chance to return before starting another interpreter.
+        let returned = self.returned.notified();
+        if self.available.available_permits() < WORKER_LIMIT - 1
+            && !self.idle.lock().unwrap().iter().any(matches)
+        {
+            log.stage("wait for worker");
+            let _ = tokio::time::timeout(Duration::from_millis(15), returned).await;
+        }
         let (mut matching, replaced) = {
             let mut idle = self.idle.lock().unwrap();
-            if let Some(index) = idle.iter().position(|worker| {
-                worker.executable == executable
-                    && worker.rule == rule
-                    && worker.phase == phase
-                    && worker.source == source
-            }) {
+            if let Some(index) = idle.iter().position(matches) {
                 (Some(idle.swap_remove(index)), None)
             } else {
                 let replaced = (idle.len() > self.available.available_permits())
@@ -122,12 +138,17 @@ impl WorkerPool {
             matching = None;
         }
         let mut worker = match matching {
-            Some(worker) => worker,
+            Some(worker) => {
+                log.stage("reused worker");
+                worker
+            }
             None => {
+                log.stage("startup");
                 let mut child = start(executable, true)?;
                 Worker {
                     executable: executable.into(),
-                    rule: rule.into(),
+                    rule: rule.id.into(),
+                    value_id: rule.value_id.map(str::to_owned),
                     phase,
                     source: source.into(),
                     input: child.stdin.take().unwrap(),
@@ -145,12 +166,18 @@ impl WorkerPool {
         let output = loop {
             worker.output.read_exact(&mut header).await?;
             let len = u32::from_le_bytes(header[1..5].try_into().unwrap()) as usize;
-            if header[0] == 3 && len > 0 && len <= CONSOLE_LIMIT - errors.len() {
+            if len == 0 && (4..=6).contains(&header[0]) {
+                log.stage(match header[0] {
+                    4 => "load script",
+                    5 => "hook",
+                    _ => "encode",
+                });
+            } else if header[0] == 3 && len > 0 && len <= CONSOLE_LIMIT - errors.len() {
                 let start = errors.len();
                 errors.resize(start + len, 0);
                 worker.output.read_exact(&mut errors[start..]).await?;
                 log.write(&errors[start..]);
-            } else if header[0] <= 2 && len <= OUTPUT_LIMIT {
+            } else if matches!(header[0], 0..=2 | 7) && len <= OUTPUT_LIMIT {
                 let mut output = vec![0; len];
                 worker.output.read_exact(&mut output).await?;
                 break output;
@@ -164,6 +191,7 @@ impl WorkerPool {
             let mut idle = self.idle.lock().unwrap();
             if !self.available.is_closed() {
                 idle.push(worker);
+                self.returned.notify_waiters();
             }
         }
         let truncated = header[5] != 0;
@@ -287,31 +315,38 @@ pub(crate) async fn execute_for_rule(
     );
     let mut failure = None;
     let result = tokio::time::timeout(Duration::from_millis(timeout.max(1)), async {
-        let (output, errors) = if let Some(RuleHook {
-            id,
-            reuse: Some(pool),
-            ..
-        }) = rule
-        {
-            let (status, output, errors) = pool
-                .exchange(executable, id, phase, source, payload, &log)
+        let _slot = match rule {
+            Some(rule) => Some(rule.pool.available.acquire().await.map_err(Error::bad)?),
+            None => None,
+        };
+        let (output, errors) = if let Some(hook) = rule.filter(|r| r.reuse) {
+            let (status, output, errors) = hook
+                .pool
+                .exchange(executable, hook, phase, source, payload, &log)
                 .await?;
             match status {
                 0 => (output, errors),
-                1 => {
+                1 | 7 => {
                     let traceback = String::from_utf8_lossy(&output);
-                    let error = Error::bad(format!("Python hook failed: {errors}{traceback}"));
+                    let message = format!("Python hook failed: {errors}{traceback}");
+                    let error = if status == 7 {
+                        Error::bad(message)
+                    } else {
+                        Error::script_failure(message)
+                    };
                     failure = Some(traceback.into_owned());
                     return Err(error);
                 }
                 _ => return Err(Error::new(413, "Python hook output exceeds 40 MiB")),
             }
         } else {
+            log.stage("startup");
             let mut child = start(executable, false)?;
             let mut input = child.stdin.take().unwrap();
             let output = child.stdout.take().unwrap();
             let errors = child.stderr.take().unwrap();
             let payload = payload()?;
+            log.stage("single-use process");
             let write = async move {
                 input.write_all(&payload).await?;
                 input.shutdown().await?;
@@ -330,15 +365,21 @@ pub(crate) async fn execute_for_rule(
             }
             let errors = console(&errors, truncated);
             let (output, truncated) = output?;
-            if !status?.success() {
+            let status = status?;
+            if !status.success() {
                 let start = output.len().saturating_sub(ERROR_LIMIT);
                 if !output.is_empty() {
                     failure = Some(String::from_utf8_lossy(&output[start..]).into_owned());
                 }
-                return Err(Error::bad(format!(
+                let message = format!(
                     "Python hook failed: {errors}{}",
                     failure.as_deref().unwrap_or("")
-                )));
+                );
+                return Err(if status.code() == Some(1) && failure.is_some() {
+                    Error::script_failure(message)
+                } else {
+                    Error::bad(message)
+                });
             }
             write?;
             if truncated {
@@ -346,6 +387,7 @@ pub(crate) async fn execute_for_rule(
             }
             (output, errors)
         };
+        log.stage("output");
         let value: HookOutput = serde_json::from_slice(&output)
             .map_err(|error| Error::bad(format!("Invalid Python hook output: {error}")))?;
         let request = value.request.validate()?;
@@ -370,11 +412,7 @@ pub(crate) async fn execute_for_rule(
             log.fail(failure.as_deref().unwrap_or(&error.message));
             Err(error)
         }
-        Err(_) => {
-            let message = format!("Python hook timed out after {timeout} ms");
-            log.fail(&message);
-            Err(Error::new(504, message))
-        }
+        Err(_) => Err(log.timeout(format!("Python hook timed out after {timeout} ms"))),
     }
 }
 
@@ -399,7 +437,8 @@ mod tests {
                     Some(RuleHook {
                         id: "stream-test",
                         value_id: Some(&script_id),
-                        reuse: reuse.then_some(&pool),
+                        pool: &pool,
+                        reuse,
                     }),
                     "",
                     &source,
@@ -465,7 +504,8 @@ def onRequest(context, request):
                     Some(RuleHook {
                         id: "worker-test",
                         value_id: None,
-                        reuse: Some(pool),
+                        pool,
+                        reuse: true,
                     }),
                     "",
                     source,
@@ -489,10 +529,25 @@ def onRequest(context, request):
                 format!("call {call}\n"),
             );
         }
+        let slots = pool
+            .available
+            .acquire_many(WORKER_LIMIT as u32)
+            .await
+            .unwrap();
+        let queued = invoke("/", 30).await.unwrap_err();
+        assert_eq!(queued.status, 504);
+        assert!(queued.message.contains("queue") && !queued.message.contains("startup"));
+        drop(slots);
         let error = invoke("/raise", 5000).await.unwrap_err();
         assert!(error.message.contains("worker traceback"));
         assert_eq!(invoke("/", 5000).await.unwrap().2["_console"], "call 1\n");
-        assert_eq!(invoke("/sleep", 40).await.unwrap_err().status, 504);
+        let timed_out = invoke("/sleep", 300).await.unwrap_err();
+        assert_eq!(timed_out.status, 504);
+        assert!(
+            timed_out.message.contains("reused worker") && timed_out.message.contains("hook "),
+            "{}",
+            timed_out.message
+        );
         assert_eq!(invoke("/", 5000).await.unwrap().2["_console"], "call 1\n");
         pool.close();
         assert!(pool.idle.lock().unwrap().is_empty());

@@ -1664,6 +1664,8 @@ impl Line {
         let mut include = vec![];
         let mut exclude = vec![];
         let mut important = false;
+        let mut pass_on_error = false;
+        let mut no_python_reuse = false;
         let mut status_count = 0;
         let mut editable_status = None;
         let mut request_script: Option<ScriptAction> = None;
@@ -1741,10 +1743,12 @@ impl Line {
                 continue;
             }
             if name == "lineProps" {
-                if raw != "important" {
-                    return Err(Error::bad(format!("不支持的行属性 {raw}")));
+                match raw {
+                    "important" => important = true,
+                    "passOnScriptError" => pass_on_error = true,
+                    "noPythonReuse" => no_python_reuse = true,
+                    _ => return Err(Error::bad(format!("不支持的行属性 {raw}"))),
                 }
-                important = true;
                 continue;
             }
             if matches!(name, "includeFilter" | "excludeFilter") {
@@ -1933,6 +1937,9 @@ impl Line {
         if patterns.iter().any(|p| matches!(p,Pattern::Url{scheme:Some(s),..} if matches!(s.as_str(),"ws"|"wss"|"tunnel")))
             && actions.iter().any(|a| !matches!(a,Action::Host(_))) {
             return Err(Error::bad("ws、wss、tunnel 匹配目前仅支持 host 路由操作"));
+        }
+        for action in request_script.iter_mut().chain(response_script.iter_mut()) {
+            action.script_options(pass_on_error, no_python_reuse);
         }
         let script = (request_script.is_some() || response_script.is_some())
             .then(|| Rule::script_actions(&source.file, request_script, response_script));

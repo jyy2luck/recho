@@ -252,7 +252,11 @@ class Highlight:
     none, red, yellow, green, blue, teal, strikethrough = 'none', 'red', 'yellow', 'green', 'blue', 'teal', 'strikethrough'
 
 
-def invoke(payload):
+class Interrupted(RuntimeError):
+    pass
+
+
+def invoke(payload, progress=None):
     request = HttpRequest(payload['request'])
     response = HttpResponse(payload['response'], request) if payload.get('response') else None
     context = Context(request, payload.get('shared'))
@@ -263,16 +267,19 @@ def invoke(payload):
     sys.modules['recho'] = module
     namespace = {'__name__': '__recho_script__', **exports}
     with contextlib.redirect_stdout(sys.stderr):
+        if progress: progress(4)
         exec(compile(payload['source'], '<recho-script>', 'exec'), namespace)
         hook = namespace.get('onResponse' if response else 'onRequest')
+        if progress: progress(5)
         value = hook(context, response if response else request) if hook else (response if response else request)
-        if value is None: raise RuntimeError('Script returned None; request was interrupted')
+        if value is None: raise Interrupted('Script returned None; request was interrupted')
         if response:
             if not isinstance(value, HttpResponse): raise TypeError('onResponse must return HttpResponse or None')
             response = value
         else:
             if not isinstance(value, HttpRequest): raise TypeError('onRequest must return HttpRequest or None')
             request = value
+        if progress: progress(6)
         result = {'request': request.wire(), 'shared': context.wire()}
         if response: result['response'] = response.wire()
     return result
@@ -312,16 +319,21 @@ def worker():
     with open(os.devnull, 'r+b', buffering=0) as null:
         for fd in (0, 1, 2):
             os.dup2(null.fileno(), fd)
+    def progress(stage):
+        outgoing.write(struct.pack('<BI?', stage, 0, False))
+        outgoing.flush()
+
     for line in incoming:
         console = Console(outgoing)
         status = 0
         with contextlib.redirect_stderr(console):
             try:
-                result = json.dumps(invoke(json.loads(line)), ensure_ascii=False, allow_nan=False).encode('utf-8')
+                result = json.dumps(invoke(json.loads(line), progress), ensure_ascii=False, allow_nan=False).encode('utf-8')
                 if len(result) > 40 * 1024 * 1024:
                     status, result = 2, b''
-            except BaseException:
-                status, result = 1, exception_output()
+            except BaseException as error:
+                status = 7 if isinstance(error, Interrupted) else 1
+                result = exception_output()
         outgoing.write(struct.pack('<BI?', status, len(result), console.truncated))
         outgoing.write(result)
         outgoing.flush()
@@ -336,6 +348,6 @@ if __name__ == '__main__':
             worker()
         else:
             json.dump(invoke(json.load(sys.stdin)), sys.stdout, ensure_ascii=False, allow_nan=False)
-    except BaseException:
+    except BaseException as error:
         sys.stdout.buffer.write(exception_output())
-        sys.exit(1)
+        sys.exit(7 if isinstance(error, Interrupted) else 1)
