@@ -17,6 +17,7 @@ let breakpointView;
 const deferredBreakpoints = new Set();
 const ruleViews = new Set();
 let ruleRefreshPending = false;
+let ruleComparison;
 
 function ruleRequest(action, callback) {
   const request = ++ruleSequence;
@@ -121,6 +122,8 @@ function syncOpenRuleViews() {
       ruleRefreshPending = true;
     } else if (!error) {
       applyRuleSnapshots(data);
+    } else {
+      ruleComparison?.refreshFailed(error);
     }
   });
 }
@@ -135,6 +138,7 @@ function applyRuleSnapshots(data) {
   for (const part of ['files', 'values']) {
     entries[part] = new Map(data[part][part].map(entry => [ruleTextKey(part, entry), entry]));
   }
+  if (ruleComparison) ruleComparison.update(entries[ruleComparison.part].get(ruleComparison.key));
   for (const view of ruleViews) {
     const {part, selected, data: previous} = view;
     const next = data[part];
@@ -391,7 +395,7 @@ function highlightHttpLine(line, index, firstBodyLine, content) {
   content.append(line);
 }
 
-function decorateRuleSource(source, language, operations = ruleOperations) {
+function decorateRuleSource(source, language, operations = ruleOperations, diffMarker) {
   const plain = language === 'text';
   const http = language === 'http';
   const syntax = scriptSyntax[language];
@@ -417,7 +421,7 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
   field.classList.add('rule-source-field');
   field.append(editor);
 
-  let lines, styles, firstBodyLine, renderedStart, renderedEnd;
+  let lines, styles, firstBodyLine, renderedStart, renderedEnd, changedLines;
   function render() {
     const {clientWidth, clientHeight, scrollTop, scrollLeft} = source;
     if (plain) {
@@ -434,10 +438,14 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
       const rows = document.createDocumentFragment();
       const lineNumbers = [];
       for (let index = first; index < last; index++) {
-        lineNumbers.push(index + 1);
-        if (syntax) highlightScriptLine(lines[index], syntax, styles[index], rows);
-        else if (http) highlightHttpLine(lines[index], index, firstBodyLine, rows);
-        else highlightRuleLine(lines[index], styles[index], rows, operations);
+        const changed = changedLines?.includes(index + 1);
+        lineNumbers.push((changed ? diffMarker : '') + (index + 1));
+        const row = changed ? make('span', '', 'rule-diff-line') : rows;
+        if (diffMarker) row.append(lines[index]);
+        else if (syntax) highlightScriptLine(lines[index], syntax, styles[index], row);
+        else if (http) highlightHttpLine(lines[index], index, firstBodyLine, row);
+        else highlightRuleLine(lines[index], styles[index], row, operations);
+        if (changed) rows.append(row);
         rows.append('\n');
       }
       numbers.textContent = lineNumbers.join('\n');
@@ -455,7 +463,7 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
   function update() {
     const previous = lines ?? [];
     lines = source.value.split('\n');
-    editor.style.setProperty('--rule-line-digits', `${String(lines.length).length}ch`);
+    editor.style.setProperty('--rule-line-digits', `${String(lines.length).length + (diffMarker ? 1 : 0)}ch`);
     if (plain) {
       // Match the textarea's wrapping so each number stays on its logical line.
       while (numbers.childElementCount > lines.length) numbers.lastElementChild.remove();
@@ -470,6 +478,11 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
         rows.append(row);
       }
       numbers.append(rows);
+      render();
+      return;
+    }
+    if (diffMarker) {
+      renderedStart = undefined;
       render();
       return;
     }
@@ -502,6 +515,11 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
   });
   resize.observe(source);
   update();
+  return changed => {
+    changedLines = changed;
+    renderedStart = undefined;
+    render();
+  };
 }
 
 function defaultRuleFile({group = '', url: address, method: requestMethod, captureAction} = {}) {

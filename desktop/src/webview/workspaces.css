@@ -96,6 +96,18 @@
 .workspace-token-row > button { flex: none; }
 .rule-workspace-split { display: grid; grid-template-columns: minmax(11rem, 25%) minmax(0, 1fr); gap: 14px; align-items: start; }
 .rule-workspace-error:empty { margin: 0; }
+#shell-dialog:has(.rule-diff-panel):not([data-resized]) { width: min(960px, calc(100vw - 32px)); }
+.rule-diff-panel p { margin: 0; }
+.rule-diff-panel p:empty { display: none; }
+.rule-diff-panel > .workspace-toolbar { margin-block: 0 8px; }
+.rule-diff-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.rule-diff-columns label { display: grid; gap: 4px; }
+.rule-diff-columns .rule-source-editor { height: clamp(96px, 35dvh, 320px); }
+.rule-diff-columns textarea { width: 100%; height: 100%; resize: none; }
+.rule-diff-line { display: inline-block; min-width: 100%; vertical-align: top; }
+.rule-diff-saved .rule-diff-line { background: color-mix(in srgb, var(--danger) 16%, transparent); }
+.rule-diff-draft .rule-diff-line { background: color-mix(in srgb, var(--success) 16%, transparent); }
+.rule-diff-panel > .muted { margin-top: 4px; }
 .rule-workspace-toolbar {
   gap: 4px 8px;
   margin: 0 0 8px;

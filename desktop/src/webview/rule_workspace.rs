@@ -72,6 +72,10 @@ pub(super) enum Action {
     ValueJsonError {
         text: String,
     },
+    CompareText {
+        before: String,
+        after: String,
+    },
     Load {
         part: Part,
     },
@@ -249,6 +253,9 @@ pub(super) async fn run(
 ) -> Result<Value, String> {
     match action {
         Action::ValueJsonError { text } => Ok(value_json_error(&text)),
+        Action::CompareText { before, after } => {
+            Ok(json!(crate::library_ui::line_diff(&before, &after)))
+        }
         Action::Load { part } => {
             let mut data = load(engine, part).await?;
             if matches!(part, Part::Files) {

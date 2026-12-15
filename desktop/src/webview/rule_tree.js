@@ -83,7 +83,7 @@ function reconcileRuleDrafts(view) {
   }
   const saved = new Map((data?.[part] ?? []).map(entry => [ruleTextKey(part, entry), entry]));
   for (const [key, draft] of [...ruleDrafts]) {
-    if (draft.part !== part) continue;
+    if (draft.part !== part || key === ruleComparison?.key) continue;
     const entry = saved.get(ruleTextKey(part, draft.entry));
     if (entry && sameRuleText(entry, draft.entry)) cacheRuleDraft(key, null);
     else if (part === 'files' && draft.previous && key === JSON.stringify([part, draft.previous.name])) {
@@ -131,14 +131,32 @@ function showRuleDraftConflict(view) {
     view.conflict.textContent = '已保存的条目已删除，当前草稿已保留。';
   } else if (state === 'changed') {
     view.conflict.append('已保存版本已变更，当前草稿已保留。 ',
-      workspaceButton('放弃草稿', () => {
-        const key = view.selected;
-        withRuleConfirmation(view, () => {
-          cacheRuleDraft(key, null);
-          redrawRuleDraft(view, key);
-        }, '放弃当前草稿并显示已保存的版本？');
-      }));
+      workspaceButton('查看差异', () => openRuleComparison(view, view.selected)));
   }
+}
+
+function ruleDiffLines(diff, before, after) {
+  if (typeof diff !== 'string') {
+    // shortcut: highlight the changed range above the diff limit, switch to a scalable line diff if needed.
+    const left = before.split('\n');
+    const right = after.split('\n');
+    let head = 0, tail = 0;
+    const shared = Math.min(left.length, right.length);
+    while (head < shared && left[head] === right[head]) head++;
+    while (head + tail < shared && left[left.length - 1 - tail] === right[right.length - 1 - tail]) tail++;
+    return [left, right].map(lines => {
+      const end = lines.length - tail;
+      return {includes: line => line > head && line <= end, count: end - head};
+    });
+  }
+  const removed = new Set(), added = new Set();
+  let left = 1, right = 1;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('- ')) removed.add(left++);
+    else if (line.startsWith('+ ')) added.add(right++);
+    else if (line.startsWith('  ')) { left++; right++; }
+  }
+  return [removed, added].map(lines => ({includes: line => lines.has(line), count: lines.size}));
 }
 
 function redrawRuleDraft(view, key) {
@@ -148,6 +166,153 @@ function redrawRuleDraft(view, key) {
     else drawRules(other);
   }
   drawWorkbenchTabs();
+}
+
+function openRuleComparison(view, key) {
+  const draft = ruleDrafts.get(key);
+  const stored = storedRuleText(view, key);
+  if (view.busy || !stored || !ruleDraftConflict(draft, stored)) return;
+
+  const panel = make('div', '', 'rule-diff-panel');
+  const status = make('p', '', 'workspace-error');
+  status.setAttribute('role', 'status');
+  const tools = make('div', '', 'workspace-toolbar');
+  const columns = make('div', '', 'rule-diff-columns');
+  const summary = make('p', '', 'muted');
+  summary.setAttribute('role', 'status');
+  panel.append(status, tools, columns, summary);
+  const left = make('section', '', 'rule-diff-saved');
+  const right = make('section', '', 'rule-diff-draft');
+  columns.append(left, right);
+  const before = ruleArea(left, '已保存版本', stored.text, 14);
+  const after = ruleArea(right, '当前草稿', draft.entry.text, 14);
+  before.readOnly = true;
+  const markBefore = decorateRuleSource(before, undefined, undefined, '−');
+  const markAfter = decorateRuleSource(after, undefined, undefined, '+');
+  const submit = byId('shell-confirm');
+  let expected = stored, review = false, waiting = false, saving = false, timer, sequence = 0;
+
+  function updateDifferences() {
+    clearTimeout(timer);
+    const request = ++sequence;
+    timer = setTimeout(() => {
+      const original = before.value, edited = after.value;
+      ruleRequest({type: 'compare_text', before: original, after: edited}, diff => {
+        if (request !== sequence || ruleComparison !== comparison) return;
+        const [removed, added] = ruleDiffLines(diff, original, edited);
+        markBefore(removed);
+        markAfter(added);
+        const label = typeof diff === 'string' ? '差异行数' : '变更范围行数';
+        summary.textContent = `${label}（已保存版本 ${removed.count}，当前草稿 ${added.count}）`;
+      });
+    }, 120);
+  }
+
+  function updateButtons() {
+    submit.disabled = !expected || waiting || saving || !confirmation.hidden;
+    submit.textContent = review ? '确认已核对' : '保存合并结果';
+    adopt.disabled = !expected || waiting || saving;
+  }
+
+  function finish() {
+    cacheRuleDraft(key, null);
+    view.error.textContent = '';
+    if (ruleComparison === comparison && panel.isConnected) ruleModal.close();
+    else redrawRuleDraft(view, key);
+  }
+
+  function cancelAdoption() {
+    confirmation.hidden = true;
+    adopt.hidden = false;
+    updateButtons();
+  }
+
+  const adopt = workspaceButton('采用已保存版本', () => {
+    adopt.hidden = true;
+    confirmation.hidden = false;
+    updateButtons();
+    cancel.focus();
+  });
+  const confirmation = make('span', '', 'workspace-toolbar');
+  const cancel = workspaceButton('取消', () => { cancelAdoption(); adopt.focus(); });
+  confirmation.append('放弃当前草稿？', workspaceButton('确认采用', finish), cancel);
+  confirmation.hidden = true;
+  tools.append(adopt, confirmation);
+
+  const comparison = {
+    part: view.part,
+    key,
+    refreshFailed(error) {
+      if (!waiting) return;
+      waiting = false;
+      status.textContent = '读取最新版本失败。' + error;
+      updateButtons();
+    },
+    update(latest) {
+      if (!ruleModal.open || !panel.isConnected) return;
+      const changed = JSON.stringify(latest) !== JSON.stringify(expected);
+      if (changed) {
+        expected = latest;
+        before.value = latest?.text ?? '';
+        before.dispatchEvent(new Event('input'));
+        review = Boolean(latest);
+        status.textContent = latest ? '已保存版本再次变更，请核对左侧内容。' : '已保存的条目已删除，当前草稿已保留。';
+        cancelAdoption();
+        updateDifferences();
+      } else if (waiting) {
+        status.textContent = '工作区已更新，请重试。';
+      }
+      waiting = false;
+      updateButtons();
+    },
+  };
+
+  after.addEventListener('input', () => {
+    cacheRuleDraft(key, {...draft, entry: {...draft.entry, text: after.value}});
+    updateDifferences();
+  });
+  const opener = document.activeElement;
+  dialog('查看差异', panel, () => {
+    if (!expected || waiting || saving || view.busy) return false;
+    if (review) {
+      review = false;
+      status.textContent = '';
+      updateButtons();
+      after.focus();
+      return false;
+    }
+    const entry = {...expected, text: after.value};
+    after.readOnly = true;
+    saving = true;
+    updateButtons();
+    ruleData(view, {type: 'save', part: view.part, previous: expected, entry}, data => {
+      updateRuleTreeData(view, data);
+      finish();
+      report('已保存');
+    }, error => {
+      after.readOnly = false;
+      saving = false;
+      if (!error || ruleComparison !== comparison || !panel.isConnected) return;
+      waiting = isRuleWorkspaceConflict(error);
+      status.textContent = waiting ? '正在读取最新版本…' : error;
+      updateButtons();
+    });
+    return false;
+  }, '保存合并结果', {primary: true});
+  ruleComparison = comparison;
+  const events = new AbortController();
+  ruleModal.addEventListener('cancel', event => {
+    if (saving && panel.isConnected) event.preventDefault();
+  }, {signal: events.signal});
+  ruleModal.addEventListener('close', () => {
+    if (ruleComparison === comparison) ruleComparison = null;
+    clearTimeout(timer);
+    events.abort();
+    redrawRuleDraft(view, key);
+    if (!ruleModal.open) (opener.isConnected ? opener : view.conflict.querySelector('button') ?? view.editor.querySelector('[data-rule-source]'))?.focus({preventScroll: true});
+  }, {once: true});
+  updateDifferences();
+  after.focus();
 }
 
 function ruleNameTaken(view, name, group, except) {
@@ -294,7 +459,8 @@ function saveRuleText(view, key, enable = false) {
   if (view.busy || !item) return;
   const stored = storedRuleText(view, key);
   if (ruleDraftConflict(item, stored)) {
-    showRuleDraftConflict(view);
+    if (stored) openRuleComparison(view, key);
+    else showRuleDraftConflict(view);
     return;
   }
   const {part} = view;

@@ -1127,7 +1127,7 @@ async fn run(
                     publish(Message::RecordWorkspace { request, data, error });
                     Ok(())
                 }
-                Some(Command::RuleWorkspace { request, action: action @ (rule_workspace::Action::ScriptLogs { .. } | rule_workspace::Action::Sync) }) => {
+                Some(Command::RuleWorkspace { request, action: action @ (rule_workspace::Action::ScriptLogs { .. } | rule_workspace::Action::Sync | rule_workspace::Action::CompareText { .. }) }) => {
                     let result = rule_workspace::run(&engine, &mut rule_workspace::Transfer::default(), action).await;
                     let (data, error) = match result {
                         Ok(data) => (Some(data), None),

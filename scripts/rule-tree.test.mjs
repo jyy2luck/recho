@@ -70,6 +70,13 @@ test('sorts sibling folders first and keeps undated entries after dated entries'
   assert.deepEqual([...sortedRuleTreeOrder(view, 'modified-desc')], [second, keys[3], first, keys[0], keys[1], keys[2]]);
 });
 
+test('marks each side at its own line numbers after insertions and deletions', () => {
+  const diffLines = runInNewContext(`${source}\nruleDiffLines;`, {startupRuleWorkspace: {}});
+  const memberships = ([left, right]) => [left, right].map(side => [1, 2, 3, 4].filter(side.includes));
+  assert.deepEqual(Array.from(memberships(diffLines('  start\n- gone\n  same\n+ new\n+ next\n'))), [[2], [3, 4]]);
+  assert.deepEqual(Array.from(memberships(diffLines(null, 'start\nold\nend', 'start\nnew\nother\nend'))), [[2], [2, 3]]);
+});
+
 test('external saves update open rules and values while preserving a conflicted draft', () => {
   const rules = readFileSync(new URL('../desktop/src/webview/rules.js', import.meta.url), 'utf8');
   const requests = [];
