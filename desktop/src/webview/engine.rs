@@ -297,7 +297,6 @@ pub(super) enum SaveMode {
 pub(super) enum CatalogKind {
     Collections,
     Environments,
-    Rules,
     Library,
 }
 
@@ -1463,7 +1462,7 @@ fn history_page(request: u64, page: Result<recho_core::native::HistoryPage, Stri
 async fn catalog_page(engine: &DesktopEngine, kind: CatalogKind, offset: usize) -> Message {
     let path = match kind {
         CatalogKind::Collections | CatalogKind::Environments => "/workspace/archive",
-        CatalogKind::Rules => "/rules",
+
         CatalogKind::Library => "/library/archive",
     };
     let (items, has_more, error) = match engine.request("GET", path, Value::Null).await {
@@ -1508,7 +1507,7 @@ fn catalog_items(kind: CatalogKind, value: &Value, offset: usize) -> (Vec<Catalo
     let entries = match kind {
         CatalogKind::Collections => &Value::Null,
         CatalogKind::Environments => &document["environments"],
-        CatalogKind::Rules => &value["rules"],
+
         CatalogKind::Library => &document["bookmarks"],
     }
     .as_array()
@@ -1529,13 +1528,10 @@ fn catalog_items(kind: CatalogKind, value: &Value, offset: usize) -> (Vec<Catalo
                 description: catalog_text(description),
                 active: match kind {
                     CatalogKind::Environments => item["id"] == document["activeEnvironmentID"],
-                    CatalogKind::Rules => item["enabled"] != false,
+
                     _ => false,
                 },
-                categories: match kind {
-                    CatalogKind::Rules => catalog::rule_categories(item),
-                    _ => Vec::new(),
-                },
+                categories: Vec::new(),
             }
         })
         .collect();

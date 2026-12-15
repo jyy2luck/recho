@@ -69,43 +69,13 @@ fn rule_modification_times_preserve_legacy_entries_and_persist_edits() {
 }
 
 #[tokio::test]
-async fn unified_rule_files_migrate_disabled_state_and_execute_mixed_actions() {
-    let (directory, rules) = fixture(1000);
-    let values = json!([{
-        "id": "script-id", "group": "Folder", "name": "check", "kind": "javascript",
-        "text": "request.body = request.body + ' checked';"
-    }]);
+async fn unified_rule_files_execute_mixed_actions() {
+    let directory = tempfile::tempdir().unwrap();
+    let rules = Rules::open(directory.path(), 1000, 1000);
+    let values = json!([{"id":"script-id","group":"Folder","name":"check","kind":"javascript","text":"request.body = request.body + ' checked';"}]);
     rules.set_values(values.clone(), &json!([])).unwrap();
-    rules
-        .set(json!([{
-            "id": "legacy", "name": "Mock", "folder": "Rules", "match": {"url": "*"},
-            "scriptText": "example.test reqScript://{Folder.check}"
-        }]))
-        .unwrap();
-    rules
-        .set_files(json!({
-            "expected":{"files":[],"enabled":true}, "enabled":true,
-            "files":[{"name":"Mock","group":"Rules","kind":"replaceRequest",
-                "text":"example.test reqBody://(old)","enabled":true}]
-        }))
-        .unwrap();
-    rules
-        .set_rewrite_kind(json!({"kind":"replaceRequest","enabled":false,"expected":true}))
-        .unwrap();
-    rules.configure(&crate::settings::Settings {
-        script_enabled: false,
-        ..Default::default()
-    });
-
-    let migrated = rules.unify_files().unwrap();
-    let mut files = migrated["files"].clone();
-    assert_eq!(files[0]["enabled"], false);
-    assert_eq!(files[1]["name"], "Mock 2");
-    assert_eq!(files[1]["enabled"], false);
-    assert_eq!(files[1]["scriptBindings"]["Folder.check"], "script-id");
-    assert_eq!(rules.get()["rules"], json!([]));
-    assert_eq!(rules.unify_files().unwrap(), migrated);
-
+    let migrated = rules.get_files();
+    let mut files = json!([{"name":"Mock","group":"Rules","text":"","enabled":false},{"name":"Mock 2","group":"Rules","text":"","enabled":false}]);
     files[1]["enabled"] = json!(true);
     files[1]["text"] = json!(
         "example.test reqBody://(new) reqScript://{Folder.check} resHeaders://x-example=ok includeFilter://m:POST"
@@ -178,12 +148,11 @@ async fn values_resolve_by_id_and_updates_keep_in_flight_rules_consistent() {
     );
 
     let restarted = Rules::open(directory.path(), 1000, 20);
-    assert_eq!(restarted.get(), saved);
+    assert!(restarted.get()["rules"].as_array().unwrap().is_empty());
     assert_eq!(restarted.get_values()["values"], edited);
     for (selected, expected) in [
         (selected_before_edit, "{\"item\":1}"),
         (rules.matching(&request()), "{\"item\":2}"),
-        (restarted.matching(&request()), "{\"item\":2}"),
     ] {
         assert!(selected[0].request_body());
         assert!(selected[0].response_body());
@@ -272,12 +241,11 @@ fn invalid_values_and_references_leave_saved_rules_and_values_intact() {
 
     rules.set_values(json!([]), &values).unwrap();
     let reopened = Rules::open(directory.path(), 1000, 20);
-    assert!(reopened.get()["valueErrors"][disabled["id"].as_str().unwrap()].is_string());
-    assert_eq!(reopened.get()["rules"], before["rules"]);
+    assert!(reopened.get()["rules"].as_array().unwrap().is_empty());
     reopened.set(json!([])).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
-        json!({"rules":[]})
+        json!({})
     );
 }
 
@@ -298,7 +266,7 @@ fn single_rule_toggle_preserves_actions_conflicts_and_failed_writes() {
     assert!(rules.set_enabled("missing", true, false).is_err());
     assert_eq!(
         Rules::open(directory.path(), 1000, 20).get()["rules"],
-        expected
+        json!([])
     );
     let path = directory.path().join("rules.json");
     std::fs::remove_file(&path).unwrap();
@@ -481,7 +449,7 @@ fn invalid_updates_preserve_the_previous_private_configuration() {
         0o600
     );
     let restarted = Rules::open(dir.path(), 1000, 20);
-    assert_eq!(restarted.get(), rules.get());
+    assert_eq!(restarted.get()["rules"], json!([]));
     for action in [
         json!({"headers":{"x-injection":"value\r\nmalicious: yes"}}),
         json!({"script":"if ("}),
@@ -955,7 +923,7 @@ async fn text_files_and_cards_share_values_and_preserve_in_flight_snapshots() {
     assert!(reloaded.matching(&request()).is_empty());
     reloaded.set_values(changed, &json!([])).unwrap();
     assert!(reloaded.get_files().get("diagnostics").is_none());
-    assert_eq!(reloaded.matching(&request()).len(), 1);
+    assert!(reloaded.matching(&request()).is_empty());
 }
 
 #[tokio::test]
@@ -1005,26 +973,26 @@ async fn file_rule_lines_keep_source_order_and_only_offer_unambiguous_status_edi
 }
 
 #[test]
-fn legacy_files_and_unreferenced_duplicate_value_names_keep_their_old_format() {
+fn files_omit_structured_rules_and_preserve_unreferenced_duplicate_values() {
     let (dir, rules) = fixture(1000);
     let path = dir.path().join("rules.json");
     rules.set(json!([])).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
-        json!({"rules":[]})
+        json!({})
     );
     let values = json!([{"id":"1","name":"Existing name","kind":"text","text":"one"},{"id":"2","name":"Existing name","kind":"text","text":"two"}]);
     assert!(rules.set_values(values.clone(), &json!([])).is_err());
     fs::write(
         &path,
-        serde_json::to_vec(&json!({"rules":[],"values":values})).unwrap(),
+        serde_json::to_vec(&json!({"values":values})).unwrap(),
     )
     .unwrap();
     let reloaded = Rules::open(dir.path(), 1000, 20);
     reloaded.set_values(values.clone(), &values).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
-        json!({"rules":[],"values":values})
+        json!({"values":values})
     );
     assert_eq!(
         reloaded.get_files(),
@@ -1129,4 +1097,28 @@ fn grouped_text_rules_resolve_qualified_values_and_keep_dotted_root_names() {
     let mut duplicate_values = values.clone();
     duplicate_values[1]["group"] = json!("My Folder/Sub");
     assert!(rules.set_values(duplicate_values, &values).is_err());
+}
+
+#[test]
+fn text_breakpoint_respects_phase_and_switch() {
+    let (_dir, rules) = fixture(1000);
+    rules.set_files(json!({"files":[{"name":"pause","text":"* breakpoint://response","enabled":true}],"enabled":true,"expected":{"files":[],"enabled":true}})).unwrap();
+    let selected = rules.prepare_with_files(request(), &mut vec![]).unwrap().1;
+    assert_eq!(selected.len(), 1);
+    assert!(selected[0].request.is_none());
+    assert_eq!(
+        selected[0].response.as_ref().unwrap().breakpoint,
+        Some(true)
+    );
+    rules.configure(&crate::settings::Settings {
+        breakpoint_enabled: false,
+        ..Default::default()
+    });
+    assert!(
+        rules
+            .prepare_with_files(request(), &mut vec![])
+            .unwrap()
+            .1
+            .is_empty()
+    );
 }

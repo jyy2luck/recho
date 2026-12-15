@@ -463,16 +463,9 @@ fn tools() -> Value {
         ),
         (
             "rules_list",
-            "List local rewrite, Python/JavaScript and breakpoint rules",
+            "List text rule files and Values with their current revisions for editing",
             schema(json!({}), &[]),
             true,
-            false,
-        ),
-        (
-            "rule_create",
-            "Create a structured rule in the Rules tab using the documented local rule JSON schema",
-            schema(json!({"rule":object}), &["rule"]),
-            false,
             false,
         ),
         (
@@ -497,19 +490,22 @@ fn tools() -> Value {
             false,
         ),
         (
-            "rule_update",
-            "Replace a rule, requiring the original rule for conflict detection",
+            "rule_files_set",
+            "Replace text files including enabled flags. Supply expected {files, enabled, disabledKinds} from rules_list.",
             schema(
-                json!({"id":string,"original":object,"rule":object}),
-                &["id", "original", "rule"],
+                json!({"files":{"type":"array","items":object},"enabled":{"type":"boolean"},"expected":object}),
+                &["files", "enabled", "expected"],
             ),
             false,
-            false,
+            true,
         ),
         (
-            "rule_delete",
-            "Delete a rule, requiring the original rule for conflict detection",
-            schema(json!({"id":string,"original":object}), &["id", "original"]),
+            "rule_values_set",
+            "Replace Values. Supply the original values array from rules_list as expected.",
+            schema(
+                json!({"values":{"type":"array","items":object},"expected":{"type":"array","items":object}}),
+                &["values", "expected"],
+            ),
             false,
             true,
         ),
@@ -764,60 +760,13 @@ fn tools() -> Value {
         ("script", "scriptEnabled"),
         ("breakpoint", "breakpointEnabled"),
     ] {
-        for (suffix, description, input, read, destructive) in [
-            (
-                "get_config",
-                "Read category settings and rules",
-                schema(json!({}), &[]),
-                true,
-                false,
-            ),
-            (
-                "list",
-                "List rules in this category",
-                schema(json!({}), &[]),
-                true,
-                false,
-            ),
-            (
-                "get_by_id",
-                "Get a rule by its ID",
-                schema(json!({"id":string}), &["id"]),
-                true,
-                false,
-            ),
-            (
-                "set_enabled",
-                "Enable or disable this rule category",
-                schema(json!({"enabled":{"type":"boolean"}}), &["enabled"]),
-                false,
-                false,
-            ),
-            (
-                "create",
-                "Create a category rule using the local rule JSON schema",
-                schema(json!({"rule":object}), &["rule"]),
-                false,
-                false,
-            ),
-            (
-                "update",
-                "Replace a rule with optimistic conflict detection",
-                schema(
-                    json!({"id":string,"original":object,"rule":object}),
-                    &["id", "original", "rule"],
-                ),
-                false,
-                false,
-            ),
-            (
-                "delete",
-                "Delete a rule with optimistic conflict detection",
-                schema(json!({"id":string,"original":object}), &["id", "original"]),
-                false,
-                true,
-            ),
-        ] {
+        for (suffix, description, input, read, destructive) in [(
+            "set_enabled",
+            "Enable or disable this rule category",
+            schema(json!({"enabled":{"type":"boolean"}}), &["enabled"]),
+            false,
+            false,
+        )] {
             dynamic.push(json!({"name":format!("capture_{prefix}_{suffix}"),"description":description,"inputSchema":input,"annotations":{"readOnlyHint":read,"destructiveHint":destructive,"idempotentHint":read,"openWorldHint":false}}));
         }
     }
@@ -950,33 +899,6 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
         ("breakpoint", "breakpointEnabled"),
     ] {
         if let Some(action) = name.strip_prefix(&format!("capture_{category}_")) {
-            let belongs = |rule: &Value| match category {
-                "script" => ["request", "response"].iter().any(|p| {
-                    ["script", "python", "scriptValue", "pythonValue"]
-                        .iter()
-                        .any(|key| rule[p].get(key).is_some())
-                }),
-                "breakpoint" => ["request", "response"]
-                    .iter()
-                    .any(|p| rule[p]["breakpoint"] == true),
-                _ => {
-                    rule.get("mock").is_some()
-                        || ["request", "response"].iter().any(|p| {
-                            rule[p].as_object().is_some_and(|v| {
-                                v.keys().any(|k| {
-                                    ![
-                                        "script",
-                                        "python",
-                                        "scriptValue",
-                                        "pythonValue",
-                                        "breakpoint",
-                                    ]
-                                    .contains(&k.as_str())
-                                })
-                            })
-                        })
-                }
-            };
             return match action {
                 "set_enabled" => {
                     api(
@@ -986,35 +908,6 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
                         Some(json!({setting:args["enabled"]})),
                     )
                     .await
-                }
-                "list" | "get_config" | "get_by_id" => {
-                    let value = api(directory, "GET", "/rules", None).await?;
-                    let rules = value["rules"]
-                        .as_array()
-                        .ok_or_else(|| Error::bad("Missing rules"))?
-                        .iter()
-                        .filter(|r| belongs(r))
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    if action == "get_by_id" {
-                        rules
-                            .into_iter()
-                            .find(|r| r["id"] == args["id"])
-                            .ok_or_else(|| Error::new(404, "Rule not found"))
-                    } else if action == "get_config" {
-                        let settings = api(directory, "GET", "/settings", None).await?;
-                        Ok(json!({"enabled":settings[setting],"rules":rules}))
-                    } else {
-                        Ok(json!(rules))
-                    }
-                }
-                "create" | "update" | "delete" => {
-                    if action != "delete" && !belongs(&args["rule"]) {
-                        return Err(Error::bad(
-                            "Rule does not contain an action for this category",
-                        ));
-                    }
-                    Box::pin(call_tool(directory, &format!("rule_{action}"), args)).await
                 }
                 _ => Err(Error::bad("Unknown category action")),
             };
@@ -1123,7 +1016,13 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             .await
         }
         "http_request" => api(directory, "POST", "/request", Some(args.clone())).await,
-        "rules_list" => api(directory, "GET", "/rules", None).await,
+        "rules_list" => {
+            let mut files = api(directory, "GET", "/rule-workspace", None).await?;
+            files["values"] = api(directory, "GET", "/rules/values", None).await?["values"].clone();
+            Ok(files)
+        }
+        "rule_files_set" => api(directory, "PUT", "/rule-workspace", Some(args.clone())).await,
+        "rule_values_set" => api(directory, "PUT", "/rules/values", Some(args.clone())).await,
         "rule_workspace_create" => {
             let mut files = Vec::new();
             if let Some(file) = args.get("file") {
@@ -1174,50 +1073,6 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             input["expected"] = preview["expected"].clone();
             api(directory, "POST", "/rules/import", Some(input)).await
         }
-        "rule_create" | "rule_update" | "rule_delete" => {
-            let current = api(directory, "GET", "/rules", None).await?;
-            if let Some(error) = current["error"].as_str() {
-                return Err(Error::bad(error));
-            }
-            let mut rules = current["rules"]
-                .as_array()
-                .cloned()
-                .ok_or_else(|| Error::bad("Missing rules"))?;
-            if name == "rule_create" {
-                let mut rule = args["rule"].clone();
-                rule.as_object_mut()
-                    .ok_or_else(|| Error::bad("rule must be an object"))?
-                    .entry("id")
-                    .or_insert(json!(uuid::Uuid::new_v4().to_string()));
-                rules.push(rule);
-            } else {
-                let id = text_arg(args, "id")?;
-                let index = rules
-                    .iter()
-                    .position(|r| r["id"] == id)
-                    .ok_or_else(|| Error::new(404, "Rule not found"))?;
-                if rules[index] != args["original"] {
-                    return Err(Error::new(
-                        409,
-                        "Rule changed; read it again before editing",
-                    ));
-                }
-                if name == "rule_delete" {
-                    rules.remove(index);
-                } else {
-                    let mut rule = args["rule"].clone();
-                    rule.as_object_mut().unwrap().insert("id".into(), json!(id));
-                    rules[index] = rule;
-                }
-            }
-            api(
-                directory,
-                "PUT",
-                "/rules",
-                Some(json!({"rules":rules,"expected":current["rules"]})),
-            )
-            .await
-        }
         "settings_get" => api(directory, "GET", "/settings", None).await,
         "settings_update" => {
             if args["settings"].get("mcpRemoteEnabled").is_some()
@@ -1252,7 +1107,7 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             .await
         }
         "script_template" => Ok(
-            json!({"language":"python3","source":"from recho import *\n\ndef onRequest(context, request):\n    context.shared = {'method': request.method}\n    return request\n\ndef onResponse(context, response):\n    print(context.shared)\n    return response\n","ruleExample":{"name":"Python hooks","match":{"url":"https://example.com/*"},"request":{"python":"<source>"},"response":{"python":"<same source>"}}}),
+            json!({"language":"python3","source":"from recho import *\n\ndef onRequest(context, request):\n    context.shared = {'method': request.method}\n    return request\n\ndef onResponse(context, response):\n    print(context.shared)\n    return response\n","ruleExample":{"file":{"name":"Python hooks","text":"https://example.com reqScript://{hooks} resScript://{hooks}"},"values":[{"name":"hooks","kind":"python","text":"<source>"}]}}),
         ),
         _ => Err(Error::bad("Unknown tool")),
     }
@@ -1291,9 +1146,7 @@ impl Scope {
                     | "capture_live_set_enabled"
                     | "http_request"
                     | "rules_list"
-                    | "rule_create"
                     | "rule_workspace_create"
-                    | "rule_update"
                     | "settings_get"
                     | "breakpoints_list"
                     | "breakpoint_resume"

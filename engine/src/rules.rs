@@ -415,6 +415,7 @@ impl Action {
     fn python(&self) -> Option<&str> {
         self.python.as_deref().or(self.resolved.python.as_deref())
     }
+    #[cfg(test)]
     fn validate(&mut self, phase: &str) -> Result<()> {
         if let Some(edits) = &self.edits {
             for edit in edits {
@@ -926,6 +927,13 @@ impl Rule {
         }
     }
 
+    pub(crate) fn breakpoint_action() -> Action {
+        Action {
+            breakpoint: Some(true),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn script_actions(
         name: &str,
         request: Option<Action>,
@@ -955,8 +963,20 @@ impl Rule {
     pub(crate) fn script_operations(&self) -> impl Iterator<Item = &'static str> {
         self.request
             .iter()
-            .map(|_| "reqScript")
-            .chain(self.response.iter().map(|_| "resScript"))
+            .map(|a| {
+                if a.breakpoint == Some(true) {
+                    "breakpoint"
+                } else {
+                    "reqScript"
+                }
+            })
+            .chain(self.response.iter().map(|a| {
+                if a.breakpoint == Some(true) {
+                    "breakpoint"
+                } else {
+                    "resScript"
+                }
+            }))
     }
 }
 
@@ -995,6 +1015,7 @@ pub fn wildcard(pattern: &str, value: &str) -> bool {
     pi == p.len()
 }
 
+#[cfg(test)]
 fn validate(values: Value) -> Result<Vec<Rule>> {
     let array = values
         .as_array()
@@ -1283,27 +1304,7 @@ impl Saved {
     }
 
     fn workspace_files(&self) -> Value {
-        let mut files = self
-            .files
-            .files
-            .iter()
-            .map(|file| json!(file))
-            .collect::<Vec<_>>();
-        files.extend(self.rules.iter().map(|rule| {
-            let mut source = json!(rule);
-            let fields = source.as_object_mut().unwrap();
-            for key in ["id", "name", "folder", "enabled"] {
-                fields.remove(key);
-            }
-            json!({
-                "ruleId": rule.id,
-                "name": rule.name,
-                "group": rule.folder.as_deref().unwrap_or(""),
-                "enabled": rule.enabled,
-                "text": serde_json::to_string_pretty(&source).unwrap(),
-            })
-        }));
-        json!(files)
+        json!(self.files.files)
     }
 
     fn workspace_reply(&self) -> Value {
@@ -1332,7 +1333,6 @@ impl Saved {
 
 #[derive(Serialize)]
 struct RulesFile<'a> {
-    rules: &'a [Rule],
     #[serde(skip_serializing_if = "<[RuleFile]>::is_empty")]
     files: &'a [RuleFile],
     #[serde(rename = "filesEnabled", skip_serializing_if = "Option::is_none")]
@@ -1386,11 +1386,10 @@ impl Rules {
                 .map(validate_values)
                 .transpose()?
                 .unwrap_or_default();
-            let mut rules = validate(data["rules"].clone())?;
-            let sources = ValueSources::new(&values, &[]);
-            for rule in &mut rules {
-                rule.resolve_saved(&sources)?;
+            if data.get("rules").is_some_and(|r| r != &json!([])) {
+                return Err(Error::bad("不支持旧式规则，请先导出为文本规则"));
             }
+            let rules = Vec::new();
             let mut files = Workspace {
                 files: data
                     .get("files")
@@ -1447,6 +1446,7 @@ impl Rules {
             settings: Mutex::new(crate::settings::Settings::default()),
         })
     }
+    #[cfg(test)]
     pub fn get(&self) -> Value {
         self.saved.lock().unwrap().rules_reply()
     }
@@ -1458,169 +1458,12 @@ impl Rules {
     }
 
     pub fn get_workspace(&self) -> Result<Value> {
-        self.unify_files()?;
         Ok(self.saved.lock().unwrap().workspace_reply())
     }
 
     pub fn set_workspace(&self, input: Value) -> Result<Value> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields, rename_all = "camelCase")]
-        struct Structured {
-            rule_id: String,
-            name: String,
-            #[serde(default)]
-            group: String,
-            enabled: bool,
-            text: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Entry {
-            Text(RuleFile),
-            Structured(Structured),
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Update {
-            files: Vec<Entry>,
-            enabled: bool,
-            expected: Value,
-        }
-        let Update {
-            files: entries,
-            enabled,
-            expected,
-        } = serde_json::from_value(input)?;
-        let mut saved = self.saved.lock().unwrap();
-        if let Some(error) = &saved.error {
-            return Err(Error::new(409, error));
-        }
-        if expected
-            != json!({
-                "files": saved.workspace_files(),
-                "enabled": saved.files.enabled,
-                "disabledKinds": saved.files.disabled_kinds,
-            })
-        {
-            return Err(Error::new(409, "规则已被其他编辑器修改，请重新加载后保存"));
-        }
-        let mut files = Workspace {
-            enabled,
-            disabled_kinds: saved.files.disabled_kinds.clone(),
-            ..Workspace::default()
-        };
-        let mut structured = Vec::new();
-        for entry in entries {
-            match entry {
-                Entry::Text(file) => files.files.push(file),
-                Entry::Structured(entry) => {
-                    let mut fields: serde_json::Map<String, Value> =
-                        serde_json::from_str(&entry.text)?;
-                    fields.insert("id".into(), json!(entry.rule_id));
-                    fields.insert("name".into(), json!(entry.name));
-                    fields.insert("enabled".into(), json!(entry.enabled));
-                    if entry.group.is_empty() {
-                        fields.remove("folder");
-                    } else {
-                        fields.insert("folder".into(), json!(entry.group));
-                    }
-                    structured.push(Value::Object(fields));
-                }
-            }
-        }
-        Self::clear_reenabled_kinds(&saved.files, &mut files.files);
-        let mut rules = validate(json!(structured))?;
-        Self::resolve_updates(&saved, &mut rules)?;
-        let compiled = compile_files(&mut files, &saved.values)?;
-        saved.modified = self.store(&saved, &rules, &saved.values, &files)?;
-        saved.rules = rules;
-        saved.files = files;
-        saved.compiled = compiled;
-        Ok(saved.workspace_reply())
-    }
-
-    pub fn unify_files(&self) -> Result<Value> {
-        let scripts_enabled = self.settings.lock().unwrap().script_enabled;
-        let mut saved = self.saved.lock().unwrap();
-        if saved.error.is_some()
-            || (saved.files.enabled
-                && saved.files.disabled_kinds.is_empty()
-                && saved.files.files.iter().all(|file| file.kind.is_none())
-                && saved.rules.iter().all(|rule| rule.script_text.is_none()))
-        {
-            return Ok(saved.files_reply());
-        }
-
-        let mut files = saved.files.clone();
-        for file in &mut files.files {
-            let kind = RewriteKind::from_file(file.kind.take().as_deref());
-            if !files.enabled || kind.is_some_and(|kind| files.disabled_kinds.contains(&kind)) {
-                file.enabled = false;
-            } else if kind.is_none() && !files.disabled_kinds.is_empty() {
-                let lines = || {
-                    saved.compiled.rule_lines.iter().filter(|line| {
-                        line.source.file == file.name && line.source.group == file.group
-                    })
-                };
-                let kinds: BTreeSet<_> = lines()
-                    .flat_map(|line| line.kinds.iter().copied())
-                    .filter(|kind| files.disabled_kinds.contains(kind))
-                    .collect();
-                if !kinds.is_empty() {
-                    if lines().any(|line| line.enabled) {
-                        file.disabled_kinds.extend(kinds);
-                    } else {
-                        file.enabled = false;
-                    }
-                }
-            }
-        }
-        files.enabled = true;
-        files.disabled_kinds.clear();
-
-        let mut rules = saved.rules.clone();
-        rules.retain_mut(|rule| {
-            let Some(text) = rule.script_text.take() else {
-                return true;
-            };
-            let group = rule.folder.take().unwrap_or_default();
-            let base: String = rule
-                .name
-                .trim()
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .collect();
-            let base = if base.is_empty() {
-                "脚本规则"
-            } else {
-                &base
-            };
-            let mut name = base.to_owned();
-            let mut suffix = 2;
-            while files
-                .files
-                .iter()
-                .any(|file| file.group == group && file.name == name)
-            {
-                name = format!("{base} {suffix}");
-                suffix += 1;
-            }
-            files.files.push(RuleFile {
-                name,
-                group,
-                text,
-                enabled: scripts_enabled && rule.enabled,
-                script_bindings: std::mem::take(&mut rule.script_bindings),
-                ..RuleFile::default()
-            });
-            false
-        });
-        let compiled = compile_files(&mut files, &saved.values)?;
-        saved.modified = self.store(&saved, &rules, &saved.values, &files)?;
-        saved.files = files;
-        saved.rules = rules;
-        saved.compiled = compiled;
-        Ok(saved.files_reply())
+        self.set_files(input)?;
+        self.get_workspace()
     }
 
     pub fn set_files(&self, input: Value) -> Result<Value> {
@@ -1720,7 +1563,6 @@ impl Rules {
         atomic_write(
             &self.path,
             &serde_json::to_vec_pretty(&RulesFile {
-                rules,
                 values,
                 files: &workspace.files,
                 files_enabled: (!workspace.enabled).then_some(false),
@@ -1734,6 +1576,7 @@ impl Rules {
     pub fn set(&self, values: Value) -> Result<Value> {
         self.set_expected(values, None)
     }
+    #[cfg(test)]
     pub fn set_expected(&self, values: Value, expected: Option<&Value>) -> Result<Value> {
         let mut rules = validate(values)?;
         let mut saved = self.saved.lock().unwrap();
@@ -1751,6 +1594,7 @@ impl Rules {
         saved.error = None;
         Ok(saved.rules_reply())
     }
+    #[cfg(test)]
     fn resolve_updates(saved: &Saved, rules: &mut [Rule]) -> Result<()> {
         let sources = ValueSources::new(&saved.values, &[]);
         for rule in rules {
@@ -1804,6 +1648,7 @@ impl Rules {
         saved.values = values;
         Ok(saved.values_reply())
     }
+    #[cfg(test)]
     pub fn set_enabled(&self, id: &str, enabled: bool, expected: bool) -> Result<Value> {
         let mut saved = self.saved.lock().unwrap();
         if saved.error.is_some() {
@@ -1885,11 +1730,17 @@ impl Rules {
         changes: &mut Vec<RuleChange>,
     ) -> Result<(RequestData, Vec<Rule>, Resolved, Arc<Compiled>)> {
         let (legacy, files) = self.snapshot();
-        let mut resolved = files.resolve(&req);
+        let mut resolved =
+            files.resolve_enabled(&req, self.settings.lock().unwrap().rewrite_enabled);
         let script_url = Self::script_url(&legacy, &req);
         let redirected = resolved.rewrite_url(&mut req, changes)?;
         let (req, mut selected) =
             Self::prepare_legacy(legacy, req, changes, redirected, script_url)?;
+        if !self.settings.lock().unwrap().breakpoint_enabled {
+            resolved
+                .scripts
+                .retain(|r| !r.script_operations().any(|op| op == "breakpoint"));
+        }
         selected.append(&mut resolved.scripts);
         Ok((req, selected, resolved, files))
     }

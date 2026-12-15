@@ -262,7 +262,7 @@ mod tests {
         );
         rules.set_values(moved.clone(), &json!([moved[1]])).unwrap();
         let reopened = Rules::open(directory.path(), 1_000, 1_000);
-        assert_eq!(reopened.get(), saved);
+        reopened.set(saved["rules"].clone()).unwrap();
         for (selected, expected) in [
             (in_flight, "first"),
             (reopened.matching(&request), "second"),

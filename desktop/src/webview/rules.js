@@ -1,11 +1,4 @@
 const ruleFeatures = {rewrite: '重写', breakpoint: '断点', script: '脚本'};
-const rewriteKinds = {
-  replaceRequest: ['替换请求', '使用预设的方法、路径、请求头或正文', 'request'],
-  replaceResponse: ['替换响应', '使用预设的状态码、响应头或正文', 'response'],
-  redirect: ['重定向 URL', '将请求转发到指定的 URL', 'request'],
-  modifyRequest: ['修改请求', '逐项修改查询参数、请求头或正文', 'request'],
-  modifyResponse: ['修改响应', '逐项修改响应头或正文', 'response'],
-};
 const rewriteOperations = {
   replaceRequest: ['reqBody'],
   replaceResponse: ['resBody', 'file', 'statusCode'],
@@ -15,7 +8,7 @@ const rewriteOperations = {
 };
 const ruleOperations = [...new Set([
   ...Object.values(rewriteOperations).flat().filter(name => name !== 'url'),
-  'reqScript', 'resScript', 'reqDelay', 'resDelay', 'includeFilter', 'excludeFilter', 'lineProps',
+   'reqScript', 'resScript', 'breakpoint', 'reqDelay', 'resDelay', 'includeFilter', 'excludeFilter', 'lineProps',
 ])];
 let ruleSequence = 0;
 const ruleCallbacks = new Map();
@@ -53,7 +46,7 @@ function ruleData(view, action, callback = () => {}, finished = () => {}) {
   });
 }
 
-function renderRules(target, {category = 'rules', part = category === 'breakpoint' ? 'rules' : 'files', rewriteKind = 'replaceRequest', capture, source, selections = new Map(), changed = false, focusTabs = false, navigation, document: entryDocument} = {}) {
+function renderRules(target, {category = 'rules', part = 'files', rewriteKind = 'replaceRequest', capture, source, selections = new Map(), changed = false, focusTabs = false, navigation, document: entryDocument} = {}) {
   target.classList.toggle('rule-navigation', Boolean(navigation));
   target.classList.toggle('rule-document', Boolean(entryDocument));
   const toolbar = make('header', '', 'workspace-toolbar rule-workspace-toolbar');
@@ -80,8 +73,7 @@ function renderRules(target, {category = 'rules', part = category === 'breakpoin
   const sidebarControls = make('div', '', 'rule-sidebar-controls');
   sidebarControls.append(search, actions);
   sidebar.append(sidebarControls, items);
-  if (part === 'rules') area.append(sidebar, editor);
-  else {
+  {
     area.classList.add('rule-text-workspace');
     area.append(sidebar, ruleTreeDivider(area, sidebar), editor);
   }
@@ -94,13 +86,10 @@ function renderRules(target, {category = 'rules', part = category === 'breakpoin
   loadRules(view, () => {
     if (source) showRuleSource(view, source);
     else if (capture && part === 'files') addRuleText(view, capture);
-    else if (capture) createRule(view, capture);
+
     else {
       const selection = selections.get(part);
-      if (part === 'rules') {
-        const entry = view.data?.rules?.find(entry => entry.id === selection);
-        if (entry) editRule(view, entry);
-      } else if (part !== 'templates' && ruleTreeEntries(view).has(selection)) selectRuleText(view, selection);
+      if (part !== 'templates' && ruleTreeEntries(view).has(selection)) selectRuleText(view, selection);
     }
   });
 }
@@ -108,18 +97,10 @@ function renderRules(target, {category = 'rules', part = category === 'breakpoin
 function loadRules(view, after) {
   ruleData(view, {type: 'load', part: view.part === 'templates' ? 'files' : view.part}, data => {
     view.data = data;
-    if (view.part !== 'rules') reconcileRuleDrafts(view);
+    reconcileRuleDrafts(view);
     drawRules(view);
     after?.();
   });
-}
-
-function ruleCategory(entry, category) {
-  const phases = [entry.request ?? {}, entry.response ?? {}];
-  if (category === 'breakpoint') return phases.some(phase => phase.breakpoint);
-  const scriptKeys = ['python', 'script', 'pythonValue', 'scriptValue'];
-  if (category === 'script') return phases.some(phase => scriptKeys.some(key => key in phase));
-  return !category || entry.mock || entry.mockBody || phases.some(phase => Object.keys(phase).some(key => !['breakpoint', 'pythonReuse', ...scriptKeys].includes(key)));
 }
 
 function withRuleConfirmation(view, callback, message) {
@@ -172,7 +153,7 @@ function drawRules(view) {
   } else if (category !== 'breakpoint' && !view.entryDocument) {
     const parts = workspaceTabList('规则工作区');
     for (const [key, label] of [['files', '规则'], ['values', '规则资源'], ['templates', '模板管理']]) {
-      const selected = (part === 'rules' ? 'files' : part) === key;
+      const selected = part === key;
       parts.append(workspaceTab(label, area, () => switchTab(key), selected));
     }
     toolbar.append(parts);
@@ -189,6 +170,11 @@ function drawRules(view) {
     toolbar.append(workspaceButton('待处理断点 (' + pendingBreakpoints.length + ')', openBreakpointQueue));
   }
   const tools = make('div', '', 'workspace-toolbar rule-workspace-tools');
+  if (view.entryDocument && part !== 'templates') {
+    const save = workspaceButton('保存', () => view.editor.ruleSave?.());
+    save.title = '保存 (Ctrl+S)';
+    tools.append(save);
+  }
   if (part === 'files' || part === 'templates') {
     const templates = workspaceButton('脚本模板 ▾', event => openScriptTemplateMenu(view, event));
     templates.setAttribute('aria-haspopup', 'menu');
@@ -206,122 +192,22 @@ function drawRules(view) {
   const importRules = () => withRuleConfirmation(view, openRuleTransfer);
   tools.append(part === 'values' ? workspaceButton('导入', importRules) : ruleMenuButton(view, '导入', [
     ['从文件导入…', importRules],
-    ['导入分享规则…', () => withRuleConfirmation(view, () => importSharedRule(view))],
+
   ]));
   tools.append(
     workspaceButton(part === 'values' ? '导出规则资源' : '导出规则', () => exportRules(part === 'values')),
     workspaceButton('刷新', () => {
       withRuleConfirmation(view, () => {
-        if (part === 'rules') {
-          view.editor.replaceChildren();
-          view.editor.ruleSave = null;
-          view.selected = null;
-        }
         view.dirty = false;
         loadRules(view, () => {
-          if (part !== 'rules' && view.selected) selectRuleText(view, view.selected);
+          if (view.selected) selectRuleText(view, view.selected);
         });
       });
     }),
   );
   toolbar.append(tools);
 
-  if (part !== 'rules') return drawRuleTree(view);
-  const list = view.data?.rules ?? [];
-  const selected = list.find(entry => entry.id === view.selected);
-  const selectedIndex = list.indexOf(selected);
-  const query = search.value.trim().toLowerCase();
-  actions.replaceChildren(workspaceButton('新建规则', () => {
-    withRuleConfirmation(view, () => createRule(view, {group: selected?.group || selected?.folder || ''}));
-  }));
-  if (selected) {
-    actions.append(workspaceButton('复制', () => {
-      withRuleConfirmation(view, () => editRule(view, null, {copy: selected}));
-    }));
-    if (category === 'rewrite') {
-      actions.append(workspaceButton('创建文本迁移草稿', () => withRuleConfirmation(view, () => {
-        renderRules(view.target, {category, part: 'files', rewriteKind, selections: view.selections, capture: {migrate: selected}});
-      })));
-    }
-    for (const [label, down] of [['上移', false], ['下移', true]]) {
-      const move = workspaceButton(label, () => {
-        if (view.busy) return;
-        ruleData(view, {type: 'move', part, key: selected.id, down}, data => {
-          view.data = data;
-          drawRules(view);
-        });
-      });
-      move.disabled = down ? selectedIndex === list.length - 1 : selectedIndex === 0;
-      actions.append(move);
-    }
-    actions.append(workspaceButton('删除', () => withRuleConfirmation(view, () =>
-      saveRule(view, selected, null), '删除「' + selected.name + '」？')));
-  }
-  const scroll = items.scrollTop;
-  items.replaceChildren();
-  const groups = new Map();
-  for (const entry of list) {
-    if (!ruleCategory(entry, category)) continue;
-    const folder = entry.group || entry.folder || '';
-    const behavior = view.data?.behaviors?.[entry.id];
-    if (query && ![entry.name, folder, entry.match?.method, entry.match?.url, behavior]
-      .some(value => value?.toLowerCase().includes(query))) continue;
-    if (!groups.has(folder)) groups.set(folder, []);
-    groups.get(folder).push(entry);
-  }
-  for (const [folder, entries] of groups) {
-    const group = make('details');
-    const forceOpen = Boolean(query) || entries.some(entry => entry.id === view.selected);
-    group.open = forceOpen || !view.closedGroups.has(folder);
-    group.addEventListener('toggle', () => {
-      if (forceOpen) return;
-      if (group.open) view.closedGroups.delete(folder);
-      else view.closedGroups.add(folder);
-    });
-    group.append(make('summary', folder || '根目录'));
-    for (const entry of entries) {
-      const row = make('div', '', 'rule-workspace-row');
-      const enabled = make('input');
-      enabled.type = 'checkbox';
-      enabled.checked = entry.enabled !== false;
-      enabled.setAttribute('aria-label', '启用 ' + entry.name);
-      enabled.addEventListener('change', () => {
-        if (view.busy || (view.dirty && view.selected === entry.id)) {
-          enabled.checked = entry.enabled !== false;
-          return;
-        }
-        const next = enabled.checked;
-        enabled.checked = entry.enabled !== false;
-        ruleData(view, {type: 'save', part, previous: entry, entry: {...entry, enabled: next}}, data => {
-          view.data = data;
-          if (view.selected === entry.id) editRule(view, data.rules.find(item => item.id === entry.id));
-          else drawRules(view);
-        });
-      });
-      row.append(enabled);
-      const name = workspaceButton('', () => {
-        withRuleConfirmation(view, () => editRule(view, entry));
-      });
-      const current = view.selected === entry.id;
-      name.setAttribute('aria-pressed', String(current));
-      const title = make('span', entry.name + (current && view.dirty ? ' *' : ''), 'rule-row-title');
-      name.append(title);
-      const method = entry.match?.method ?? '*';
-      const url = entry.match?.url ?? '';
-      const pattern = url.replace(/^.*?:\/\//, '');
-      const last = pattern.lastIndexOf('/');
-      const tail = pattern.slice(last + 1);
-      const short = last >= 0 && tail && tail !== '*' ? `…/${tail}` : pattern;
-      const behavior = view.data?.behaviors?.[entry.id];
-      name.append(make('small', `${method}  ${short}${behavior ? `  ·  ${behavior}` : ''}`));
-      name.title = [entry.name, `${method}  ${url}`, behavior].filter(Boolean).join('\n');
-      row.append(name);
-      group.append(row);
-    }
-    items.append(group);
-  }
-  if (!groups.size) items.append(make('p', '暂无条目', 'muted'));
-  items.scrollTop = scroll;
+  return drawRuleTree(view);
 }
 
 function ruleId() {
@@ -555,31 +441,6 @@ function decorateRuleSource(source, language, operations = ruleOperations) {
   update();
 }
 
-function createRule(view, context = {}) {
-  if (view.part !== 'rules' || view.category !== 'rewrite' || context.imported) return editRule(view, null, context);
-  view.selected = null;
-  view.dirty = false;
-  const choices = make('fieldset', '', 'rewrite-choices');
-  choices.append(make('legend', '选择重写行为'));
-  for (const [kind, [title, description]] of Object.entries(rewriteKinds)) {
-    const choice = workspaceButton('', () => {
-      if (view.busy) return;
-      editRule(view, null, {...context, rewriteKind: kind});
-      if (kind !== 'replaceRequest' || !context.id) return;
-      const form = view.editor.firstElementChild;
-      ruleData(view, {type: 'load_rewrite_request', id: context.id}, data => {
-        if (view.editor.firstElementChild === form && !view.dirty) editRule(view, null, {...context, rewriteKind: kind, originalRequest: data});
-      });
-    });
-    choice.append(make('strong', title), make('small', description));
-    choices.append(choice);
-  }
-  view.editor.replaceChildren(choices);
-  view.editor.ruleSave = null;
-  drawRules(view);
-  choices.querySelector('button')?.focus();
-}
-
 function defaultRuleFile({group = '', url: address, method: requestMethod, captureAction} = {}) {
   let name = '新建规则';
   let text = '';
@@ -587,496 +448,10 @@ function defaultRuleFile({group = '', url: address, method: requestMethod, captu
     try { name = '规则 ' + new URL(address).host; } catch {}
     const pattern = '$' + address.replace(/\s/g, encodeURIComponent);
     const method = /^[A-Z]+$/i.test(requestMethod ?? '') ? ' includeFilter://m:' + requestMethod : '';
-    const action = captureAction === 'add-script' ? ' reqScript://{A.check}' : '';
+    const action = captureAction === 'add-script' ? ' reqScript://{A.check}' : captureAction === 'add-breakpoint' ? ' breakpoint://request' : '';
     text = pattern + action + method + (method && !action ? ' ' : '');
   }
   return {name, group, enabled: false, text};
-}
-
-function defaultLocalRule(category, capture) {
-  const entry = {
-    id: ruleId(), name: '新建规则', enabled: Boolean(category),
-    match: {url: capture?.url ?? '', method: capture?.method ?? '*'},
-  };
-  if (capture?.url) {
-    let host = capture.url;
-    try { host = new URL(capture.url).host || capture.url; } catch {}
-    entry.name = (ruleFeatures[category] ?? '规则') + ' ' + host;
-  }
-  if (category === 'breakpoint') entry.request = {breakpoint: true};
-  else if (capture?.rewriteKind) {
-    const kind = capture.rewriteKind;
-    const [, , phase] = rewriteKinds[kind];
-    if (kind === 'redirect') entry.request = {redirect: ''};
-    else if (kind.startsWith('modify')) entry[phase] = {mode: 'modify', edits: []};
-    else {
-      const action = {mode: 'replace'};
-      if (kind === 'replaceRequest' && capture.url) {
-        if (capture.method) action.method = capture.method;
-        try {
-          const url = new URL(capture.url);
-          if (url.pathname.startsWith('/')) action.path = url.pathname + url.search;
-        } catch {}
-        const original = capture.originalRequest;
-        if (original) {
-          action.headers = rewriteHeaderLines(original.headers);
-          if (!original.base64 && !original.notice) action.body = original.body;
-        }
-      }
-      entry[phase] = action;
-    }
-  }
-  return entry;
-}
-
-function editRule(view, previous = null, context = {}) {
-  const {part, editor: target, category} = view;
-  if (part !== 'rules') {
-    if (previous) {
-      selectRuleText(view, ruleTextKey(part, previous));
-      drawRules(view);
-    } else addRuleText(view, context);
-    return;
-  }
-  const form = make('fieldset', '', 'workspace-editor');
-  let entry = previous || context.imported || context.copy;
-  if (context.copy) entry = {...entry, id: ruleId(), name: entry.name + ' 副本'};
-  if (!entry) {
-    entry = defaultLocalRule(category, context);
-    const selected = view.data?.rules?.find(rule => rule.id === view.selected);
-    if (!category && selected?.folder) entry.folder = selected.folder;
-  }
-  view.selected = previous?.id;
-  view.dirty = !previous && Boolean((context.url && !context.rewriteKind) || context.copy || context.imported);
-  const footer = make('div', '', 'workspace-toolbar');
-  const save = workspaceButton('保存', () => {
-    if (view.busy || !name.reportValidity()) return;
-    try {
-      saveRule(view, previous, read());
-    } catch (error) {
-      view.error.textContent = error.message;
-    }
-  });
-  const fields = localRuleFields(form, entry, view);
-  const valueError = view.data?.valueErrors?.[entry.id];
-  if (valueError) form.prepend(make('p', valueError, 'workspace-error'));
-  const {name, read} = fields;
-  footer.append(workspaceButton('JSON 编辑', event => fields.toggle(event.currentTarget)));
-  footer.append(workspaceButton('复制分享规则', () => {
-    try {
-      ruleRequest({type: 'copy_rule', rule: read()}, (data, error) => {
-        if (error) report(error, true);
-        else copyText(data.text);
-      });
-    } catch (error) { view.error.textContent = error.message; }
-  }));
-  name.required = true;
-  form.addEventListener('input', () => {
-    view.dirty = true;
-    const title = view.items.querySelector('[aria-pressed="true"] .rule-row-title');
-    if (title) title.textContent = `${name.value.trim() || entry.name} *`;
-  });
-  footer.append(save, workspaceButton('取消', () => withRuleConfirmation(view, () => {
-    view.selected = null;
-    view.dirty = false;
-    target.replaceChildren();
-    target.ruleSave = null;
-    drawRules(view);
-  })));
-  target.replaceChildren(form, footer);
-  target.ruleSave = () => save.click();
-  drawRules(view);
-}
-
-function localRuleFields(form, entry, view) {
-  const guided = make('div', '', 'rule-guided');
-  form.append(guided);
-  const name = networkInput(guided, '名称', entry.name);
-  const folder = networkInput(guided, '分组', entry.folder);
-  const enabled = networkInput(guided, '启用规则', entry.enabled !== false, 'checkbox');
-  const url = networkInput(guided, '匹配 URL', entry.match.url);
-  const method = networkInput(guided, '匹配方法', entry.match.method ?? '*');
-  const exclude = networkInput(guided, '排除 URL（每行一项）', entry.match.exclude, 'lines');
-  const actionFields = make('div', '', 'rule-guided');
-  guided.append(actionFields);
-  function drawActions(data) {
-    actionFields.replaceChildren();
-    const kind = (!view.category || view.category === 'rewrite') && rewriteKind(data);
-    if (kind) return rewriteRuleActions(actionFields, data, kind);
-    return genericRuleActions(actionFields, data);
-  }
-  let actions = drawActions(entry);
-  const json = ruleArea(form, '规则 JSON', '', 20);
-  json.parentElement.hidden = true;
-  function readGuided() {
-    const data = {...entry, name: name.value.trim(), enabled: enabled.checked, match: {
-      ...entry.match, url: url.value.trim(), method: method.value.trim() || '*',
-      exclude: exclude.value.split('\n').map(value => value.trim()).filter(Boolean),
-    }};
-    if (folder.value.trim()) data.folder = folder.value.trim();
-    else delete data.folder;
-    actions.read(data);
-    return data;
-  }
-  function readJson() {
-    const data = JSON.parse(json.value);
-    if (typeof data?.match?.url !== 'string' || typeof data?.name !== 'string') throw new Error('规则 JSON 缺少名称或匹配 URL');
-    return {...data, id: entry.id};
-  }
-  return {
-    name,
-    read: () => guided.hidden ? readJson() : readGuided(),
-    toggle(button) {
-      try {
-        if (!guided.hidden) {
-          json.value = JSON.stringify(readGuided(), null, 2);
-        } else {
-          const data = readJson();
-          const nextExclude = (data.match.exclude ?? []).join('\n');
-          actions = drawActions(data);
-          entry = data;
-          name.value = data.name;
-          folder.value = data.folder ?? '';
-          enabled.checked = data.enabled !== false;
-          url.value = data.match.url;
-          method.value = data.match.method ?? '*';
-          exclude.value = nextExclude;
-        }
-        guided.hidden = !guided.hidden;
-        json.parentElement.hidden = !guided.hidden;
-        button.textContent = guided.hidden ? '表单编辑' : 'JSON 编辑';
-      } catch (error) { report(error.message, true); }
-    },
-  };
-}
-
-function scriptRuleActions(guided, entry) {
-  const section = make('div');
-  const header = make('div', '', 'workspace-view-header');
-  const tabs = workspaceTabList('脚本阶段');
-  header.append(tabs);
-  const editors = make('div');
-  const controls = [];
-  for (const [key, label, callback] of [['request', '请求前', 'onRequest'], ['response', '响应后', 'onResponse']]) {
-    const action = entry[key] ?? {};
-    const panel = make('section', '', 'rule-script-editor');
-    const python = ruleArea(panel, `Python · ${callback}`, action.python ?? '', 13);
-    python.placeholder = `def ${callback}(context, ${key}):\n    return ${key}`;
-    decorateRuleSource(python, 'python');
-    const advanced = make('details', '', 'rule-script-options');
-    advanced.append(make('summary', '脚本选项'));
-    const pythonValue = networkInput(advanced, 'Python Value 名称或 ID', action.pythonValue);
-    const reuse = networkInput(advanced, '复用 Python 进程', action.pythonReuse, 'checkbox');
-    const js = ruleArea(advanced, 'JavaScript', action.script ?? '', 7);
-    decorateRuleSource(js, 'javascript');
-    const jsValue = networkInput(advanced, 'JavaScript Value 名称或 ID', action.scriptValue);
-    panel.append(advanced);
-    advanced.open = Boolean(action.pythonValue || action.pythonReuse || action.script || action.scriptValue);
-    const tab = workspaceTab(label, panel, () => {
-      for (const control of controls) {
-        const selected = control.tab === tab;
-        selectWorkspaceTab(control.tab, control.panel, selected);
-        control.panel.hidden = !selected;
-      }
-    });
-    tabs.append(tab);
-    editors.append(panel);
-    controls.push({key, tab, panel, python, pythonValue, reuse, js, jsValue});
-  }
-  (controls.find(({key}) => ruleCategory({[key]: entry[key]}, 'script')) ?? controls[0]).tab.click();
-  const consolePanel = make('section', '', 'rule-script-console');
-  consolePanel.append(make('strong', '脚本控制台'));
-  appendScriptLogs(consolePanel, {rule_id: entry.id});
-  const layout = make('div', '', 'rule-script-layout');
-  layout.append(editors, consolePanel);
-  section.append(header, layout);
-  guided.append(section);
-  return {
-    read(data) {
-      for (const {key, python, pythonValue, reuse, js, jsValue} of controls) {
-        const next = {...data[key]};
-        for (const [field, input] of [['python', python], ['pythonValue', pythonValue], ['script', js], ['scriptValue', jsValue]]) {
-          if (input.value === (next[field] ?? '')) continue;
-          if (input.value.trim()) next[field] = field.endsWith('Value') ? input.value.trim() : input.value;
-          else delete next[field];
-        }
-        if (reuse.checked && (next.python || next.pythonValue)) next.pythonReuse = true;
-        else if (next.pythonReuse !== false) delete next.pythonReuse;
-        if (Object.keys(next).length) data[key] = next;
-        else delete data[key];
-      }
-    },
-  };
-}
-
-function genericRuleActions(guided, entry) {
-  const phases = Object.fromEntries([['request', '请求操作'], ['response', '响应操作'], ['mock', '模拟响应']].map(([key, label]) => {
-    const fields = make('details');
-    fields.open = Boolean(entry[key]);
-    fields.append(make('summary', label));
-    const area = ruleArea(fields, label + ' JSON', entry[key] ? JSON.stringify(entry[key], null, 2) : '', 8);
-    const presets = {
-      ...(key === 'request' ? {redirect: '重定向 URL'} : {}),
-      ...(key === 'mock' ? {mock: '模拟响应'} : {replace: '替换正文', modify: '修改', breakpoint: '断点', python: 'Python', javascript: 'JavaScript'}),
-    };
-    const choice = networkInput(fields, '添加操作', '', {'': '选择操作', ...presets});
-    choice.addEventListener('change', () => {
-      try {
-        const selected = {
-          redirect: {redirect: ''}, replace: {mode: 'replace', body: ''},
-          modify: {mode: 'modify', edits: []}, breakpoint: {breakpoint: true},
-          python: {python: key === 'request' ? 'def onRequest(context, request):\n    return request\n' : 'def onResponse(context, response):\n    return response\n'},
-          javascript: {script: '// JavaScript'},
-          mock: {status: 200, headers: {'content-type': 'text/plain'}, body: ''},
-        }[choice.value];
-        if (selected) {
-          area.value = JSON.stringify({...selected, ...JSON.parse(area.value || '{}')}, null, 2);
-          area.dispatchEvent(new Event('input', {bubbles: true}));
-          area.focus();
-        }
-      } catch (error) { report(error.message, true); }
-      choice.value = '';
-    });
-    if (key !== 'mock') {
-      const reuse = networkInput(fields, '复用 Python 进程（模块状态可能跨请求保留）', false, 'checkbox');
-      const updateReuse = () => {
-        let action;
-        try { action = JSON.parse(area.value || '{}'); }
-        catch { reuse.disabled = true; return; }
-        reuse.disabled = !(action?.python || action?.pythonValue);
-        reuse.parentElement.hidden = reuse.disabled;
-        reuse.checked = action?.pythonReuse === true;
-      };
-      area.addEventListener('input', updateReuse);
-      reuse.addEventListener('change', () => {
-        const action = JSON.parse(area.value);
-        if (reuse.checked) action.pythonReuse = true;
-        else delete action.pythonReuse;
-        area.value = JSON.stringify(action, null, 2);
-        area.dispatchEvent(new Event('input', {bubbles: true}));
-      });
-      updateReuse();
-      const sample = ruleArea(fields, '修改预览输入', '', 2);
-      const result = make('pre', '', 'rule-preview');
-      fields.append(workspaceButton('预览修改', () => {
-        try {
-          const edit = JSON.parse(area.value || '{}').edits?.[0];
-          if (!edit) throw new Error('请先添加一个修改操作');
-          ruleRequest({type: 'rewrite_preview', edit, sample: sample.value}, (data, error) => {
-            result.textContent = error || data.result;
-          });
-        } catch (error) { result.textContent = error.message; }
-      }), result);
-    }
-    guided.append(fields);
-    return [key, area];
-  }));
-  return {
-    read(data) {
-      for (const [key, area] of Object.entries(phases)) {
-        if (area.value.trim()) data[key] = JSON.parse(area.value);
-        else delete data[key];
-      }
-    },
-  };
-}
-
-function rewriteKind(entry) {
-  if (entry.mock || Boolean(entry.request) === Boolean(entry.response)) return;
-  const phase = entry.request ? 'Request' : 'Response';
-  const action = entry.request ?? entry.response;
-  if (entry.request && typeof action.redirect === 'string'
-      && Object.keys(action).every(key => ['redirect', 'preserveHost'].includes(key))) return 'redirect';
-  if (action.mode === 'replace' && Object.keys(action).every(key =>
-    ['mode', 'method', 'path', 'status', 'headers', 'replaceHeaders', 'body', 'bodyFile', 'bodyValue'].includes(key))) return 'replace' + phase;
-  if (action.mode === 'modify' && Array.isArray(action.edits)
-      && Object.keys(action).every(key => ['mode', 'edits'].includes(key))) return 'modify' + phase;
-}
-
-function rewriteHeaderLines(text) {
-  const headers = new Map();
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    const colon = line.indexOf(':');
-    if (colon < 1) throw new Error('每行请求头或响应头需要使用「名称: 值」格式');
-    const name = line.slice(0, colon).trim().toLowerCase();
-    const value = line.slice(colon + 1).trim();
-    headers.set(name, headers.has(name) ? [].concat(headers.get(name), value) : value);
-  }
-  return Object.fromEntries(headers);
-}
-
-function rewriteRuleActions(root, entry, kind) {
-  const [title, , phase] = rewriteKinds[kind];
-  root.append(make('h3', title, 'rewrite-action-heading'));
-  const action = entry[phase];
-  let read;
-  if (kind === 'redirect') {
-    const destination = networkInput(root, '目标 URL', action.redirect);
-    destination.placeholder = 'https://example.com/path';
-    const preserve = networkInput(root, '保留原请求的 Host', action.preserveHost, 'checkbox');
-    read = () => {
-      if (!destination.value.trim()) throw new Error('请填写重定向目标 URL');
-      return {redirect: destination.value.trim(), preserveHost: preserve.checked};
-    };
-  } else if (kind.startsWith('replace')) read = replaceRuleFields(root, action, phase);
-  else read = modifyRuleFields(root, action, phase);
-  return {read(data) { data[phase] = read(); }};
-}
-
-function replaceRuleFields(root, action, phase) {
-  const request = phase === 'request';
-  const method = request ? networkInput(root, '替换请求方法', action.method) : null;
-  const path = request ? networkInput(root, '替换请求路径', action.path) : null;
-  const status = request ? null : networkInput(root, '替换响应状态码', action.status, 'number');
-  for (const input of [method, path, status]) {
-    if (input) input.placeholder = '保留原值';
-  }
-  if (status) {
-    status.required = false;
-    status.min = 200;
-    status.max = 599;
-  }
-  const replaceHeaders = networkInput(root, request ? '替换全部请求头' : '替换全部响应头', Boolean(action.headers), 'checkbox');
-  const initialHeaders = Object.entries(action.headers ?? {}).flatMap(([name, value]) =>
-    value === null ? [] : [].concat(value).map(text => name + ': ' + text)).join('\n');
-  const headers = ruleArea(root, '头部（每行一项）', initialHeaders, 5);
-  headers.placeholder = 'Content-Type: application/json';
-  const bodyKind = networkInput(root, request ? '请求体' : '响应体',
-    action.bodyFile !== undefined ? 'file' : action.bodyValue !== undefined ? 'value' : action.body === '' ? 'empty' : action.body !== undefined ? 'text' : '',
-    {'': '保留原值', empty: '清空', text: '文本', file: '本地文件', value: 'Value'});
-  const body = ruleArea(root, '文本正文', action.body ?? '', 7);
-  const fileRow = make('div', '', 'workspace-toolbar rewrite-file');
-  const file = networkInput(fileRow, '文件路径', action.bodyFile);
-  const pick = workspaceButton('选择文件', () => {
-    pick.disabled = true;
-    ruleRequest({type: 'pick_rewrite_body'}, (data, error) => {
-      if (!pick.isConnected) return;
-      pick.disabled = false;
-      if (error) report(error, true);
-      else if (data.path) {
-        file.value = data.path;
-        file.dispatchEvent(new Event('input', {bubbles: true}));
-      }
-    });
-  });
-  fileRow.append(pick);
-  root.append(fileRow);
-  const bodyValue = networkInput(root, 'Value ID', action.bodyValue);
-  const update = () => {
-    headers.parentElement.hidden = !replaceHeaders.checked;
-    body.parentElement.hidden = bodyKind.value !== 'text';
-    fileRow.hidden = bodyKind.value !== 'file';
-    bodyValue.parentElement.hidden = bodyKind.value !== 'value';
-  };
-  replaceHeaders.addEventListener('change', update);
-  bodyKind.addEventListener('change', update);
-  update();
-  return () => {
-    const next = {mode: 'replace'};
-    if (method?.value.trim()) next.method = method.value.trim();
-    if (path?.value.trim()) next.path = path.value.trim();
-    if (status) {
-      if (!status.validity.valid) throw new Error('响应状态码必须为 200 到 599 的整数');
-      if (status.value) next.status = status.valueAsNumber;
-    }
-    if (replaceHeaders.checked) next.headers = headers.value === initialHeaders && action.headers ? action.headers : rewriteHeaderLines(headers.value);
-    if (bodyKind.value === 'empty') next.body = '';
-    if (bodyKind.value === 'text') next.body = body.value;
-    if (bodyKind.value === 'file') {
-      if (!file.value.trim()) throw new Error('请选择替换正文的本地文件');
-      next.bodyFile = file.value.trim();
-    }
-    if (bodyKind.value === 'value') {
-      if (!bodyValue.value.trim()) throw new Error('请填写替换正文的 Value ID');
-      next.bodyValue = bodyValue.value.trim();
-    }
-    return next;
-  };
-}
-
-function modifyRuleFields(root, action, phase) {
-  const types = {
-    ...(phase === 'request' ? {queryAdd: '添加查询参数', queryReplace: '替换查询参数', queryRemove: '删除查询参数'} : {}),
-    headerAdd: '添加头部', headerReplace: '替换头部', headerRemove: '删除头部', body: '替换正文片段',
-  };
-  const list = make('div', '', 'rule-guided');
-  const edits = new Map();
-  function addEdit(edit, focus = false) {
-    const item = make('fieldset', '', 'workspace-editor workspace-matcher');
-    const type = networkInput(item, '操作', edit.type, types);
-    const enabled = networkInput(item, '启用操作', edit.enabled !== false, 'checkbox');
-    const search = ruleArea(item, '匹配内容', edit.search ?? '', 2);
-    const replacement = ruleArea(item, '替换为', edit.replacement ?? '', 2);
-    const regex = networkInput(item, '正则表达式', edit.regex, 'checkbox');
-    const caseSensitive = networkInput(item, '区分大小写', edit.caseSensitive !== false, 'checkbox');
-    const read = () => ({
-      type: type.value, enabled: enabled.checked,
-      search: search.parentElement.hidden ? '' : search.value,
-      replacement: replacement.parentElement.hidden ? '' : replacement.value,
-      regex: !regex.parentElement.hidden && regex.checked,
-      caseSensitive: caseSensitive.checked,
-    });
-    function update() {
-      const add = type.value.endsWith('Add');
-      search.parentElement.hidden = regex.parentElement.hidden = caseSensitive.parentElement.hidden = add;
-      replacement.parentElement.hidden = type.value.endsWith('Remove');
-      replacement.placeholder = type.value === 'queryAdd' ? 'name=value' : type.value === 'headerAdd' ? 'Name: value' : '';
-    }
-    function changed() { list.dispatchEvent(new Event('input', {bubbles: true})); }
-    type.addEventListener('change', update);
-    update();
-    const buttons = make('div', '', 'workspace-toolbar');
-    buttons.append(workspaceButton('上移', () => {
-      if (!item.previousElementSibling) return;
-      item.previousElementSibling.before(item);
-      changed();
-    }), workspaceButton('下移', () => {
-      if (!item.nextElementSibling) return;
-      item.nextElementSibling.after(item);
-      changed();
-    }), workspaceButton('移除', () => {
-      edits.delete(item);
-      item.remove();
-      changed();
-    }));
-    const preview = make('details', '', 'rewrite-edit-preview');
-    preview.append(make('summary', '预览修改'));
-    const sample = ruleArea(preview, '测试内容', '', 2);
-    sample.addEventListener('input', event => event.stopPropagation());
-    const result = make('pre', '', 'rule-preview');
-    result.setAttribute('aria-live', 'polite');
-    preview.append(workspaceButton('运行预览', () => {
-      ruleRequest({type: 'rewrite_preview', edit: read(), sample: sample.value}, (data, error) => {
-        result.textContent = error || data.result;
-      });
-    }), result);
-    item.append(buttons, preview);
-    edits.set(item, read);
-    list.append(item);
-    if (focus) { changed(); type.focus(); }
-  }
-  for (const edit of action.edits) addEdit(edit);
-  root.append(list, workspaceButton('添加修改操作', () => addEdit({type: 'body'}, true)));
-  return () => ({mode: 'modify', edits: Array.from(list.children, item => edits.get(item)())});
-}
-
-function saveRule(view, previous, entry) {
-  ruleData(view, {type: 'save', part: view.part, previous, entry}, data => {
-    view.data = data;
-    view.capture = undefined;
-    view.dirty = false;
-    view.target.querySelector('.rule-confirm')?.remove();
-    const selected = data[view.part].find(item => item[view.part === 'files' ? 'name' : 'id'] === data.selected);
-    if (selected) editRule(view, selected);
-    else {
-      view.selected = null;
-      view.editor.replaceChildren();
-      view.editor.ruleSave = null;
-      drawRules(view);
-    }
-    report(entry ? '已保存' : '已删除');
-  });
 }
 
 function focusRuleLine(control, line, expected) {
@@ -1180,39 +555,13 @@ function openRuleHelp(type, title) {
   });
 }
 
-function importSharedRule(view) {
-  const root = make('div', '', 'workspace-editor');
-  const text = ruleArea(root, '分享内容', '');
-  const state = make('p', '', 'workspace-error');
-  const summary = make('pre', '', 'rule-preview');
-  let data;
-  const inspect = workspaceButton('预览', () => ruleRequest({type: 'preview_shared_rule', text: text.value}, (result, error) => {
-    data = error ? null : result;
-    state.textContent = error ?? '';
-    summary.textContent = data?.summary ?? '';
-    apply.disabled = !data;
-  }));
-  const apply = workspaceButton('导入到编辑器', () => {
-    if (!data) return;
-    byId('shell-dialog').close();
-    if (view.target.isConnected && view.part === 'rules') editRule(view, null, {imported: data.rule});
-    else {
-      openRulesTab({part: 'rules', capture: {imported: data.rule}});
-    }
-  });
-  apply.disabled = true;
-  text.addEventListener('input', () => {
-    data = null;
-    apply.disabled = true;
-    summary.textContent = '';
-  });
-  root.append(state, summary, inspect, apply);
-  dialog('导入分享规则', root);
-}
-
 function saveActiveRule() {
   if (byId('shell-dialog').open) return false;
   const target = tabPanels.get(selectedTab());
+  if (target?.environmentEditor?.save) {
+    target.environmentEditor.save();
+    return true;
+  }
   const editor = target?.querySelector('.rule-workspace-editor');
   if (!editor?.ruleSave) return false;
   editor.ruleSave();
@@ -1359,8 +708,8 @@ function openRuleTransfer({view, folder} = {}) {
     results.replaceChildren();
     commit.disabled = true;
     if (!preview) return;
-    const {rules, files: count, values} = preview.counts;
-    results.append(make('p', rules + ' 条本地规则 · ' + count + ' 份手写文件 · ' + values + ' 个 Values'));
+    const {files: count, values} = preview.counts;
+    results.append(make('p', count + ' 份规则文件 · ' + values + ' 个 Values'));
     function updateCommit() {
       commit.disabled = !preview.canImport || (preview.conflicts ?? []).some(item => !choices[item.key]);
     }

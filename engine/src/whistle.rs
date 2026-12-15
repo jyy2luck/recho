@@ -26,6 +26,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "resHeaders",
     "reqBody",
     "resBody",
+    "breakpoint",
     "reqScript",
     "resScript",
     "file",
@@ -1442,7 +1443,12 @@ impl Compiled {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve(&self, request: &RequestData) -> Resolved {
+        self.resolve_enabled(request, true)
+    }
+
+    pub(crate) fn resolve_enabled(&self, request: &RequestData, rewrite_enabled: bool) -> Resolved {
         let mut result = Resolved::default();
         if self.lines.is_empty() {
             return result;
@@ -1468,7 +1474,7 @@ impl Compiled {
                 response_hit = true;
                 result.scripts.push(script.clone());
             }
-            for action in &line.actions {
+            for action in line.actions.iter().take_while(|_| rewrite_enabled) {
                 match action {
                     Action::Host(target) if result.host.is_none() => {
                         result.host = Some(target.route(&url, &line.source));
@@ -1706,6 +1712,17 @@ impl Line {
             })?;
             if name == "url" || !SUPPORTED_OPERATIONS.contains(&name) {
                 return Err(Error::bad(format!("不支持的操作 {name}://")));
+            }
+            if name == "breakpoint" {
+                let slot = match raw {
+                    "request" => &mut request_script,
+                    "response" => &mut response_script,
+                    _ => return Err(Error::bad("断点阶段必须为 request 或 response")),
+                };
+                if slot.replace(Rule::breakpoint_action()).is_some() {
+                    return Err(Error::bad("同一阶段的断点和脚本请分行填写"));
+                }
+                continue;
             }
             if matches!(name, "reqScript" | "resScript") {
                 let action = if name == "reqScript" {

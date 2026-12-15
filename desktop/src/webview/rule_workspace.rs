@@ -8,14 +8,12 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-const RULES: &str = "/rules";
 const FILES: &str = "/rule-workspace";
 const VALUES: &str = "/rules/values";
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Part {
-    Rules,
     Files,
     Values,
 }
@@ -23,37 +21,21 @@ pub(super) enum Part {
 impl Part {
     fn endpoint(self) -> (&'static str, &'static str) {
         match self {
-            Self::Rules => (RULES, "rules"),
             Self::Files => (FILES, "files"),
             Self::Values => (VALUES, "values"),
         }
     }
 
-    fn text_tree(self) -> bool {
-        matches!(self, Self::Files | Self::Values)
-    }
-
     fn add_tree_revision(self, data: &mut Value) {
-        if self.text_tree() {
+        {
             let entries = serde_json::to_vec(&data[self.endpoint().1])
                 .expect("serializing Value cannot fail");
             data["treeRevision"] = json!(format!("{:x}", Sha256::digest(entries)));
         }
     }
 
-    fn group_field(self) -> &'static str {
-        if matches!(self, Self::Rules) {
-            "folder"
-        } else {
-            "group"
-        }
-    }
-
     fn key(self, entry: &Value) -> Option<String> {
         if matches!(self, Self::Files) {
-            if let Some(id) = entry["ruleId"].as_str() {
-                return Some(json!(["rule", id]).to_string());
-            }
             let name = entry["name"].as_str()?;
             return (!name.trim().is_empty())
                 .then(|| json!([entry["group"].as_str().unwrap_or(""), name]).to_string());
@@ -124,12 +106,14 @@ pub(super) enum Action {
     },
     CaptureScriptTemplate {
         #[serde(default)]
-        id: String,
-        #[serde(default)]
         name: String,
         #[serde(default)]
         group: String,
         line: String,
+    },
+    SaveTemplateDraft {
+        file: Value,
+        script: Value,
     },
     UseScriptTemplate {
         name: String,
@@ -162,12 +146,6 @@ pub(super) enum Action {
     TransferNetworkRules {
         feature: NetworkRule,
         import: bool,
-    },
-    CopyRule {
-        rule: Value,
-    },
-    PreviewSharedRule {
-        text: String,
     },
     RewritePreview {
         edit: Value,
@@ -332,9 +310,6 @@ pub(super) async fn run(
             expected,
             entries,
         } => {
-            if !part.text_tree() {
-                return Err("此工作区不支持文件树操作".into());
-            }
             let current = load(engine, part).await?;
             let (_, list) = part.endpoint();
             if current[list].as_array() != Some(&expected) {
@@ -347,9 +322,6 @@ pub(super) async fn run(
             expected,
             order,
         } => {
-            if !part.text_tree() {
-                return Err("此工作区不支持文件树操作".into());
-            }
             let current = load(engine, part).await?;
             if current["treeRevision"].as_str() != Some(&expected) {
                 return Err("列表已变更，请刷新后重试".into());
@@ -380,9 +352,6 @@ pub(super) async fn run(
             expected,
             positions,
         } => {
-            if !part.text_tree() {
-                return Err("此工作区不支持文件树操作".into());
-            }
             let current = load(engine, part).await?;
             if current["treeRevision"].as_str() != Some(&expected) {
                 return Err("列表已变更，请刷新后重试".into());
@@ -415,28 +384,15 @@ pub(super) async fn run(
                 )
                 .await
         }
-        Action::CaptureScriptTemplate {
-            id,
-            name,
-            group,
-            line,
-        } => {
+        Action::CaptureScriptTemplate { name, group, line } => {
             let values = engine.request("GET", VALUES, Value::Null).await?;
-            let (data, list) = if name.is_empty() {
-                (engine.request("GET", RULES, Value::Null).await?, "rules")
-            } else {
-                (load(engine, Part::Files).await?, "files")
-            };
-            let bindings = data[list]
+            let data = load(engine, Part::Files).await?;
+            let bindings = data["files"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|entry| match list {
-                    "rules" => entry["id"] == id,
-                    _ => {
-                        entry["name"] == name
-                            && entry["group"].as_str().unwrap_or_default() == group
-                    }
+                .find(|entry| {
+                    entry["name"] == name && entry["group"].as_str().unwrap_or_default() == group
                 })
                 .and_then(|rule| rule.get("scriptBindings"))
                 .cloned();
@@ -445,6 +401,9 @@ pub(super) async fn run(
                 bindings,
                 values["values"].clone()
             )?))
+        }
+        Action::SaveTemplateDraft { file, script } => {
+            save_template_draft(engine, file, script).await
         }
         Action::UseScriptTemplate {
             name,
@@ -542,15 +501,6 @@ pub(super) async fn run(
         }
         Action::TransferNetworkRules { feature, import } => {
             transfer_network_rules(engine, feature, import).await
-        }
-        Action::CopyRule { rule } => {
-            let values = engine.request("GET", VALUES, Value::Null).await?;
-            let values = values["values"].as_array().ok_or("Values 数据无效")?;
-            Ok(json!({"text":crate::rules_ui::share::encode_rule(&rule, values)?}))
-        }
-        Action::PreviewSharedRule { text } => {
-            let (rule, summary) = crate::rules_ui::share::preview_rule(&text)?;
-            Ok(json!({"rule":rule,"summary":summary}))
         }
         Action::RewritePreview { edit, sample } => {
             engine
@@ -701,11 +651,17 @@ async fn use_script_template(
     let file = json!({"name":name, "enabled":false,
         "text":format!("{}\n", template_rule_line(&content.line, &name)),
         "scriptBindings":{name.clone():script_id}});
-    let bundle = json!({
-        "format":"recho-rules", "version":1,
-        "files":[file],
-        "values":[{"id":script_id, "name":name, "kind":content.kind, "text":content.text}],
-    });
+    Ok(
+        json!({"file":file,"script":{"id":script_id, "name":name, "kind":content.kind, "text":content.text}}),
+    )
+}
+
+async fn save_template_draft(
+    engine: &DesktopEngine,
+    file: Value,
+    script: Value,
+) -> Result<Value, String> {
+    let bundle = json!({"format":"recho-rules","version":1,"files":[file],"values":[script]});
     let mut input = json!({"rulesText":bundle.to_string()});
     let preview = engine
         .request("POST", "/rules/import/preview", input.clone())
@@ -718,7 +674,7 @@ async fn use_script_template(
     }
     input["expected"] = preview["expected"].clone();
     engine.request("POST", "/rules/import", input).await?;
-    Ok(json!({"file":file}))
+    load(engine, Part::Files).await
 }
 
 async fn transfer_network_rules(
@@ -787,32 +743,14 @@ async fn load(engine: &DesktopEngine, part: Part) -> Result<Value, String> {
     let mut data = engine
         .request("GET", part.endpoint().0, Value::Null)
         .await?;
-    if matches!(part, Part::Rules) {
+    if matches!(part, Part::Files) {
         let settings = engine.request("GET", "/settings", Value::Null).await?;
         data["features"] = json!({
             "rewrite":settings["rewriteEnabled"], "breakpoint":settings["breakpointEnabled"], "script":settings["scriptEnabled"],
         });
-        add_rule_behaviors(&mut data);
     }
     part.add_tree_revision(&mut data);
     Ok(data)
-}
-
-fn add_rule_behaviors(data: &mut Value) {
-    let Some(rules) = data["rules"].as_array() else {
-        return;
-    };
-    data["behaviors"] = Value::Object(
-        rules
-            .iter()
-            .filter_map(|rule| {
-                Some((
-                    rule["id"].as_str()?.to_owned(),
-                    Value::String(crate::rules_ui::behavior(rule)),
-                ))
-            })
-            .collect(),
-    );
 }
 
 fn replace_entry(
@@ -835,17 +773,12 @@ fn replace_entry(
     };
     let key = part.key(&entry).ok_or("条目标识不能为空")?;
     let same_group = |current: &Value| {
-        current[part.group_field()].as_str().unwrap_or("")
-            == entry[part.group_field()].as_str().unwrap_or("")
+        current["group"].as_str().unwrap_or("") == entry["group"].as_str().unwrap_or("")
     };
     if entries.iter().enumerate().any(|(index, current)| {
         Some(index) != position
             && (part.key(current).as_deref() == Some(&key)
-                || !matches!(part, Part::Rules)
-                    && entry.get("ruleId").is_none()
-                    && current.get("ruleId").is_none()
-                    && same_group(current)
-                    && current["name"] == entry["name"])
+                || same_group(current) && current["name"] == entry["name"])
     }) {
         return Err("当前文件夹已存在同名条目".into());
     }
@@ -881,7 +814,6 @@ async fn write(
         .await?;
     if let Some(features) = current.get("features") {
         saved["features"] = features.clone();
-        add_rule_behaviors(&mut saved);
     }
     part.add_tree_revision(&mut saved);
     Ok(saved)
@@ -999,7 +931,7 @@ mod tests {
         assert_eq!(saved["files"][0]["group"], "");
 
         let template = Box::pin(run(&engine, &mut transfer, Action::CaptureScriptTemplate {
-            id: String::new(),
+
             name: "Check".into(),
             group: String::new(),
             line: "example.test reqScript://{A.check} includeFilter://m:GET # reqScript://{A.check}".into(),
@@ -1019,7 +951,18 @@ mod tests {
             ))
             .await
             .unwrap();
-            let rules = engine.request("GET", FILES, Value::Null).await.unwrap();
+            let before = engine.request("GET", FILES, Value::Null).await.unwrap();
+            assert!(
+                !before["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|x| x["name"] == name)
+            );
+            let rules =
+                save_template_draft(&engine, result["file"].clone(), result["script"].clone())
+                    .await
+                    .unwrap();
             let rule = rules["files"]
                 .as_array()
                 .unwrap()
@@ -1069,25 +1012,6 @@ mod tests {
         ))
         .await
         .unwrap();
-        let rule = json!({"id":"summary","name":"Summary","enabled":false,
-            "match":{"url":"https://example.test/path","method":"POST"},
-            "request":{"breakpoint":true}, "response":{"mode":"replace", "body":"ok"}});
-        let saved_rule = Box::pin(run(
-            &engine,
-            &mut transfer,
-            Action::Save {
-                part: Part::Rules,
-                previous: None,
-                entry: Some(rule),
-            },
-        ))
-        .await
-        .unwrap();
-        assert_eq!(
-            saved_rule["behaviors"]["summary"],
-            "请求 · 断点 / 响应 · 替换"
-        );
-        assert!(saved_rule["rules"][0].get("behaviors").is_none());
         let entry = json!({"name":"Test","group":"Local","enabled":true,
             "text":"* replaceStatus://202\n"});
         let saved = Box::pin(run(
@@ -1111,7 +1035,7 @@ mod tests {
         .await
         .unwrap();
         let previous = loaded["files"].as_array().unwrap().clone();
-        assert_eq!(previous[1]["ruleId"], "summary");
+        assert_eq!(previous.len(), 1);
         let mut moved = previous[0].clone();
         moved["group"] = json!("Parent/Moved");
         let regrouped = Box::pin(run(
@@ -1120,7 +1044,7 @@ mod tests {
             Action::SaveTree {
                 part: Part::Files,
                 expected: previous.clone(),
-                entries: vec![moved, previous[1].clone()],
+                entries: vec![moved],
             },
         ))
         .await

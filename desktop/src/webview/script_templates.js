@@ -167,18 +167,36 @@ let scriptTemplates = startupRuleWorkspace.templates ?? {groups: [], entries: []
 function useScriptTemplate(view, {name, content}) {
   const reserved = [...ruleDrafts.values()].filter(draft =>
     ['files', 'values'].includes(draft.part) && !draft.entry.group).map(draft => draft.entry.name);
-  ruleData(view, {type: 'use_script_template', name, content, reserved}, ({file}) => {
-    view.selections.set(view.part, view.selected);
-    view.selections.set('files', ruleTextKey('files', file));
-    renderRules(view.target, {selections: view.selections, changed: true});
-    report('已加载模板');
+  ruleData(view, {type: 'use_script_template', name, content, reserved}, ({file, script}) => {
+    const key = JSON.stringify(['files', ruleId(), 'draft']);
+    cacheRuleDraft(key, {part: 'files', previous: null, entry: file, script});
+    const previous = selectedTab();
+    pinWorkbenchTab(previous);
+    openRuleNavigationItem({navigation: 'rules', part: 'files'}, key, file.name, false);
+    const group = tabs.groups[tabs.focused];
+    const next = group.tabs[group.tabs.indexOf(previous) + 1];
+    if (next && next !== group.active) {
+      tabs.move(group.active, tabs.focused, next);
+      refreshWorkbench();
+    }
   });
 }
 
 function saveScriptTemplates(view, library, selected = view.selected, created) {
   ruleData(view, {type: 'save_script_templates', library, created}, () => {
     scriptTemplates = library;
+    const old = view.selected;
     view.selected = selected;
+    delete view.target.dataset.dirty;
+    view.dirty = false;
+    drawWorkbenchTabs();
+    for (const other of ruleViews) if (other.navigation === 'templates') drawRules(other);
+    if (created && view.entryDocument && old?.startsWith('new:')) {
+      view.dirty = false;
+      discardTab('item:templates:' + old);
+      openRuleNavigationItem({navigation: 'templates', part: 'templates'}, created, library.entries.find(entry => entry.id === created).name, false);
+      return;
+    }
     if (created) {
       view.templateDraft = null;
       view.dirty = false;
@@ -270,6 +288,7 @@ function editNewScriptTemplate(view) {
   actions.append(save, workspaceButton('取消', () => withRuleConfirmation(view, () => {
     view.templateDraft = null;
     view.dirty = false;
+    if (view.entryDocument) return closeWorkbenchTab('item:templates:' + view.selected);
     drawScriptTemplates(view);
     view.actions.querySelector('button')?.focus();
   })));
@@ -279,6 +298,8 @@ function editNewScriptTemplate(view) {
   decorateRuleSource(line, undefined, ruleOperations);
   decorateRuleSource(text, kind.value);
   form.addEventListener('input', () => {
+    view.target.dataset.dirty = 'true';
+    drawWorkbenchTabs();
     if (kind.value !== draft.kind) {
       if (text.value === templateStarter[draft.kind]) text.value = templateStarter[kind.value];
       Object.assign(draft, {kind: kind.value, text: text.value});
@@ -326,6 +347,7 @@ function drawScriptTemplates(view) {
   const hasMatches = builtIn.length > 0 || topLevel.length > 0 || visibleGroups.length > 0;
   const scroll = items.scrollTop;
   actions.replaceChildren(workspaceButton('新建模板', () => {
+    if (view.navigation) return openRuleNavigationItem(view, 'new:' + ruleId(), '新建模板', false);
     if (!view.templateDraft) {
       view.templateDraft = {name: '', group: '', kind: 'python',
         line: 'api.example.com/path reqScript://{脚本}', text: templateStarter.python};
@@ -397,6 +419,9 @@ function drawScriptTemplates(view) {
   }
   if (!hasMatches) items.append(make('p', '没有匹配的模板', 'script-template-heading muted'));
   items.scrollTop = scroll;
+  if (view.entryDocument && view.selected?.startsWith('new:') && !view.templateDraft) {
+    view.templateDraft = {name: '', group: '', kind: 'python', line: 'api.example.com/path reqScript://{脚本}', text: templateStarter.python};
+  }
   if (view.templateDraft) return editNewScriptTemplate(view);
   if (view.navigation) {
     syncNavigationSelection();
@@ -427,7 +452,34 @@ function drawScriptTemplates(view) {
   const preview = make('div', '', 'workspace-editor rule-text-editor script-template-preview');
   const rule = ruleArea(preview, '规则', content.line, 1);
   const script = ruleArea(preview, '脚本 (' + scriptFileKinds[content.kind] + ')', content.text);
-  rule.readOnly = script.readOnly = true;
+  const editable = selected.group !== undefined;
+  rule.readOnly = script.readOnly = !editable;
+  if (editable) {
+    const save = workspaceButton('保存', () => {
+      if (view.busy || !view.dirty || !rule.value.trim()) return;
+      const content = {...selected.content, line: rule.value.trim(), text: script.value};
+      const entries = scriptTemplates.entries.map(item => item.id === selected.id ? {...item, content} : item);
+      saveScriptTemplates(view, {...scriptTemplates, entries});
+    });
+    save.disabled = true;
+    toolbar.append(save);
+    editor.ruleSave = () => save.click();
+    preview.addEventListener('input', () => {
+      view.dirty = rule.value !== content.line || script.value !== content.text;
+      view.target.dataset.dirty = String(view.dirty);
+      save.disabled = !view.dirty;
+      use.disabled = view.dirty;
+      toolbar.querySelector('.script-template-actions').disabled = view.dirty;
+      drawWorkbenchTabs();
+    });
+    preview.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        event.stopPropagation();
+        save.click();
+      }
+    });
+  }
   decorateRuleSource(rule);
   decorateRuleSource(script, content.kind);
   editor.append(toolbar, preview);

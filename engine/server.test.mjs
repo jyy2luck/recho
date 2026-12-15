@@ -358,24 +358,24 @@ test('the LAN address accepts proxy traffic while the control API stays on loopb
 });
 
 test('deflate and Brotli preserve their wire bytes and support text rewrites', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+  t.after(() => setText(''));
   for (const encoding of ['deflate', 'br']) {
     const url = `http://127.0.0.1:${origin.address().port}/${encoding}`;
     const unchanged = await request({ host: '127.0.0.1', port: engine.proxyPort, path: url });
     assert.equal(unchanged.headers['content-encoding'], encoding);
     assert.equal((await api('/state')).value.sessions[0].responseBody, '{"compressed":true}');
-    await api('/rules', 'PUT', { rules: [{ match: { url }, response: { replace: { search: 'true', replacement: 'false' } } }] });
+    await setText(url + ' resReplace://true=false');
     const changed = await request({ host: '127.0.0.1', port: engine.proxyPort, path: url });
     assert.equal(changed.headers['content-encoding'], undefined);
     assert.equal(changed.body.toString(), '{"compressed":false}');
-    await api('/rules', 'PUT', { rules: [] });
+    await setText('');
   }
 });
 
 test('header-only rules preserve binary uploads and downloads', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+  t.after(() => setText(''));
   const url = `http://127.0.0.1:${origin.address().port}/binary-echo`;
-  await api('/rules', 'PUT', { rules: [{ match: { url }, request: { headers: { 'x-binary': 'yes' } }, response: { headers: { 'x-response': 'yes' } } }] });
+  await setText(url + ' reqHeaders://x-binary=yes resHeaders://x-response=yes');
   const payload = Buffer.from([0, 255, 128, 1, 2, 3]);
   const result = await request({ host: '127.0.0.1', port: engine.proxyPort, path: url, method: 'POST', headers: { 'content-type': 'application/octet-stream' } }, payload);
   assert.deepEqual(result.body, payload);
@@ -442,9 +442,9 @@ test('fully received fixed-length responses finish successfully while partial di
 
 test('ordered rewrite items execute all seven types on real traffic and share the preview implementation',async t=>{
   const origin=http.createServer(async(req,res)=>{const chunks=[];for await(const chunk of req)chunks.push(chunk);res.setHeader('content-type','application/json');res.end(JSON.stringify({url:req.url,body:Buffer.concat(chunks).toString(),header:req.headers['x-final'],removed:req.headers['x-drop']??null}));});
-  const port=await listen(origin);t.after(async()=>{await api('/rules','PUT',{rules:[]});origin.closeAllConnections();origin.close();});
+  const port=await listen(origin);t.after(async()=>{await setText('');origin.closeAllConnections();origin.close();});
   const url=`http://127.0.0.1:${port}/ordered?raw=%2f&flag&drop=yes`;
-  const rules=[{id:'ordered',match:{url:'*'},request:{mode:'modify',edits:[
+  const requestEdits = [
     {type:'body',search:'ONE',replacement:'two',caseSensitive:false},
     {type:'queryAdd',replacement:'step=one'},
     {type:'headerAdd',replacement:'X-Added: one'},
@@ -452,19 +452,20 @@ test('ordered rewrite items execute all seven types on real traffic and share th
     {type:'headerReplace',search:'X-Added: one',replacement:'X-Final: two'},
     {type:'queryRemove',search:'drop=yes'},
     {type:'headerRemove',search:'X-Drop: gone'}
-  ]},response:{mode:'modify',edits:[{type:'body',search:'"body":"two"',replacement:'"body":"three"'},{type:'headerAdd',replacement:'X-Ordered: yes'}]}}];
-  assert.equal((await api('/rules','PUT',{rules})).status,200);
+  ];
+  const responseEdits = [{type:'body',search:'"body":"two"',replacement:'"body":"three"'},{type:'headerAdd',replacement:'X-Ordered: yes'}];
+  await setText('* reqEdits://{request} resEdits://{response}', {request:requestEdits,response:responseEdits});
   const reply=await request({host:'127.0.0.1',port:engine.proxyPort,path:url,method:'POST',headers:{'x-drop':'gone','content-type':'text/plain'}},'one');
   assert.equal(reply.status,200);assert.equal(reply.headers['x-ordered'],'yes');assert.deepEqual(JSON.parse(reply.body),{url:'/ordered?raw=%2f&flag&step=two',body:'three',header:'two',removed:null});
   const preview=await api('/rewrite/preview','POST',{edit:{type:'body',search:'ONE',replacement:'two',caseSensitive:false},data:'one ONE'});assert.equal(preview.value.result,'two two');
   const invalid=await api('/rewrite/preview','POST',{edit:{type:'body',search:'[',replacement:'x',regex:true},data:'one'});assert.equal(invalid.status,400);
-  assert.equal((await api('/rules')).value.rules.length,1);
+  assert.equal((await readFiles()).files.length,1);
 });
 
 test('response breakpoints edit the response and disappear when a client disconnects', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+  t.after(() => setText(''));
   const url = `http://127.0.0.1:${origin.address().port}/response-breakpoint`;
-  await api('/rules', 'PUT', { rules: [{ match: { url }, response: { breakpoint: true } }] });
+  await setText(url + ' breakpoint://response');
   const reply = api('/request', 'POST', { url });
   let pending = [];
   for (let i = 0; i < 50 && !pending.length; i++) pending = (await api('/breakpoints')).value.pending;
@@ -520,7 +521,7 @@ test('request breakpoints may wait longer than network idle timeouts in composer
     return JSON.parse(result.body);
   };
   const url = `https://127.0.0.1:${secureOrigin.address().port}/secure`;
-  await localAPI('/rules', 'PUT', { rules: [{ match: { url }, request: { breakpoint: true } }] });
+  await localAPI('/rule-files', 'PUT', {enabled:true, expected:{enabled:true,files:[]}, files:[{name:'pause',enabled:true,text:url + ' breakpoint://request'}]});
   await localAPI('/proxy', 'POST', { interceptTLS: true });
   const trustedCA = await readFile(paused.caPath);
   await verifyCA(paused, trustedCA);
@@ -694,18 +695,35 @@ test('a verified peer is decrypted automatically while another peer stays tunnel
   await api('/proxy', 'POST', { interceptTLS: false });
 });
 
+async function readFiles() {
+  const {enabled, files} = (await api('/rule-files')).value;
+  return {enabled, files};
+}
+
+async function setText(text, resources = {}) {
+  const files = text ? [{name:'test', enabled:true, text}] : [];
+  {
+    const values = Object.entries(resources).map(([name, value]) => ({
+      name, id:name, ...(Array.isArray(value) ? {kind:'json',text:JSON.stringify(value)} :
+        typeof value === 'string' ? {kind:'javascript',text:value} : value)
+    }));
+    const {values:expected} = (await api('/rules/values')).value;
+    const result = await api('/rules/values','PUT',{values,expected});
+    assert.equal(result.status,200,JSON.stringify(result.value));
+  }
+  const result = await api('/rule-files','PUT',{enabled:true,files,expected:await readFiles()});
+  assert.equal(result.status,200,JSON.stringify(result.value));
+  assert.deepEqual(result.value.diagnostics ?? [],[]);
+}
+
 async function hostsFile(t, lines) {
-  const read = async () => {
-    const { enabled, files } = (await api('/rule-files')).value;
-    return { enabled, files };
-  };
-  const original = await read();
+  const original = await readFiles();
   const apply = async files => {
-    const result = await api('/rule-files', 'PUT', { enabled: true, files, expected: await read() });
+    const result = await api('/rule-files', 'PUT', { enabled: true, files, expected: await readFiles() });
     assert.equal(result.status, 200, JSON.stringify(result.value));
   };
   t.after(async () => {
-    const result = await api('/rule-files', 'PUT', { ...original, expected: await read() });
+    const result = await api('/rule-files', 'PUT', { ...original, expected: await readFiles() });
     assert.equal(result.status, 200);
   });
   const file = { name: 'test-hosts', enabled: true, text: lines.join('\n') };
@@ -873,11 +891,10 @@ test('invalid headers, URLs, setting types and oversized request bodies fail exp
 });
 
 test('rules rewrite streamed request and response bodies after a URL redirect', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+  t.after(() => setText(''));
   const base = `http://127.0.0.1:${origin.address().port}`;
-  const saved = await api('/rules', 'PUT', { rules: [{ match: { url: `${base}/rule*` }, request: { redirect: `${base}/echo`, body: 'rewrite', headers: { 'x-custom': 'rule' } }, response: { status: 201, headers: { 'x-rule': 'applied' }, replace: { search: 'rewrite', replacement: 'output' } } }] });
-  assert.equal(saved.status, 200);
-  assert.equal((await api('/rules')).value.rules.length, 1);
+  await setText(base + '/rule '+base+'/echo reqBody://(rewrite) reqHeaders://x-custom=rule replaceStatus://201 resHeaders://x-rule=applied resReplace://rewrite=output');
+  assert.equal((await readFiles()).files.length, 1);
   const result = await request({ host: '127.0.0.1', port: engine.proxyPort, path: `${base}/rule`, method: 'POST', headers: { 'content-type': 'text/plain' } }, 'input');
   assert.equal(result.status, 201);
   assert.equal(result.headers['x-rule'], 'applied');
@@ -890,9 +907,9 @@ test('rules rewrite streamed request and response bodies after a URL redirect', 
 });
 
 test('body rewrite decompresses gzip and fixes the forwarded encoding and content length', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+  t.after(() => setText(''));
   const url = `http://127.0.0.1:${origin.address().port}/gzip`;
-  await api('/rules', 'PUT', { rules: [{ match: { url }, response: { replace: { search: 'true', replacement: 'false' } } }] });
+  await setText(url + ' resReplace://true=false');
   const result = await request({ host: '127.0.0.1', port: engine.proxyPort, path: url });
   assert.equal(result.headers['content-encoding'], undefined);
   assert.equal(result.body.toString(), '{"compressed":false}');
@@ -900,9 +917,9 @@ test('body rewrite decompresses gzip and fixes the forwarded encoding and conten
 });
 
 test('a streamed body over the rule buffering limit receives an explicit HTTP error', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+  t.after(() => setText(''));
   const url = `http://127.0.0.1:${origin.address().port}/oversized-rule`;
-  await api('/rules', 'PUT', { rules: [{ match: { url }, request: { body: 'replacement' } }] });
+  await setText(url + ' reqBody://(replacement)');
   const result = await request({ host: '127.0.0.1', port: engine.proxyPort, path: url, method: 'POST', headers: { 'transfer-encoding': 'chunked' } }, 'x'.repeat(4097));
   assert.equal(result.status, 413);
   assert.match(result.body.toString(), /Body buffering for rules exceeds 4096 bytes/);
@@ -910,9 +927,9 @@ test('a streamed body over the rule buffering limit receives an explicit HTTP er
 });
 
 test('mock responses run response scripts without reaching the network', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+  t.after(() => setText(''));
   const url = 'https://not-a-real-local-target.invalid/mock';
-  await api('/rules', 'PUT', { rules: [{ match: { url }, mock: { status: 202, body: 'mocked' }, response: { script: 'response.body = response.body.toUpperCase();' } }] });
+  await setText(url + ' file://(mocked) replaceStatus://202 resScript://{upper}', {upper:'response.body = response.body.toUpperCase();'});
   const result = await api('/request', 'POST', { url });
   assert.equal(result.value.status, 202);
   assert.equal(result.value.responseBody, 'MOCKED');
@@ -920,9 +937,9 @@ test('mock responses run response scripts without reaching the network', async t
 });
 
 test('request breakpoints appear through the API and resume with edited content', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+  t.after(() => setText(''));
   const url = `http://127.0.0.1:${origin.address().port}/breakpoint`;
-  await api('/rules', 'PUT', { rules: [{ match: { url }, request: { breakpoint: true } }] });
+  await setText(url + ' breakpoint://request');
   const resultPromise = api('/request', 'POST', { method: 'POST', url, body: 'before' });
   let pending = [];
   for (let attempt = 0; attempt < 20 && !pending.length; attempt += 1) pending = (await api('/breakpoints')).value.pending;
@@ -943,9 +960,9 @@ test('request breakpoints appear through the API and resume with edited content'
 });
 
 test('disconnecting a composer or proxy request cancels its breakpoint before any upstream request', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+  t.after(() => setText(''));
   const url = `http://127.0.0.1:${origin.address().port}/cancel-breakpoint`;
-  await api('/rules', 'PUT', { rules: [{ match: { url }, request: { breakpoint: true } }] });
+  await setText(url + ' breakpoint://request');
   for (const source of ['composer', 'proxy']) {
     const before = originHits;
     const outgoing = http.request({ agent: false, host: '127.0.0.1', port: source === 'composer' ? engine.controlPort : engine.proxyPort, path: source === 'composer' ? '/request' : url, method: 'POST', headers: source === 'composer' ? { authorization: `Bearer ${token}`, 'content-type': 'application/json' } : {} });
@@ -998,7 +1015,7 @@ test('proxy listening ports change atomically without losing history or in-fligh
   await request({ host: '127.0.0.1', port: originalPort, path: `${base}/port-before` });
   const historyID = (await localAPI('/state')).value.sessions[0].id;
   const heldURL = `${base}/port-breakpoint`;
-  await localAPI('/rules', 'PUT', { rules: [{ id: 'held-port-change', match: { url: heldURL }, request: { breakpoint: true } }] });
+  await localAPI('/rule-files', 'PUT', {enabled:true, expected:{enabled:true,files:[]}, files:[{name:'pause',enabled:true,text:heldURL + ' breakpoint://request'}]});
   const held = request({ host: '127.0.0.1', port: originalPort, path: heldURL, signal: AbortSignal.timeout(10_000) }).then(value => ({ value }), error => ({ error }));
   let pending = [];
   for (let attempt = 0; attempt < 100 && !pending.length; attempt++) pending = (await localAPI('/breakpoints')).value.pending;
@@ -1249,18 +1266,15 @@ test('CLI prints one startup record and exits cleanly on SIGTERM', { timeout: 10
   assert.equal(output.includes(token), false);
 });
 
-test('redirect uses the first match, rematches destination and applies replacement before modification', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+test('text redirect uses the first match and applies replacement before modification', async t => {
+  t.after(() => setText(''));
   const base = `http://127.0.0.1:${origin.address().port}`;
-  const rules = [
-    { id:'modify', match:{url:`${base}/target*`}, request:{mode:'modify',query:[{name:'x',search:'^(.+)$',replacement:'p-$1',regex:true}]}, response:{mode:'modify',replace:{search:'(new)',replacement:'$1!',regex:true}} },
-    { id:'redirect', match:{url:`${base}/source?`,exclude:[`${base}/source2`]}, request:{redirect:`${base}/target?keep=%2f&x=1&x=2`} },
-    { id:'second', match:{url:`${base}/source*`}, request:{redirect:`${base}/wrong`} },
-    { id:'destination-redirect', match:{url:`${base}/target*`}, request:{redirect:`${base}/also-wrong`} },
-    { id:'replace', match:{url:`${base}/target*`}, request:{mode:'replace',method:'PUT',body:'replacement'},response:{mode:'replace',status:202,headers:{'content-type':'text/plain'},body:'new'} },
-    { id:'original-only', match:{url:`${base}/source*`}, response:{body:'must not run'} },
-  ];
-  assert.equal((await api('/rules','PUT',{rules})).status,200);
+  await setText([
+    base+'/source1 '+base+'/target?keep=%2f&x=1&x=2 method://PUT reqBody://(replacement) reqEdits://{query} resBody://(new) resReplace://new=new! replaceStatus://202',
+    base+'/source1 '+base+'/wrong',
+    base+'/source2 '+base+'/wrong',
+    base+'/target '+base+'/also-wrong',
+  ].join('\n'), {query:[{type:'queryReplace',search:'x=([12])',replacement:'x=p-$1',regex:true}]});
   const result=await request({host:'127.0.0.1',port:engine.proxyPort,path:`${base}/source1`,method:'POST'},'old');
   assert.equal(result.status,202); assert.equal(result.body.toString(),'new!');
   const latest=(await api('/state')).value.sessions[0];
@@ -1272,36 +1286,35 @@ test('redirect uses the first match, rematches destination and applies replaceme
 });
 
 test('directory redirect preserves the full source path and optional Host', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
+  t.after(() => setText(''));
   const base=`http://127.0.0.1:${origin.address().port}`;
-  await api('/rules','PUT',{rules:[{match:{url:'http://original.invalid/*'},request:{redirect:`${base}/prefix/*`}}]});
+  await setText('http://original.invalid '+base+'/prefix/*');
   let result=await request({host:'127.0.0.1',port:engine.proxyPort,path:'http://original.invalid/foo/bar?q=ok'});
   assert.equal(JSON.parse(result.body).path,'/prefix/foo/bar?q=ok');
-  await api('/rules','PUT',{rules:[{match:{url:'http://original.invalid/*'},request:{redirect:`${base}/headers`,preserveHost:true}}]});
+  await setText('http://original.invalid '+base+'/headers reqHeaders://host=original.invalid');
   result=await request({host:'127.0.0.1',port:engine.proxyPort,path:'http://original.invalid/foo',headers:{host:'original.invalid'}});
   assert.equal(JSON.parse(result.body).host,'original.invalid');
 });
 
 test('binary local files replace request and response bodies without corruption', async t => {
-  t.after(() => api('/rules','PUT',{rules:[]}));
+  t.after(() => setText(''));
   const base=`http://127.0.0.1:${origin.address().port}`;
   const filename=path.join(directory,'body.bin');const payload=Buffer.from([0,255,128,13,10,1,2]);await writeFile(filename,payload);
-  let saved=await api('/rules','PUT',{rules:[{match:{url:`${base}/binary-echo`},request:{mode:'replace',bodyFile:filename}}]});
-  assert.equal(saved.status,200);
+  await setText(base+'/binary-echo reqScript://{binary}', {binary: {kind:'python',text:'def onRequest(c,r):\n    r.body = open('+JSON.stringify(filename)+', "rb").read()\n    return r'}});
   let result=await request({host:'127.0.0.1',port:engine.proxyPort,path:`${base}/binary-echo`,method:'POST'},Buffer.from([0,254]));
   assert.deepEqual(result.body,payload);assert.match((await api('/state')).value.sessions[0].requestHeaders,/content-length: 7/);
-  await api('/rules','PUT',{rules:[{match:{url:`${base}/binary`},response:{mode:'replace',bodyFile:filename}}]});
+  await setText(base+'/binary file://'+filename);
   result=await request({host:'127.0.0.1',port:engine.proxyPort,path:`${base}/binary`});assert.deepEqual(result.body,payload);
-  await api('/rules','PUT',{rules:[{match:{url:`${base}/binary`},response:{bodyFile:`${filename}.missing`}}]});
-  assert.equal((await request({host:'127.0.0.1',port:engine.proxyPort,path:`${base}/binary`})).status,400);
+  await setText(base+'/binary file://'+filename+'.missing');
+  assert.equal((await request({host:'127.0.0.1',port:engine.proxyPort,path:base+'/binary'})).status,404);
 });
 
 test('category switches persist and compare-and-set rejects stale rule updates', async t => {
-  t.after(async()=>{await api('/rules','PUT',{rules:[]});await api('/settings','PATCH',{rewriteEnabled:true,scriptEnabled:true,breakpointEnabled:true});});
+  t.after(async()=>{await setText('');await api('/settings','PATCH',{rewriteEnabled:true,scriptEnabled:true,breakpointEnabled:true});});
   const base=`http://127.0.0.1:${origin.address().port}`;
-  const initial=(await api('/rules')).value.rules;
-  const saved=await api('/rules','PUT',{expected:initial,rules:[{id:'mixed',match:{url:`${base}/*`},request:{body:'rewritten',script:"request.headers['x-custom']='script';",breakpoint:true}}]});
-  assert.equal(saved.status,200);assert.equal((await api('/rules','PUT',{expected:initial,rules:[]})).status,409);
+  const initial = await readFiles();
+  await setText(base+' reqBody://(rewritten) reqScript://{header}\n'+base+' breakpoint://request', {header:"request.headers['x-custom']='script';"});
+  assert.equal((await api('/rule-files','PUT',{...initial,expected:initial})).status,409);
   await api('/settings','PATCH',{rewriteEnabled:false,scriptEnabled:true,breakpointEnabled:false});
   const result=await request({host:'127.0.0.1',port:engine.proxyPort,path:`${base}/switch`,method:'POST'},'original');
   assert.equal(JSON.parse(result.body).body,'original');assert.equal(result.headers['x-test-header'],'script');
@@ -1311,21 +1324,19 @@ test('category switches persist and compare-and-set rejects stale rule updates',
 });
 
 test('single rule toggles use compare-and-set and reject invalid patches', async t => {
-  t.after(() => api('/rules', 'PUT', { rules: [] }));
-  const id = 'toggle / + ? 中文';
-  const rule = { id, enabled: true, match: { url: '*' }, request: { script: "request.headers['x-toggle']='saved';" } };
-  assert.equal((await api('/rules', 'PUT', { rules: [rule] })).status, 200);
-  const initial = (await api('/rules')).value.rules[0];
-  const toggled = await api('/rules/enabled', 'PATCH', { id, enabled: false, expected: true });
-  assert.equal(toggled.status, 200);
-  assert.deepEqual(toggled.value, { id, enabled: false });
-  assert.deepEqual((await api('/rules')).value.rules[0], { ...initial, enabled: false });
-  assert.equal((await api('/rules/enabled', 'PATCH', { id, enabled: true, expected: true })).status, 409);
-  assert.equal((await api('/rules/enabled', 'PATCH', { id: 'missing', enabled: true, expected: false })).status, 404);
-  assert.equal((await api('/rules/enabled', 'PATCH', { id, enabled: true, expected: false, request: {} })).status, 400);
-  assert.equal((await api('/rules/enabled', 'PATCH', { id, enabled: 'true', expected: false })).status, 400);
-  assert.equal((await api('/rules/enabled', 'PATCH', { enabled: true, expected: false })).status, 400);
-  assert.equal((await api('/rules/enabled', 'PATCH', { id, enabled: true, expected: false })).status, 200);
+  t.after(() => setText(''));
+  await setText('* reqHeaders://x-toggle=saved');
+  const initial = await readFiles();
+  const toggle = (enabled,expected) => api('/rule-files','PUT',{enabled:true,files:[{...initial.files[0],enabled}],expected});
+  assert.equal((await toggle(false,initial)).status,200);
+  const disabled = await readFiles();
+  assert.deepEqual(disabled.files,[{...initial.files[0],enabled:false}]);
+  assert.equal((await toggle(true,initial)).status,409);
+  assert.equal((await toggle('yes',disabled)).status,400);
+  assert.equal((await api('/rule-files','PUT',{...disabled,expected:disabled,rules:[]})).status,400);
+  assert.deepEqual(await readFiles(),disabled);
+  assert.equal((await toggle(true,disabled)).status,200);
+  assert.deepEqual(await readFiles(),initial);
 });
 
 test('history stores complete bodies beyond preview, supports decoding and individual deletion', async () => {
@@ -1567,8 +1578,8 @@ test('MITM negotiates HTTP2 end to end and preserves gRPC payloads and trailers'
   const raw=await tunnel(`127.0.0.1:${port}`);const secure=tls.connect({socket:raw,host:'127.0.0.1',ca,ALPNProtocols:['h2']});await once(secure,'secureConnect');assert.equal(secure.alpnProtocol,'h2');
   const client=http2.connect(`https://127.0.0.1:${port}`,{createConnection:()=>secure});const outgoing=client.request({':method':'POST',':path':'/service/Method','content-type':'application/grpc','te':'trailers'});let trailers;outgoing.on('trailers',value=>{trailers=value;});const received=[];outgoing.on('data',chunk=>received.push(chunk));const ended=once(outgoing,'end');outgoing.end(payload);await ended;
   assert.deepEqual(Buffer.concat(received),payload);assert.equal(trailers['grpc-status'],'0');
-  t.after(()=>api('/rules','PUT',{rules:[]}));
-  await api('/rules','PUT',{rules:[{match:{url:`https://127.0.0.1:${port}/*`},request:{python:'def onRequest(c,r): return r'},response:{python:'def onResponse(c,r): return r'}}]});
+  t.after(()=>setText(''));
+  await setText('https://127.0.0.1:'+port+' reqScript://{grpc} resScript://{grpc}', {grpc:{kind:'python',text:'def onRequest(c,r): return r\ndef onResponse(c,r): return r'}});
   const buffered=client.request({':method':'POST',':path':'/service/Method','content-type':'application/grpc','te':'trailers'});let bufferedTrailers;const bufferedChunks=[];buffered.on('trailers',value=>{bufferedTrailers=value;});buffered.on('data',chunk=>bufferedChunks.push(chunk));const bufferedEnd=once(buffered,'end');buffered.end(payload);await bufferedEnd;assert.deepEqual(Buffer.concat(bufferedChunks),payload);assert.equal(bufferedTrailers['grpc-status'],'0');
   client.close();await once(client,'close');
   const recorded=(await api('/state')).value.sessions.find(s=>s.url.endsWith('/service/Method'));assert.equal(recorded.protocol,'HTTP/2');assert.match(recorded.responseTrailers,/grpc-status: 0/);assert.equal(recorded.grpcMessages.length,2);assert.equal(recorded.grpcMessages[1].fields[1].value.text,'hi');
@@ -1623,8 +1634,8 @@ test('captures complete length-delimited HTTP2 responses through an HTTP1 client
 });
 
 test('binary breakpoints expose editable base64 and validate before resuming both phases', async t=>{
-  t.after(()=>api('/rules','PUT',{rules:[]}));const url=`http://127.0.0.1:${origin.address().port}/binary-echo`;
-  await api('/rules','PUT',{rules:[{match:{url},request:{breakpoint:true},response:{breakpoint:true}}]});
+  t.after(()=>setText(''));const url=`http://127.0.0.1:${origin.address().port}/binary-echo`;
+  await setText(url + ' breakpoint://request breakpoint://response');
   const original=Buffer.from([0,255,1]);const updated=Buffer.from([0,254,2]);
   const response=request({host:'127.0.0.1',port:engine.proxyPort,path:url,method:'POST'},original);
   let pending=[];for(let i=0;i<50&&!pending.length;i++)pending=(await api('/breakpoints')).value.pending;
@@ -1703,7 +1714,7 @@ test('the reserved certificate URL serves only the current public CA through the
 
 test('filter metadata records the client and interceptor kinds and survives restart', async t => {
   t.after(async () => {
-    await api('/rules', 'PUT', { rules: [] });
+    await setText('');
     await api('/settings', 'PATCH', { mirrorEnabled: false, gatewayEnabled: false });
   });
   const url = 'http://filter-metadata.test/headers';
@@ -1713,13 +1724,7 @@ test('filter metadata records the client and interceptor kinds and survives rest
     gatewayEnabled: true,
     gateways: [{ id: 'filter', name: 'filter', layer: 'l7', mode: 'allow', patterns: [url] }],
   })).status, 200);
-  assert.equal((await api('/rules', 'PUT', { rules: [
-    { id: 'rewrite', match: { url }, request: { headers: { 'x-filter': 'changed' } } },
-    { id: 'script', match: { url },
-      request: { python: "def onRequest(context, request):\n    context.shared={'saved': True}\n    request.headers['x-script']='ran'\n    print('filter-request-console')\n    return request" },
-      response: { python: "def onResponse(context, response):\n    assert context.shared['saved']\n    print('filter-response-console')\n    return response" },
-    },
-  ] })).status, 200);
+  await setText(url+' reqHeaders://x-filter=changed reqScript://{filter} resScript://{filter}', {filter:{kind:'python',text:"def onRequest(context, request):\n    context.shared={'saved': True}\n    request.headers['x-script']='ran'\n    print('filter-request-console')\n    return request\ndef onResponse(context, response):\n    assert context.shared['saved']\n    print('filter-response-console')\n    return response"}});
   const result = await request({ host: '127.0.0.1', port: engine.proxyPort, path: url });
   assert.equal(result.status, 200);
   assert.equal(JSON.parse(result.body)['x-filter'], 'changed');
@@ -1727,10 +1732,11 @@ test('filter metadata records the client and interceptor kinds and survives rest
   const { liveId, ...session } = (await api('/state')).value.sessions.find(item => item.url === url);
   assert.ok(Number.isInteger(liveId) && liveId > 0);
   assert.equal(session.clientIP, '127.0.0.1');
-  assert.deepEqual(new Set(session.interceptors), new Set(['镜像', '网关', '重写', '脚本']));
+  assert.deepEqual(new Set(session.interceptors), new Set(['镜像', '网关', '规则文件', '脚本']));
   assert.equal(session.serverIP, '127.0.0.1');
   assert.deepEqual(session.scriptLogs, ['filter-request-console\n', 'filter-response-console\n']);
   await engine.close();
   engine = await startEngine({ token, dataDir: directory, proxyPort: 0, maxSessions: 10, upstreamCA: ca });
-  assert.deepEqual((await api(`/history/${session.id}`)).value, session);
+  const ruleSources = [{file: 'test', line: 1, text: url+' reqHeaders://x-filter=changed reqScript://{filter} resScript://{filter}'}];
+  assert.deepEqual((await api(`/history/${session.id}`)).value, {...session, ruleSources});
 });

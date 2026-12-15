@@ -17,7 +17,7 @@ api.example.com/search reqScript://{A.check} resScript://{A.format}
 
 Python 使用 `onRequest(context, request)` 和 `onResponse(context, response)`。JavaScript 直接读取和修改当前阶段的 `request` 或 `response` 对象。脚本页顶部可打开脚本控制台和 Python 环境设置。
 
-已有的结构化脚本规则会出现在 Rules 中，点击条目可以编辑请求前、响应后脚本，或在「JSON 编辑」里修改匹配条件。通过 MCP 的 `rule_create` 或 `capture_script_create` 创建的结构化规则也在此管理。
+通过 MCP 的 `rule_workspace_create` 同时创建文本规则和脚本资源。用 `rules_list` 读取工作区，用 `rule_files_set` 和 `rule_values_set` 提交带原始快照的修改。
 
 MCP 的 `rule_workspace_create` 可以一次保存文本规则和它引用的脚本 Values。传入 `file` 的名称与规则文本，以及 `values` 中各脚本的名称、语言和代码。规则默认停用，传入 `file.enabled: true` 时保存并启用。
 

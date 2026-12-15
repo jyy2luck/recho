@@ -31,7 +31,7 @@ function ruleTreeDivider(area, sidebar) {
 }
 
 function ruleTextIdentity(part, entry) {
-  return part === 'files' ? JSON.stringify(entry.ruleId ? ['rule', entry.ruleId] : [entry.group || '', entry.name]) : entry.id;
+  return part === 'files' ? JSON.stringify([entry.group || '', entry.name]) : entry.id;
 }
 
 function ruleTextKey(part, entry) {
@@ -98,7 +98,7 @@ function ruleTreeEntries(view) {
   const {part, data} = view;
   const entries = new Map((data?.[part] ?? []).map(entry => [ruleTextKey(part, entry), {previous: entry, entry}]));
   for (const [key, draft] of ruleDrafts) {
-    if (draft.part !== part) continue;
+    if (draft.part !== part || (draft.script && !view.entryDocument)) continue;
     const saved = entries.get(key)?.previous;
     if (saved && sameRuleText(saved, draft.entry)) continue;
     entries.set(key, draft);
@@ -132,7 +132,7 @@ function newRuleTextEntry(view, context) {
 function addRuleText(view, context) {
   if (view.busy || !view.data) return;
   const {part} = view;
-  if (!context.copy && !context.migrate && !context.url && context.name === undefined) {
+  if (!context.copy && !context.url && context.name === undefined) {
     const languages = part === 'values' && context.kind === 'python' ? scriptFileKinds : null;
     const label = (languages ? '脚本' : ruleTreeNames[part][0]) + '名称';
     createRuleTreeRow(view, context.group || '', label, (name, kind) => {
@@ -147,13 +147,7 @@ function addRuleText(view, context) {
     entry = {...context.copy, name: context.copy.name + ' 副本'};
     if ('enabled' in entry) entry.enabled = false;
     if (part !== 'files') entry.id = ruleId();
-    if (entry.ruleId) entry.ruleId = ruleId();
-  }
-  if (context.migrate) {
-    entry.name = context.migrate.name + '（迁移）';
-    entry.group = context.migrate.folder || '';
-    entry.text = '# 请按文本规则语法填写匹配条件和动作，验证后再停用原规则。\n# 原规则\n' +
-      JSON.stringify(context.migrate, null, 2).split('\n').map(line => '# ' + line).join('\n') + '\n';
+
   }
   if (context.name !== undefined) entry.name = context.name;
   else {
@@ -196,9 +190,9 @@ function selectRuleText(view, key) {
   source.closest('label').firstChild.remove();
   source.closest('label').classList.add('rule-source-field');
   const diagnostics = make('div', '', 'rule-text-diagnostics');
-  let scriptPanel;
+
   if (part === 'values') decorateValueSource(view, form, source, entry);
-  if (part === 'files' && !entry.ruleId) {
+  if (part === 'files') {
     decorateRuleSource(source, undefined, ruleOperations);
     attachRuleCompletion(source, form, ruleOperations, view.data?.valueCompletions ?? []);
     for (const diagnostic of (view.data?.diagnostics ?? []).filter(item =>
@@ -210,10 +204,6 @@ function selectRuleText(view, key) {
       const path = reference.group ? reference.group + '/' + reference.file : reference.file;
       diagnostics.append(workspaceButton(path + ':' + reference.line, () => openRuleSource(reference)));
     }
-  }
-  if (entry.ruleId) {
-    const error = view.data?.valueErrors?.[entry.ruleId];
-    if (error) diagnostics.append(make('p', error));
   }
   if (diagnostics.childElementCount) {
     if (part !== 'values') {
@@ -228,53 +218,19 @@ function selectRuleText(view, key) {
   const location = make('span', entry.group ? entry.group.split('/').join(' / ') : '根目录', 'muted rule-editor-location');
   const separator = make('span', '/', 'muted');
   separator.setAttribute('aria-hidden', 'true');
-  const draftStatus = make('span', '', 'rule-editor-draft');
   name.title = name.textContent;
   location.title = location.textContent;
-  draftStatus.setAttribute('role', 'status');
-  draftStatus.textContent = previous && sameRuleText(previous, entry) ? '' : '未保存';
-  path.append(location, separator, name, draftStatus);
+  path.append(location, separator, name);
   header.append(path);
-  if (entry.ruleId) {
-    const jsonField = source.closest('label');
-    source.setAttribute('aria-label', '规则 JSON');
-    const showScripts = () => {
-      let data;
-      try { data = JSON.parse(source.value); }
-      catch { view.error.textContent = '修正 JSON 后可编辑脚本'; return false; }
-      if (!ruleCategory(data, 'script')) return false;
-      scriptPanel?.remove();
-      scriptPanel = make('fieldset', '', 'rule-structured-script');
-      const actions = scriptRuleActions(scriptPanel, {...data, id: entry.ruleId});
-      scriptPanel.addEventListener('input', () => {
-        actions.read(data);
-        source.value = JSON.stringify(data, null, 2);
-        source.dispatchEvent(new Event('input', {bubbles: true}));
-      });
-      form.append(scriptPanel);
-      jsonField.hidden = true;
-      return true;
-    };
-    if (showScripts()) {
-      const toggle = workspaceButton('JSON 编辑', () => {
-        if (jsonField.hidden) {
-          scriptPanel.hidden = true;
-          jsonField.hidden = false;
-          toggle.textContent = '脚本编辑';
-        } else if (showScripts()) toggle.textContent = 'JSON 编辑';
-      });
-      header.append(toggle);
-    }
-    header.append(workspaceButton('保存规则', () => saveRuleText(view, key)));
-  } else if (part === 'files') header.append(ruleSnippetToolbar(view, source));
+  if (part === 'files') header.append(ruleSnippetToolbar(view, source));
   source.addEventListener('input', () => {
     const current = ruleTreeEntries(view).get(key);
     if (!current) return;
     const entry = {...current.entry, text: source.value};
     const dirty = !current.previous || !sameRuleText(current.previous, entry);
-    cacheRuleDraft(key, dirty ? {part, previous: current.previous, entry} : null);
+    cacheRuleDraft(key, dirty ? {...current, part, entry} : null);
     ruleRowDraft(view, key, dirty);
-    draftStatus.textContent = dirty ? '未保存' : '';
+    drawWorkbenchTabs();
   });
   source.addEventListener('keydown', event => {
     if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
@@ -283,9 +239,7 @@ function selectRuleText(view, key) {
     if (!event.repeat && !event.isComposing) saveRuleText(view, key);
   });
   editor.append(header, form);
-  editor.ruleSave = () => {
-    if (form.contains(document.activeElement)) saveRuleText(view, key);
-  };
+  editor.ruleSave = () => saveRuleText(view, key);
   return source;
 }
 
@@ -300,9 +254,29 @@ function saveRuleText(view, key, enable = false) {
   const entry = enable && part === 'files' ? {...item.entry, enabled: true} : item.entry;
   if (!ruleDrafts.has(key) && entry.enabled === item.previous?.enabled) return;
   const source = view.editor.querySelector('[data-rule-source]');
-  const script = view.editor.querySelector('.rule-structured-script');
+
   const focused = document.activeElement === source;
-  const storedKey = ruleTextKey(part, entry);
+  let storedKey = ruleTextKey(part, entry);
+  if (item.script) {
+    const form = make('div', '', 'workspace-editor');
+    const name = networkInput(form, '规则名称', entry.name);
+    name.required = true;
+    const folder = networkInput(form, '存放路径', entry.group || '',
+      Object.fromEntries([...ruleFolderPaths(view)].map(path => [path, path || '根目录'])));
+    dialog('保存规则', form, () => {
+      if (!name.value.trim() || view.busy) return false;
+      const file = {...entry, name: name.value.trim(), group: folder.value};
+      storedKey = ruleTextKey(part, file);
+      source.readOnly = true;
+      ruleData(view, {type: 'save_template_draft', file, script: item.script}, data => {
+        updateRuleTreeData(view, data);
+        saved();
+        for (const sidebar of ruleViews) if (sidebar.navigation === 'values') loadRules(sidebar);
+      }, () => { source.readOnly = false; });
+    }, '保存', {primary: true});
+    name.focus();
+    return;
+  }
   function saved() {
     cacheRuleDraft(key, null);
     remapRuleTreeOrder(view, new Map([[key, storedKey]]));
@@ -328,13 +302,13 @@ function saveRuleText(view, key, enable = false) {
     writeRuleTree(view, placeNewRuleEntries(part, [...view.data[part]], order, [entry]), saved);
   } else {
     if (source) source.readOnly = true;
-    if (script) script.disabled = true;
+
     ruleData(view, {type: 'save', part, previous: item.previous, entry}, data => {
       updateRuleTreeData(view, data);
       saved();
     }, () => {
       if (source) source.readOnly = false;
-      if (script) script.disabled = false;
+
     });
   }
 }
@@ -559,15 +533,15 @@ function writeRuleTree(view, entries, done) {
 
 function submitRuleTree(view, action, done) {
   const source = view.editor.querySelector('[data-rule-source]');
-  const script = view.editor.querySelector('.rule-structured-script');
+
   if (source) source.readOnly = true;
-  if (script) script.disabled = true;
+
   ruleData(view, {...action, part: view.part}, data => {
     updateRuleTreeData(view, data);
     done();
   }, () => {
     if (source) source.readOnly = false;
-    if (script) script.disabled = false;
+
   });
 }
 

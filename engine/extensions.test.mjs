@@ -295,23 +295,18 @@ test('shared Values update rewritten and local responses without editing their r
   const base = 'http://' + authority;
   const values = [
     { id: 'shared', name: 'message.json', kind: 'json', text: '{"message":"first"}' },
-    { id: 'hook', name: 'normalize.js', kind: 'javascript', text: "response.headers['x-message'] = JSON.parse(response.body).message;" },
+    { id: 'hook', name: 'normalize.js', kind: 'javascript', text: "response.headers['x-message'] = response.body;" },
   ];
   assert.equal((await api('/rules/values', 'PUT', { values, expected: [] })).status, 200);
-  const rules = [
-    { id: 'rewrite', match: { url: base + '/rewrite' }, response: { mode: 'replace', status: 403, bodyValue: 'shared', scriptValue: 'hook' } },
-    { id: 'mock', match: { url: base + '/mock' }, mock: { status: 202, bodyValue: 'shared' } },
-  ];
-  assert.equal((await api('/rules', 'PUT', { rules, expected: [] })).status, 200);
-  const saved = (await api('/rules')).value.rules;
-  assert.equal(saved[0].response.bodyValue, 'shared');
-  assert.equal(saved[0].response.scriptValue, 'hook');
-  assert.equal(saved[1].mock.bodyValue, 'shared');
+  const files = [{name:'rewrite',enabled:true,text:base+'/rewrite replaceStatus://403 resBody://{message.json} resScript://{normalize.js}'},
+    {name:'mock',enabled:true,text:base+'/mock statusCode://202 resBody://{message.json}'}];
+  assert.equal((await api('/rule-files','PUT',{files,enabled:true,expected:{files:[],enabled:true}})).status,200);
+  const saved = (await api('/rule-files')).value.files;
   async function check(proxyPort, message) {
     const proxy = 'http://127.0.0.1:' + proxyPort;
     const rewrite = await fetch(proxy, { path: base + '/rewrite', headers: { host: authority } });
     assert.equal(rewrite.status, 403);
-    assert.equal(rewrite.headers.get('x-message'), message);
+    assert.equal(rewrite.headers.get('x-message'), 'upstream');
     assert.deepEqual(await rewrite.json(), { message });
     const capture = (await api('/state')).value.sessions[0];
     const archived = (await api('/history/' + capture.id)).value;
@@ -325,23 +320,22 @@ test('shared Values update rewritten and local responses without editing their r
     assert.equal((await api('/history/' + mockCapture.id)).value.originalResponse, undefined);
   }
   await check(engine.proxyPort, 'first');
-  const updated = [{ ...values[0], name: 'renamed.json', text: '{"message":"second"}' }, values[1]];
+  const updated = [{ ...values[0], name: 'message.json', text: '{"message":"second"}' }, values[1]];
   assert.equal((await api('/rules/values', 'PUT', { values: updated, expected: values })).status, 200);
   assert.equal((await api('/rules/values', 'PUT', { values, expected: values })).status, 409);
   await check(engine.proxyPort, 'second');
   assert.equal((await api('/rules/values', 'PUT', { values: [values[1]], expected: updated })).status, 200);
-  assert.match((await api('/rules')).value.valueErrors.rewrite, /shared/);
+  assert.equal((await api('/rule-files')).value.diagnostics.length, 2);
   const reopened = await restart();
   assert.deepEqual((await api('/rules/values')).value.values, [values[1]]);
-  assert.deepEqual((await api('/rules')).value.rules, saved);
-  assert.match((await api('/rules')).value.valueErrors.mock, /shared/);
+  assert.deepEqual((await api('/rule-files')).value.files, saved);
   const missing = await fetch('http://127.0.0.1:' + reopened.proxyPort, {
     path: base + '/mock', headers: { host: authority },
   });
   assert.equal(missing.status, 200);
   assert.equal(await missing.text(), 'upstream');
   assert.equal((await api('/rules/values', 'PUT', { values: updated, expected: [values[1]] })).status, 200);
-  assert.deepEqual((await api('/rules')).value.valueErrors, {});
+  assert.equal((await api('/rule-files')).value.diagnostics, undefined);
   await check(reopened.proxyPort, 'second');
   assert.equal(upstreamHits, 4);
 });
@@ -513,7 +507,7 @@ test('composer selects actual HTTP2 and keeps response rewrites', async t => {
   origin.on('stream', (stream, headers) => { assert.equal(headers[':path'], '/h2'); stream.respond({ ':status': 203, 'content-type': 'text/plain' }); stream.end('original-h2'); });
   const port = await listen(origin); t.after(() => origin.close());
   const url = `http://127.0.0.1:${port}/h2`;
-  assert.equal((await api('/rules', 'PUT', { rules: [{ id: 'response', match: { url }, response: { body: 'rewritten-h2' } }] })).status, 200);
+  assert.equal((await api('/rule-files','PUT',{files:[{name:'response',text:url+' resBody://(rewritten-h2)',enabled:true}],enabled:true,expected:{files:[],enabled:true}})).status,200);
   const result = await api('/request', 'POST', { url, protocol: 'HTTP/2' });
   assert.equal(result.value.error, null); assert.equal(result.value.status, 203);
   assert.equal(result.value.responseBody, 'rewritten-h2'); assert.equal(result.value.protocol, 'HTTP/2');
@@ -583,15 +577,9 @@ test('MCP stdio authenticates through the shared endpoint and rejects stale rule
   const call = async (name, args = {}) => (await send('tools/call', { name, arguments: args })).result;
   assert.equal((await send('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'local-test', version: '1' } })).result.serverInfo.name, 'recho');
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
-  assert.ok((await send('tools/list', {})).result.tools.some(v => v.name === 'rule_update'));
-  const rule = { id: 'mcp-rule', name: 'local-mcp', match: { url: 'http://mcp.test/*' }, mock: { body: 'mcp-response' } };
-  assert.equal((await call('rule_create', { rule })).isError, false);
-  const script = {
-    id: 'mcp-script', name: 'Structured script', enabled: false,
-    match: { url: 'http://mcp.test/v?/item*', exclude: ['http://mcp.test/v2/*'] },
-    response: { script: 'response.headers["x-test"] = "yes";' }
-  };
-  assert.equal((await call('capture_script_create', { rule: script })).isError, false);
+  const tools = (await send('tools/list', {})).result.tools.map(tool => tool.name);
+  assert.ok(tools.includes('rule_files_set'));
+  assert.ok(!tools.some(name => ['rule_create','rule_update','rule_delete','capture_script_create'].includes(name)));
   const native = {
     file: { name: 'MCP text rule', text: '* reqScript://{MCP source}' },
     values: [{ name: 'MCP source', kind: 'javascript', text: 'request.headers["x-test"] = "yes";' }]
@@ -602,25 +590,23 @@ test('MCP stdio authenticates through the shared endpoint and rejects stale rule
   assert.equal((await call('rule_workspace_create', native)).isError, false);
   const workspace = (await api('/rule-workspace')).value;
   assert.equal(workspace.files.find(file => file.name === native.file.name).enabled, false);
-  const projected = workspace.files.find(file => file.ruleId === script.id);
-  assert.equal(projected.enabled, false);
-  assert.deepEqual(JSON.parse(projected.text).match.exclude, script.match.exclude);
-  const files = workspace.files.map(file => file.ruleId === script.id ? { ...file, group: 'Scripts' } : file);
+  const files = workspace.files.map(file => ({...file, group:'Scripts'}));
   const expected = { files: workspace.files, enabled: workspace.enabled, disabledKinds: workspace.disabledKinds ?? [] };
-  assert.equal((await api('/rule-workspace', 'PUT', { files, enabled: workspace.enabled, expected })).status, 200);
-  assert.equal((await api('/rule-workspace', 'PUT', { files, enabled: workspace.enabled, expected })).status, 409);
-  const stored = JSON.parse((await call('capture_script_get_by_id', { id: script.id })).content[0].text);
-  assert.equal(stored.folder, 'Scripts');
-  assert.deepEqual(stored.response, script.response);
+  const change = {files,enabled:true,expected};
+  assert.equal((await call('rule_files_set', change)).isError,false);
+  assert.equal((await call('rule_files_set', change)).isError,true);
+  const stored = JSON.parse((await call('rules_list')).content[0].text);
+  assert.equal(stored.files[0].group,'Scripts');
+  assert.equal((await call('rule_workspace_create',{file:{name:'local-mcp',enabled:true,text:'http://mcp.test file://(mcp-response)'}})).isError,false);
   const request = await call('http_request', { url: 'http://mcp.test/ok' });
   assert.equal(request.isError, false); assert.equal(JSON.parse(request.content[0].text).responseBody, 'mcp-response');
-  assert.equal((await call('rule_update', { id: 'mcp-rule', original: { ...rule, name: 'stale' }, rule })).isError, true);
+
   assert.equal((await call('settings_update', { settings: { breakpointEnabled: false } })).isError, false);
   assert.equal((await api('/settings')).value.breakpointEnabled, false);
   assert.equal((await call('capture_rewrite_set_enabled', { enabled: false })).isError, false);
   assert.equal((await api('/settings')).value.rewriteEnabled, false);
   assert.equal((await call('capture_rewrite_set_enabled', { enabled: true })).isError, false);
-  assert.equal((await call('capture_rewrite_get_by_id', { id: 'mcp-rule' })).isError, false);
+
   assert.equal((await call('capture_live_set_enabled', { enabled: 'yes' })).isError, true);
   const exited = once(child, 'exit'); child.stdin.end(); assert.equal((await exited)[0], 0);
 });
@@ -653,16 +639,16 @@ test('MCP HTTP shares tools, remains local and uncaptured, and works while captu
   const notification = await send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   assert.equal(notification.status, 202); assert.equal(notification.value, null);
   const tools = (await rpc('tools/list')).value.result.tools;
-  assert.ok(tools.some(tool => tool.name === 'rule_update'));
+  assert.ok(tools.some(tool => tool.name === 'rule_workspace_create'));
   assert.ok(tools.some(tool => tool.name === 'collection_folder_create'));
   assert.equal((await call('settings_update', { settings: { breakpointEnabled: false } })).isError, false);
   assert.equal((await api('/settings')).value.breakpointEnabled, false);
   assert.equal((await call('settings_get')).isError, false);
-  const rule = { id: 'http-mcp-rule', name: 'HTTP MCP', match: { url: 'http://http-mcp.test/*' }, mock: { body: 'http-mcp-response' } };
-  assert.equal((await call('rule_create', { rule })).isError, false);
+  const file = {name:'HTTP MCP',enabled:true,text:'http://http-mcp.test file://(http-mcp-response)'};
+  assert.equal((await call('rule_workspace_create',{file})).isError,false);
   const response = await call('http_request', { url: 'http://http-mcp.test/ok' });
   assert.equal(response.isError, false); assert.equal(JSON.parse(response.content[0].text).responseBody, 'http-mcp-response');
-  assert.equal((await call('rule_update', { id: rule.id, original: { ...rule, name: 'stale' }, rule })).isError, true);
+  assert.equal((await call('rule_workspace_create',{file:{...file,text:'* statusCode://204'}})).isError,true);
   assert.equal((await send({ jsonrpc: '2.0', id: 1, method: 'ping' }, { headers: { authorization: 'Bearer extensions-isolated-test' } })).status, 401);
   assert.equal((await send({}, { headers: { origin: 'https://foreign.example' } })).status, 403);
   assert.equal((await direct({ headers: { host: `foreign.example:${port}`, authorization: `Bearer ${token}`, 'content-type': 'application/json' } }, '{}')).status, 403);

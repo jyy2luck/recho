@@ -46,7 +46,6 @@ impl<'de> Deserialize<'de> for OrderedObject {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Bundle {
-    rules: Vec<Value>,
     files: Vec<RuleFile>,
     files_enabled: Option<bool>,
     disabled_kinds: Option<BTreeSet<RewriteKind>>,
@@ -57,12 +56,6 @@ struct Bundle {
 
 fn parse_bundle(text: &str, values_only: bool) -> Result<Bundle> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
-    if text.starts_with('[') && !values_only {
-        return legacy_rules(Bundle {
-            rules: serde_json::from_str(text)?,
-            ..Bundle::default()
-        });
-    }
     let OrderedObject(entries) = serde_json::from_str(text)?;
     let format = entries
         .iter()
@@ -83,7 +76,7 @@ fn parse_bundle(text: &str, values_only: bool) -> Result<Bundle> {
             return Err(Error::bad("不支持的 Recho 导入格式或版本"));
         }
         let values_format = format == Some(VALUES_FORMAT);
-        let versioned = format.is_some();
+
         let raw = Value::Object(
             entries
                 .into_iter()
@@ -92,18 +85,14 @@ fn parse_bundle(text: &str, values_only: bool) -> Result<Bundle> {
         );
         let bundle: Bundle = serde_json::from_value(raw)?;
         if (values_only || values_format)
-            && (!bundle.rules.is_empty()
-                || !bundle.files.is_empty()
+            && (!bundle.files.is_empty()
                 || bundle.files_enabled.is_some()
                 || bundle.disabled_kinds.is_some())
         {
             return Err(Error::bad("请从规则页面导入含规则的 Recho 文件"));
         }
-        return if versioned {
-            Ok(bundle)
-        } else {
-            legacy_rules(bundle)
-        };
+
+        return Ok(bundle);
     }
 
     let mut by_name: BTreeMap<_, _> = entries
@@ -174,17 +163,6 @@ fn parse_bundle(text: &str, values_only: bool) -> Result<Bundle> {
     Ok(bundle)
 }
 
-fn legacy_rules(mut bundle: Bundle) -> Result<Bundle> {
-    for rule in &mut bundle.rules {
-        let rule = rule
-            .as_object_mut()
-            .ok_or_else(|| Error::bad("规则必须为 JSON 对象"))?;
-        rule.insert("id".into(), json!(Uuid::new_v4().to_string()));
-        rule.insert("enabled".into(), json!(false));
-    }
-    Ok(bundle)
-}
-
 fn relative_group<'a>(group: &'a str, folder: &str) -> Option<&'a str> {
     let relative = group.strip_prefix(folder)?;
     if relative.is_empty() {
@@ -251,61 +229,6 @@ impl Conflicts<'_> {
     }
 }
 
-fn rule_references(rule: &Rule, id: &str) -> bool {
-    rule.script_bindings.values().any(|value| value == id)
-        || [&rule.request, &rule.response]
-            .into_iter()
-            .flatten()
-            .any(|action| {
-                [
-                    &action.body_value,
-                    &action.script_value,
-                    &action.python_value,
-                ]
-                .into_iter()
-                .any(|value| value.as_deref() == Some(id))
-            })
-        || rule
-            .mock
-            .as_ref()
-            .and_then(|mock| mock["bodyValue"].as_str())
-            == Some(id)
-}
-
-fn remap_rule_values(rule: &mut Rule, ids: &BTreeMap<String, String>) {
-    for id in rule.script_bindings.values_mut() {
-        if let Some(target) = ids.get(id) {
-            id.clone_from(target);
-        }
-    }
-    for action in [&mut rule.request, &mut rule.response]
-        .into_iter()
-        .flatten()
-    {
-        for id in [
-            &mut action.body_value,
-            &mut action.script_value,
-            &mut action.python_value,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Some(target) = ids.get(id) {
-                id.clone_from(target);
-            }
-        }
-    }
-    if let Some(body_value) = rule
-        .mock
-        .as_mut()
-        .and_then(|mock| mock.get_mut("bodyValue"))
-    {
-        if let Some(id) = body_value.as_str().and_then(|id| ids.get(id)) {
-            *body_value = json!(id);
-        }
-    }
-}
-
 impl Rules {
     pub fn export_bundle(&self, values_only: bool, folder: Option<&str>) -> Result<Value> {
         let saved = self.saved.lock().unwrap();
@@ -369,7 +292,7 @@ impl Rules {
         let mut bundle = json!({
             "format": RULES_FORMAT,
             "version": VERSION,
-            "rules": saved.rules,
+
             "files": saved.files.files,
             "filesEnabled": saved.files.enabled,
             "values": saved.values,
@@ -402,16 +325,13 @@ impl Rules {
             .map(|text| parse_bundle(text, true))
             .transpose()?
             .unwrap_or_default();
-        let mut incoming_rules = validate(Value::Array(std::mem::take(&mut bundle.rules)))?;
+
         if let Some(folder) = &input.folder {
             if folder.is_empty() || (input.values_only && input.rules_text.is_some()) {
                 return Err(Error::bad("导入目标无效"));
             }
             for file in &mut bundle.files {
                 file.group = join_group(folder, &file.group);
-            }
-            for rule in &mut incoming_rules {
-                rule.folder = Some(join_group(folder, rule.folder.as_deref().unwrap_or("")));
             }
             if input.values_only {
                 for value in &mut values_bundle.values {
@@ -444,7 +364,6 @@ impl Rules {
         }
         let mut hash = DefaultHasher::new();
         serde_json::to_vec(&RulesFile {
-            rules: &saved.rules,
             files: &saved.files.files,
             files_enabled: Some(saved.files.enabled),
             disabled_kinds: &saved.files.disabled_kinds,
@@ -505,14 +424,7 @@ impl Rules {
                             "value",
                             key,
                             &value.name,
-                            affected_by_value(
-                                &saved,
-                                &incoming_rules,
-                                &bundle.files,
-                                &value_references,
-                                previous,
-                                &value,
-                            ),
+                            affected_by_value(&bundle.files, &value_references, previous, &value),
                         );
                     if replace && ambiguous {
                         return Err(Error::bad(format!(
@@ -609,26 +521,6 @@ impl Rules {
             file_count += 1;
         }
 
-        let mut rules = saved.rules.clone();
-        let mut new_rule_ids = HashSet::new();
-        for mut rule in incoming_rules.drain(..) {
-            remap_rule_values(&mut rule, &mapped_ids);
-            let existing = saved.rules.iter().position(|item| item.id == rule.id);
-            if let Some(index) = existing {
-                if serde_json::to_value(&saved.rules[index])? == serde_json::to_value(&rule)? {
-                    continue;
-                }
-                if !conflicts.replace("rule", &rule.id, &rule.name, vec![]) {
-                    continue;
-                }
-            }
-            new_rule_ids.insert(rule.id.clone());
-            if let Some(index) = existing {
-                rules[index] = rule;
-            } else {
-                rules.push(rule);
-            }
-        }
         let can_import = !conflicts.unresolved;
         if commit && !can_import {
             return Err(Error::bad("请先处理全部导入冲突"));
@@ -636,15 +528,6 @@ impl Rules {
         if can_import {
             let validated = validate_values(serde_json::to_value(&values)?)?;
             reject_duplicate_value_names(&validated, &saved.values)?;
-            let existing_sources = ValueSources::new(&validated, &saved.values);
-            let imported_sources = ValueSources::new(&validated, &[]);
-            for rule in &mut rules {
-                if new_rule_ids.contains(&rule.id) {
-                    rule.resolve(&imported_sources)?;
-                } else {
-                    rule.resolve_saved(&existing_sources)?;
-                }
-            }
         }
         let compiled = if can_import {
             let compiled = compile_files(&mut files, &values)?;
@@ -661,7 +544,7 @@ impl Rules {
             .filter(|item| imported_files.contains(&(item.group.clone(), item.file.clone())))
             .collect();
         let reply = json!({
-            "counts": {"rules": new_rule_ids.len(), "files": file_count, "values": value_count},
+            "counts": {"files": file_count, "values": value_count},
             "conflicts": conflicts.found,
             "diagnostics": diagnostics,
             "expected": expected,
@@ -670,8 +553,8 @@ impl Rules {
             "canImport": can_import,
         });
         if let Some(compiled) = compiled.filter(|_| commit) {
-            saved.modified = self.store(&saved, &rules, &values, &files)?;
-            saved.rules = rules;
+            saved.modified = self.store(&saved, &saved.rules, &values, &files)?;
+
             saved.files = files;
             saved.values = values;
             saved.compiled = compiled;
@@ -681,24 +564,12 @@ impl Rules {
 }
 
 fn affected_by_value(
-    saved: &Saved,
-    imported_rules: &[Rule],
     imported_files: &[RuleFile],
     references: &Value,
     previous: &RuleValue,
     incoming: &RuleValue,
 ) -> Vec<String> {
-    let mut affected: Vec<_> = saved
-        .rules
-        .iter()
-        .filter(|rule| rule_references(rule, &previous.id))
-        .chain(
-            imported_rules
-                .iter()
-                .filter(|rule| rule_references(rule, &incoming.id)),
-        )
-        .map(|rule| rule.name.clone())
-        .collect();
+    let mut affected = Vec::new();
     if let Some(lines) = references["valueReferencesById"][&previous.id].as_array() {
         for line in lines {
             if let (Some(file), Some(number)) = (line["file"].as_str(), line["line"].as_u64()) {
@@ -792,7 +663,7 @@ mod tests {
             "valuesText": r#"{"format":"recho-rules","version":"plain text","body":"{\"ok\":true}\r\n"}"#,
         });
         let preview = rules.import_bundle(input.clone(), false).unwrap();
-        assert_eq!(preview["counts"], json!({"rules":0,"files":3,"values":3}));
+        assert_eq!(preview["counts"], json!({"files":3,"values":3}));
         assert_eq!(preview["firstFile"], "Default");
         assert_eq!(preview["diagnostics"][0]["file"], "one");
         assert_eq!(preview["diagnostics"][0]["line"], 1);
@@ -830,9 +701,6 @@ mod tests {
         rules.set_values(values.clone(), &json!([])).unwrap();
         let bundle = json!({
             "format": RULES_FORMAT, "version": VERSION,
-            "rules": [
-                {"id":"incoming-rule","name":"New","match":{"url":"*"}, "request":{"bodyValue":"incoming"}}
-            ],
             "files": [
                 {"name":"imported","text":"example.test resHeaders://{body}","enabled":true}
             ],
@@ -843,10 +711,7 @@ mod tests {
         let mut input = json!({"rulesText": bundle.to_string()});
         let pending = rules.import_bundle(input.clone(), false).unwrap();
         assert_eq!(pending["canImport"], false);
-        assert_eq!(
-            pending["conflicts"][0]["affected"],
-            json!(["New", "imported:1"])
-        );
+        assert_eq!(pending["conflicts"][0]["affected"], json!(["imported:1"]));
         input["expected"] = pending["expected"].clone();
         input["choices"] = json!({"value:incoming":"replace"});
         assert_eq!(
@@ -868,7 +733,7 @@ mod tests {
         assert_eq!(rules.get()["rules"], json!([]));
         input["expected"] = rules.import_bundle(input.clone(), false).unwrap()["expected"].clone();
         rules.import_bundle(input, true).unwrap();
-        assert_eq!(rules.get()["rules"][0]["request"]["bodyValue"], "existing");
+        assert_eq!(rules.get_files()["files"][0]["name"], "imported");
         assert_eq!(
             rules.get_values()["values"][0]["text"],
             "{\"x-new\":\"yes\"}"
@@ -876,17 +741,19 @@ mod tests {
     }
 
     #[test]
-    fn legacy_structured_import_uses_a_new_id_and_starts_disabled() {
+    fn legacy_structured_import_is_rejected_without_writes() {
         let directory = tempfile::tempdir().unwrap();
         let rules = Rules::open(directory.path(), 100, 100);
         let legacy = json!({
             "rules":[{"id":"legacy","name":"Existing","match":{"url":"*"},"response":{"status":201}}],
         });
-        let mut input = json!({"rulesText": legacy.to_string()});
-        input["expected"] = rules.import_bundle(input.clone(), false).unwrap()["expected"].clone();
-        rules.import_bundle(input, true).unwrap();
-        let result = rules.get();
-        assert_ne!(result["rules"][0]["id"], "legacy");
-        assert_eq!(result["rules"][0]["enabled"], false);
+        for input in [legacy.clone(), legacy["rules"].clone()] {
+            assert!(
+                rules
+                    .import_bundle(json!({"rulesText":input.to_string()}), false)
+                    .is_err()
+            );
+        }
+        assert!(!directory.path().join("rules.json").exists());
     }
 }

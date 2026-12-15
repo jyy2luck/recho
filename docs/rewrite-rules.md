@@ -51,3 +51,5 @@ api.test/items resBody://{response.json}
 ## 本机示例
 
 从「规则」导入示例，启用其中的五个规则文档。示例的上游使用 `127.0.0.1:18771`，目标域名使用 `rewrite.test`。修改示例中的端口即可连接自己的本机回显服务。 [五类规则样例](../engine/fixtures/rewrite-rules.json)
+
+请求断点写作 `example.test breakpoint://request`，响应断点写作 `example.test breakpoint://response`。同一阶段的脚本和断点分别写在两行。关闭断点开关时继续执行脚本。

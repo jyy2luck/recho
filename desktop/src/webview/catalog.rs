@@ -1,15 +1,13 @@
 use super::engine::CatalogKind;
-use crate::{composer::operations::mutate, rules_ui::RuleCategory};
+use crate::composer::operations::mutate;
 use recho_core::native::DesktopEngine;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 mod collection_output;
 mod collection_transfer;
 mod workspace_transfer;
 
 const WORKSPACE: &str = "/workspace/archive";
-const RULES: &str = "/rules";
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -324,33 +322,11 @@ async fn store_collection(
     Ok(())
 }
 
-pub(super) fn rule_categories(rule: &Value) -> Vec<&'static str> {
-    [
-        (RuleCategory::Rewrite, "rewrite"),
-        (RuleCategory::Breakpoint, "breakpoint"),
-        (RuleCategory::Script, "script"),
-    ]
-    .into_iter()
-    .filter_map(|(category, name)| category.matches(rule).then_some(name))
-    .collect()
-}
-
 pub(super) async fn catalog_detail(
     engine: &DesktopEngine,
     kind: CatalogKind,
     id: &str,
 ) -> Result<Value, String> {
-    if matches!(kind, CatalogKind::Rules) {
-        let result = engine.request("GET", RULES, Value::Null).await?;
-        if let Some(error) = result["error"].as_str() {
-            return Err(error.to_owned());
-        }
-        return result["rules"]
-            .as_array()
-            .and_then(|rules| rules.iter().find(|rule| rule["id"] == id))
-            .map(rule_entry)
-            .ok_or_else(|| "规则不存在".into());
-    }
     let mut response = engine.request("GET", WORKSPACE, Value::Null).await?;
     workspace_entry(&mut response["document"], kind, id)
 }
@@ -362,9 +338,6 @@ pub(super) async fn save_catalog_item(
     entry: Value,
     expected: Option<Value>,
 ) -> Result<Value, String> {
-    if matches!(kind, CatalogKind::Rules) {
-        return save_rule(engine, id, entry, expected.as_ref()).await;
-    }
     let response = engine.request("GET", WORKSPACE, Value::Null).await?;
     let previous = &response["document"];
     let mut document = previous.clone();
@@ -517,94 +490,6 @@ fn environment_variables(previous: &Value, next: &Value) -> Result<Vec<Value>, S
             Ok(saved)
         })
         .collect()
-}
-
-fn rule_entry(rule: &Value) -> Value {
-    let definition = |key: &str| {
-        rule.get(key).map(|value| {
-            serde_json::to_string_pretty(value).expect("serializing Value cannot fail")
-        })
-    };
-    json!({
-        "id": rule["id"],
-        "name": rule["name"],
-        "folder": rule["folder"],
-        "enabled": rule["enabled"] != false,
-        "categories": rule_categories(rule),
-        "revision": rule_revision(rule),
-        "match": rule["match"],
-        "request": definition("request"),
-        "response": definition("response"),
-        "mock": definition("mock"),
-    })
-}
-
-fn rule_revision(rule: &Value) -> String {
-    let encoded = serde_json::to_vec(rule).expect("serializing Value cannot fail");
-    format!("{:x}", Sha256::digest(encoded))
-}
-
-async fn save_rule(
-    engine: &DesktopEngine,
-    id: Option<&str>,
-    entry: Value,
-    expected: Option<&Value>,
-) -> Result<Value, String> {
-    let id = id.ok_or("请选择要编辑的规则")?;
-    let response = engine.request("GET", RULES, Value::Null).await?;
-    if let Some(error) = response["error"].as_str() {
-        return Err(error.to_owned());
-    }
-    let previous = &response["rules"];
-    let mut rules = previous.clone();
-    let rule = rules
-        .as_array_mut()
-        .and_then(|rules| rules.iter_mut().find(|rule| rule["id"] == id))
-        .ok_or("规则不存在")?;
-    if expected.and_then(Value::as_str) != Some(rule_revision(rule).as_str()) {
-        return Err("规则已变更，请重新打开后编辑".into());
-    }
-    apply_rule_edit(rule, entry)?;
-    let value = rule_entry(rule);
-    if rules != *previous {
-        engine
-            .request("PUT", RULES, json!({"rules":rules,"expected":previous}))
-            .await?;
-    }
-    Ok(value)
-}
-
-fn apply_rule_edit(rule: &mut Value, mut entry: Value) -> Result<(), String> {
-    let name = entry["name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && name.len() <= 512 && !name.chars().any(char::is_control))
-        .ok_or("名称必须为 1 到 512 字节的文本")?;
-    rule["name"] = json!(name);
-    rule["enabled"] = json!(entry["enabled"].as_bool().ok_or("规则启用状态无效")?);
-    let edits = entry.as_object_mut().ok_or("规则格式无效")?;
-    if let Some(pattern) = edits.remove("match") {
-        rule["match"] = pattern;
-    }
-    for (key, label) in [
-        ("request", "请求动作"),
-        ("response", "响应动作"),
-        ("mock", "模拟响应"),
-    ] {
-        let Some(action) = edits.remove(key) else {
-            continue;
-        };
-        let action = action
-            .as_str()
-            .ok_or_else(|| format!("{label}必须是 JSON 文本"))?;
-        if action.trim().is_empty() {
-            rule.as_object_mut().ok_or("规则格式无效")?.remove(key);
-        } else {
-            rule[key] = serde_json::from_str(action)
-                .map_err(|error| format!("{label} JSON 无效：{error}"))?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -774,21 +659,6 @@ mod tests {
             .unwrap();
         assert_eq!(moved["request"]["body"], "keep");
         reopened.stop().await;
-    }
-
-    #[test]
-    fn rule_edit_preserves_unedited_actions_and_detects_definition_changes() {
-        let mut rule = json!({"id":"one","name":"old","enabled":true,"match":{"url":"*","method":"*"},"request":{"breakpoint":true},"mock":{"status":200}});
-        let revision = rule_revision(&rule);
-        apply_rule_edit(
-            &mut rule,
-            json!({"name":"new","enabled":false,"response":"{\"status\":201}","mock":""}),
-        )
-        .unwrap();
-        assert_eq!(rule["response"]["status"], 201);
-        assert_eq!(rule["request"]["breakpoint"], true);
-        assert!(rule.get("mock").is_none());
-        assert_ne!(rule_revision(&rule), revision);
     }
 
     #[test]

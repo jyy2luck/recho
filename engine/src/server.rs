@@ -1992,7 +1992,7 @@ impl Engine {
                         .delete(path.trim_start_matches("/history/"))?;
                     Ok(json_reply(200, json!({"ok":true})))
                 }
-                ("GET", "/rules") => Ok(json_reply(200, self.rules.get())),
+
                 ("GET", path @ ("/rules/export" | "/rules/export/values")) => {
                     Ok(json_reply(200, self.rules.export_bundle(path.ends_with("/values"), None)?))
                 }
@@ -2011,7 +2011,7 @@ impl Engine {
                     Ok(json_reply(200, result))
                 }
                 ("GET", "/rule-files") => Ok(json_reply(200, self.rules.get_files())),
-                ("POST", "/rule-files/initialize") => Ok(json_reply(200, self.rules.unify_files()?)),
+
                 ("GET", "/rule-workspace") => {
                     let rules = self.rules.clone();
                     let result = tokio::task::spawn_blocking(move || rules.get_workspace())
@@ -2048,26 +2048,6 @@ impl Engine {
                     let rules = self.rules.clone();
                     let result = tokio::task::spawn_blocking(move || {
                         rules.set_values(input["values"].clone(), &input["expected"])
-                    }).await.map_err(Error::bad)??;
-                    Ok(json_reply(200, result))
-                }
-                ("PATCH", "/rules/enabled") => {
-                    let input = self.read_json(&mut request).await?;
-                    let id = input["id"].as_str().ok_or_else(|| Error::bad("id must be a string"))?.to_string();
-                    let enabled = input["enabled"].as_bool().ok_or_else(|| Error::bad("enabled must be boolean"))?;
-                    let expected = input["expected"].as_bool().ok_or_else(|| Error::bad("expected must be boolean"))?;
-                    if input.as_object().unwrap().keys().any(|key| !["id", "enabled", "expected"].contains(&key.as_str())) {
-                        return Err(Error::bad("Unexpected rule state field"));
-                    }
-                    let rules = self.rules.clone();
-                    let result = tokio::task::spawn_blocking(move || rules.set_enabled(&id, enabled, expected)).await.map_err(Error::bad)??;
-                    Ok(json_reply(200, result))
-                }
-                ("PUT", "/rules") => {
-                    let input = self.read_json(&mut request).await?;
-                    let rules = self.rules.clone();
-                    let result = tokio::task::spawn_blocking(move || {
-                        rules.set_expected(input["rules"].clone(), input.get("expected"))
                     }).await.map_err(Error::bad)??;
                     Ok(json_reply(200, result))
                 }
