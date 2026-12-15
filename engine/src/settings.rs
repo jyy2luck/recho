@@ -31,7 +31,11 @@ pub enum ToolKind {
 impl ToolKind {
     pub fn fields(self) -> &'static [&'static str] {
         match self {
-            Self::Ssl => &["sslProfiles", "activeSSLProfile"],
+            Self::Ssl => &[
+                "sslProfiles",
+                "activeSSLProfile",
+                "ignoreServerCertificateErrors",
+            ],
             Self::UpstreamTls => &["upstreamTlsProfiles", "upstreamTlsEnabled"],
             Self::Access => &["accessProfiles", "activeAccessProfile", "accessEnabled"],
             Self::Upstream => &[
@@ -230,6 +234,7 @@ pub struct Settings {
     pub capture_group: String,
     pub python_executable: String,
     pub python_timeout_ms: u64,
+    pub ignore_server_certificate_errors: bool,
     pub ssl_profiles: Vec<Profile>,
     pub upstream_tls_profiles: Vec<UpstreamTls>,
     pub upstream_tls_enabled: bool,
@@ -360,6 +365,7 @@ impl Default for Settings {
             capture_group: default_group(),
             python_executable: default_python(),
             python_timeout_ms: 5000,
+            ignore_server_certificate_errors: true,
             ssl_profiles: vec![],
             upstream_tls_profiles: vec![],
             upstream_tls_enabled: true,

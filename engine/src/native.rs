@@ -88,6 +88,7 @@ pub struct Row {
     pub websocket: bool,
     pub binary: bool,
     pub error: Option<String>,
+    pub certificate_warning: Option<String>,
     pub tls_decrypted: Option<bool>,
     pub group: String,
     pub started_at: String,
@@ -239,6 +240,7 @@ impl From<&crate::storage::Session> for Row {
                 || session.response_body.starts_with("[Binary body:")
                 || session.response_body.contains('\0'),
             error: session.error.clone(),
+            certificate_warning: session.certificate_warning.clone(),
             tls_decrypted: session.tls_decrypted.or_else(|| {
                 (session.method == "CONNECT"
                     && session.response_body.starts_with("[Encrypted tunnel;"))

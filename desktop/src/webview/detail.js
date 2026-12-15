@@ -176,8 +176,30 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     return element;
   }
 
+  function certificateRejected(row) {
+    return !row.status && /invalid peer certificate/i.test(row.error);
+  }
+
+  function certificateReason(message) {
+    if (/not valid for name|NotValidForName/i.test(message)) return '证书域名不匹配';
+    if (/expired/i.test(message)) return '证书已过期';
+    if (/not yet valid|NotValidYet/i.test(message)) return '证书尚未生效';
+    if (/UnknownIssuer/i.test(message)) return '证书颁发机构不受信任';
+    if (/revoked/i.test(message)) return '证书已被吊销';
+    return '服务器证书验证失败';
+  }
+
   function overview(row, target, result, original) {
-    if (row.error) {
+    const rejected = certificateRejected(row);
+    const message = rejected ? row.error : row.certificate_warning;
+    if (message) {
+      const details = document.createElement('details');
+      details.className = rejected ? 'certificate-error' : 'certificate-warning';
+      const action = rejected ? '已拒绝连接' : '已忽略服务器证书错误';
+      details.append(text('summary', action + '：' + certificateReason(message)), text('p', message));
+      target.append(details);
+    }
+    if (row.error && !rejected) {
       const error = text("p", row.error);
       error.setAttribute("role", "alert");
       target.append(error);
@@ -814,6 +836,10 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       if (result?.type === 'error') target.append(text('p', result.message));
       return;
     }
+    if (panel.phase === 'response' && certificateRejected(row)) {
+      target.append(text('p', 'TLS 握手失败，未收到 HTTP 响应。'));
+      return;
+    }
     if (tab === 'query') {
       const params = detailQuery(requestUrl(row, original));
       target.append(params.size ? table(params) : text('p', '无查询参数'));
@@ -837,7 +863,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       target.append(error);
       return;
     }
-    if (row.error) {
+    if (row.error && !certificateRejected(row)) {
       const error = text('p', row.error);
       error.setAttribute('role', 'alert');
       target.append(error);

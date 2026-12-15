@@ -176,6 +176,8 @@
 :root[data-mode="dark"] .detail-json-literal { color: #c7b4f2; }
 .detail-content p { margin: 5px 0; color: var(--muted); }
 .detail-content p[role="alert"] { color: var(--danger); }
+.detail-content .certificate-error summary { color: var(--danger); cursor: pointer; }
+.detail-content .certificate-warning summary { color: var(--warning); cursor: pointer; }
 .detail-formats, .detail-search { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-bottom: 4px; }
 .detail-formats { align-items: center; border-bottom: 1px solid var(--line); margin-bottom: 5px; }
 .detail-formats :is(.icon-button:first-child, button:not(.icon-button) + .icon-button) { margin-inline-start: auto; }

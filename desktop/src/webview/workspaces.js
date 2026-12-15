@@ -691,6 +691,12 @@ function renderNetworkProfiles(view, target) {
     if (schema.enabled) patchNetworkTool(view, {[schema.enabled]: toggle.checked});
     else { send({type: 'tls', enabled: toggle.checked}); loadNetworkTool(view); }
   });
+  if (view.kind === 'ssl') {
+    const ignore = networkInput(options, '忽略服务器证书错误', stored.ignoreServerCertificateErrors, 'checkbox');
+    ignore.disabled = !toggle.checked;
+    ignore.addEventListener('change', () => patchNetworkTool(view, {ignoreServerCertificateErrors: ignore.checked}));
+    options.append(make('p', '允许证书过期、域名不匹配或证书不受信任的连接，可能无法确认服务器身份。', 'muted'));
+  }
   if (schema.active) {
     const active = networkInput(options, '当前配置', stored[schema.active] ?? '', Object.fromEntries([['', '默认配置'], ...entries.map(entry => [entry.id, entry.name])]));
     active.addEventListener('change', () => patchNetworkTool(view, {[schema.active]: active.value || null}));

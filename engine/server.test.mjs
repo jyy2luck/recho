@@ -497,6 +497,31 @@ test('hop headers and proxy credentials are removed while Host is restored for t
   assert.doesNotMatch(recorded, /private|proxy-authorization/);
 });
 
+test('SSL interception reports ignored certificate errors and can reject them', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'recho-cert-test-'));
+  const proxy = await startEngine({ token, dataDir, proxyPort: 0 });
+  t.after(async () => { await proxy.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const control = async (path, method = 'GET', body) => {
+    const result = await request({ host: '127.0.0.1', port: proxy.controlPort, path, method,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } }, JSON.stringify(body));
+    assert.equal(result.status, 200, result.body.toString());
+    return JSON.parse(result.body);
+  };
+  const trustedCA = await readFile(proxy.caPath);
+  await verifyCA(proxy, trustedCA);
+  assert.match(await httpsThroughProxy(proxy, trustedCA), /local TLS payload/);
+  const latest = async () => (await control('/state')).sessions.find(item => item.url.endsWith('/secure'));
+  const allowed = await latest();
+  assert.equal(allowed.status, 200);
+  assert.match(allowed.certificateWarning, /invalid peer certificate/i);
+  await control('/settings', 'PATCH', {ignoreServerCertificateErrors: false});
+  assert.doesNotMatch(await httpsThroughProxy(proxy, trustedCA), /local TLS payload/);
+  const rejected = await latest();
+  assert.equal(rejected.status, 0);
+  assert.match(rejected.error, /invalid peer certificate/i);
+  assert.equal(rejected.certificateWarning, undefined);
+});
+
 test('upstream idle timeouts return 504 and untrusted TLS origins are rejected', { timeout: 5000 }, async t => {
   const isolated = await mkdtemp(path.join(os.tmpdir(), 'recho-timeout-test-'));
   const timed = await startEngine({ token, dataDir: isolated, proxyPort: 0, requestTimeoutMs: 100 });
@@ -870,9 +895,14 @@ test('hosts file routes CONNECT and decrypted HTTPS while verifying the original
       { file: 'test-hosts', line: 1, text: lines[0] },
     ]);
   }
+  assert.match(await get(wrong), /^HTTP\/1\.1 200/);
+  const warning = (await api('/state')).value.sessions.find(s => s.method === 'GET' && s.url.includes(wrong));
+  assert.match(warning.certificateWarning, /not valid for name/i);
+  t.after(() => api('/settings', 'PATCH', {ignoreServerCertificateErrors: true}));
+  assert.equal((await api('/settings', 'PATCH', {ignoreServerCertificateErrors: false})).status, 200);
   const rejected = await get(wrong);
   assert.match(rejected, /^HTTP\/1\.1 502/);
-  assert.equal(seen.length, 2);
+  assert.equal(seen.length, 3);
 });
 
 test('invalid headers, URLs, setting types and oversized request bodies fail explicitly', async () => {

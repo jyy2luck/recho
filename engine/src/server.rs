@@ -651,6 +651,7 @@ impl CaptureConnection {
 
 #[derive(Clone, Copy)]
 struct CaptureStream {
+    decrypted: bool,
     connection: CaptureConnection,
     id: Option<u64>,
     client_version: hyper::Version,
@@ -658,6 +659,9 @@ struct CaptureStream {
 
 impl CaptureStream {
     fn record(self, recording: &mut Recording) {
+        if self.decrypted {
+            recording.session.tls_decrypted = Some(true);
+        }
         recording.session.client_ip = Some(self.connection.client.ip().to_string());
         recording.session.client_port = Some(self.connection.client.port());
         recording.session.connection_id = Some(self.connection.id);
@@ -1525,6 +1529,7 @@ impl Engine {
                         .then(|| stream_id.fetch_add(1, Ordering::Relaxed));
                     request.extensions_mut().insert(connection.client.ip());
                     request.extensions_mut().insert(CaptureStream {
+                        decrypted: target.is_some(),
                         connection,
                         id,
                         client_version,
@@ -1896,7 +1901,7 @@ impl Engine {
                     }
                     for profile in &next.upstream_tls_profiles {
                         if !previous.upstream_tls_profiles.contains(profile) {
-                            upstream_client_config(&self.client_roots, Some(profile))?;
+                            upstream_client_config(&self.client_roots, Some(profile), None)?;
                         }
                     }
                     let prepared = self.prepare_reverse(&next).await?;
@@ -2146,7 +2151,7 @@ impl Engine {
                     let history = record_history.then(|| (self.history.clone(), self.config.preview));
                     let tls = input["url"].as_str().and_then(|url| parse_url(url).ok())
                         .filter(|_| input["verifyTLS"] != false)
-                        .map(|url| self.upstream_tls_config(&settings, &url, true))
+                        .map(|url| self.upstream_tls_config(&settings, &url, true, None))
                         .transpose()?.flatten().unwrap_or_else(|| self.client_tls.clone());
                     let mut value = crate::raw_client::request_with_history(input, tls, self.config.request, self.config.timeout, &settings.python_executable, settings.python_timeout_ms, history).await?;
                     if !record_history { value["incognito"] = json!(settings.incognito); }
@@ -2662,7 +2667,7 @@ impl Engine {
             .transport(
                 destination_host,
                 destination_port,
-                self.upstream_tls_config(&settings, &url, mirror.is_none())?,
+                self.upstream_tls_config(&settings, &url, mirror.is_none(), Some(&record))?,
                 upstream.as_ref(),
                 if mirror.as_ref().is_some_and(|m| m.sni_policy == "target") {
                     destination_host
@@ -3270,6 +3275,7 @@ impl Engine {
         settings: &Settings,
         url: &url::Url,
         use_profile: bool,
+        proxy_record: Option<&Record>,
     ) -> Result<Option<Arc<rustls::ClientConfig>>> {
         if url.scheme() != "https" {
             return Ok(None);
@@ -3282,8 +3288,13 @@ impl Engine {
                 })
             })
             .flatten();
-        if let Some(profile) = profile {
-            upstream_client_config(&self.client_roots, Some(profile)).map(Some)
+        let warn = proxy_record.filter(|record| {
+            settings.ssl_enabled()
+                && settings.ignore_server_certificate_errors
+                && record.lock().unwrap().session.tls_decrypted == Some(true)
+        });
+        if profile.is_some() || warn.is_some() {
+            upstream_client_config(&self.client_roots, profile, warn).map(Some)
         } else {
             Ok(Some(self.client_tls.clone()))
         }
@@ -3533,7 +3544,8 @@ impl Engine {
         let settings = self.settings.snapshot();
         let host = url.host_str().unwrap();
         let port = url.port_or_known_default().unwrap();
-        let preset = (record.lock().unwrap().session.source == "proxy")
+        let proxy = record.lock().unwrap().session.source == "proxy";
+        let preset = proxy
             .then(|| settings.network_condition.preset_for(host, port))
             .flatten();
         simulate_network(preset, &record).await?;
@@ -3561,12 +3573,17 @@ impl Engine {
         let tls = || {
             if url.scheme() == "https" && options.is_some_and(|options| !options.verify_tls) {
                 let mut config = (*self.client_tls).clone();
-                config
-                    .dangerous()
-                    .set_certificate_verifier(Arc::new(crate::raw_client::UnverifiedCertificate));
+                config.dangerous().set_certificate_verifier(Arc::new(
+                    crate::raw_client::UnverifiedCertificate::Skip,
+                ));
                 Ok(Some(Arc::new(config)))
             } else {
-                self.upstream_tls_config(&settings, &url, mirror.is_none())
+                self.upstream_tls_config(
+                    &settings,
+                    &url,
+                    mirror.is_none(),
+                    proxy.then_some(&record),
+                )
             }
         };
         if version == "HTTP/3" {
@@ -4323,7 +4340,7 @@ async fn start(config: Config) -> Result<Running> {
     )?));
     let rules = Rules::open(&config.directory, config.breakpoint_ms, config.script_ms);
     let client_roots = client_roots(config.extra_ca.as_deref())?;
-    let client_tls = upstream_client_config(&client_roots, None)?;
+    let client_tls = upstream_client_config(&client_roots, None, None)?;
     rules.configure(&settings.snapshot());
     history
         .lock()

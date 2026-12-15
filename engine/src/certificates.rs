@@ -238,7 +238,7 @@ impl Authority {
 }
 
 pub fn client_config(extra_ca: Option<&Path>) -> Result<Arc<ClientConfig>> {
-    upstream_client_config(&client_roots(extra_ca)?, None)
+    upstream_client_config(&client_roots(extra_ca)?, None, None)
 }
 
 pub(crate) fn client_roots(extra_ca: Option<&Path>) -> Result<RootCertStore> {
@@ -280,6 +280,7 @@ pub(crate) fn client_roots(extra_ca: Option<&Path>) -> Result<RootCertStore> {
 pub(crate) fn upstream_client_config(
     roots: &RootCertStore,
     profile: Option<&crate::settings::UpstreamTls>,
+    warn: Option<&Arc<std::sync::Mutex<crate::storage::Recording>>>,
 ) -> Result<Arc<ClientConfig>> {
     let mut roots = roots.clone();
     if let Some(profile) = profile.filter(|profile| !profile.server_ca.is_empty()) {
@@ -287,7 +288,19 @@ pub(crate) fn upstream_client_config(
             roots.add(ca).map_err(Error::bad)?;
         }
     }
-    let builder = ClientConfig::builder().with_root_certificates(roots);
+    let builder = ClientConfig::builder();
+    let builder = if let Some(record) = warn {
+        let verifier = rustls::client::WebPkiServerVerifier::builder(Arc::new(roots))
+            .build()
+            .map_err(Error::bad)?;
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(
+                crate::raw_client::UnverifiedCertificate::Warn(verifier, Arc::downgrade(record)),
+            ))
+    } else {
+        builder.with_root_certificates(roots)
+    };
     let mut config =
         if let Some(profile) = profile.filter(|profile| !profile.client_certificate.is_empty()) {
             let chain = read_certificate_chain(&profile.client_certificate, "客户端证书")?;

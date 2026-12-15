@@ -268,6 +268,7 @@ mod tests {
             websocket: false,
             binary: false,
             error: None,
+            certificate_warning: None,
             tls_decrypted: None,
             group: String::new(),
             started_at: String::new(),

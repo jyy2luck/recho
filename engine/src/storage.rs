@@ -233,6 +233,8 @@ pub struct Session {
     pub request_bytes: usize,
     pub response_bytes: usize,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_warning: Option<String>,
     pub tls: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_decrypted: Option<bool>,
@@ -1209,6 +1211,7 @@ impl Recording {
             response_bytes: 0,
             error: None,
             tls: url.starts_with("https:"),
+            certificate_warning: None,
             tls_decrypted: (source == "proxy" && method == "CONNECT").then_some(false),
             application,
             application_hint,

@@ -512,7 +512,7 @@ async fn execute(
         if input.get("verifyTLS").and_then(Value::as_bool) == Some(false) {
             config
                 .dangerous()
-                .set_certificate_verifier(Arc::new(UnverifiedCertificate));
+                .set_certificate_verifier(Arc::new(UnverifiedCertificate::Skip));
         }
         Box::new(
             TlsConnector::from(Arc::new(config))
@@ -637,16 +637,33 @@ async fn execute(
 }
 
 #[derive(Debug)]
-pub(super) struct UnverifiedCertificate;
+pub(super) enum UnverifiedCertificate {
+    Skip,
+    Warn(
+        Arc<rustls::client::WebPkiServerVerifier>,
+        std::sync::Weak<Mutex<Recording>>,
+    ),
+}
 impl rustls::client::danger::ServerCertVerifier for UnverifiedCertificate {
     fn verify_server_cert(
         &self,
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &[rustls::pki_types::CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: rustls::pki_types::UnixTime,
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        chain: &[rustls::pki_types::CertificateDer<'_>],
+        name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: rustls::pki_types::UnixTime,
     ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        if let Self::Warn(verifier, record) = self {
+            match verifier.verify_server_cert(cert, chain, name, ocsp, now) {
+                Err(error @ rustls::Error::InvalidCertificate(_)) => {
+                    if let Some(record) = record.upgrade() {
+                        record.lock().unwrap().session.certificate_warning =
+                            Some(error.to_string());
+                    }
+                }
+                result => return result,
+            }
+        }
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
     fn verify_tls12_signature(
