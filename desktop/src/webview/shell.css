@@ -320,7 +320,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 }
 #workspace-divider:is(:hover, :focus-visible, :active) { background-color: var(--selected); }
 #workspace { display: grid; grid-template-columns: var(--sidebar-width) var(--pane-divider-width) minmax(0, 1fr); min-width: 0; min-height: 0; }
-#workbench:not(.sidebar-collapsed, .no-sidebar) #workspace-layout:has(.workbench-pane[data-pane="1"]:not([hidden])) #workspace {
+#workbench:not(.sidebar-collapsed, .no-sidebar, :has(#navigation-sidebar:not([hidden]))) #workspace-layout:has(.workbench-pane[data-pane="1"]:not([hidden])) #workspace {
   grid-template-columns: min(var(--sidebar-width), 34%, max(112px, calc(100% - 348px))) var(--pane-divider-width) minmax(0, 1fr);
 }
 #workbench.sidebar-collapsed #workspace { grid-template-columns: var(--pane-divider-width) minmax(0, 1fr); }
