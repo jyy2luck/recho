@@ -376,6 +376,7 @@ function selectRuleText(view, key) {
   view.sourceAction?.remove();
   view.sourceAction = null;
   view.selected = item ? key : null;
+  if (view.navigation) return;
   showRuleDraftConflict(view);
   editor.ruleSave = null;
   editor.replaceChildren();

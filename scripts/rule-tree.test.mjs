@@ -5,6 +5,38 @@ import {runInNewContext} from 'node:vm';
 
 const source = readFileSync(new URL('../desktop/src/webview/rule_tree.js', import.meta.url), 'utf8');
 
+test('editor preserves MCP rule text and highlights operations and Value references', () => {
+  const rules = readFileSync(new URL('../desktop/src/webview/rules.js', import.meta.url), 'utf8');
+  const {highlightRuleLine, ruleOperations} = runInNewContext(`${rules}\n({highlightRuleLine, ruleOperations})`, {
+    document: {getElementById: () => ({addEventListener() {}})},
+    make: (_, text, style) => ({text, style}),
+  });
+  for (const op of ['resBody', 'reqScript', 'resScript']) {
+    const line = `api.example.test/path ${op}://{MCP data} includeFilter://m:POST`;
+    const parts = [];
+    highlightRuleLine(line, null, {append: (...tokens) => parts.push(...tokens)}, ruleOperations);
+    assert.equal(parts.map(p => p.text ?? p).join(''), line);
+    assert.deepEqual(parts.filter(p => p.style).map(p => p.style),
+      ['rule-pattern', 'rule-operation', 'rule-operand', 'rule-operation', 'rule-operand']);
+  }
+});
+
+test('refreshing selected rules and Values never builds a second editor in navigation', () => {
+  const {selectRuleText, ruleTextKey} = runInNewContext(`${source}\n({selectRuleText, ruleTextKey})`, {
+    startupRuleWorkspace: {}, make: () => assert.fail('sidebar built editor content'),
+  });
+  for (const [part, navigation] of [['files', 'rules'], ['values', 'values']]) {
+    const entry = {name: 'MCP', id: '1', text: '* resBody://{data}'};
+    const key = ruleTextKey(part, entry);
+    const view = {part, navigation, data: {[part]: [entry]}, selected: key,
+      items: {querySelectorAll: () => []}, editor: {replaceChildren() {}}};
+    selectRuleText(view, key);
+    assert.equal(view.selected, key);
+    selectRuleText(view, null);
+    assert.equal(view.selected, null);
+  }
+});
+
 function treeFixture() {
   const requests = [];
   const functions = runInNewContext(`${source}\n({paintRuleTreeSelection, selectRuleTreeRow, ruleFolderKey, ruleTextKey, moveRuleTreeNodes, deleteRuleTreeNodes, sortedRuleTreeOrder});`, {

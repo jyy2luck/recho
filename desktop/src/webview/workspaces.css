@@ -225,7 +225,7 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
 .rule-navigation .rule-workspace-toolbar h2 { margin: 0; font-size: 14px; }
 .rule-navigation .rule-workspace-tools { margin: 0; gap: 4px; }
 .rule-navigation .rule-text-workspace, .rule-document .rule-text-workspace { grid-template-columns: minmax(0, 1fr); }
-.rule-navigation :is(.rule-tree-divider, .rule-workspace-editor), .rule-document :is(.rule-tree-divider, .rule-workspace-sidebar) { display: none; }
+.rule-navigation .rule-text-workspace :is(.rule-tree-divider, .rule-workspace-editor), .rule-document .rule-text-workspace :is(.rule-tree-divider, .rule-workspace-sidebar) { display: none; }
 .rule-navigation[data-template-creation] .rule-workspace-editor { display: flex; }
 .toolbox-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 6px 0 12px; }
 .toolbox-grid button { display: grid; justify-items: center; align-content: center; gap: 4px; min-height: 52px; padding: 4px; border-color: transparent; background: transparent; }
