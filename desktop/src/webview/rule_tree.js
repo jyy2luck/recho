@@ -1784,7 +1784,8 @@ function drawRuleTree(view) {
     summary.dataset.ruleDrag = '';
     summary.addEventListener('click', event => {
       if (view.busy || event.target.closest('button, input')) return;
-      if (event.shiftKey || event.ctrlKey || event.metaKey) event.preventDefault();
+      if (!event.shiftKey && !event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
       selectRuleTreeRow(view, key, event);
     });
     const {actions: deletion, open} = ruleRowDelete(view, name + '及其所有内容', () => deleteRuleTreeNode(view, key));
