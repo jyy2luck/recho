@@ -382,7 +382,6 @@ input.rule-kind-switch:focus-visible { outline: 2px solid var(--focus); outline-
   gap: 3px; padding: 4px; max-width: calc(100% - 8px); overflow-x: auto; white-space: nowrap;
   font: 13px var(--ui-font); background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
 }
-.editor-find.below:not([hidden]) { top: auto; bottom: 4px; }
 .editor-find input { min-width: 80px; width: 160px; }
 .editor-find button { min-width: 26px; padding-inline: 4px; }
 .editor-find button[aria-pressed="true"] { background: var(--selected); }

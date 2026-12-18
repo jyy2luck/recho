@@ -459,7 +459,6 @@ function attachEditorSearch(editor, panel, source) {
     source.scrollTop = mark.offsetTop - source.clientHeight / 2;
     source.scrollLeft = mark.offsetLeft - source.clientWidth / 2;
     align();
-    bar.classList.toggle('below', mark.offsetTop - source.scrollTop < bar.offsetHeight + 4);
   }
   function search(reveal = true) {
     if (bar.hidden) return;
