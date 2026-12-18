@@ -1124,12 +1124,18 @@ function conditionHandle(row) {
       marker?.removeAttribute('data-insert');
       marker = null;
     }
-    list.ondragover = e => {
+    list.ondragenter = list.ondragover = e => {
       e.preventDefault();
       clear();
+      e.dataTransfer.dropEffect = 'move';
+      if (row.contains(e.target)) return;
       const target = e.target.closest('.condition, .condition-group-header');
-      if (!target || row.contains(target)) {
-        e.dataTransfer.dropEffect = 'none';
+      if (!target) {
+        // Grid gaps belong to the group between its immediate children.
+        parent = e.target.closest('.condition-group') ?? list.firstElementChild;
+        before = [...parent.children].slice(1).find(child => child.getBoundingClientRect().top > e.clientY) ?? null;
+        marker = before ?? parent.lastElementChild;
+        marker.dataset.insert = before ? 'before' : 'after';
         return;
       }
       const rect = target.getBoundingClientRect();
@@ -1150,7 +1156,7 @@ function conditionHandle(row) {
     list.ondragleave = e => { if (!list.contains(e.relatedTarget)) clear(); };
     function finish() {
       clear();
-      list.ondragover = list.ondragleave = list.ondrop = null;
+      list.ondragenter = list.ondragover = list.ondragleave = list.ondrop = null;
       handle.ondragend = null;
     }
     list.ondrop = e => {
@@ -1185,16 +1191,15 @@ function addConditionGroup(parent, conditions) {
   addGroup.classList.add('condition-add-group');
   if (nested) header.append(conditionHandle(group));
   header.append(mode, add, addGroup);
-  if (!nested) {
-    const wrap = workspaceButton('添加外层条件组', () => {
-      const current = captureConditions();
-      restoreConditions({ any: !current.any, items: [{ group: current }] });
-      parent.querySelector('select').focus();
-      applyFilters();
-    });
-    wrap.className = 'condition-wrap';
-    header.append(wrap);
-  }
+  if (nested) header.append(conditionButton('解除分组', '\ue236', () => {
+    const owner = group.parentElement;
+    const ownerMode = owner.firstElementChild.querySelector('select');
+    if (owner.childElementCount === 2) ownerMode.value = mode.value;
+    group.replaceWith(...Array.from(group.children).slice(1));
+    updateConditionLimit();
+    ownerMode.focus();
+    applyFilters();
+  }));
   if (nested) header.append(conditionButton('删除条件组', '\ue872', () => {
     const parent = group.parentElement;
     group.remove();
@@ -1274,7 +1279,7 @@ function updateConditionLimit() {
   const rowsFull = conditionRowsFull();
   const groupsFull = groups.length > maxConditionRows;
   for (const button of list.querySelectorAll('.condition-add')) button.disabled = rowsFull;
-  for (const button of list.querySelectorAll('.condition-add-group, .condition-wrap')) button.disabled = groupsFull;
+  for (const button of list.querySelectorAll('.condition-add-group')) button.disabled = groupsFull;
   for (const button of list.querySelectorAll('.condition-group-next')) {
     button.disabled = groupsFull || !button.closest('.condition').nextElementSibling?.matches('.condition');
   }

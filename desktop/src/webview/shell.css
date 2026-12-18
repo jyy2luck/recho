@@ -582,7 +582,6 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .condition label { display: flex; gap: 2px; align-items: center; white-space: nowrap; }
 .condition label:has(input:disabled), .workspace-highlight-row label:has(input:disabled) { color: var(--muted); }
 .condition-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 5px; }
-.condition-wrap { height: 26px; }
 .condition-button { width: 28px; height: 26px; border-color: var(--line); background: var(--chrome); }
 .condition-add-group, .condition-group-next { position: relative; }
 .condition-add-group::before, .condition-group-next::before {
