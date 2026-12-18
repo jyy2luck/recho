@@ -124,7 +124,6 @@ enum HostCommand {
 enum SettingsLocation {
     Data,
     Project,
-    Docs,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -779,7 +778,6 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                 let target = match location {
                     SettingsLocation::Data => directory.as_os_str(),
                     SettingsLocation::Project => OsStr::new("https://github.com/jyy2luck/recho"),
-                    SettingsLocation::Docs => OsStr::new("https://github.com/jyy2luck/recho#开始抓包"),
                 };
                 if let Err(message) = crate::platform::open_default(target) {
                     deliver(&webview, &Message::Error { message, request: None });

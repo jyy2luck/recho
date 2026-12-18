@@ -138,12 +138,26 @@
     </div>
     <div class="settings-row">
       <button type="button" data-location="project">项目主页</button>
-      <button type="button" data-location="docs">使用文档</button>
+      <button type="button" id="open-user-guide">使用文档</button>
     </div>
     <details>
       <summary>Geist 字体许可证</summary>
       <pre class="font-license">{geist_license}</pre>
     </details>
+  </template>
+  <template id="user-guide">
+    <div>
+      <strong>开始抓包</strong>
+      <p>在工作台点击「调试」，或按 <kbd data-key="G"></kbd>。在「设置 → 连接与代理」查看地址和端口，启用系统代理，或在测试客户端手动设置 HTTP 代理。</p>
+      <strong>查看手机上的 HTTPS 请求</strong>
+      <p>让手机和电脑连接同一局域网。在证书引导中选择手机系统，按提示设置 Wi-Fi 代理、安装并信任 CA，再扫码验证。测试完成后恢复手机原来的代理设置。</p>
+      <strong>筛选与查看请求</strong>
+      <p>在搜索框输入域名或路径，或打开「条件筛选」组合多个条件。选中一条记录，在请求体和响应体中切换 Raw、JSON、Tree 或 Hex 视图。</p>
+      <strong>创建 API 请求</strong>
+      <p>按 <kbd data-key="T"></kbd> 新建 HTTP 请求。选择方法，填写 URL，按需添加参数、请求头和请求体，再点击「发送」。</p>
+      <strong>保存与清理</strong>
+      <p>开启无痕模式后，新抓包仅保留在内存中。关闭后，后续抓包会自动保存到历史记录。在「设置 → 抓包与存储」调整保留时间。「释放空闲空间」会保留现有历史记录。</p>
+    </div>
   </template>
   <dialog id="shell-dialog" aria-labelledby="shell-dialog-title">
     <form method="dialog">

@@ -161,6 +161,11 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
   for (const button of page.querySelectorAll("[data-location]")) {
     button.addEventListener("click", () => send({type: "settings_location", location: button.dataset.location}));
   }
+  element("open-user-guide").onclick = () => {
+    const guide = element("user-guide").content.cloneNode(true);
+    for (const key of guide.querySelectorAll("kbd")) key.textContent = shortcutLabel(key.dataset.key);
+    dialog("使用文档", guide);
+  };
   clearCache.addEventListener("click", () => maintainData("clear_cache"));
   resetApp.addEventListener("click", () => maintainData("reset_app"));
   portButton.addEventListener("click", openPort);
