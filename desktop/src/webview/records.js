@@ -1621,7 +1621,7 @@ function initializeRecords({send, dialog, openTab}) {
   function drawHttpSettings(state, panel, raw) {
     if (raw === true) {
       bound(state, panel, '校验 TLS 证书', 'verifyTLS', 'checkbox');
-      bound(state, panel, '自动归档到历史', 'autoSaveHistory', 'checkbox');
+      bound(state, panel, '自动存储到历史', 'autoSaveHistory', 'checkbox');
       const timeout = bound(state, panel, '超时（秒）', 'timeout', 'number');
       timeout.min = .05;
       timeout.max = 3600;

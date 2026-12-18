@@ -1,5 +1,4 @@
 use super::{
-    capture_spaces::{CAPTURE_ARCHIVE_INTERVALS, CaptureSaveMode, LIVE_CAPTURE_LIMITS},
     platform::{CertificateFormat, ProxyProtocol},
     rules_ui::RuleCategory,
     theme::{Appearance, Theme, ThemeColor},
@@ -80,11 +79,8 @@ pub(super) enum Action {
     ThemeColor(ThemeColor),
     Appearance(Appearance),
     ToggleCapture,
-    ArchiveCaptures,
+    CaptureSettings,
     Clear,
-    CaptureSaveMode(CaptureSaveMode),
-    LiveCaptureLimit(usize),
-    CaptureArchiveInterval(u64),
     Rules(RuleCategory),
     Network(NetworkSection),
     Highlights,
@@ -100,7 +96,6 @@ pub(super) enum Action {
 
 struct MenuTargetState {
     items: RefCell<Vec<(Action, Retained<NSMenuItem>)>>,
-    capture_interval_item: RefCell<Option<Retained<NSMenuItem>>>,
     dispatch: Box<dyn Fn(Action)>,
 }
 
@@ -148,7 +143,6 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     });
     let target = RechoMenuTarget::alloc(mtm).set_ivars(MenuTargetState {
         items: RefCell::new(Vec::new()),
-        capture_interval_item: RefCell::new(None),
         dispatch,
     });
     // NSObject's init takes no parameters and initializes the allocated subclass.
@@ -190,9 +184,6 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
                 | Action::Sidebar
                 | Action::ThemeColor(_)
                 | Action::Appearance(_)
-                | Action::CaptureSaveMode(_)
-                | Action::LiveCaptureLimit(_)
-                | Action::CaptureArchiveInterval(_)
         ) && let [Some(unchecked), Some(checked)] = &checkbox_images
         {
             item.setOffStateImage(Some(unchecked));
@@ -286,33 +277,8 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     }
     let debug = top(mtm, &menu, "调试");
     add(&debug, "启动调试", "g", Action::ToggleCapture);
-    add(&debug, "归档捕获", "", Action::ArchiveCaptures);
     add(&debug, "清空捕获", "r", Action::Clear);
-    let capture = top(mtm, &debug, "抓包保存");
-    for mode in CaptureSaveMode::ALL {
-        add(&capture, mode.label(), "", Action::CaptureSaveMode(mode));
-    }
-    sep(&capture);
-    let limit = top(mtm, &capture, "实时列表上限");
-    for value in LIVE_CAPTURE_LIMITS {
-        add(
-            &limit,
-            &format!("{value} 条"),
-            "",
-            Action::LiveCaptureLimit(value),
-        );
-    }
-    let interval = top(mtm, &capture, "自动归档间隔");
-    *target.ivars().capture_interval_item.borrow_mut() =
-        capture.itemAtIndex(capture.numberOfItems() - 1);
-    for seconds in CAPTURE_ARCHIVE_INTERVALS {
-        add(
-            &interval,
-            &format!("{seconds} 秒"),
-            "",
-            Action::CaptureArchiveInterval(seconds),
-        );
-    }
+    add(&debug, "抓包与存储", "", Action::CaptureSettings);
     sep(&debug);
     add(&debug, "自动高亮", "", Action::Highlights);
     add(&debug, "断点", "", Action::Rules(RuleCategory::Breakpoint));
@@ -378,15 +344,11 @@ pub(super) struct WebState {
     proxy: bool,
     proxy_pending: bool,
     preferences: Option<crate::platform::ProxyPreferences>,
-    archive: bool,
     clear: bool,
     selected: bool,
     save: bool,
     close: bool,
     sidebar: bool,
-    mode: String,
-    limit: usize,
-    interval: u64,
     theme: Theme,
 }
 
@@ -395,12 +357,8 @@ pub(super) fn update_webview(state: WebState) {
         let Some(target) = target.as_ref() else {
             return;
         };
-        if let Some(item) = target.ivars().capture_interval_item.borrow().as_ref() {
-            item.setEnabled(state.ready && state.mode == "automatic");
-        }
         for &(action, ref item) in target.ivars().items.borrow().iter() {
             let enabled = match action {
-                Action::ArchiveCaptures => state.archive,
                 Action::CopyUrl | Action::ExportHar => state.selected,
                 Action::Clear => state.clear,
                 Action::Save => state.save,
@@ -410,7 +368,6 @@ pub(super) fn update_webview(state: WebState) {
                     state.preferences.is_some() && protocol.supported()
                 }
                 Action::ProxyAuto => state.preferences.is_some(),
-                Action::CaptureArchiveInterval(_) => state.ready && state.mode == "automatic",
                 Action::Http
                 | Action::Raw
                 | Action::WebSocket
@@ -422,8 +379,7 @@ pub(super) fn update_webview(state: WebState) {
                 | Action::Certificates(_)
                 | Action::ExportCertificate(_)
                 | Action::Highlights
-                | Action::CaptureSaveMode(_)
-                | Action::LiveCaptureLimit(_) => state.ready,
+                | Action::CaptureSettings => state.ready,
                 _ => true,
             };
             item.setEnabled(enabled);
@@ -438,9 +394,6 @@ pub(super) fn update_webview(state: WebState) {
                 Action::Sidebar => state.sidebar,
                 Action::ThemeColor(color) => state.theme.color == color,
                 Action::Appearance(appearance) => state.theme.appearance == appearance,
-                Action::CaptureSaveMode(_) => action.webview().1 == state.mode,
-                Action::LiveCaptureLimit(value) => value == state.limit,
-                Action::CaptureArchiveInterval(value) => value == state.interval,
                 _ => false,
             };
             item.setState(isize::from(checked));
@@ -481,7 +434,7 @@ impl Action {
             Self::McpTokens => "tokens",
             Self::Sidebar => "sidebar",
             Self::ToggleCapture => "capture",
-            Self::ArchiveCaptures => "archive",
+            Self::CaptureSettings => "capture-settings",
             Self::Clear => "clear",
             Self::Highlights => "highlights",
             Self::SystemProxy => "system-proxy",
@@ -497,18 +450,6 @@ impl Action {
             Self::RuleTemplates => return ("page", json!("templates")),
             Self::ThemeColor(color) => return ("theme-color", json!(color)),
             Self::Appearance(appearance) => return ("theme-appearance", json!(appearance)),
-            Self::CaptureSaveMode(mode) => {
-                return (
-                    "capture-mode",
-                    json!(match mode {
-                        CaptureSaveMode::Manual => "manual",
-                        CaptureSaveMode::Automatic => "automatic",
-                        CaptureSaveMode::Incognito => "incognito",
-                    }),
-                );
-            }
-            Self::LiveCaptureLimit(value) => return ("capture-limit", json!(value)),
-            Self::CaptureArchiveInterval(value) => return ("capture-interval", json!(value)),
             Self::Rules(category) => match category {
                 RuleCategory::Rewrite => "rewrite",
                 RuleCategory::Script => "script",

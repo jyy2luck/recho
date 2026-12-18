@@ -69,6 +69,18 @@
       <h2 id="settings-storage-title" tabindex="-1">抓包与存储</h2>
       <div class="settings-group-content">
         <div class="settings-data-action">
+          <label for="live-limit">实时列表上限<p class="settings-note">实时列表最多保留的请求数量</p></label>
+          <select id="live-limit" disabled></select>
+        </div>
+        <div class="settings-data-action">
+          <label for="save-interval">自动存储间隔<p class="settings-note">分批写入历史记录的最长等待时间，无痕模式下不生效</p></label>
+          <select id="save-interval" disabled></select>
+        </div>
+        <div class="settings-data-action">
+          <label for="history-retention">历史记录保留时间<p class="settings-note">自动清理超过保留时间的记录</p></label>
+          <select id="history-retention" disabled><option value="3">3 天</option><option value="7">7 天</option><option value="30">30 天</option><option value="0">永久保留</option></select>
+        </div>
+        <div class="settings-data-action">
           <div><strong>历史库占用</strong><p class="settings-note" id="history-size" role="status"></p></div>
           <button type="button" id="history-compact" disabled>释放空闲空间</button>
         </div>

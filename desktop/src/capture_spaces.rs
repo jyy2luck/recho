@@ -48,33 +48,6 @@ fn deserialize_selection<'de, D: serde::Deserializer<'de>>(
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CaptureSaveMode {
-    Manual,
-    Automatic,
-    Incognito,
-}
-
-impl CaptureSaveMode {
-    pub(super) const ALL: [Self; 3] = [Self::Manual, Self::Automatic, Self::Incognito];
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Manual => "手动归档",
-            Self::Automatic => "自动归档",
-            Self::Incognito => "无痕抓包",
-        }
-    }
-
-    pub(super) fn description(self) -> &'static str {
-        match self {
-            Self::Manual => "点击归档按钮才会保存当前捕获。超限时清理最旧的已完成记录。",
-            Self::Automatic => "抓包期间分批保存到历史。",
-            Self::Incognito => "实时抓包记录仅保存在内存中，不归档到磁盘。",
-        }
-    }
-}
-
 pub(super) struct Spaces {
     path: PathBuf,
     pub items: BTreeMap<String, Space>,

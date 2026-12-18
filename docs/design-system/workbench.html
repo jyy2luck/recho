@@ -831,7 +831,6 @@ const seed = [
   id, method, path, host: service + ".recho.test", code, time, size,
   app: id % 6 === 3 ? "命令行" : "浏览器"
 }));
-const workflows = ["手动归档", "自动归档", "无痕抓包"];
 const protocols = ["HTTP", "HTTP 报文", "WebSocket", "gRPC", "Protobuf 规范", "临时捕获"];
 const ruleGroups = ["开发环境", "模拟响应"];
 const exampleCollections = [
@@ -853,7 +852,7 @@ let running = true;
 let railExpanded = false;
 let systemProxy = false;
 let port = 9090;
-let mode = workflows[0];
+let mode = "无痕模式";
 let serial = 0;
 let rulesTab = "Rules";
 let group = 0;
@@ -1002,13 +1001,12 @@ function renderCapture(target, tab) {
         ${button(running ? "暂停" : "开始调试", 'class="primary run" data-command="run"', running ? "pause" : "play_arrow")}
         <label class="capture-search">${icon("search", true)}<input data-capture-search type="search" placeholder="搜索请求、方法、状态" aria-label="搜索请求、方法、状态" value="${esc(tab.query)}"></label>
         ${popup("quick-filter-" + key, icon("filter_list", true) + (tab.filter ? `<span class="filter-value">${tab.filter}xx</span>` : ""), '<p class="popover-label">按状态码筛选</p>' + ["全部状态", "2xx", "3xx", "4xx", "5xx"].map((name, index) => button(name, `data-filter="${index ? index + 1 : ""}"`)).join(""), "capture-filter", "条件筛选")}
-        ${popup("save-mode-" + key, `<span>${mode}</span>${icon("expand_more", true)}`, workflows.map((item) => button(item, `data-mode="${item}"`)).join(""), "capture-save", "抓包保存")}
+        <button role="switch" aria-checked="${mode === '无痕模式'}" data-mode="${mode === '无痕模式' ? '自动存储' : '无痕模式'}">无痕模式 ${mode === '无痕模式' ? '开' : '关'}</button>
         <div class="detail-position" role="group" aria-label="详情位置">
           ${[["right", "详情在右侧"], ["bottom", "详情在下方"]].map(([side, label]) =>
             button('<span class="detail-position-icon" aria-hidden="true"></span>',
               `data-dock="${side}" aria-pressed="${dock === side}" aria-label="${label}" title="${label}"`)).join("")}
         </div>
-        ${iconButton("archive", "归档捕获", 'data-command="archive"').replace("icon-button", "icon-button archive")}
         ${iconButton("delete_outline", "清空捕获", 'data-command="clear"')}
       </div>
       <div class="table-wrap">${rowTable(rows, tab)}</div>
@@ -1363,12 +1361,6 @@ const commands = {
     const tab = opened.get(current);
     const row = tab.rows.find((item) => item.id === tab.selected);
     if (row) newTab(0, row);
-  },
-  archive: () => {
-    const tab = opened.get(current);
-    if (!tab.rows.length) return note("暂无可归档的捕获记录");
-    archived.push(tab.rows.length);
-    note("已归档 " + tab.rows.length + " 条示例记录");
   },
   clear: () => {
     const tab = opened.get(current);

@@ -161,7 +161,7 @@ try:
 
     initial = api("/state")
     settings = api("/settings")
-    assert settings["autoSaveCaptures"] is False and settings["incognito"] is False
+    assert settings["autoSaveCaptures"] is False and settings["incognito"] is True
     assert settings["liveCaptureLimit"] == 1500
     assert settings["captureArchiveIntervalSecs"] == 10
     port = initial["proxyPort"]
@@ -213,45 +213,15 @@ try:
     wait_for(lambda: not api("/state")["sessions"] and "共 0 项" in tree())
 
     phase = "capture_controls"
-    ui("press", "抓包保存")
-    click_prefix("实时列表上限")
-    row_options = {f"{count} 条" for count in (500, 1000, 1500, 2000, 2500, 3000)}
-    wait_for(lambda: row_options <= menu_choices())
-    ui("click-text", "500 条")
-    wait_for(lambda: api("/settings")["liveCaptureLimit"] == 500)
-    interval_options = {f"{seconds} 秒" for seconds in (5, 10, 20, 30, 60)}
-    ui("press", "抓包保存")
-    assert interval_options.isdisjoint(menu_choices())
-    ui("click-text", "自动归档")
-    wait_for(lambda: api("/settings")["autoSaveCaptures"])
-    ui("press", "抓包保存")
-    click_prefix("自动归档间隔")
-    wait_for(lambda: interval_options <= menu_choices())
-    ui("click-text", "5 秒")
-    wait_for(lambda: api("/settings")["captureArchiveIntervalSecs"] == 5)
-    ui("press", "抓包保存")
-    ui("click-text", "无痕抓包")
-    wait_for(lambda: api("/settings")["incognito"])
-    assert not api("/settings")["autoSaveCaptures"]
+    assert api("/settings")["incognito"]
     proxy("/private", b"incognito")
     wait_for(lambda: "/private" in tree())
-    ui("press", "抓包保存")
-    assert interval_options.isdisjoint(menu_choices())
-    ui("key", 53)
-    assert any("归档捕获" in labels(node) and node.get("AXEnabled") in ("0", "false") for node in window_nodes())
     assert history_count() == 0 and api("/state")["sessions"]
-    ui("key", 7, "ctrl")  # Ctrl+X clears live captures.
+    ui("key", 7, "ctrl")
     wait_for(lambda: not api("/state")["sessions"])
-    assert history_count() == 0
-    ui("press", "抓包保存")
-    ui("click-text", "手动归档")
-    wait_for(lambda: not api("/settings")["incognito"])
-    report["capture_controls"] = {
-        "manual_by_default": True,
-        "row_and_interval_presets": True,
-        "auto_and_incognito_modes": True,
-        "incognito_archive_disabled": True,
-    }
+    ui("press", "无痕模式")
+    wait_for(lambda: api("/settings")["autoSaveCaptures"] and not api("/settings")["incognito"])
+    report["capture_controls"] = {"incognito_by_default": True, "auto_and_incognito_modes": True}
     print("Capture mode and settings controls passed", flush=True)
 
     text = ("webview-start\n" + ("abcdefghijklmnopqrstuvwxyz0123456789" * 2 + "\n") * 1100 + "中文正文\nwebview-tail-END\n").encode()
@@ -375,13 +345,10 @@ try:
     ui("key", 5, "ctrl")
     wait_for(lambda: api("/state")["running"])
     screenshot("resumed")
-    assert history_count() == 0
-    ui("press", "归档捕获")
-    wait_for(lambda: history_count() == 3)
+    wait_for(lambda: history_count() == 3, timeout=20)
     assert len(api("/state")["sessions"]) == 3
-    ui("press", "归档捕获")
-    wait_for(lambda: "没有新增归档" in tree())
-    assert history_count() == 3
+    ui("press", "无痕模式")
+    wait_for(lambda: api("/settings")["incognito"])
     proxy("/discard", b"unarchived")
     wait_for(lambda: len(api("/state")["sessions"]) == 4)
     ui("key", 7, "ctrl")

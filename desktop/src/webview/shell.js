@@ -7,10 +7,12 @@ const quickGroups = [
   ['content', [['json', 'JSON'], ['xml', 'XML'], ['text/plain', '文本'], ['html', 'HTML'], ['javascript', 'JS'], ['image/', '图片'], ['video/', '媒体'], ['binary', '二进制']]],
   ['status', ['1xx', '2xx', '3xx', '4xx', '5xx']],
 ];
-const archiveModes = ['manual', 'automatic', 'incognito'].map((mode, index) => [mode, ...captureModeLabels[index]]);
 const saveModeButton = byId('save-mode');
-const saveModeMenu = byId('capture-save-menu');
-const captureSave = saveModeButton.parentElement;
+const liveLimit = byId('live-limit');
+const saveInterval = byId('save-interval');
+const historyRetention = byId('history-retention');
+for (const limit of captureLimits) liveLimit.add(new Option(limit + ' 条', limit));
+for (const seconds of captureIntervals) saveInterval.add(new Option(seconds + ' 秒', seconds));
 const quick = {};
 const groups = new Map([['default', { name: '调试', rows: new Map(), paths: new Map() }]]);
 const history = { request: 0, date: null, offset: 0, days: [], hasMore: false, loading: false, deleting: false, tabs: new Map(), selected: new Set(), anchor: null };
@@ -401,12 +403,11 @@ function syncNativeMenu() {
   const state = {
     ready: Boolean(status), running: Boolean(status?.running), proxy: Boolean(status?.system_proxy),
     proxy_pending: Boolean(status?.system_proxy_pending), preferences: status?.proxy_preferences ?? null,
-    archive: !document.querySelector('[data-action="archive"]').disabled, selected: selectedCount > 0,
+    selected: selectedCount > 0,
     clear: Boolean(status && selectedTab()?.startsWith('capture:') && !modal),
     save: Boolean(rules?.ruleSave || composer),
     close: Boolean(modal || selectedTab() !== defaultTab),
-    sidebar: sidebarVisible, mode: captureMode(), limit: status?.live_capture_limit ?? 1500,
-    interval: status?.archive_interval ?? 10, theme,
+    sidebar: sidebarVisible, theme,
   };
   const signature = JSON.stringify(state);
   if (signature !== menuState) {
@@ -957,7 +958,7 @@ function renderMenus() {
     ['编辑', [['copy-url', '复制所选 URL']]],
     ['视图', ['capture', ...Object.keys(navigationEntries), 'settings'].map(id => ['page', navigationEntries[id]?.[0] ?? pageNames[id], id]).concat([['sidebar', '显示侧边栏']])],
     ['工具', [['library', '书签与对比池'], ['proxy_terminal', '代理终端'], ['codec', '编码与格式化'], ['mcp', 'MCP'], ['tokens', '访问令牌']]],
-    ['调试', [['capture', '开始／停止调试'], ['archive', '归档捕获'], ['clear', '清空捕获'], ['capture-settings', '抓包保存设置'],
+    ['调试', [['capture', '开始／停止调试'], ['clear', '清空捕获'], ['capture-settings', '抓包与存储'],
       ['highlights', '自动高亮'], ['breakpoint', '断点'], ['report_server', '报告服务器']]],
     ['代理', [['connection', '连接设置'], ['system-proxy', '系统代理'], ['restore-proxy', '恢复系统代理'],
       ...[['http', 'HTTP'], ['https', 'HTTPS'], ['socks', 'SOCKS5'], ['auto', '随调试启动启用系统代理']].map(([key, label]) => ['proxy-preference', label, key]),
@@ -1008,52 +1009,6 @@ function closeMenus(target = null) {
   for (const menu of document.querySelectorAll(openDetailsMenus)) {
     if (!menu.contains(target)) menu.open = false;
   }
-}
-function captureMode() {
-  return status?.incognito ? 'incognito' : status?.auto_save_captures ? 'automatic' : 'manual';
-}
-function closeCaptureSaveMenu(restoreFocus = false) {
-  saveModeMenu.hidden = true;
-  saveModeButton.setAttribute('aria-expanded', 'false');
-  if (restoreFocus) saveModeButton.focus();
-}
-window.addEventListener('resize', () => closeCaptureSaveMenu());
-function openCaptureSaveMenu() {
-  const mode = captureMode();
-  const setting = (control, selected, description) => {
-    control.setAttribute('aria-pressed', selected);
-    if (description) control.title = description;
-    return control;
-  };
-  const modes = archiveModes.map(([value, label, description]) =>
-    setting(button(label, 'capture-mode', value), value === mode, description));
-  saveModeMenu.replaceChildren(...modes, make('hr'));
-  for (const [action, label, values, current, unit, description, enabled] of [
-    ['capture-limit', '实时列表上限', captureLimits, status.live_capture_limit, '条', '超过上限后批量处理最早的已完成记录。', true],
-    ['capture-interval', '自动归档间隔', captureIntervals, status.archive_interval, '秒',
-      mode === 'automatic' ? '自动归档等待成批保存的最长时间，达到批量上限时提前保存。' : '切换到自动归档模式即可调整。', mode === 'automatic'],
-  ]) {
-    const caption = `${label} · ${current} ${unit}`;
-    if (enabled) {
-      const options = make('details');
-      const summary = make('summary', caption);
-      summary.title = description;
-      const choices = make('div', '', 'capture-save-choices');
-      for (const value of values) choices.append(setting(button(`${value} ${unit}`, action, value), value === current));
-      options.append(summary, choices);
-      saveModeMenu.append(options);
-    } else {
-      const disabled = make('button', caption);
-      disabled.type = 'button';
-      disabled.disabled = true;
-      disabled.title = description;
-      saveModeMenu.append(disabled);
-    }
-  }
-  saveModeMenu.style.maxHeight = `${Math.max(0, innerHeight - saveModeButton.getBoundingClientRect().bottom - 5)}px`;
-  saveModeMenu.hidden = false;
-  saveModeButton.setAttribute('aria-expanded', 'true');
-  modes.find(control => control.dataset.value === mode)?.focus();
 }
 function renderQuickFilters() {
   const root = byId('quick-filters');
@@ -1807,7 +1762,6 @@ function updateActions() {
   const selected = focusedCaptures()?.getSelected() ?? [];
   const hasSelection = selected.length > 0;
   const checks = {
-    archive: status && live && !status.incognito && ensureGroup(id).rows.size > 0,
     clear: status && live,
     'copy-url': hasSelection,
     'export-har': hasSelection && selected.every(row => !row.incognito),
@@ -1827,8 +1781,8 @@ function updateActions() {
   for (const [name, enabled] of Object.entries(checks)) {
     for (const action of document.querySelectorAll(`[data-action="${name}"]`)) action.disabled = !enabled;
   }
-  saveModeButton.disabled = !status?.port;
-  byId('history-retention').disabled = !status || history.deleting;
+  liveLimit.disabled = saveInterval.disabled = saveModeButton.disabled = !status?.port;
+  historyRetention.disabled = !status || history.deleting;
   byId('status-count').hidden = !isTrafficTab(selectedTab());
   const evictions = byId('capture-evictions');
   evictions.hidden = page !== 'capture' || !status?.capture_evictions;
@@ -1858,10 +1812,11 @@ function renderProxy() {
   }
   const captureMenu = byId('menus').querySelector('[data-action="capture"]');
   captureMenu.textContent = status.running ? '停止调试   Ctrl+G' : '启动调试   Ctrl+G';
-  const [, label, description] = archiveModes.find(([mode]) => mode === captureMode());
-  saveModeButton.querySelector('span').textContent = label;
-  saveModeButton.title = description;
-  byId('history-retention').value = String(status.retention_days);
+  saveModeButton.setAttribute('aria-checked', status.incognito);
+  saveModeButton.title = status.incognito ? '新抓包仅保留在内存中' : '新抓包自动存入历史记录';
+  liveLimit.value = status.live_capture_limit;
+  saveInterval.value = status.archive_interval;
+  historyRetention.value = status.retention_days;
   updateActions();
 }
 function loadHistory(offset = 0) {
@@ -1872,7 +1827,7 @@ function loadHistory(offset = 0) {
   storeHistoryTab();
   history.loading = true;
   history.hasMore = false;
-  byId('history-page').textContent = '正在读取归档…';
+  byId('history-page').textContent = '正在读取历史记录…';
   updateActions();
   send({
     type: 'history', request: ++history.request, date: history.date, offset, query: byId('traffic-search').value.trim(),
@@ -1987,26 +1942,9 @@ function navigate(next) {
   }
   return openWorkbenchTab('page', next);
 }
-function captureSettings(mode = captureMode()) {
-  const list = make('div', '', 'preference-list');
-  const fields = [
-    ['抓包保存', selectOptions(archiveModes, mode)],
-    ['实时列表上限', selectOptions(captureLimits.map(value => [value, `${value} 条`]), status?.live_capture_limit ?? 1500)],
-    ['自动归档间隔', selectOptions(captureIntervals.map(value => [value, `${value} 秒`]), status?.archive_interval ?? 10)],
-  ];
-  for (const [name, control] of fields) {
-    const label = make('label', name);
-    label.append(control);
-    list.append(label);
-  }
-  const [save, limit, interval] = fields.map(([, control]) => control);
-  const syncInterval = () => { interval.disabled = save.value !== 'automatic'; };
-  save.addEventListener('change', syncInterval);
-  syncInterval();
-  dialog('抓包保存', list, () => changeSave(save.value, Number(limit.value), Number(interval.value)), '保存');
-}
-function changeSave(mode, limit = status?.live_capture_limit ?? 1500, interval = status?.archive_interval ?? 10) {
-  send({type: 'capture_settings', mode, limit, interval});
+function changeSave(incognito) {
+  send({type: 'capture_settings', mode: incognito ? 'incognito' : 'automatic',
+    limit: Number(liveLimit.value), interval: Number(saveInterval.value)});
 }
 function openRepeat(rows) {
   const fields = make('div', '', 'workspace-editor');
@@ -2100,15 +2038,12 @@ function action(name, value, target, event) {
     case 'system-proxy': if (status) send({ type: 'system_proxy', enabled: !status.system_proxy && !status.system_proxy_pending }); return;
     case 'proxy-preference': return settings.togglePreference(value);
     case 'restore-proxy': return send({ type: 'system_proxy', enabled: false });
-    case 'archive':
-      if (selectedTab().startsWith('capture:') && status && !status.incognito) return send({type: 'archive'});
-      return;
     case 'clear':
       if (selectedTab().startsWith('capture:')) return clearGroup(readTab(selectedTab())[1]);
       return;
     case 'clear-group': return clearGroup(value);
     case 'rename-group': return renameGroup(value);
-    case 'capture-settings': return captureSettings();
+    case 'capture-settings': return settings.open('storage');
     case 'quick':
       if (value) quick[target.dataset.filter] = quick[target.dataset.filter] === value ? '' : value;
       else for (const key of Object.keys(quick)) delete quick[key];
@@ -2145,11 +2080,6 @@ function action(name, value, target, event) {
     }
     case 'theme-color': return setThemePreference('color', value);
     case 'theme-appearance': return setThemePreference('appearance', value);
-    case 'capture-mode': if (status) return changeSave(value); return;
-    case 'capture-limit': if (status) return changeSave(captureMode(), Number(value)); return;
-    case 'capture-interval':
-      if (status?.auto_save_captures && !status.incognito) return changeSave('automatic', status.live_capture_limit, Number(value));
-      return;
     case 'certificate': return certificates.open(value === 'details' ? 'details' : 'local');
     case 'certificate-device': return certificates.open(value);
     case 'export-ca': return certificates.open('exports');
@@ -2221,7 +2151,6 @@ function importClipboard(message) {
 
 document.addEventListener('pointerdown', event => {
   if (!event.target.closest('#window-drag')) closeMenus(event.target);
-  if (!saveModeMenu.hidden && !captureSave.contains(event.target)) closeCaptureSaveMenu();
   if (!captureTabMenu.contains(event.target)) closeCaptureTabMenu();
 }, true);
 document.addEventListener('click', event => {
@@ -2238,10 +2167,6 @@ document.addEventListener('click', event => {
   else if (control?.dataset.page) navigate(control.dataset.page, control.dataset.page === 'capture');
   else if (control?.dataset.action) action(control.dataset.action, control.dataset.value, control, event);
   closeMenus(event.target);
-  const choseCaptureSetting = saveModeMenu.contains(control);
-  if (!saveModeMenu.hidden && (choseCaptureSetting || !captureSave.contains(event.target))) {
-    closeCaptureSaveMenu(choseCaptureSetting);
-  }
 });
 byId('window-drag').addEventListener('mousedown', event => {
   if (event.button !== 0 || event.detail !== 1) return;
@@ -2290,11 +2215,10 @@ document.addEventListener('keydown', event => {
     }
   }
   if (event.key === 'Escape') {
-    const menuOpen = document.querySelector(openDetailsMenus) || !saveModeMenu.hidden;
+    const menuOpen = document.querySelector(openDetailsMenus);
     const railMenu = document.activeElement.closest('#rail > .chrome-menu[open]');
     closeMenus();
     railMenu?.querySelector('summary').focus();
-    if (!saveModeMenu.hidden) closeCaptureSaveMenu(true);
     if (!event.defaultPrevented && !menuOpen && !document.querySelector('dialog[open]') && closeInspector()) {
       event.preventDefault();
     }
@@ -2359,14 +2283,9 @@ byId('traffic-search').addEventListener('input', () => {
   if (page === 'history') scheduleConditions();
   else applyFilters(false);
 });
-saveModeButton.addEventListener('click', () => {
-  if (saveModeMenu.hidden) openCaptureSaveMenu();
-  else closeCaptureSaveMenu();
-});
-captureSave.addEventListener('focusout', event => {
-  if (event.relatedTarget && !captureSave.contains(event.relatedTarget)) closeCaptureSaveMenu();
-});
-byId('history-retention').addEventListener('change', event => {
+saveModeButton.onclick = () => changeSave(!status.incognito);
+liveLimit.onchange = saveInterval.onchange = () => changeSave(status.incognito);
+historyRetention.addEventListener('change', event => {
   const previous = status.retention_days;
   const days = Number(event.target.value);
   event.target.value = String(previous);

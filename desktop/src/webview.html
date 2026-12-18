@@ -70,11 +70,7 @@
                 <div class="capture-toolbar" aria-label="抓包操作">
                   <button data-action="capture" id="capture" disabled><i aria-hidden="true">&#xe037;</i><span>调试</span></button>
                   <input id="traffic-search" type="search" placeholder="搜索请求、方法、状态" aria-label="搜索请求、方法、状态">
-                  <div class="capture-save">
-                    <button id="save-mode" type="button" aria-label="抓包保存" aria-controls="capture-save-menu" aria-expanded="false" disabled><span>手动归档</span><i aria-hidden="true">&#xe5cf;</i></button>
-                    <div id="capture-save-menu" class="menu-items" hidden></div>
-                  </div>
-                  <button data-action="archive" title="归档捕获" aria-label="归档捕获" disabled><i aria-hidden="true">&#xe149;</i></button>
+                  <button type="button" id="save-mode" role="switch" aria-checked="true" disabled>无痕模式</button>
                   <button data-action="clear" title="清空捕获 (⇧⌘R / Ctrl+Shift+R)" aria-label="清空捕获" disabled><i aria-hidden="true">&#xe92e;</i></button>
                 </div>
                 <div class="filter-toolbar">
@@ -95,7 +91,6 @@
                 <div id="history-pagination" hidden>
                   <button data-action="history-delete" disabled>删除所选</button><button data-action="history-refresh">刷新</button>
                   <button data-action="history-prev" disabled>上一页</button><button data-action="history-next" disabled>下一页</button><span id="history-page" role="status"></span>
-                  <select id="history-retention" aria-label="设置历史记录的保留时间" disabled><option value="3">保留 3 天</option><option value="7">保留 7 天</option><option value="30">保留 30 天</option><option value="0">永久保留</option></select>
                 </div>
                 <div id="capture-split">
                   {captures_html}
@@ -162,7 +157,6 @@ const savedTheme = {theme};
 const settingsDataDirectory = {data_directory};
 const savedCaptureColumns = {capture_columns};
 const startupRuleWorkspace = window.rechoRuleWorkspace ?? {{}};
-const captureModeLabels = {capture_modes};
 const captureLimits = {capture_limits};
 const captureIntervals = {capture_intervals};
 {captures_js}

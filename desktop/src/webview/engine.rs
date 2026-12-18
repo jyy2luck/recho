@@ -36,7 +36,6 @@ pub(super) enum Command {
     Clear {
         group: Option<String>,
     },
-    Archive,
     HistoryStorage { release: bool },
     CaptureGroup {
         group: String,
@@ -288,7 +287,6 @@ pub(super) struct OriginalMessage {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum SaveMode {
-    Manual,
     Automatic,
     Incognito,
 }
@@ -581,6 +579,12 @@ async fn run(
             return;
         }
     };
+    let initial = engine.status().await;
+    if !initial.incognito && !initial.auto_save_captures
+        && let Err(message) = engine.request("PATCH", "/settings", json!({"incognito": true})).await
+    {
+        publish(Message::Error { message, request: None });
+    }
     if let Err(message) = system_proxy.recover(&engine).await {
         publish(Message::Error {
             message,
@@ -826,22 +830,6 @@ async fn run(
                         Err("请选择要移除的抓包".into())
                     } else {
                         engine.discard_captures(&target, Some(&ids)).map(|_| ())
-                    }
-                }
-                Some(Command::Archive) => {
-                    let status = engine.status().await;
-                    if status.incognito {
-                        Err("无痕模式的捕获不会归档".into())
-                    } else {
-                        engine.archive_captures(&status.group, None).await.map(|(saved, skipped)| {
-                            let message = match (saved, skipped) {
-                                (0, 0) => "当前没有可归档的捕获".into(),
-                                (0, skipped) => format!("没有新增归档，已跳过 {skipped} 条"),
-                                (saved, 0) => format!("已归档 {saved} 条"),
-                                (saved, skipped) => format!("已归档 {saved} 条，已跳过 {skipped} 条"),
-                            };
-                            publish(Message::Notice { message });
-                        })
                     }
                 }
                 Some(Command::History { request, date, offset, query, conditions, quick }) => {

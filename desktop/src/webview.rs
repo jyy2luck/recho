@@ -9,7 +9,7 @@ mod toolbox_media;
 
 use crate::{
     capture_spaces::{
-        CAPTURE_ARCHIVE_INTERVALS, CaptureSaveMode, LIVE_CAPTURE_LIMITS, Space, Spaces,
+        CAPTURE_ARCHIVE_INTERVALS, LIVE_CAPTURE_LIMITS, Space, Spaces,
     },
     search_presets::{SearchPresets, WebPresetAction},
     theme::Theme,
@@ -304,10 +304,6 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>, directory: &Path) -> Str
         geist_license = include_str!("../assets/fonts/Geist-OFL.txt")
             .replace('&', "&amp;")
             .replace('<', "&lt;"),
-        capture_modes = serde_json::to_string(
-            &CaptureSaveMode::ALL.map(|mode| (mode.label(), mode.description()))
-        )
-        .expect("capture mode labels serialize"),
         capture_limits =
             serde_json::to_string(&LIVE_CAPTURE_LIMITS).expect("capture limits serialize"),
         capture_intervals =
