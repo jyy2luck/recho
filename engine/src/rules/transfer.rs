@@ -582,11 +582,11 @@ fn affected_by_value(
             }
         }
     }
-    let qualified = crate::whistle::qualified_value_name(&incoming.group, &incoming.name);
-    let absolute = crate::whistle::absolute_value_name(&incoming.group, &incoming.name);
+    let qualified = crate::text_rules::qualified_value_name(&incoming.group, &incoming.name);
+    let absolute = crate::text_rules::absolute_value_name(&incoming.group, &incoming.name);
     for file in imported_files {
         for (number, line) in file.text.lines().enumerate() {
-            if crate::whistle::rule_tokens(line)
+            if crate::text_rules::rule_tokens(line)
                 .filter_map(|token| token.split_once("://"))
                 .any(|(_, operand)| {
                     let key = operand

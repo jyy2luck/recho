@@ -18,9 +18,9 @@ mod server;
 mod settings;
 mod storage;
 mod system_proxy;
+mod text_rules;
 mod ui_bridge;
 mod websocket;
-mod whistle;
 mod wire;
 
 mod android_vpn;

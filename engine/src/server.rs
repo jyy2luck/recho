@@ -46,7 +46,7 @@ use crate::{
     rules::{Rule, Rules},
     settings::{GatewayDecision, Mirror, Settings, SettingsStore},
     storage::{HISTORY_DATABASE, History, Recording, private_dir},
-    whistle::HostRoute,
+    text_rules::HostRoute,
     wire::{self, Error, RequestData, ResponseData, Result, from_headers, header_text, parse_url},
 };
 
@@ -110,7 +110,7 @@ fn websocket_url(url: &url::Url) -> url::Url {
 struct HttpRules {
     client_head: bool,
     legacy: Vec<Rule>,
-    files: crate::whistle::Resolved,
+    files: crate::text_rules::Resolved,
     script_context: Value,
 }
 

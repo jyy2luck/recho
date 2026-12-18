@@ -6,7 +6,7 @@ use url::Url;
 
 use super::{Action, ValueKind, ValueSources, method};
 use crate::{
-    whistle::{Pattern, rule_tokens},
+    text_rules::{Pattern, rule_tokens},
     wire::{Error, Result},
 };
 

@@ -26,7 +26,7 @@ pub use script_files::{ScriptTemplateContent, capture_script_template, template_
 use crate::{
     script_console::ScriptLog,
     storage::atomic_write,
-    whistle::{Compiled, Resolved, RewriteKind, RuleFile, Workspace},
+    text_rules::{Compiled, Resolved, RewriteKind, RuleFile, Workspace},
     wire::{
         Error, Headers, RequestData, ResponseData, Result, method, normalize_headers, parse_url,
     },
@@ -291,7 +291,7 @@ impl<'a> ValueSources<'a> {
             })
             .map(|value| value.id.as_str())
             .collect();
-        let script_ids = crate::whistle::value_names(values.iter().filter_map(|value| {
+        let script_ids = crate::text_rules::value_names(values.iter().filter_map(|value| {
             matches!(value.kind, ValueKind::Python | ValueKind::Javascript).then_some((
                 value.group.as_str(),
                 value.name.as_str(),

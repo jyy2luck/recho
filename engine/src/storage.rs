@@ -267,7 +267,7 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interceptors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rule_sources: Vec<crate::whistle::Source>,
+    pub rule_sources: Vec<crate::text_rules::Source>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_changes: Vec<crate::rules::RuleChange>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
