@@ -27,9 +27,7 @@ use crate::{
     script_console::ScriptLog,
     storage::atomic_write,
     text_rules::{Compiled, Resolved, RewriteKind, RuleFile, Workspace},
-    wire::{
-        Error, Headers, RequestData, ResponseData, Result, method, normalize_headers, parse_url,
-    },
+    wire::{Error, Headers, RequestData, ResponseData, Result, normalize_headers, parse_url},
 };
 
 pub(crate) fn redirect_request(
@@ -466,7 +464,7 @@ impl Action {
             ));
         }
         if let Some(value) = &self.method {
-            self.method = Some(method(value)?);
+            self.method = Some(crate::wire::method(value)?);
         }
         if self.path.as_ref().is_some_and(|p| {
             !p.starts_with('/')
@@ -930,12 +928,12 @@ impl Rule {
                 .any(|pattern| wildcard(pattern, &req.url))
     }
 
-    fn select_scripts(&self, url: &url::Url, method: &str, selected: &mut Vec<Rule>) {
+    fn select_scripts(&self, url: &url::Url, req: &RequestData, selected: &mut Vec<Rule>) {
         if !self.enabled {
             return;
         }
         for line in self.compiled_scripts.iter() {
-            if line.matches(url, method) {
+            if line.matches(url, req) {
                 let (request, response) = line.actions();
                 let mut selected_rule = Self::script_actions(&self.name, request, response);
                 selected_rule.id.clone_from(&self.id);
@@ -1081,7 +1079,7 @@ fn validate(values: Value) -> Result<Vec<Rule>> {
             rule.r#match.method = "*".into();
         }
         if rule.r#match.method != "*" {
-            rule.r#match.method = method(&rule.r#match.method)?;
+            rule.r#match.method = crate::wire::method(&rule.r#match.method)?;
         }
         let has_actions = rule.request.is_some() || rule.response.is_some() || rule.mock.is_some();
         if rule.script_text.is_some() && has_actions {
@@ -1794,6 +1792,16 @@ impl Rules {
         selected.append(&mut resolved.scripts);
         Ok((req, selected, resolved, files))
     }
+    pub(crate) fn needs_filter_body(&self, req: &RequestData) -> bool {
+        let saved = self.saved.lock().unwrap();
+        let (rules, files) = (&saved.rules, &saved.compiled);
+        url::Url::parse(&req.url).is_ok_and(|url| {
+            files.needs_filter_body(&url)
+                || rules
+                    .iter()
+                    .any(|r| r.enabled && r.compiled_scripts.iter().any(|l| l.needs_body(&url)))
+        })
+    }
     pub(crate) fn compiled_files(&self) -> Arc<Compiled> {
         self.saved.lock().unwrap().compiled.clone()
     }
@@ -1817,7 +1825,7 @@ impl Rules {
         let script_url = Self::script_url(&rules, &req);
         let scripts = url::Url::parse(&req.url)
             .ok()
-            .map(|url| files.matching_scripts(&url, &req.method))
+            .map(|url| files.matching_scripts(&url, &req))
             .unwrap_or_default();
         let (req, mut selected) = Self::prepare_legacy(rules, req, changes, false, script_url)?;
         selected.extend(scripts);
@@ -1844,7 +1852,7 @@ impl Rules {
         for rule in rules {
             if rule.script_text.is_some() {
                 if let Some(url) = script_url {
-                    rule.select_scripts(url, &request.method, &mut selected);
+                    rule.select_scripts(url, request, &mut selected);
                 }
             } else if rule.matches(request) || redirect_rule == Some(&rule.id) {
                 selected.push(rule);

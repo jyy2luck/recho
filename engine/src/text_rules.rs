@@ -485,14 +485,168 @@ pub(crate) struct Compiled {
     references: Vec<(Source, HashSet<(String, String)>)>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Filters {
+    include: Vec<Condition>,
+    exclude: Vec<Condition>,
+}
+
+#[derive(Clone, Debug)]
+enum Field {
+    Method,
+    Header(String),
+    Body,
+    Url,
+}
+
+#[derive(Clone, Debug)]
+struct Condition {
+    field: Field,
+    negate: bool,
+    pattern: regex::Regex,
+    method: Option<String>,
+}
+
+impl Filters {
+    pub(crate) fn add(&mut self, operation: &str, raw: &str) -> Result<()> {
+        let mut negate = false;
+        let (field, mut value) = if raw.trim_start_matches('!').starts_with(['/', '*']) {
+            (Field::Url, raw)
+        } else {
+            let (key, mut value) = raw
+                .split_once([':', '=', '.'])
+                .ok_or_else(|| Error::bad("缺少过滤条件"))?;
+            let field = match key {
+                "m" | "method" => Field::Method,
+                "b" | "body" => Field::Body,
+                "h" | "header" | "req" | "reqH" | "reqHeader" | "reqHeaders" => {
+                    negate = value.starts_with('!');
+                    let pair = value.trim_start_matches('!');
+                    let (name, v) = pair
+                        .split_once('=')
+                        .or_else(|| pair.split_once(':'))
+                        .unwrap_or((pair, ""));
+                    negate ^= name.ends_with('!');
+                    let name = name.trim_end_matches('!').to_ascii_lowercase();
+                    hyper::header::HeaderName::from_bytes(name.as_bytes()).map_err(Error::bad)?;
+                    value = v;
+                    Field::Header(name)
+                }
+                _ => return Err(Error::bad(format!("不支持的过滤条件 {key}"))),
+            };
+            (field, value)
+        };
+        if !matches!(field, Field::Header(_)) {
+            if let Some(v) = value.strip_prefix('!') {
+                negate = true;
+                value = v;
+            }
+            if value.is_empty() {
+                return Err(Error::bad("过滤条件不能为空"));
+            }
+        }
+        let mut method = None;
+        let (expr, insensitive) = if let Some((expr, flags)) = value
+            .strip_prefix('/')
+            .and_then(|v| v.rsplit_once('/'))
+            .filter(|(_, f)| matches!(*f, "" | "i"))
+        {
+            (
+                expr.replace(r"\/", "/"),
+                flags == "i" || matches!(field, Field::Method),
+            )
+        } else if matches!(field, Field::Url) {
+            let path = value.trim_start_matches('*');
+            if !path.starts_with('/') {
+                return Err(Error::bad("URL 过滤需要正则或路径"));
+            }
+            (
+                format!(
+                    r"^[^:]+://[^/]+{}",
+                    regex::escape(path)
+                        .replace(r"\*\*", ".*")
+                        .replace(r"\*", "[^/?]*")
+                ),
+                true,
+            )
+        } else if matches!(field, Field::Method) {
+            if !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err(Error::bad("方法过滤需要完整 HTTP 方法名"));
+            }
+            let name = wire::method(value)?;
+            if !negate {
+                method = Some(name.clone());
+            }
+            (format!("^{}$", regex::escape(&name)), true)
+        } else {
+            let encoded: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+            (
+                format!(
+                    "{}|{}",
+                    regex::escape(value),
+                    regex::escape(&encoded.replace('+', "%20"))
+                ),
+                true,
+            )
+        };
+        let pattern = regex::RegexBuilder::new(&expr)
+            .case_insensitive(insensitive)
+            .build()
+            .map_err(Error::bad)?;
+        let list = if operation == "includeFilter" {
+            &mut self.include
+        } else {
+            &mut self.exclude
+        };
+        list.push(Condition {
+            field,
+            negate,
+            pattern,
+            method,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn needs_body(&self) -> bool {
+        self.include
+            .iter()
+            .chain(&self.exclude)
+            .any(|c| matches!(c.field, Field::Body))
+    }
+
+    pub(crate) fn matches(&self, url: &Url, method: &str, req: Option<&RequestData>) -> bool {
+        let test = |c: &Condition| {
+            let hit = match &c.field {
+                Field::Method => c.pattern.is_match(method),
+                Field::Url => c.pattern.is_match(url.as_str()),
+                Field::Body => match req.and_then(|r| r.body.as_deref()) {
+                    Some(body) => c.pattern.is_match(body),
+                    None => return false,
+                },
+                Field::Header(name) => {
+                    let Some(req) = req else { return false };
+                    req.headers.get(name).is_some_and(|v| match v {
+                        Value::Array(list) => list
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|s| c.pattern.is_match(s)),
+                        _ => v.as_str().is_some_and(|s| c.pattern.is_match(s)),
+                    })
+                }
+            };
+            hit != c.negate
+        };
+        (self.include.is_empty() || self.include.iter().any(test)) && !self.exclude.iter().any(test)
+    }
+}
+
 #[derive(Debug)]
 struct Line {
     source: Source,
     patterns: Vec<Pattern>,
     actions: Vec<Action>,
     script: Option<Rule>,
-    include: Vec<String>,
-    exclude: Vec<String>,
+    filters: Filters,
     important: bool,
 }
 
@@ -1352,8 +1506,18 @@ impl Compiled {
                 rule_lines.push(RuleFileLine {
                     source: parsed.source.clone(),
                     patterns,
-                    include_methods: parsed.include.clone(),
-                    exclude_methods: parsed.exclude.clone(),
+                    include_methods: parsed
+                        .filters
+                        .include
+                        .iter()
+                        .filter_map(|c| c.method.clone())
+                        .collect(),
+                    exclude_methods: parsed
+                        .filters
+                        .exclude
+                        .iter()
+                        .filter_map(|c| c.method.clone())
+                        .collect(),
                     actions,
                     kinds,
                     enabled,
@@ -1426,7 +1590,7 @@ impl Compiled {
     pub(crate) fn resolve_host(&self, url: &Url, method: &str) -> Option<HostRoute> {
         self.lines
             .iter()
-            .filter(|line| line.matches(url, method))
+            .filter(|line| line.matches(url, method, None))
             .find_map(|line| {
                 line.actions.iter().find_map(|action| match action {
                     Action::Host(target) => Some(target.route(url, &line.source)),
@@ -1435,10 +1599,16 @@ impl Compiled {
             })
     }
 
-    pub(crate) fn matching_scripts(&self, url: &Url, method: &str) -> Vec<Rule> {
+    pub(crate) fn needs_filter_body(&self, url: &Url) -> bool {
         self.lines
             .iter()
-            .filter(|line| line.matches(url, method))
+            .any(|l| l.filters.needs_body() && l.patterns.iter().any(|p| p.matches(url, false)))
+    }
+
+    pub(crate) fn matching_scripts(&self, url: &Url, req: &RequestData) -> Vec<Rule> {
+        self.lines
+            .iter()
+            .filter(|line| line.matches(url, &req.method, Some(req)))
             .filter_map(|line| line.script.clone())
             .collect()
     }
@@ -1461,7 +1631,7 @@ impl Compiled {
         }
         let mut file_type = None;
         for line in &self.lines {
-            if !line.matches(&url, &request.method) {
+            if !line.matches(&url, &request.method, Some(request)) {
                 continue;
             }
             let mut request_hit = false;
@@ -1617,9 +1787,8 @@ fn fill_headers(
 }
 
 impl Line {
-    fn matches(&self, url: &Url, method: &str) -> bool {
-        (self.include.is_empty() || self.include.iter().any(|m| m == method))
-            && !self.exclude.iter().any(|m| m == method)
+    fn matches(&self, url: &Url, method: &str, req: Option<&RequestData>) -> bool {
+        self.filters.matches(url, method, req)
             && self
                 .patterns
                 .iter()
@@ -1661,8 +1830,7 @@ impl Line {
             patterns.push(Pattern::parse(first)?);
             pattern_text.push(first.to_owned());
         }
-        let mut include = vec![];
-        let mut exclude = vec![];
+        let mut filters = Filters::default();
         let mut important = false;
         let mut pass_on_error = false;
         let mut no_python_reuse = false;
@@ -1752,25 +1920,7 @@ impl Line {
                 continue;
             }
             if matches!(name, "includeFilter" | "excludeFilter") {
-                let method = raw
-                    .strip_prefix("m:")
-                    .or_else(|| raw.strip_prefix("method:"))
-                    .ok_or_else(|| {
-                        Error::bad("目前仅支持 HTTP 方法过滤，如 includeFilter://m:GET")
-                    })?;
-                if method.is_empty()
-                    || !method
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
-                {
-                    return Err(Error::bad("方法过滤需要完整 HTTP 方法名"));
-                }
-                let target = if name == "includeFilter" {
-                    &mut include
-                } else {
-                    &mut exclude
-                };
-                target.push(wire::method(method)?);
+                filters.add(name, raw)?;
                 continue;
             }
             let inline;
@@ -1952,8 +2102,7 @@ impl Line {
                 patterns,
                 actions,
                 script,
-                include,
-                exclude,
+                filters,
                 important,
             },
             pattern_text,
@@ -2092,6 +2241,41 @@ mod tests {
     }
     fn request(url: &str, method: &str) -> RequestData {
         serde_json::from_value(json!({"url":url,"method":method})).unwrap()
+    }
+
+    #[test]
+    fn request_filters_match_and_exclude_before_rewriting() {
+        let mut req = request("https://example.test/v1/items?id=1", "POST");
+        req.headers
+            .insert("user-agent".into(), json!("Mobile Android"));
+        req.body = Some("GameId=3".into());
+        for (filter, hit) in [
+            ("reqH:user-agent=android", true),
+            ("req.user-agent=/^mobile/i", true),
+            ("header:user-agent!=ANDROID", false),
+            ("reqHeaders:!token", true),
+            ("method=/GET|POST/", true),
+            ("m:!POST", false),
+            ("b:gameid", true),
+            ("body:!/GameId/", false),
+            ("*/v1/*", true),
+            ("!/items/i", false),
+            ("m:GET includeFilter://b:3", true),
+            ("m:POST excludeFilter://reqH:user-agent", false),
+        ] {
+            let rules = Compiled::compile(
+                &workspace(&format!(
+                    "* includeFilter://{filter} reqHeaders://x-hit=yes"
+                )),
+                [],
+            )
+            .unwrap();
+            assert_eq!(
+                rules.resolve(&req).request_headers.contains_key("x-hit"),
+                hit,
+                "{filter}"
+            );
+        }
     }
 
     #[test]
@@ -2511,7 +2695,7 @@ mod tests {
             "* statusCode://900",
             "* reqDelay://-1",
             "* resDelay://1.5",
-            "* reqHeaders://x=1 includeFilter://b:needle",
+            "* reqHeaders://x=1 includeFilter://unknown:needle",
             "* statusCode://200 lineProps://other",
             "``` unclosed\nvalue",
         ] {

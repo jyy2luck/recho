@@ -1344,8 +1344,33 @@ function insertRuleSnippet(source, snippet) {
   const left = before && !/\s/.test(before) ? ' ' : '';
   const right = after && !/\s/.test(after) ? ' ' : '';
   source.focus();
-  source.setRangeText(left + snippet + right, end, end, 'end');
-  source.dispatchEvent(new Event('input', {bubbles: true}));
+  source.setSelectionRange(end, end);
+  const text = left + snippet + right;
+  if (!document.execCommand('insertText', false, text)) {
+    source.setRangeText(text, end, end, 'end');
+    source.dispatchEvent(new Event('input', {bubbles: true}));
+  }
+  if (!/^(include|exclude)Filter:/.test(snippet)) return;
+  const fields = [...text.matchAll(/\b(name|value|pattern|keyword|path|METHOD)\b/g)];
+  if (!fields.length) return;
+  const listeners = new AbortController();
+  const {signal} = listeners;
+  const length = source.value.length;
+  function next() {
+    const field = fields.shift();
+    const start = end + source.value.length - length + (field?.index ?? text.length);
+    source.setSelectionRange(start, start + (field?.[0].length ?? 0));
+    if (!field) listeners.abort();
+  }
+  source.addEventListener('keydown', event => {
+    if (event.key === 'Escape' || event.key.startsWith('Arrow') || event.ctrlKey || event.metaKey) listeners.abort();
+    if (event.key !== 'Tab' || event.shiftKey || signal.aborted) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    next();
+  }, {capture: true, signal});
+  for (const type of ['blur', 'mousedown']) source.addEventListener(type, () => listeners.abort(), {signal});
+  next();
 }
 
 function ruleSnippetToolbar(view, source) {
@@ -1358,6 +1383,18 @@ function ruleSnippetToolbar(view, source) {
   const button = (label, text) => workspaceButton(label, () => insert(text));
   const menu = (label, choices) => ruleMenuButton(view, label,
     choices.map(([name, text]) => [name, () => insert(text)]));
+  const filters = [
+    ['请求方法', [...['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map(m => [m, 'm:' + m]),
+      ['自定义方法', 'm:METHOD'], ['正则匹配', 'm:/pattern/i'], ['取反匹配', 'm:!METHOD']]],
+    ['请求头', [['存在', 'reqH:name'], ['不存在', 'reqH:!name'], ['包含', 'reqH:name=value'],
+      ['不包含', 'reqH:name!=value'], ['完全匹配（正则）', 'reqH:name=/^value$/'], ['正则匹配', 'reqH:name=/pattern/i'],
+      ['User-Agent 包含', 'reqH:user-agent=value'], ['Content-Type 包含', 'reqH:content-type=value'],
+      ['Cookie 包含', 'reqH:cookie=value'], ['Authorization 存在', 'reqH:authorization']]],
+    ['请求体', [['包含', 'b:keyword'], ['不包含', 'b:!keyword'], ['正则匹配', 'b:/pattern/i'], ['正则不匹配', 'b:!/pattern/i']]],
+    ['URL', [['正则匹配', '/pattern/i'], ['正则不匹配', '!/pattern/i'], ['路径通配符', '*/path/*'], ['路径通配符取反', '!*/path/*']]],
+  ];
+  const group = (prefix, title) => [[title, () => {}, true], ...filters.map(([label, items]) =>
+    [label, items.map(([name, operand]) => [name, () => insert(prefix + 'Filter://' + operand)])])];
   toolbar.append(
     button('替换请求', 'reqBody://{new-request-body}'),
     button('替换响应', 'resBody://{new-response-body}'),
@@ -1384,7 +1421,10 @@ function ruleSnippetToolbar(view, source) {
       ['请求延迟', 'reqDelay://1000'],
       ['响应延迟', 'resDelay://2000'],
     ]),
-    menu('方法过滤', ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map(method => [method, 'includeFilter://m:' + method])),
+    ruleMenuButton(view, '条件过滤', [
+      ...group('include', '包含过滤 · 满足任一即可'), null,
+      ...group('exclude', '排除过滤 · 命中任一即排除'),
+    ]),
     menu('直接返回', ['200', '400', '401', '403', '404', '429', '500', '503'].map(code => [code, 'statusCode://' + code])),
     menu('更多', [
       ['排除指定方法', 'excludeFilter://m:OPTIONS'],

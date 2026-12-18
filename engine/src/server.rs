@@ -3362,6 +3362,24 @@ impl Engine {
         let original_url = req.url.clone();
         let client_head = req.method == "HEAD";
         let original_method = req.method.clone();
+        if self.rules.needs_filter_body(&req) {
+            if let Some(mut body) = incoming.take() {
+                let (data, trailers) =
+                    read_body_with_trailers(&mut body, self.config.request, self.config.timeout)
+                        .await?;
+                let mut recording = record.lock().unwrap();
+                recording.session.request_trailers = header_text(&trailers);
+                recording.finish_request();
+                bytes = Some(data);
+            }
+            req.body = wire::script_body(
+                bytes.as_deref().unwrap_or_default(),
+                &req.headers,
+                self.config.request,
+            )
+            .ok()
+            .and_then(|v| v.0);
+        }
         let before_rules = req.clone();
         let mut changes = Vec::new();
         let (prepared, legacy, files, compiled) =

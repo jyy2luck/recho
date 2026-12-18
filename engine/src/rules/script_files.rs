@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, ValueKind, ValueSources, method};
+use super::{Action, ValueKind, ValueSources};
 use crate::{
     text_rules::{Pattern, rule_tokens},
     wire::{Error, Result},
@@ -88,17 +88,18 @@ pub fn template_rule_line(line: &str, name: &str) -> String {
 
 pub(super) struct ScriptLine {
     pattern: Pattern,
-    include: Vec<String>,
-    exclude: Vec<String>,
+    filters: crate::text_rules::Filters,
     request: Option<Action>,
     response: Option<Action>,
 }
 
 impl ScriptLine {
-    pub(super) fn matches(&self, url: &Url, method: &str) -> bool {
-        (self.include.is_empty() || self.include.iter().any(|value| value == method))
-            && !self.exclude.iter().any(|value| value == method)
-            && self.pattern.matches(url, method == "CONNECT")
+    pub(super) fn needs_body(&self, url: &Url) -> bool {
+        self.filters.needs_body() && self.pattern.matches(url, false)
+    }
+    pub(super) fn matches(&self, url: &Url, req: &crate::wire::RequestData) -> bool {
+        self.filters.matches(url, &req.method, Some(req))
+            && self.pattern.matches(url, req.method == "CONNECT")
     }
 
     pub(super) fn actions(&self) -> (Option<Action>, Option<Action>) {
@@ -134,8 +135,7 @@ fn parse_line<'a>(
 ) -> Result<ScriptLine> {
     let mut line = ScriptLine {
         pattern: Pattern::parse(pattern)?,
-        include: Vec::new(),
-        exclude: Vec::new(),
+        filters: Default::default(),
         request: None,
         response: None,
     };
@@ -147,16 +147,7 @@ fn parse_line<'a>(
             "reqScript" => &mut line.request,
             "resScript" => &mut line.response,
             "includeFilter" | "excludeFilter" => {
-                let operand = operand
-                    .strip_prefix("m:")
-                    .or_else(|| operand.strip_prefix("method:"))
-                    .ok_or_else(|| Error::bad("脚本方法过滤使用 includeFilter://m:GET"))?;
-                let filter = if operation == "includeFilter" {
-                    &mut line.include
-                } else {
-                    &mut line.exclude
-                };
-                filter.push(method(operand)?);
+                line.filters.add(operation, operand)?;
                 continue;
             }
             _ => return Err(Error::bad(format!("不支持的脚本操作 {operation}://"))),
