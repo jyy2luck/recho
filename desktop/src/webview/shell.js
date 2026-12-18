@@ -1088,10 +1088,8 @@ function conditionRowsFull() {
   return byId('condition-list').querySelectorAll('.condition').length >= maxConditionRows;
 }
 function conditionHandle(row) {
-  const handle = workspaceButton('⠿', () => {});
-  handle.className = 'condition-handle';
-  handle.title = '拖动或按上下方向键排序';
-  handle.setAttribute('aria-label', handle.title);
+  const handle = conditionButton('拖动或按上下方向键排序', '\ue945', () => {});
+  handle.classList.add('condition-handle');
   handle.draggable = true;
   function move(before) {
     if (before === row || before === row.nextElementSibling) return;
