@@ -768,7 +768,7 @@ fn add_value_completions(files: &mut Value, values: &Value) {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|entry| json!({"group": entry["group"], "name": entry["name"], "kind": entry["kind"]}))
+            .map(|entry| json!({"id":entry["id"],"group": entry["group"], "name": entry["name"], "kind": entry["kind"]}))
             .collect(),
     );
 }

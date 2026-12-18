@@ -168,3 +168,16 @@ test('external saves update open rules and values while preserving a conflicted 
   assert.equal(ruleDrafts.get(resource.selected).previous, value);
   assert.match(resource.conflict.firstChild, /当前草稿已保留/);
 });
+
+test('resource links resolve script bindings, absolute paths and ambiguous names', () => {
+  const {referencedRuleValue: find, ruleValueChoices} = runInNewContext(source + '\n({referencedRuleValue,ruleValueChoices})', {startupRuleWorkspace: {}});
+  const values = [
+    {id: '1', kind: 'python', group: 'a', name: 'same'},
+    {id: '2', kind: 'javascript', group: 'b', name: 'same'},
+    {id: '3', kind: 'text', group: '', name: 'same'},
+  ];
+  assert.equal(find(values, {}, 'same', true), null);
+  assert.equal(find(values, {}, 'same', false).id, '3');
+  assert.equal(find(values, {}, '/b/same', true).id, '2');
+  assert.equal(find(values, {old: '1'}, 'old', true).id, '1');
+});

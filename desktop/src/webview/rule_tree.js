@@ -400,6 +400,7 @@ function selectRuleText(view, key) {
   if (part === 'values') decorateValueSource(view, form, source, entry);
   if (part === 'files') {
     decorateRuleSource(source, undefined, ruleOperations);
+    attachRuleLinks(source, view, entry.scriptBindings);
     attachRuleCompletion(source, form, ruleOperations, view.data?.valueCompletions ?? []);
     for (const diagnostic of (view.data?.diagnostics ?? []).filter(item =>
       item.file === previous?.name && (item.group || '') === (previous?.group || ''))) {
@@ -1267,6 +1268,73 @@ function ruleMenuButton(view, label, choices) {
   const menu = workspaceButton(label + ' ▾', event => ruleTreeMenu(view, event, choices));
   menu.setAttribute('aria-haspopup', 'menu');
   return menu;
+}
+
+function referencedRuleValue(values, bindings, name, script) {
+  if (script && bindings?.[name]) return values.find(entry => entry.id === bindings[name]);
+  const candidates = values.filter(entry => Object.hasOwn(scriptFileKinds, entry.kind) === script);
+  for (const test of [
+    entry => '/' + (entry.group ? entry.group + '/' : '') + entry.name === name,
+    entry => !entry.group && entry.name === name,
+    entry => entry.group && entry.group.replaceAll('/', '.') + '.' + entry.name === name,
+    entry => entry.name === name,
+  ]) {
+    const matches = candidates.filter(test);
+    if (matches.length) return matches.length === 1 ? matches[0] : null;
+  }
+  return null;
+}
+
+function attachRuleLinks(source, view, bindings) {
+  let hover, point, listeners;
+  function clear() {
+    hover?.node.classList.remove('link');
+    source.classList.remove('rule-link');
+    hover = null;
+  }
+  function update(event) {
+    clear();
+    if (!(event.ctrlKey || event.metaKey) || !point || !source.isConnected) return;
+    for (const node of source.parentElement.querySelectorAll('.rule-operand')) {
+      const rect = node.getBoundingClientRect();
+      if (point.x < rect.left || point.x >= rect.right || point.y < rect.top || point.y >= rect.bottom) continue;
+      const name = node.textContent.match(/^\{(.+)\}$/)?.[1];
+      if (!name) return;
+      const script = node.previousSibling.textContent.endsWith('Script://');
+      const entry = referencedRuleValue(view.data?.valueCompletions ?? [], bindings, name, script);
+      if (!entry?.id) return;
+      hover = {node, entry};
+      node.classList.add('link');
+      source.classList.add('rule-link');
+      return;
+    }
+  }
+  function leave() {
+    listeners?.abort();
+    point = null;
+    clear();
+  }
+  source.addEventListener('mouseenter', () => {
+    listeners?.abort();
+    listeners = new AbortController();
+    const {signal} = listeners;
+    window.addEventListener('keydown', update, {signal});
+    window.addEventListener('keyup', update, {signal});
+    window.addEventListener('blur', leave, {signal});
+  });
+  source.addEventListener('mousemove', event => { point = event; update(event); });
+  source.addEventListener('mouseleave', leave);
+  source.addEventListener('scroll', clear);
+  source.addEventListener('mousedown', event => {
+    if (event.button || !(event.ctrlKey || event.metaKey)) return;
+    point = event;
+    update(event);
+    if (!hover) return;
+    event.preventDefault();
+    const {entry} = hover;
+    leave();
+    openRuleNavigationItem({navigation: 'values', part: 'values'}, ruleTextKey('values', entry), entry.name, false);
+  });
 }
 
 function insertRuleSnippet(source, snippet) {
