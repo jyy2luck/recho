@@ -23,7 +23,7 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
   let requested = false;
   let selected;
   let pendingRename;
-  let submenuTrigger;
+  let submenuTrigger, hoverTimer;
 
   function activeGroupKey({any, items}) {
     const keys = [];
@@ -60,6 +60,7 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
   }
 
   function closeSubmenu(restoreFocus = false) {
+    clearTimeout(hoverTimer);
     const trigger = submenuTrigger;
     if (!trigger) return;
     submenuTrigger = undefined;
@@ -121,10 +122,7 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
   }
 
   function managePreset(name, trigger) {
-    if (trigger === submenuTrigger) {
-      closeSubmenu(true);
-      return;
-    }
+    if (trigger === submenuTrigger) return;
     closeSubmenu();
     const actions = [
       menuButton('重命名', () => editName(name)),
@@ -192,6 +190,10 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
       manage.setAttribute('aria-haspopup', 'menu');
       manage.setAttribute('aria-controls', submenu.id);
       manage.setAttribute('aria-expanded', 'false');
+      manage.addEventListener('pointerenter', event => {
+        if (!manage.disabled && event.pointerType !== 'touch') hoverTimer = setTimeout(() => managePreset(name, manage), 150);
+      });
+      manage.addEventListener('pointerleave', () => clearTimeout(hoverTimer));
       row.append(choice, manage);
       menu.append(row);
     }

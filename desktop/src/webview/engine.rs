@@ -126,6 +126,9 @@ pub(super) enum Command {
         settings: Map<String, Value>,
         expected: Map<String, Value>,
     },
+    McpEnabled {
+        enabled: bool,
+    },
     AccessTokens,
     CreateAccessToken {
         name: String,
@@ -322,6 +325,8 @@ pub(super) struct Status {
     running: bool,
     port: u16,
     host: Ipv4Addr,
+    hosts: Vec<Ipv4Addr>,
+    mcp_enabled: bool,
     ca_path: PathBuf,
     group: String,
     system_proxy: bool,
@@ -618,7 +623,8 @@ async fn run(
         });
     }
     let live_details = engine.live_details();
-    let host = engine.proxy_host();
+    let mut addresses = engine.proxy_addresses();
+    let mut refreshed = std::time::Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(300));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut previous_status = None;
@@ -973,6 +979,10 @@ async fn run(
                         Err(error) => Err(error.to_string()),
                     };
                     publish(tool_message(kind, result));
+                    Ok(())
+                }
+                Some(Command::McpEnabled { enabled }) => {
+                    engine.set_mcp_enabled(enabled);
                     Ok(())
                 }
                 Some(Command::AccessTokens) => {
@@ -1345,10 +1355,16 @@ async fn run(
             previous_breakpoints = breakpoints;
         }
         let status = engine.status().await;
+        if refreshed.elapsed() >= Duration::from_secs(5) {
+            addresses = engine.proxy_addresses();
+            refreshed = std::time::Instant::now();
+        }
         let current_status = Status {
             running: status.running,
             port: status.port,
-            host,
+            host: addresses.0,
+            hosts: addresses.1.clone(),
+            mcp_enabled: engine.mcp_enabled(),
             ca_path: engine.ca_path(),
             group: status.group.clone(),
             system_proxy: system_proxy.active(),

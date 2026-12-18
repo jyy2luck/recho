@@ -622,6 +622,7 @@ function initializeCertificates({send, copyText}) {
   modal.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
   return {
     open,
+    trustState,
     export(format) {
       open('exports');
       request(format);
@@ -630,7 +631,9 @@ function initializeCertificates({send, copyText}) {
       if (reply.type === 'status') {
         const first = reply.running && !status?.running && !reply.intercept_tls_configured;
         const connectionChanged = reply.running !== status?.running || reply.port !== status?.port || reply.intercept_tls !== status?.intercept_tls;
+        const initial = !status;
         status = reply;
+        if (initial && !first && !modal.open) request('check');
         if (first && !modal.open) open('local', undefined, true);
         else if (connectionChanged && modal.open && (page === 'android' || page === 'ios')) render();
       } else if (reply.type === 'certificate') {
@@ -639,6 +642,10 @@ function initializeCertificates({send, copyText}) {
         message = reply;
         if (reply.subject) certificate = reply;
         else if (reply.error && ['check', 'trust', 'untrust'].includes(action)) certificate = null;
+        const badge = byId('status-ca');
+        badge.title = 'CA 证书 · ' + trustState();
+        badge.toggleAttribute('data-untrusted', certificate?.trusted === false);
+        badge.querySelector('i').textContent = certificate?.trusted === false ? '\ue002' : '\ue8e8';
         if (reply.download) network = reply;
         if (reply.devices || reply.error && ['android_devices', 'android_pick'].includes(action)) devices = reply.devices ?? [];
         if (reply.adb !== undefined) adb = reply.adb;
@@ -676,9 +683,9 @@ function initializeMcp() {
     if (page === 'client') preview();
     else render();
   }
-  function open() {
+  function open(page = 'clients') {
     view = {root: make('div', '', 'mcp-settings')};
-    go('clients');
+    go(page);
     if (port) loadAccess();
   }
   function loadAccess() {

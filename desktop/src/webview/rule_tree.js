@@ -456,7 +456,7 @@ function updateRuleTreeData(view, data) {
   view.data = {valueCompletions: view.data?.valueCompletions, ...data};
 }
 
-function saveRuleText(view, key, enable = false) {
+function saveRuleText(view, key) {
   const item = ruleTreeEntries(view).get(key);
   if (view.busy || !item) return;
   const stored = storedRuleText(view, key);
@@ -466,7 +466,7 @@ function saveRuleText(view, key, enable = false) {
     return;
   }
   const {part} = view;
-  const entry = enable && part === 'files' ? {...item.entry, enabled: true} : item.entry;
+  const entry = item.entry;
   if (!ruleDrafts.has(key) && entry.enabled === item.previous?.enabled) return;
   const source = view.editor.querySelector('[data-rule-source]');
 
@@ -562,8 +562,10 @@ function changeRuleText(view, key, changes) {
       const source = selectRuleText(view, nextKey);
       if (source) source.setSelectionRange(0, 0);
     }
+    const focused = document.activeElement.dataset.ruleKey === key;
     drawRules(view);
     if (view.entryDocument || view.navigation) updateRuleNavigation(view, new Map([[key, nextKey]]));
+    if (focused) focusRuleTreeRow(view, nextKey);
   }, undefined, {listOperation: true});
 }
 
@@ -1168,13 +1170,22 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
   closeRuleTreeMenu?.();
   if (view.busy || toggleOff) return;
   const folder = anchor.matches('summary[data-folder]') ? anchor : null;
-  const menu = make('div', '', 'menu-items capture-tab-menu rule-tree-menu');
-  menu.setAttribute('role', 'menu');
+  const owner = view.target.closest('dialog') ?? document.body;
   const listeners = new AbortController();
   const {signal} = listeners;
+  const levels = [];
+  let timer;
+  function trim(depth) {
+    clearTimeout(timer);
+    while (levels.length > depth) {
+      const {menu, parent} = levels.pop();
+      parent?.setAttribute('aria-expanded', 'false');
+      menu.remove();
+    }
+  }
   function close(focus = false) {
     listeners.abort();
-    menu.remove();
+    trim(0);
     folder?.removeAttribute('data-rule-menu-open');
     trigger?.setAttribute('aria-expanded', 'false');
     closeRuleTreeMenu = null;
@@ -1183,30 +1194,32 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
   closeRuleTreeMenu = close;
   folder?.setAttribute('data-rule-menu-open', '');
   trigger?.setAttribute('aria-expanded', 'true');
-  let buttons;
-  let parentLabel;
-  const owner = view.target.closest('dialog') ?? document.body;
-  owner.append(menu);
-  menu.style.left = menu.style.top = '0px';
-  const bounds = anchor.getBoundingClientRect();
-  const usePointer = event?.type === 'contextmenu';
-  const x = (usePointer && event.clientX) || bounds.left;
-  const y = (usePointer && event.clientY) || bounds.bottom;
-  function draw(choices, focusLabel) {
-    menu.replaceChildren();
-    buttons = [];
+
+  function draw(choices, parent = null) {
+    const depth = levels.length;
+    const menu = make('div', '', 'menu-items capture-tab-menu rule-tree-menu');
+    menu.setAttribute('role', 'menu');
+    levels.push({menu, parent});
+    parent?.setAttribute('aria-expanded', 'true');
+    const buttons = [];
     for (const choice of choices) {
       if (!choice) { menu.append(make('hr')); continue; }
       const [label, action, disabled, icon, shortcut] = choice;
       const nested = Array.isArray(action);
       const button = workspaceButton(label, () => {
-        if (nested) {
-          parentLabel = label;
-          draw([['返回', back], ...action]);
-        } else if (action === back) back();
+        if (nested) expand();
         else { close(true); action(); }
       });
-      if (label === '删除') button.classList.add('button-danger');
+      function expand() {
+        trim(depth + 1);
+        if (nested && !button.disabled) draw(action, button);
+        else if (document.activeElement === document.body) menu.focus({preventScroll: true});
+      }
+      button.addEventListener('pointerenter', event => {
+        if (event.pointerType === 'touch') return;
+        clearTimeout(timer);
+        if ((nested || levels[depth + 1]) && levels[depth + 1]?.parent !== button) timer = setTimeout(expand, 150);
+      });
       if (icon) {
         const glyph = make('i', icon, 'menu-action-icon');
         glyph.setAttribute('aria-hidden', 'true');
@@ -1214,6 +1227,7 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
       }
       if (nested) {
         button.setAttribute('aria-haspopup', 'menu');
+        button.setAttribute('aria-expanded', 'false');
         const arrow = make('span', '›', 'rule-menu-arrow');
         arrow.setAttribute('aria-hidden', 'true');
         button.append(arrow);
@@ -1224,42 +1238,54 @@ function ruleTreeMenu(view, event, options, anchor = event?.currentTarget) {
       menu.append(button);
       if (!button.disabled) buttons.push(button);
     }
+    owner.append(menu);
     menu.style.left = menu.style.top = '0px';
-    menu.style.maxHeight = '';
-    const below = innerHeight - bounds.bottom - 4;
-    const above = bounds.top - 4;
-    const flip = !usePointer && menu.offsetHeight > below && above > below;
-    if (!usePointer) menu.style.maxHeight = `${Math.max(0, flip ? above : below)}px`;
+    const bounds = (parent ?? anchor).getBoundingClientRect();
+    const pointer = !parent && event?.type === 'contextmenu';
+    let x = (pointer && event.clientX) || bounds.left;
+    let y = (pointer && event.clientY) || bounds.bottom;
+    if (parent) {
+      const edge = levels[depth - 1].menu.getBoundingClientRect();
+      x = edge.right + menu.offsetWidth <= innerWidth - 4 ? edge.right : edge.left - menu.offsetWidth;
+      y = bounds.top - menu.clientTop - 4;
+    } else if (!pointer) {
+      const below = innerHeight - bounds.bottom - 4;
+      const above = bounds.top - 4;
+      const flip = menu.offsetHeight > below && above > below;
+      menu.style.maxHeight = Math.max(0, flip ? above : below) + 'px';
+      if (flip) y = bounds.top - menu.offsetHeight;
+    }
     const origin = menu.getBoundingClientRect();
     menu.style.left = Math.max(4, Math.min(x, innerWidth - origin.width - 4)) - origin.left + 'px';
-    menu.style.top = Math.max(4, Math.min(flip ? bounds.top - origin.height : y, innerHeight - origin.height - 4)) - origin.top + 'px';
-    (buttons.find(button => button.firstChild?.textContent === focusLabel) ?? buttons[0])?.focus({preventScroll: true});
-  }
-  function back() {
-    const label = parentLabel;
-    parentLabel = undefined;
-    draw(options, label);
+    menu.style.top = Math.max(4, Math.min(y, innerHeight - origin.height - 4)) - origin.top + 'px';
+    menu.tabIndex = -1;
+    (buttons[0] ?? menu).focus({preventScroll: true});
+    menu.addEventListener('pointerenter', () => clearTimeout(timer));
+    menu.addEventListener('pointerleave', () => clearTimeout(timer));
+    menu.addEventListener('scroll', () => trim(depth + 1));
+    menu.addEventListener('keydown', event => {
+      clearTimeout(timer);
+      const key = event.key;
+      if (key === 'Escape' || key === 'ArrowLeft' || key === 'Tab') {
+        if (parent && key !== 'Tab') {
+          trim(depth);
+          parent.focus({preventScroll: true});
+        } else close(true);
+      } else if (key === 'ArrowRight') {
+        if (event.target.hasAttribute('aria-haspopup')) event.target.click();
+      } else if (key === 'ArrowUp' || key === 'ArrowDown') {
+        trim(depth + 1);
+        const index = buttons.indexOf(document.activeElement) + (key === 'ArrowUp' ? -1 : 1);
+        buttons[(index + buttons.length) % buttons.length]?.focus();
+      } else return;
+      if (key !== 'Tab') event.preventDefault();
+      event.stopPropagation();
+    });
   }
   draw(options);
-  menu.addEventListener('keydown', event => {
-    if (event.key === 'Escape' || event.key === 'Tab') {
-      if (event.key === 'Escape') event.preventDefault();
-      event.stopPropagation();
-      if (parentLabel && event.key === 'Escape') back();
-      else close(true);
-    } else if (event.key === 'ArrowRight' && document.activeElement.hasAttribute('aria-haspopup')) {
-      event.preventDefault();
-      document.activeElement.click();
-    } else if (event.key === 'ArrowLeft' && parentLabel) {
-      event.preventDefault();
-      back();
-    } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-      event.preventDefault();
-      const index = buttons.indexOf(document.activeElement) + (event.key === 'ArrowUp' ? -1 : 1);
-      buttons[(index + buttons.length) % buttons.length]?.focus();
-    }
-  });
-  document.addEventListener('pointerdown', event => { if (!menu.contains(event.target) && !trigger?.contains(event.target)) close(); }, {signal});
+  document.addEventListener('pointerdown', event => {
+    if (!levels.some(({menu}) => menu.contains(event.target)) && !trigger?.contains(event.target)) close();
+  }, {signal});
   (view.items ?? view.target).addEventListener('scroll', () => close(), {signal, capture: true});
   window.addEventListener('resize', () => close(), {signal});
 }
@@ -1880,6 +1906,8 @@ function drawRuleTree(view) {
       }
     } else if ((event.ctrlKey || event.metaKey) && event.key === ' ') {
       selectRuleTreeRow(view, key, event);
+    } else if (event.key === ' ' && !event.altKey && !event.shiftKey && view.ruleRows.get(key)?.checkbox) {
+      if (!event.repeat) view.ruleRows.get(key).checkbox.click();
     } else return;
     event.preventDefault();
     event.stopPropagation();
@@ -1966,10 +1994,13 @@ function drawRuleTree(view) {
     view.ruleRows.set(key, {marker, checkbox});
     ruleRowDraft(view, key, !previous || !sameRuleText(previous, entry));
     const button = workspaceButton('', event => {
-      if (!view.busy) selectRuleTreeRow(view, key, event);
+      if (view.busy) return;
+      button.focus({preventScroll: true});
+      selectRuleTreeRow(view, key, event);
     });
     for (const type of ['click', 'dblclick']) row.addEventListener(type, event => {
-      if (event.target === row && !button.disabled) button.dispatchEvent(new MouseEvent(type, event));
+      if (event.target !== row || button.disabled) return;
+      button.dispatchEvent(new MouseEvent(type, event));
     });
     if (part === 'values') button.append(valueKindIcon(entry));
     button.append(make('span', entry.name, 'rule-row-title'), marker);
@@ -1980,12 +2011,9 @@ function drawRuleTree(view) {
     button.dataset.ruleDrag = '';
     button.addEventListener('dblclick', event => {
       if (event.shiftKey || event.ctrlKey || event.metaKey) return;
-      if (checkbox) {
-        if (!view.busy) checkbox.click();
-        return;
-      }
+      if (view.busy) return;
       if (view.navigation) openRuleNavigationItem(view, key, entry.name, false);
-      else saveRuleText(view, key, true);
+      else saveRuleText(view, key);
     });
     const {actions: deletion, open} = ruleRowDelete(view, entry.name, () => deleteRuleTreeNode(view, key));
     row.addEventListener('contextmenu', event => {

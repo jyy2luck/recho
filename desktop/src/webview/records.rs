@@ -1558,6 +1558,15 @@ mod tests {
             .unwrap();
         let token = access["tokens"][0]["token"].as_str().unwrap();
         let port = engine.status().await.port;
+        engine.set_mcp_enabled(false);
+        let mut paused = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        paused.write_all(b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut response = String::new();
+        paused.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+        engine.set_mcp_enabled(true);
         for name in ["capture_generate_curl", "rest_http_create_from_capture"] {
             let request = async {
                 let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",

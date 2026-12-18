@@ -577,8 +577,22 @@ impl DesktopEngine {
         self.running.engine.authority.ca_path.clone()
     }
 
-    pub fn proxy_host(&self) -> std::net::Ipv4Addr {
-        self.running.engine.proxy_addresses().0
+    pub fn proxy_addresses(&self) -> (std::net::Ipv4Addr, Vec<std::net::Ipv4Addr>) {
+        self.running.engine.proxy_addresses()
+    }
+
+    pub fn mcp_enabled(&self) -> bool {
+        self.running
+            .engine
+            .mcp_enabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_mcp_enabled(&self, enabled: bool) {
+        self.running
+            .engine
+            .mcp_enabled
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Trusted desktop calls reuse the same validation and handlers as the authenticated HTTP API.

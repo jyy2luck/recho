@@ -127,7 +127,14 @@
     <span id="capture-evictions" class="muted" hidden></span>
     <span id="notice" role="status"></span><button data-action="dismiss-notice" aria-label="关闭通知" hidden>×</button>
     <span id="error" role="alert"></span><button data-action="dismiss-error" hidden>关闭提示</button>
-    <span class="spacer"></span><span class="muted">{version} · 本地</span>
+    <span class="spacer"></span>
+    <div id="status-tools">
+      <button id="status-proxy" aria-haspopup="menu" disabled>代理地址</button>
+      <button data-action="copy-proxy" title="复制代理地址" aria-label="复制代理地址" disabled><i aria-hidden="true">&#xe14d;</i></button>
+      <button id="status-ca" aria-haspopup="menu"><i aria-hidden="true">&#xe8e8;</i> 证书</button>
+      <button id="status-mcp" aria-haspopup="menu" disabled>MCP</button>
+    </div>
+    <span class="muted">{version} · 本地</span>
     <button id="window-resize" class="resize-grip" type="button" aria-label="调整主窗口大小" title="拖动或用方向键调整主窗口大小"></button>
   </footer>
   {settings_html}

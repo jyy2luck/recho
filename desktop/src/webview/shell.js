@@ -78,6 +78,7 @@ function openCaptureTabMenu(tab, x, y) {
   const items = [move];
   if (kind === 'capture') {
     const rename = button('重命名标签', 'rename-group', id);
+    rename.disabled = key === defaultTab;
     const clear = button('清空捕获', 'clear-group', id);
     const exportHar = button('导出此会话 HAR', 'export-group-har', id);
     clear.disabled = !status;
@@ -662,6 +663,7 @@ function drawWorkbenchTabs() {
       control.setAttribute('aria-controls', 'workbench-pane-' + index);
       control.tabIndex = selected ? 0 : -1;
       if (kind === 'capture') control.addEventListener('dblclick', () => renameGroup(id));
+      if (preview) control.addEventListener('dblclick', () => pinWorkbenchTab(key));
       row.append(control);
       if (unsaved) control.setAttribute('aria-label', `${title}，未保存`);
       else if (preview) control.setAttribute('aria-label', `${title}，预览`);
@@ -978,6 +980,7 @@ function renderMenus() {
     for (const [id, label] of newTabItems) additions.append(button(label, id));
   }
   const region = byId('menus');
+  let hoverTimer;
   function fitSubmenu(menu) {
     menu.lastElementChild.style.maxHeight = `${Math.max(0, menu.getBoundingClientRect().bottom - 4)}px`;
   }
@@ -998,8 +1001,31 @@ function renderMenus() {
       fitSubmenu(menu);
       for (const other of region.children) if (other !== menu) other.open = false;
     });
-    menu.addEventListener('pointerenter', () => {
-      if ([...region.children].some(other => other.open)) menu.open = true;
+    menu.addEventListener('pointerenter', event => {
+      if (event.pointerType !== 'touch') hoverTimer = setTimeout(() => {
+        if (byId('app-menu').open) menu.open = true;
+      }, 150);
+    });
+    menu.addEventListener('pointerleave', () => clearTimeout(hoverTimer));
+    menu.firstElementChild.addEventListener('click', event => {
+      clearTimeout(hoverTimer);
+      if (menu.open) event.preventDefault();
+    });
+    menu.addEventListener('keydown', event => {
+      const inList = list.contains(event.target);
+      if (event.key === 'ArrowRight' && !inList) {
+        menu.open = true;
+        list.querySelector('button:enabled')?.focus();
+      } else if (menu.open && ['Escape', 'ArrowLeft'].includes(event.key)) {
+        menu.open = false;
+        menu.firstElementChild.focus();
+      } else if (['ArrowUp', 'ArrowDown'].includes(event.key)) {
+        const choices = [...(inList ? list.querySelectorAll('button:enabled') : region.querySelectorAll('summary'))];
+        const step = event.key === 'ArrowUp' ? -1 : 1;
+        choices[(choices.indexOf(event.target) + step + choices.length) % choices.length]?.focus();
+      } else return;
+      event.preventDefault();
+      event.stopPropagation();
     });
     region.append(menu);
   }
@@ -1430,6 +1456,7 @@ function applyFilters(refreshConditions = true) {
 
 function renderTabs() { refreshWorkbench(); }
 function renameGroup(id) {
+  if (id === 'default') return;
   const group = groups.get(id);
   const name = make('input');
   name.value = group.name;
@@ -1833,12 +1860,62 @@ function updateActions() {
   secondaryTraffic?.refreshActions();
   syncNativeMenu();
 }
+let preferredHost;
+function proxyAddress() {
+  const host = status.hosts?.includes(preferredHost) || preferredHost === '127.0.0.1' ? preferredHost : status.host;
+  return host + ':' + status.port;
+}
+
+const statusProxy = byId('status-proxy');
+const statusMcp = byId('status-mcp');
+const statusView = {target: byId('status-tools')};
+statusProxy.onclick = event => {
+  const hosts = new Set([status.host, ...(status.hosts ?? []), '127.0.0.1']);
+  ruleTreeMenu(statusView, event, [
+    ...Array.from(hosts, host => [host + ':' + status.port, () => {
+      preferredHost = host;
+      renderProxy();
+    }, false, proxyAddress() === host + ':' + status.port ? '\ue5ca' : '']),
+    null, ['复制代理地址', () => copyText(proxyAddress())],
+    ['修改端口', () => settings.openPort()], ['代理设置', () => settings.open('connection')],
+  ]);
+};
+byId('status-ca').onclick = event => ruleTreeMenu(statusView, event, [
+  ['CA 证书 · ' + certificates.trustState(), null, true], null,
+  ['安装到本机', () => certificates.open()],
+  ['安装到 Android 设备', () => certificates.open('android')],
+  ['安装到 iOS 设备', () => certificates.open('ios')],
+  ['更多安装方式', [['Firefox', 'firefox'], ['Java VM', 'java'], ['Magisk', 'magisk']]
+    .map(([label, page]) => [label, () => certificates.open(page)])],
+  null, ['查看 CA 证书', () => certificates.open('details')], ['导出 CA 证书', () => certificates.open('exports')],
+]);
+statusMcp.onclick = event => {
+  const endpoint = 'http://127.0.0.1:' + status.port + '/mcp';
+  const enabled = status.mcp_enabled;
+  ruleTreeMenu(statusView, event, [
+    [statusMcp.title, null, true], null,
+    ['复制服务地址', () => copyText(endpoint)],
+    ['复制 MCP 配置（不含令牌）', () => copyText(JSON.stringify({mcpServers: {recho: {
+      url: endpoint + '?scope=minimal', headers: {Authorization: 'Bearer <ACCESS_TOKEN>'},
+    }}}, null, 2))],
+    ['配置 MCP 客户端', () => mcp.open()], null,
+    [enabled ? '暂停服务（本次运行）' : '启动服务', () => send({type: 'mcp_enabled', enabled: !enabled})],
+    ['MCP 设置', () => mcp.open('service')],
+  ]);
+};
+
 function renderProxy() {
   captures.setRunning(status.running);
   secondaryTraffic?.setRunning(status.running);
   const address = byId('address');
-  address.textContent = `代理地址  ${status.host}:${status.port}`;
-  address.title = `${status.host}:${status.port}`;
+  address.textContent = '代理地址  ' + proxyAddress();
+  address.title = proxyAddress();
+  statusProxy.disabled = statusMcp.disabled = !status.port;
+  statusProxy.textContent = proxyAddress();
+  statusProxy.dataset.running = status.running;
+  statusProxy.title = (status.running ? '抓包运行中' : '抓包已停止') + (status.system_proxy ? ' · 系统代理已开启' : ' · 系统代理已关闭');
+  statusMcp.dataset.running = status.mcp_enabled;
+  statusMcp.title = status.mcp_enabled ? 'MCP 服务运行中' : 'MCP 服务已暂停';
   address.dataset.running = status.running;
   byId('proxy-dot').dataset.running = status.running;
   const toggle = byId('capture');
@@ -2075,7 +2152,7 @@ function action(name, value, target, event) {
     case 'inspector': return setInspector(!inspectorVisible);
     case 'connection': return settings.open('connection');
     case 'port': return settings.openPort();
-    case 'copy-proxy': return copyText(status && `${status.host}:${status.port}`);
+    case 'copy-proxy': return copyText(status && proxyAddress());
     case 'capture': if (status) send({ type: 'capture', running: !status.running }); return;
     case 'cancel-repeat': return send({type: 'cancel_repeat'});
     case 'system-proxy': if (status) send({ type: 'system_proxy', enabled: !status.system_proxy && !status.system_proxy_pending }); return;
@@ -2385,7 +2462,7 @@ window.rechoReceive = message => {
         groupsLoaded = true;
         for (const [id, options] of Object.entries(message.spaces)) {
           const group = ensureGroup(id);
-          if (options.name) group.name = options.name;
+          if (id !== 'default' && options.name) group.name = options.name;
           group.options = options;
           tabs.open('capture:' + id, 0, {activate: false});
           if (options.highlights?.items.length) highlightsByGroup.set(id, {conditions: options.highlights, color: options.highlight_color || '蓝色'});

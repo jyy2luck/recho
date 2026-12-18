@@ -12,7 +12,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll},
     time::Duration,
@@ -873,6 +873,7 @@ impl VerifiedTlsPeers {
 
 pub(crate) struct Engine {
     config: Config,
+    mcp_enabled: AtomicBool,
     mcp_tokens: Mutex<crate::mcp::AccessTokens>,
     authority: Authority,
     verified_tls_peers: Mutex<VerifiedTlsPeers>,
@@ -1607,6 +1608,9 @@ impl Engine {
         peer: std::net::IpAddr,
     ) -> Reply {
         let result = async {
+            if !self.mcp_enabled.load(Ordering::Relaxed) {
+                return Err(Error::new(503, "MCP service paused"));
+            }
             let settings = self.settings.snapshot();
             let remote = settings.mcp_remote_enabled;
             if !settings.permits(peer) {
@@ -4371,6 +4375,7 @@ async fn start(config: Config) -> Result<Running> {
         history.lock().unwrap().enable_desktop_captures()?;
     }
     let engine = Arc::new(Engine {
+        mcp_enabled: AtomicBool::new(true),
         mcp_tokens: Mutex::new(crate::mcp::AccessTokens::load(&config.directory)?),
         proxy: tokio::sync::Mutex::new(Proxy {
             port: proxy_port,
