@@ -1862,6 +1862,10 @@ function drawRuleTree(view) {
     button.dataset.ruleDrag = '';
     button.addEventListener('dblclick', event => {
       if (event.shiftKey || event.ctrlKey || event.metaKey) return;
+      if (checkbox) {
+        if (!view.busy) checkbox.click();
+        return;
+      }
       if (view.navigation) openRuleNavigationItem(view, key, entry.name, false);
       else saveRuleText(view, key, true);
     });
