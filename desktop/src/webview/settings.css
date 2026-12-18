@@ -61,6 +61,8 @@
 .settings-group-content p { margin: 0; }
 .settings-group h2 { scroll-margin-block: 24px; }
 .settings-data-action { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+#settings-page [aria-labelledby="settings-storage-title"] label { display: block; flex: 1 1 240px; }
+[aria-labelledby="settings-storage-title"] :is(select, button) { width: 108px; margin-inline-start: auto; }
 .settings-data-action > div { flex: 1 1 240px; }
 .settings-data-action p { margin: 4px 0 0; }
 .settings-destructive { color: var(--danger); }
