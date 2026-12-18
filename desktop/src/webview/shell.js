@@ -633,7 +633,7 @@ function drawWorkbenchTabs() {
       const selected = group.active === key;
       const row = make('div', '', 'workbench-tab view-tab' + (selected ? ' active' : ''));
       row.dataset.tabId = key;
-      row.toggleAttribute('data-star', kind === 'item' && unsaved);
+      row.toggleAttribute('data-star', !!unsaved);
       row.toggleAttribute('data-preview', preview === true);
       row.setAttribute('role', 'presentation');
       const control = button(title, 'workbench-tab', key);
@@ -663,7 +663,6 @@ function drawWorkbenchTabs() {
       if (key !== defaultTab) {
         const close = button('', 'close-workbench-tab', key);
         close.className = 'workbench-tab-close';
-        close.toggleAttribute('data-unsaved', kind !== 'item' && unsaved === true);
         close.title = `关闭 ${title}`;
         close.setAttribute('aria-label', close.title);
         row.append(close);

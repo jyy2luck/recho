@@ -513,7 +513,6 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .workbench-tab[data-preview] > button[role="tab"] { font-style: italic; }
 .workbench-tab > .workbench-tab-close { display: grid; place-items: center; flex: none; inline-size: 26px; padding: 0; }
 .workbench-tab-close::before { content: '\e5cd'; font: 10px/1 "Material Icons"; }
-.workbench-tab-close[data-unsaved]:not(:hover, :focus-visible)::before { content: '\e1eb'; color: var(--focus); font-size: 8px; }
 .tab-caption { display: inline-grid; max-inline-size: 100%; text-align: center; font-family: Recho Tabular, Geist, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; }
 .tab-caption::before { content: attr(data-width-label); visibility: hidden; }
 .tab-caption::before, .tab-caption > span { grid-area: 1 / 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
