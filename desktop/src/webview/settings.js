@@ -48,9 +48,12 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
   let dataPending;
 
   const compact = element("history-compact");
+  const result = element("history-result");
   compact.onclick = () => {
     compact.disabled = true;
-    element("history-size").textContent = "正在回收…";
+    result.hidden = false;
+    result.classList.remove("settings-error");
+    result.textContent = "正在释放空间…";
     send({type: "history_storage", release: true});
   };
 
@@ -244,7 +247,19 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
       switch (message.type) {
         case "history_storage":
           compact.disabled = false;
-          element("history-size").textContent = message.error || (message.bytes / 1048576).toFixed(1) + " MiB";
+          result.classList.toggle("settings-error", Boolean(message.error));
+          result.hidden = !message.error && message.released == null;
+          if (message.error) {
+            result.textContent = "历史库操作失败，" + message.error;
+            break;
+          }
+          element("history-size").textContent = (message.bytes / 1048576).toFixed(1) + " MiB";
+          if (message.released != null) {
+            const amount = message.released < 1048576
+              ? (message.released / 1024).toFixed(1) + " KiB"
+              : (message.released / 1048576).toFixed(1) + " MiB";
+            result.textContent = message.released ? "已释放 " + amount : "暂无可释放的空间";
+          }
           break;
         case "clipboard_written":
           if (copyPending) {

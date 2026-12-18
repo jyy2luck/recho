@@ -364,7 +364,7 @@ pub(super) struct AccessTokenSummary {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Message {
     Status(Status),
-    HistoryStorage { bytes: Option<u64>, error: Option<String> },
+    HistoryStorage { bytes: Option<u64>, released: Option<u64>, error: Option<String> },
     Rows {
         group: String,
         replace: bool,
@@ -883,8 +883,15 @@ async fn run(
                     }
                 }
                 Some(Command::HistoryStorage { release }) => {
-                    let result = engine.history_storage(release).await;
-                    publish(Message::HistoryStorage { bytes: result.as_ref().ok().copied(), error: result.err() });
+                    let result: Result<_, String> = async {
+                        let before = if release { Some(engine.history_storage(false).await?) } else { None };
+                        let bytes = engine.history_storage(release).await?;
+                        Ok((bytes, before.map(|old| old.saturating_sub(bytes))))
+                    }.await;
+                    publish(match result {
+                        Ok((bytes, released)) => Message::HistoryStorage { bytes: Some(bytes), released, error: None },
+                        Err(error) => Message::HistoryStorage { bytes: None, released: None, error: Some(error) },
+                    });
                     Ok(())
                 }
                 Some(Command::ClearCache) => {

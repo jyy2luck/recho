@@ -81,7 +81,11 @@
           <select id="history-retention" disabled><option value="3">3 天</option><option value="7">7 天</option><option value="30">30 天</option><option value="0">永久保留</option></select>
         </div>
         <div class="settings-data-action">
-          <div><strong>历史库占用</strong><p class="settings-note" id="history-size" role="status"></p></div>
+          <div>
+            <strong>历史库占用 <span id="history-size"></span></strong>
+            <p class="settings-note">回收已删除记录占用的空间，保留现有历史记录。</p>
+            <p id="history-result" role="status" hidden></p>
+          </div>
           <button type="button" id="history-compact" disabled>释放空闲空间</button>
         </div>
       </div>
