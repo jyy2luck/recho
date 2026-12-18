@@ -32,6 +32,7 @@ struct Maintenance {
     last_prune: Option<(u32, Instant)>,
     last_storage_check: Option<Instant>,
     reclaim_to: Option<u64>,
+    compacting: bool,
     overflow_since: BTreeMap<String, Instant>,
 }
 
@@ -108,6 +109,23 @@ impl CaptureWriter {
                 u64::from(history.history_storage_mib) * 1024 * 1024,
             )
         };
+        if idle {
+            let db = self.db.lock().unwrap();
+            let free: u64 = db.0.pragma_query_value(None, "freelist_count", |row| row.get(0))?;
+            if free == 0 {
+                maintenance.compacting = false;
+            } else {
+                let pages: u64 = db.0.pragma_query_value(None, "page_count", |row| row.get(0))?;
+                let size: u64 = db.0.pragma_query_value(None, "page_size", |row| row.get(0))?;
+                if maintenance.compacting
+                    || (free * size >= 32 * 1024 * 1024 && free * 4 >= pages)
+                    || !db.0.query_row("SELECT EXISTS(SELECT 1 FROM sessions)", [], |row| row.get::<_, bool>(0))?
+                {
+                    maintenance.compacting = true;
+                    Self::compact(&db.0, 4096)?;
+                }
+            }
+        }
         if limit == 0 {
             maintenance.reclaim_to = None;
             return Ok(());
@@ -153,16 +171,39 @@ impl CaptureWriter {
         }
         if idle {
             if free_pages > 0 {
-                let mut stmt =
-                    db.0.prepare(&format!("PRAGMA incremental_vacuum({RECLAIM_PAGES})"))?;
-                let mut rows = stmt.query([])?;
-                while rows.next()?.is_some() {}
-            }
-            if free_pages > 0 || wal_size > 0 {
+                Self::compact(&db.0, u64::from(RECLAIM_PAGES))?;
+            } else if wal_size > 0 {
                 db.0.pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
             }
         }
         Ok(())
+    }
+
+    fn compact(db: &Connection, pages: u64) -> Result<()> {
+        let mode: u32 = db.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
+        if mode == 0 {
+            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
+        } else {
+            let mut stmt = db.prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
+            let mut rows = stmt.query([])?;
+            while rows.next()?.is_some() {}
+        }
+        db.pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
+        Ok(())
+    }
+
+    pub(crate) fn storage_bytes(&self, release: bool) -> Result<u64> {
+        let db = self.db.lock().unwrap();
+        if release {
+            Self::compact(&db.0, 0)?;
+        }
+        let path = db.0.path().unwrap();
+        let wal = match fs::metadata(format!("{path}-wal")) {
+            Ok(file) => file.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(fs::metadata(path)?.len() + wal)
     }
 
     fn evict_payloads(
@@ -912,6 +953,25 @@ mod tests {
     use super::*;
 
     const TEST_ARCHIVE_AGE: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn empty_history_reclaims_space_below_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = History::open(dir.path(), 200).unwrap();
+        store.enable_desktop_captures().unwrap();
+        let writer = store.capture_writer().unwrap();
+        let history = Arc::new(Mutex::new(store));
+        for release in [false, true] {
+            writer.db.lock().unwrap().0.execute_batch(
+                "CREATE TABLE filler AS SELECT zeroblob(1048576); DROP TABLE filler;"
+            ).unwrap();
+            let before = writer.storage_bytes(false).unwrap();
+            if !release {
+                writer.flush(&history, false).unwrap();
+            }
+            assert!(writer.storage_bytes(release).unwrap() < before);
+        }
+    }
 
     #[test]
     fn automatic_flush_saves_multiple_ready_batches_and_leaves_work_for_the_next_tick() {

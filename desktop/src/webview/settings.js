@@ -47,6 +47,13 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
   let copyPending = false;
   let dataPending;
 
+  const compact = element("history-compact");
+  compact.onclick = () => {
+    compact.disabled = true;
+    element("history-size").textContent = "正在回收…";
+    send({type: "history_storage", release: true});
+  };
+
   function updateMode() {
     root.dataset.mode = appearance === "system" ? (systemMode.matches ? "dark" : "light") : appearance;
   }
@@ -235,6 +242,10 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
     },
     receive(message) {
       switch (message.type) {
+        case "history_storage":
+          compact.disabled = false;
+          element("history-size").textContent = message.error || (message.bytes / 1048576).toFixed(1) + " MiB";
+          break;
         case "clipboard_written":
           if (copyPending) {
             copyPending = false;

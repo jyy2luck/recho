@@ -37,6 +37,7 @@ pub(super) enum Command {
         group: Option<String>,
     },
     Archive,
+    HistoryStorage { release: bool },
     CaptureGroup {
         group: String,
     },
@@ -365,6 +366,7 @@ pub(super) struct AccessTokenSummary {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Message {
     Status(Status),
+    HistoryStorage { bytes: Option<u64>, error: Option<String> },
     Rows {
         group: String,
         replace: bool,
@@ -891,6 +893,11 @@ async fn run(
                     } else {
                         Err("删除确认已失效，请重新选择".into())
                     }
+                }
+                Some(Command::HistoryStorage { release }) => {
+                    let result = engine.history_storage(release).await;
+                    publish(Message::HistoryStorage { bytes: result.as_ref().ok().copied(), error: result.err() });
+                    Ok(())
                 }
                 Some(Command::ClearCache) => {
                     history_delete = None;

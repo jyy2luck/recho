@@ -794,6 +794,15 @@ impl DesktopEngine {
             .protect_live_captures(ids);
     }
 
+    pub async fn history_storage(&self, release: bool) -> std::result::Result<u64, String> {
+        let writer = self.running.engine.history.lock().unwrap().capture_writer()
+            .ok_or("Capture history writer is unavailable")?;
+        tokio::task::spawn_blocking(move || writer.storage_bytes(release))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn archive_captures(
         &self,
         group: &str,

@@ -692,6 +692,7 @@ function updateWorkbenchFocus() {
 }
 
 function mountWorkspacePage(key, host, ruleOptions) {
+  if (key === 'page:settings') send({type: 'history_storage', release: false});
   const [kind, id] = readTab(key);
   let panel = tabPanels.get(key);
   if (!panel) {
