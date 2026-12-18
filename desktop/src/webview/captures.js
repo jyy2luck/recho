@@ -83,6 +83,9 @@ function initializeCaptures({
   const rowGroup = getElement("capture-rows");
   const empty = getElement("capture-empty");
   const emptyMessage = getElement("capture-empty-message");
+  const shortcuts = empty.querySelector('.capture-shortcuts');
+  shortcuts.querySelector('[data-action="capture"] kbd').textContent = shortcutLabel('G');
+  shortcuts.querySelector('[data-action="new-request"] kbd').textContent = shortcutLabel('T');
   const menu = getElement("capture-context-menu");
   const columnMenu = getElement('capture-column-options');
   const columnToggle = getElement('capture-column-toggle');
@@ -308,8 +311,10 @@ function initializeCaptures({
 
   function renderEmpty() {
     const noCaptures = !rows.size && !history;
-    emptyMessage.textContent = history ? '没有匹配的历史记录' : noCaptures ? `${running ? '停止' : '开始'}调试　⌘ / Ctrl + G` : '没有符合当前筛选条件的请求';
-    empty.querySelector('button').hidden = !noCaptures;
+    emptyMessage.hidden = noCaptures;
+    shortcuts.hidden = !noCaptures;
+    if (noCaptures) shortcuts.querySelector('span').textContent = running ? '停止调试' : '启动调试';
+    else emptyMessage.textContent = history ? '没有匹配的历史记录' : '没有符合当前筛选条件的请求';
   }
 
   function setSort(column) {

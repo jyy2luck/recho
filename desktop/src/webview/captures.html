@@ -5,7 +5,14 @@
       <div id="capture-rows" role="rowgroup"></div>
     </div>
   </div>
-  <div id="capture-empty"><strong id="capture-empty-message" role="status">暂无抓包记录</strong><button type="button" data-action="connection">连接设置</button></div>
+  <div id="capture-empty">
+    <strong id="capture-empty-message" role="status">暂无抓包记录</strong>
+    <div class="capture-shortcuts" hidden>
+      <button type="button" data-action="capture"><span></span><kbd></kbd></button>
+      <button type="button" data-action="new-request">创建 API 请求<kbd></kbd></button>
+      <button type="button" data-action="connection">连接设置</button>
+    </div>
+  </div>
   <div id="capture-column-options" role="dialog" aria-label="列选项" hidden>
     <div class="capture-column-menu-bar">
       <strong>列选项</strong>

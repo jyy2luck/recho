@@ -1,3 +1,7 @@
+const isMac = /^Mac/.test(navigator.platform);
+const shortcutLabel = key => (isMac ? '⌘' : 'Ctrl+') + key;
+document.querySelector('.capture-toolbar [data-action="clear"]').title =
+  '清空捕获 (' + (isMac ? '⇧⌘R' : 'Ctrl+Shift+R') + ')';
 let currentDocument;
 const byId = id => (id === 'workspace-page' && currentDocument) || document.getElementById(id);
 const pageNames = { capture: '工作区', collections: '集合', environments: '环境变量', history: '全部历史', rules: '规则', settings: '设置' };
@@ -1809,7 +1813,7 @@ function renderProxy() {
     control.disabled = !status.proxy_preferences || key === 'socks' && !status.socks_supported;
   }
   const captureMenu = byId('menus').querySelector('[data-action="capture"]');
-  captureMenu.textContent = status.running ? '停止调试   Ctrl+G' : '启动调试   Ctrl+G';
+  captureMenu.textContent = (status.running ? '停止调试   ' : '启动调试   ') + shortcutLabel('G');
   saveModeButton.setAttribute('aria-checked', status.incognito);
   saveModeButton.title = status.incognito ? '新抓包仅保留在内存中' : '新抓包自动存入历史记录';
   liveLimit.value = status.live_capture_limit;

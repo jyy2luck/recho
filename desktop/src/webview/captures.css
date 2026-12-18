@@ -160,6 +160,12 @@
   pointer-events: none;
 }
 
+.capture-shortcuts { display: grid; gap: 4px; justify-items: center; }
+.capture-shortcuts button:has(kbd) {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
+  color: var(--muted); background: transparent; border-color: transparent;
+}
+.capture-shortcuts kbd { font: inherit; color: var(--key); min-width: 5ch; text-align: left; }
 :is(#capture-empty, #capture-empty-secondary)[hidden] { display: none; }
 :is(#capture-empty, #capture-empty-secondary) button { pointer-events: auto; }
 

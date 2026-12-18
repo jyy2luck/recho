@@ -299,7 +299,7 @@ function editWorkspaceCatalog(view, original, parentId = '') {
     name.setAttribute('aria-label', '环境名称');
     const header = make('header', '', 'workspace-toolbar');
     const list = make('div', '', 'workspace-environment-variables');
-    const save = workspaceIconButton('保存 (Ctrl+S)', '\ue161', () => view.save());
+    const save = workspaceIconButton('保存 (' + shortcutLabel('S') + ')', '\ue161', () => view.save());
     const update = () => {
       view.target.dataset.dirty = String(!original || name.value !== original.name ||
         JSON.stringify(readVariables()) !== baseline);

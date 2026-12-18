@@ -29,7 +29,7 @@ function initializeCollections() {
   const collapsed = new Set();
   const subscribers = new Set();
   const directoryViews = new WeakMap();
-  const modifier = /^Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+  const modifier = shortcutLabel('');
 
   function request(action, callback = refresh, onError = error => report(error, true)) {
     const id = ++sequence;

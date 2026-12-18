@@ -239,7 +239,7 @@ function drawRules(view) {
   const tools = make('div', '', 'workspace-toolbar rule-workspace-tools');
   if (view.entryDocument && part !== 'templates') {
     const save = workspaceButton('保存', () => view.editor.ruleSave?.());
-    save.title = '保存 (Ctrl+S)';
+    save.title = '保存 (' + shortcutLabel('S') + ')';
     tools.append(save);
   }
   if (part === 'files' || part === 'templates') {
