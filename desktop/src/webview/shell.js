@@ -1185,6 +1185,16 @@ function addConditionGroup(parent, conditions) {
   addGroup.classList.add('condition-add-group');
   if (nested) header.append(conditionHandle(group));
   header.append(mode, add, addGroup);
+  if (!nested) {
+    const wrap = workspaceButton('添加外层条件组', () => {
+      const current = captureConditions();
+      restoreConditions({ any: !current.any, items: [{ group: current }] });
+      parent.querySelector('select').focus();
+      applyFilters();
+    });
+    wrap.className = 'condition-wrap';
+    header.append(wrap);
+  }
   if (nested) header.append(conditionButton('删除条件组', '\ue872', () => {
     const parent = group.parentElement;
     group.remove();
@@ -1264,7 +1274,7 @@ function updateConditionLimit() {
   const rowsFull = conditionRowsFull();
   const groupsFull = groups.length > maxConditionRows;
   for (const button of list.querySelectorAll('.condition-add')) button.disabled = rowsFull;
-  for (const button of list.querySelectorAll('.condition-add-group')) button.disabled = groupsFull;
+  for (const button of list.querySelectorAll('.condition-add-group, .condition-wrap')) button.disabled = groupsFull;
   for (const button of list.querySelectorAll('.condition-group-next')) {
     button.disabled = groupsFull || !button.closest('.condition').nextElementSibling?.matches('.condition');
   }
