@@ -11,7 +11,7 @@ test('editor preserves MCP rule text and highlights operations and Value referen
     document: {getElementById: () => ({addEventListener() {}})},
     make: (_, text, style) => ({text, style}),
   });
-  for (const op of ['resBody', 'reqScript', 'resScript']) {
+  for (const op of ['resBody', 'reqScript', 'resScript', 'afterReqScript', 'afterResScript']) {
     const line = `api.example.test/path ${op}://{MCP data} includeFilter://m:POST`;
     const parts = [];
     highlightRuleLine(line, null, {append: (...tokens) => parts.push(...tokens)}, ruleOperations);
@@ -180,4 +180,7 @@ test('resource links resolve script bindings, absolute paths and ambiguous names
   assert.equal(find(values, {}, 'same', false).id, '3');
   assert.equal(find(values, {}, '/b/same', true).id, '2');
   assert.equal(find(values, {old: '1'}, 'old', true).id, '1');
+  for (const operation of ['afterReqScript', 'afterResScript']) {
+    assert.deepEqual([...ruleValueChoices(values, {operation, prefix: ''})], ['{a.same}', '{b.same}']);
+  }
 });

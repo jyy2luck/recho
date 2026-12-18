@@ -6,14 +6,20 @@
 | --- | --- |
 | `reqScript://{A.check}` | 请求转发给上游前 |
 | `resScript://{A.format}` | 收到响应后，发给客户端前 |
+| `afterReqScript://{A.inspect}` | 请求转发后，仅处理抓包展示 |
+| `afterResScript://{A.decode}` | 响应完成后，仅处理抓包展示 |
 
 ```text
 api.example.com/search reqScript://{A.check} resScript://{A.format}
 ```
 
-每行先写域名、URL 或 `*`，接着可写一个请求动作和一个响应动作。可以用 `includeFilter://m:POST` 和 `excludeFilter://m:POST` 限定请求方法。空行及以 `#` 开头的行可用于分段和注释。
+每行先写域名、URL 或 `*`，四种脚本动作每种最多写一次。可以用 `includeFilter://m:POST` 和 `excludeFilter://m:POST` 限定请求方法。空行及以 `#` 开头的行可用于分段和注释。
 
 `{A.check}` 引用 A 文件夹里的 `check`。嵌套文件夹可按 `{A.测试.check}` 引用，根目录条目可直接写 `{check}`。如果根目录存在同名的点号条目，使用 `{/A/check}` 明确指定文件夹。执行语言由脚本条目决定。同一份脚本可被多条规则引用，保存脚本后，引用它的已启用规则会使用新代码。
+
+在桌面抓包中查看解密结果时，用 `afterResScript://{A.decode}` 并将 Python 入口改成 `afterResponse(context, response)`。仍可通过 `response.request` 读取实际请求。请求展示使用 `afterRequest(context, request)`。JavaScript 只需更换规则协议，继续直接操作 request 或 response。
+
+后处理在后台执行，仅使用完整捕获的报文。正文与头部修改显示在现有对比标签中。失败或缓存淘汰时显示传输内容。重发、归档和导出保留传输数据。展示副本只在内存中缓存，请避免在脚本日志中打印密钥和明文。
 
 Python 使用 `onRequest(context, request)` 和 `onResponse(context, response)`。JavaScript 直接读取和修改当前阶段的 `request` 或 `response` 对象。脚本页顶部可打开脚本控制台和 Python 环境设置。
 

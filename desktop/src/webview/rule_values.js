@@ -8,7 +8,7 @@ function valueCreateButtons(view, group) {
 function newValueEntry(id, group, kind = 'text') {
   const script = Object.hasOwn(scriptFileKinds, kind);
   const text = kind === 'python'
-    ? 'def onRequest(context, request):\n    return request\n\n\ndef onResponse(context, response):\n    return response\n'
+    ? 'def onRequest(context, request):\n    return request\n\n\ndef onResponse(context, response):\n    return response\n\n\ndef afterRequest(context, request):\n    return request\n\n\ndef afterResponse(context, response):\n    return response\n'
     : '';
   return {id, group, kind, text, name: script ? '新建脚本' : '新建普通内容'};
 }

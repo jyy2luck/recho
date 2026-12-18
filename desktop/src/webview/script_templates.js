@@ -37,9 +37,25 @@ def onResponse(context, response):
 `,
 };
 
+const aesDecrypt = `// 按目标接口的约定替换示例密钥、IV 和解密后的正文类型。
+const key = "1234567812345678";
+const iv = "1234567812345678";
+const contentType = "application/octet-stream";
+
+const body = response.bodyBase64 ?? response.body;
+if (body) {
+    response.bodyBase64 = rechoCrypto.aesCbcDecrypt(key, iv, body, response.bodyBase64 !== undefined);
+    delete response.body;
+    response.headers["content-type"] = contentType;
+    delete response.headers["content-encoding"];
+}
+`;
+
 const builtInScriptTemplates = [
   ['request', 'Python 请求示例', 'reqScript', pythonScriptStarter.request],
   ['response', 'Python 响应示例', 'resScript', pythonScriptStarter.response],
+  ['after-request', 'Python 请求后示例', 'afterReqScript', pythonScriptStarter.request.replace('def onRequest', 'def afterRequest')],
+  ['after-response', 'Python 响应后示例', 'afterResScript', pythonScriptStarter.response.replace('def onResponse', 'def afterResponse')],
   ['aes-encrypt', 'AES 加密', 'reqScript', `// 示例采用 AES-CBC 和 PKCS#7。按目标接口的约定替换示例密钥和 IV。
 const key = "1234567812345678";
 const iv = "1234567812345678";
@@ -52,19 +68,9 @@ if (body) {
     delete request.headers["content-encoding"];
 }
 `, {kind: 'javascript'}],
-  ['aes-decrypt', 'AES 解密', 'resScript', `// 按目标接口的约定替换示例密钥、IV 和解密后的正文类型。
-const key = "1234567812345678";
-const iv = "1234567812345678";
-const contentType = "application/octet-stream";
-
-const body = response.bodyBase64 ?? response.body;
-if (body) {
-    response.bodyBase64 = rechoCrypto.aesCbcDecrypt(key, iv, body, response.bodyBase64 !== undefined);
-    delete response.body;
-    response.headers["content-type"] = contentType;
-    delete response.headers["content-encoding"];
-}
-`, {kind: 'javascript'}],
+  ['aes-decrypt', 'AES 解密', 'resScript', aesDecrypt, {kind: 'javascript'}],
+  ['after-decrypt-request', 'AES 请求解密（仅展示）', 'afterReqScript', aesDecrypt.replaceAll('response.', 'request.'), {kind: 'javascript'}],
+  ['after-decrypt-response', 'AES 响应解密（仅展示）', 'afterResScript', aesDecrypt, {kind: 'javascript'}],
   ['oss-sign', '阿里云 OSS 签名', 'reqScript', String.raw`import base64
 import hmac
 from email.utils import formatdate

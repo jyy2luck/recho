@@ -1,10 +1,11 @@
 # Reqable Python 脚本兼容性
 
-Recho 已支持两个 Python 回调和常用的请求、响应修改。迁移 Reqable 脚本时，把 `from reqable import *` 改成 `from recho import *`，并检查下表中的行为差异。在「脚本」子标签保存完整源码，在「规则」子标签用 `reqScript://` 或 `resScript://` 引用该条目。同一份源码可以定义两个回调，引擎会在相应阶段调用对应的函数。 [Recho 脚本规则帮助](../docs/script-rules.md) · [Reqable 脚本说明](https://reqable.com/zh-CN/docs/capture/script) · [Python 运行入口](../engine/src/python_bridge.py)
+Recho 已支持两个通信回调及两个抓包展示回调和常用的请求、响应修改。迁移 Reqable 脚本时，把 `from reqable import *` 改成 `from recho import *`，并检查下表中的行为差异。在「脚本」子标签保存完整源码，在「规则」子标签用 `reqScript://` 或 `resScript://` 引用该条目。同一份源码可以定义两个回调，引擎会在相应阶段调用对应的函数。 [Recho 脚本规则帮助](../docs/script-rules.md) · [Reqable 脚本说明](https://reqable.com/zh-CN/docs/capture/script) · [Python 运行入口](../engine/src/python_bridge.py)
 
 | API | Recho 实现 | 与 Reqable 的差异 |
 |---|---|---|
 | `onRequest(context, request)`、`onResponse(context, response)` | 返回请求或响应对象，`print()` 输出到脚本控制台。跨阶段传递可 JSON 序列化的数据时使用 `context.shared`。 | 两边都支持用 `None` 中断。Recho 将 `None` 记录为脚本错误，异常同样记录到控制台。Recho 可选择复用 Python 进程，每次调用仍会重新执行脚本源码。 |
+| `afterRequest(context, request)`、`afterResponse(context, response)` | 使用 `afterReqScript://` 和 `afterResScript://` 引用，仅修改桌面抓包展示。 | Recho 扩展。异常及返回 None 不影响通信。 |
 | `Context` | 提供 `url`、`scheme`、`host`、`port` 和 `shared`。 | `id`、`timestamp`、`uid` 来自脚本上下文，当前抓包调用没有接入真实会话元数据。没有 Reqable 的 `cid`、`ctime`、`sid`、`stime`、`comment`、`toJson()` 以及 `Connection`、`Address`、`App` 对象。Recho 的 `app` 与 `connection` 为 `None`，`env` 和 `highlight` 在脚本上下文内传递，未接入全局环境或抓包列表。 |
 | `HttpRequest`、`HttpResponse` | 读写方法、路径、查询参数、头、正文及响应 `code`，支持读取 `response.request`、`mime`、`contentType`。设置 MIME 时可修改 `headers["content-type"]`。 | 目前 `protocol` 固定为 `HTTP/1.1`，`response.message` 由状态码查表，和 Reqable 的 HTTP/2 响应返回空消息的规则有差异。Recho 的 `trailers` 是占位对象，读写未接入报文。没有 Reqable 的 `toJson()`、`serialize()` 和 `contentType` setter。 |
 | `HttpQueries`、`HttpHeaders` | 支持迭代、按名称或索引取值、`index()`、`indexes()`、`add()`、`remove()`、`clear()`。查询及头的 `add()` 支持追加同名项，按键赋值更新第一个同名项或新增，`remove()` 删除全部同名项。 | Reqable `HttpQueries.concat()` 默认编码并保留 `*`、`=`。Recho 默认不编码，`concat(encode=True)` 使用 Python 标准编码。参与签名时需按目标协议明确编码规则。两类对象缺少 Reqable 框架的 `entries`、`toDict()`、`toJson()`、`of()`、`serialize()`，`HttpQueries` 还缺少 `parse()`。 |

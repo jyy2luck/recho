@@ -31,6 +31,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Recent {
+    display: VecDeque<DisplayJob>,
     entries: VecDeque<Entry>,
     bytes: usize,
 }
@@ -47,7 +48,198 @@ impl Recent {
 #[derive(Clone, Default)]
 pub struct LiveDetails(Arc<Mutex<Recent>>);
 
+struct DisplayJob {
+    id: String,
+    phase: Phase,
+    result: tokio::sync::watch::Receiver<Option<Arc<Display>>>,
+}
+struct Display {
+    headers: Option<String>,
+    body: Option<Vec<u8>>,
+    changes: Vec<RuleChange>,
+}
+
 impl LiveDetails {
+    // Only desktop detail reads this cache. Archives, replay and exports keep wire bytes.
+    pub(crate) fn schedule_display(
+        &self,
+        session: &Session,
+        rules: Arc<crate::rules::Rules>,
+        selected: Vec<crate::rules::Rule>,
+        req: &[u8],
+        res: Option<&[u8]>,
+        limit: usize,
+    ) {
+        use crate::{
+            rules::RulePart,
+            wire::{RequestData, ResponseData, header_text, script_body},
+        };
+        let phase = if res.is_some() {
+            Phase::Response
+        } else {
+            Phase::Request
+        };
+        let Ok(headers) = parse_headers(&session.request_headers) else {
+            return;
+        };
+        let mut request = RequestData {
+            method: session.method.clone(),
+            url: session.url.clone(),
+            headers,
+            body: None,
+            binary_body: None,
+        };
+        let mut response = ResponseData {
+            status: session.status,
+            headers: parse_headers(&session.response_headers).unwrap_or_default(),
+            body: None,
+            binary_body: None,
+        };
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        {
+            let mut recent = self.0.lock().unwrap();
+            if recent.display.len() >= MAX_RECORDS {
+                recent.display.pop_front();
+            }
+            recent.display.push_back(DisplayJob {
+                id: session.id.clone(),
+                phase,
+                result: rx,
+            });
+        }
+        let req = req.to_vec();
+        let res = res.map(<[u8]>::to_vec);
+        let cache = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            let Ok(body) = script_body(&req, &request.headers, limit) else {
+                return;
+            };
+            (request.body, request.binary_body) = body;
+            let mut shared = serde_json::json!({});
+            let mut changes = vec![];
+            let (headers, text, binary) = if let Some(res) = res {
+                let Ok(body) = script_body(&res, &response.headers, limit) else {
+                    return;
+                };
+                (response.body, response.binary_body) = body;
+                for rule in selected {
+                    if tx.is_closed() {
+                        return;
+                    }
+                    if let Ok(updated) = rules
+                        .apply_response_flow(
+                            &request,
+                            response.clone(),
+                            &[rule],
+                            &mut shared,
+                            &mut changes,
+                        )
+                        .await
+                    {
+                        response = updated;
+                    }
+                }
+                (response.headers, response.body, response.binary_body)
+            } else {
+                for rule in selected {
+                    if tx.is_closed() {
+                        return;
+                    }
+                    if let Ok((updated, _)) = rules
+                        .apply_request_flow(request.clone(), &[rule], &mut shared, &mut changes)
+                        .await
+                    {
+                        request = updated;
+                    }
+                }
+                (request.headers, request.body, request.binary_body)
+            };
+            if changes.is_empty() {
+                return;
+            }
+            let changed = |part| changes.iter().any(|c| c.parts.contains(&part));
+            let headers = changed(RulePart::Headers).then(|| header_text(&headers));
+            let body = changed(RulePart::Body)
+                .then(|| binary.unwrap_or_else(|| text.unwrap_or_default().into_bytes()));
+            let Some(cache) = cache.upgrade() else { return };
+            let mut recent = cache.lock().unwrap();
+            let _ = tx.send(Some(Arc::new(Display {
+                headers,
+                body,
+                changes,
+            })));
+            let mut size = 0;
+            let keep = recent
+                .display
+                .iter()
+                .rev()
+                .take_while(|job| {
+                    if let Some(view) = job.result.borrow().as_ref() {
+                        size += view.body.as_ref().map_or(0, Vec::len)
+                            + view.headers.as_ref().map_or(0, String::len);
+                    }
+                    size <= MAX_CACHE_BYTES.max(limit)
+                })
+                .count();
+            let remove = recent.display.len() - keep;
+            recent.display.drain(..remove);
+        });
+    }
+
+    pub async fn display_detail(&self, detail: Detail) -> (Detail, Option<OriginalDetail>) {
+        let Some(mut rx) = self
+            .0
+            .lock()
+            .unwrap()
+            .display
+            .iter()
+            .find(|job| job.id == detail.id && job.phase == detail.phase)
+            .map(|job| job.result.clone())
+        else {
+            return (detail, None);
+        };
+        if rx.borrow().is_none() {
+            let _ = rx.changed().await;
+        }
+        self.apply_display(detail)
+    }
+
+    pub fn apply_display(&self, mut detail: Detail) -> (Detail, Option<OriginalDetail>) {
+        let view = self
+            .0
+            .lock()
+            .unwrap()
+            .display
+            .iter()
+            .find(|job| job.id == detail.id && job.phase == detail.phase)
+            .and_then(|job| job.result.borrow().clone());
+        let Some(view) = view else {
+            return (detail, None);
+        };
+        let mut transmitted = OriginalDetail::default();
+        if let Some(headers) = &view.headers {
+            let wire = std::mem::replace(&mut detail.headers, headers.clone());
+            if detail.original.headers.is_some() {
+                transmitted.headers = Some(wire)
+            } else {
+                detail.original.headers = Some(wire)
+            }
+        }
+        if let Some(bytes) = &view.body {
+            let wire = std::mem::replace(&mut detail.bytes, bytes.clone());
+            if detail.original.bytes.is_some() {
+                transmitted.bytes = Some(wire)
+            } else {
+                detail.original.bytes = Some(wire)
+            }
+            detail.notice = None;
+        }
+        detail.rule_changes.extend_from_slice(&view.changes);
+        let intermediate =
+            (transmitted.headers.is_some() || transmitted.bytes.is_some()).then_some(transmitted);
+        (detail, intermediate)
+    }
+
     pub fn get(&self, id: &str, phase: Phase) -> Option<Detail> {
         self.get_with_encoded_body(id, phase, false)
     }
@@ -217,7 +409,9 @@ impl LiveDetails {
     }
 
     pub(crate) fn remove(&self, id: &str) {
-        self.0.lock().unwrap().remove(id);
+        let mut recent = self.0.lock().unwrap();
+        recent.remove(id);
+        recent.display.retain(|job| job.id != id);
     }
 
     pub(crate) fn clear(&self) {
@@ -228,6 +422,67 @@ impl LiveDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn display_scripts_are_isolated_from_wire_and_replay() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let rules = crate::rules::Rules::open(dir.path(), 1000, 2000);
+        rules.set_values(json!([
+            {"id":"js","name":"decode","kind":"javascript","text":"request.body='shown';"},
+            {"id":"py","name":"inspect","kind":"python","text":"def onResponse(context,response):\n    raise Exception('wrong hook')\ndef afterResponse(context,response):\n    response.body='plain'\n    return response\n"}
+        ]),&json!([])).unwrap();
+        rules.set_files(json!({"expected":{"enabled":true,"files":[]},"enabled":true,"files":[{"name":"Display","text":"* afterReqScript://{decode} afterResScript://{inspect} includeFilter://reqH:x-test"}]})).unwrap();
+        let req = serde_json::from_value(
+            json!({"url":"https://example.test/","method":"POST","headers":{"x-test":"yes"}}),
+        )
+        .unwrap();
+        let (_, selected, _, _) = rules.prepare_with_files(req, &mut vec![]).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].display_only());
+        let session = Session {
+            id: "abc".into(),
+            method: "POST".into(),
+            url: "https://example.test/".into(),
+            status: 200,
+            request_body_complete: Some(true),
+            response_body_complete: Some(true),
+            ..Default::default()
+        };
+        let cache = LiveDetails::default();
+        cache.publish(
+            &session,
+            [
+                Some(Arc::from(&b"wire"[..])),
+                Some(Arc::from(&b"cipher"[..])),
+                None,
+                None,
+            ],
+        );
+        cache.schedule_display(
+            &session,
+            rules.clone(),
+            selected.clone(),
+            b"wire",
+            None,
+            1024,
+        );
+        cache.schedule_display(&session, rules, selected, b"wire", Some(b"cipher"), 1024);
+        for (phase, wire, shown) in [
+            (Phase::Request, "wire", "shown"),
+            (Phase::Response, "cipher", "plain"),
+        ] {
+            let (view, _) = cache.display_detail(cache.get("abc", phase).unwrap()).await;
+            let mut changed = cache.get("abc", phase).unwrap();
+            changed.original.bytes = Some(b"before".to_vec());
+            let (both, middle) = cache.apply_display(changed);
+            assert_eq!(both.original.bytes.unwrap(), b"before");
+            assert_eq!(middle.unwrap().bytes.unwrap(), wire.as_bytes());
+            assert_eq!(view.bytes, shown.as_bytes());
+            assert_eq!(view.original.bytes.unwrap(), wire.as_bytes());
+            assert_eq!(cache.get("abc", phase).unwrap().bytes, wire.as_bytes());
+        }
+    }
 
     #[test]
     fn live_details_replaces_preview_and_keeps_exact_binary() {

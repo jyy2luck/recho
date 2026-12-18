@@ -29,6 +29,8 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "breakpoint",
     "reqScript",
     "resScript",
+    "afterReqScript",
+    "afterResScript",
     "file",
     "host",
     "url",
@@ -645,7 +647,7 @@ struct Line {
     source: Source,
     patterns: Vec<Pattern>,
     actions: Vec<Action>,
-    script: Option<Rule>,
+    script: Vec<Rule>,
     filters: Filters,
     important: bool,
 }
@@ -1455,10 +1457,12 @@ impl Compiled {
                             .skip(1)
                             .filter_map(|token| token.split_once("://"))
                         {
-                            if matches!(operation, "reqScript" | "resScript")
-                                && let Some(name) = operand
-                                    .strip_prefix('{')
-                                    .and_then(|name| name.strip_suffix('}'))
+                            if matches!(
+                                operation,
+                                "reqScript" | "resScript" | "afterReqScript" | "afterResScript"
+                            ) && let Some(name) = operand
+                                .strip_prefix('{')
+                                .and_then(|name| name.strip_suffix('}'))
                                 && let Some(id) = file.script_bindings.get(name)
                             {
                                 bindings.insert(name.to_owned(), id.clone());
@@ -1502,7 +1506,7 @@ impl Compiled {
                 });
                 let enabled = workspace.enabled
                     && file.enabled
-                    && (!parsed.actions.is_empty() || parsed.script.is_some());
+                    && (!parsed.actions.is_empty() || !parsed.script.is_empty());
                 rule_lines.push(RuleFileLine {
                     source: parsed.source.clone(),
                     patterns,
@@ -1609,7 +1613,7 @@ impl Compiled {
         self.lines
             .iter()
             .filter(|line| line.matches(url, &req.method, Some(req)))
-            .filter_map(|line| line.script.clone())
+            .flat_map(|line| line.script.iter().cloned())
             .collect()
     }
 
@@ -1637,10 +1641,10 @@ impl Compiled {
             let mut request_hit = false;
             let mut response_hit = false;
             let source = result.sources.len();
-            if let Some(script) = &line.script {
-                request_hit = script
+            for script in &line.script {
+                request_hit |= script
                     .script_operations()
-                    .any(|operation| operation == "reqScript");
+                    .any(|operation| matches!(operation, "reqScript" | "afterReqScript"));
                 response_hit = true;
                 result.scripts.push(script.clone());
             }
@@ -1838,6 +1842,7 @@ impl Line {
         let mut editable_status = None;
         let mut request_script: Option<ScriptAction> = None;
         let mut response_script: Option<ScriptAction> = None;
+        let (mut after_req, mut after_res) = (None, None);
         for token in tokens {
             if reversed && pattern_token(token) {
                 patterns.push(Pattern::parse(token)?);
@@ -1894,11 +1899,15 @@ impl Line {
                 }
                 continue;
             }
-            if matches!(name, "reqScript" | "resScript") {
-                let action = if name == "reqScript" {
-                    &mut request_script
-                } else {
-                    &mut response_script
+            if matches!(
+                name,
+                "reqScript" | "resScript" | "afterReqScript" | "afterResScript"
+            ) {
+                let action = match name {
+                    "reqScript" => &mut request_script,
+                    "resScript" => &mut response_script,
+                    "afterReqScript" => &mut after_req,
+                    _ => &mut after_res,
                 };
                 if action.is_some() {
                     return Err(Error::bad(format!("每行只能写一个 {name}")));
@@ -2088,12 +2097,18 @@ impl Line {
             && actions.iter().any(|a| !matches!(a,Action::Host(_))) {
             return Err(Error::bad("ws、wss、tunnel 匹配目前仅支持 host 路由操作"));
         }
-        for action in request_script.iter_mut().chain(response_script.iter_mut()) {
-            action.script_options(pass_on_error, no_python_reuse);
+        let mut script = Vec::new();
+        for (mut request, mut response) in
+            [(request_script, response_script), (after_req, after_res)]
+        {
+            for action in request.iter_mut().chain(response.iter_mut()) {
+                action.script_options(pass_on_error, no_python_reuse);
+            }
+            if request.is_some() || response.is_some() {
+                script.push(Rule::script_actions(&source.file, request, response));
+            }
         }
-        let script = (request_script.is_some() || response_script.is_some())
-            .then(|| Rule::script_actions(&source.file, request_script, response_script));
-        if actions.is_empty() && script.is_none() {
+        if actions.is_empty() && script.is_empty() {
             return Err(Error::bad("缺少规则操作"));
         }
         Ok((

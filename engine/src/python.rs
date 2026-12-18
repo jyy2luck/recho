@@ -52,6 +52,7 @@ struct Worker {
 
 #[derive(Clone, Copy)]
 pub(crate) struct RuleHook<'a> {
+    pub after: bool,
     pub id: &'a str,
     pub value_id: Option<&'a str>,
     pub pool: &'a WorkerPool,
@@ -60,6 +61,7 @@ pub(crate) struct RuleHook<'a> {
 
 #[derive(serde::Serialize)]
 struct HookInput<'a> {
+    after: bool,
     source: &'a str,
     request: &'a RequestData,
     response: Option<&'a ResponseData>,
@@ -296,16 +298,18 @@ pub(crate) async fn execute_for_rule(
     };
     let payload = || {
         Ok(serde_json::to_vec(&HookInput {
+            after: rule.is_some_and(|r| r.after),
             source,
             request,
             response,
             shared,
         })?)
     };
-    let phase = if response.is_some() {
-        "response"
-    } else {
-        "request"
+    let phase = match (rule.is_some_and(|r| r.after), response.is_some()) {
+        (true, true) => "afterResponse",
+        (true, false) => "afterRequest",
+        (false, true) => "response",
+        (false, false) => "request",
     };
     let log = ScriptLog::new(
         &request.url,
@@ -435,6 +439,7 @@ mod tests {
                 );
                 execute_for_rule(
                     Some(RuleHook {
+                        after: false,
                         id: "stream-test",
                         value_id: Some(&script_id),
                         pool: &pool,
@@ -502,6 +507,7 @@ def onRequest(context, request):
             async move {
                 execute_for_rule(
                     Some(RuleHook {
+                        after: false,
                         id: "worker-test",
                         value_id: None,
                         pool,

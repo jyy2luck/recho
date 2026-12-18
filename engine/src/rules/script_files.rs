@@ -37,8 +37,10 @@ pub fn capture_script_template(
         let sources = ValueSources::new(&values, &[]);
         let mut references = Bindings::new();
         for token in rule_tokens(&line).skip(1) {
-            if let Some((operation @ ("reqScript" | "resScript"), operand)) =
-                token.split_once("://")
+            if let Some((
+                operation @ ("reqScript" | "resScript" | "afterReqScript" | "afterResScript"),
+                operand,
+            )) = token.split_once("://")
             {
                 resolve_operand(operation, operand, &saved, &mut references, &sources)?;
             }
@@ -74,7 +76,10 @@ pub fn template_rule_line(line: &str, name: &str) -> String {
         let (space, rest) = remaining.split_once(token).unwrap();
         result.push_str(space);
         if index != 0
-            && let Some((operation @ ("reqScript" | "resScript"), _)) = token.split_once("://")
+            && let Some((
+                operation @ ("reqScript" | "resScript" | "afterReqScript" | "afterResScript"),
+                _,
+            )) = token.split_once("://")
         {
             result.push_str(&format!("{operation}://{{{name}}}"));
         } else {
@@ -91,6 +96,8 @@ pub(super) struct ScriptLine {
     filters: crate::text_rules::Filters,
     request: Option<Action>,
     response: Option<Action>,
+    after_req: Option<Action>,
+    after_res: Option<Action>,
 }
 
 impl ScriptLine {
@@ -102,8 +109,14 @@ impl ScriptLine {
             && self.pattern.matches(url, req.method == "CONNECT")
     }
 
-    pub(super) fn actions(&self) -> (Option<Action>, Option<Action>) {
-        (self.request.clone(), self.response.clone())
+    pub(super) fn actions(&self) -> impl Iterator<Item = (Option<Action>, Option<Action>)> {
+        [
+            (&self.request, &self.response),
+            (&self.after_req, &self.after_res),
+        ]
+        .into_iter()
+        .filter(|(a, b)| a.is_some() || b.is_some())
+        .map(|(a, b)| (a.clone(), b.clone()))
     }
 }
 
@@ -138,6 +151,8 @@ fn parse_line<'a>(
         filters: Default::default(),
         request: None,
         response: None,
+        after_req: None,
+        after_res: None,
     };
     for token in tokens {
         let (operation, operand) = token
@@ -146,6 +161,8 @@ fn parse_line<'a>(
         let action = match operation {
             "reqScript" => &mut line.request,
             "resScript" => &mut line.response,
+            "afterReqScript" => &mut line.after_req,
+            "afterResScript" => &mut line.after_res,
             "includeFilter" | "excludeFilter" => {
                 line.filters.add(operation, operand)?;
                 continue;
@@ -159,8 +176,12 @@ fn parse_line<'a>(
             operation, operand, saved, bindings, values,
         )?);
     }
-    if line.request.is_none() && line.response.is_none() {
-        return Err(Error::bad("每行需要 reqScript 或 resScript"));
+    if line.request.is_none()
+        && line.response.is_none()
+        && line.after_req.is_none()
+        && line.after_res.is_none()
+    {
+        return Err(Error::bad("每行需要至少一个脚本操作"));
     }
     Ok(line)
 }
@@ -200,6 +221,7 @@ pub(crate) fn resolve_operand(
             }
         })?;
     let mut resolved = Action::default();
+    resolved.resolved.after = operation.starts_with("after");
     if values.entries[&id.as_str()].0 == ValueKind::Python {
         resolved.resolved.python = Some(source);
     } else {

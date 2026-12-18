@@ -1055,6 +1055,7 @@ impl History {
 }
 
 pub struct Recording {
+    pub(crate) display: Option<(Arc<crate::rules::Rules>, Vec<crate::rules::Rule>)>,
     pub session: Session,
     history: Arc<Mutex<History>>,
     began: Instant,
@@ -1260,6 +1261,7 @@ impl Recording {
         Self {
             session,
             history,
+            display: None,
             began: Instant::now(),
             last_preview: Instant::now(),
             desktop,
@@ -1375,6 +1377,30 @@ impl Recording {
     }
 
     pub fn start_response(&mut self) {
+        if self.desktop
+            && !self.suppressed
+            && !self.receiving_request
+            && self.request.length == self.request.archive().len()
+            && let Some((rules, selected)) = &mut self.display
+        {
+            let mut requests = Vec::new();
+            for rule in selected.iter_mut() {
+                if let Some(request) = rule.take_display_request() {
+                    requests.push(request);
+                }
+            }
+            if !requests.is_empty() {
+                self.history.lock().unwrap().live_details.schedule_display(
+                    &self.session,
+                    rules.clone(),
+                    requests,
+                    self.request.archive(),
+                    None,
+                    self.filter_body_limit,
+                );
+            }
+            selected.retain(|r| r.display_only());
+        }
         self.session.response_started_at.get_or_insert_with(now);
     }
 
@@ -1450,6 +1476,21 @@ impl Recording {
                 let request = (!self.receiving_request).then_some(&self.request);
                 let response = self.session.error.is_none().then_some(&self.response);
                 let [original_request, original_response] = &self.original_bodies;
+                if let Some((rules, selected)) = self.display.take()
+                    && !selected.is_empty()
+                    && let (Some(req), Some(res)) = (request, response)
+                    && req.length == req.archive().len()
+                    && res.length == res.archive().len()
+                {
+                    history.live_details.schedule_display(
+                        &self.session,
+                        rules,
+                        selected,
+                        req.archive(),
+                        Some(res.archive()),
+                        self.filter_body_limit,
+                    );
+                }
                 history.save_desktop(
                     &mut self.session,
                     [

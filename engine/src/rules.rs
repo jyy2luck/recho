@@ -326,6 +326,7 @@ const BODY_VALUE_KINDS: &[ValueKind] = &[ValueKind::Text, ValueKind::Json];
 
 #[derive(Clone, Default)]
 struct ResolvedValues {
+    after: bool,
     body: Option<Arc<str>>,
     script: Option<Arc<str>>,
     python: Option<Arc<str>>,
@@ -404,6 +405,7 @@ impl Action {
 
     fn resolve(&mut self, values: &ValueSources<'_>) -> Result<()> {
         self.resolved = ResolvedValues {
+            after: false,
             body: self
                 .body_value
                 .as_deref()
@@ -934,12 +936,13 @@ impl Rule {
         }
         for line in self.compiled_scripts.iter() {
             if line.matches(url, req) {
-                let (request, response) = line.actions();
-                let mut selected_rule = Self::script_actions(&self.name, request, response);
-                selected_rule.id.clone_from(&self.id);
-                selected_rule.folder.clone_from(&self.folder);
-                selected_rule.r#match.clone_from(&self.r#match);
-                selected.push(selected_rule);
+                for (request, response) in line.actions() {
+                    let mut selected_rule = Self::script_actions(&self.name, request, response);
+                    selected_rule.id.clone_from(&self.id);
+                    selected_rule.folder.clone_from(&self.folder);
+                    selected_rule.r#match.clone_from(&self.r#match);
+                    selected.push(selected_rule);
+                }
             }
         }
     }
@@ -977,6 +980,19 @@ impl Rule {
         }
     }
 
+    pub(crate) fn take_display_request(&mut self) -> Option<Self> {
+        let request = self.request.take()?;
+        let mut rule = self.clone();
+        rule.request = Some(request);
+        rule.response = None;
+        Some(rule)
+    }
+    pub(crate) fn display_only(&self) -> bool {
+        self.request
+            .iter()
+            .chain(&self.response)
+            .any(|a| a.resolved.after)
+    }
     pub(crate) fn script_operations(&self) -> impl Iterator<Item = &'static str> {
         self.request
             .iter()
@@ -984,14 +1000,22 @@ impl Rule {
                 if a.breakpoint == Some(true) {
                     "breakpoint"
                 } else {
-                    "reqScript"
+                    if a.resolved.after {
+                        "afterReqScript"
+                    } else {
+                        "reqScript"
+                    }
                 }
             })
             .chain(self.response.iter().map(|a| {
                 if a.breakpoint == Some(true) {
                     "breakpoint"
                 } else {
-                    "resScript"
+                    if a.resolved.after {
+                        "afterResScript"
+                    } else {
+                        "resScript"
+                    }
                 }
             }))
     }
@@ -1829,6 +1853,7 @@ impl Rules {
             .unwrap_or_default();
         let (req, mut selected) = Self::prepare_legacy(rules, req, changes, false, script_url)?;
         selected.extend(scripts);
+        selected.retain(|r| !r.display_only());
         Ok((req, selected))
     }
 
@@ -2141,7 +2166,11 @@ impl Rules {
                     let current = scripted.as_ref().unwrap_or(&req);
                     let log = ScriptLog::new(
                         &current.url,
-                        "request",
+                        if change.resolved.after {
+                            "afterRequest"
+                        } else {
+                            "request"
+                        },
                         Some(&rule.id),
                         change
                             .script_value
@@ -2254,7 +2283,11 @@ impl Rules {
                 let current = scripted.as_ref().unwrap_or(&res);
                 let log = ScriptLog::new(
                     &req.url,
-                    "response",
+                    if change.resolved.after {
+                        "afterResponse"
+                    } else {
+                        "response"
+                    },
                     Some(&rule.id),
                     change
                         .script_value
@@ -2312,6 +2345,7 @@ impl Rules {
                 .as_deref()
                 .or(change.resolved.script_id.as_deref()),
             pool: &self.python_workers,
+            after: change.resolved.after,
             reuse,
         };
         change.script_result(

@@ -744,6 +744,7 @@ async fn capture_python_rules_beyond_free_quota_keep_their_own_console_output() 
     assert!(
         crate::python::execute_for_rule(
             Some(crate::python::RuleHook {
+                after: false,
                 id: "console-local-error",
                 value_id: None,
                 pool: &rules.python_workers,

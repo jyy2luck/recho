@@ -3384,6 +3384,10 @@ impl Engine {
         let mut changes = Vec::new();
         let (prepared, legacy, files, compiled) =
             self.rules.prepare_with_files(req, &mut changes)?;
+        let (display, legacy): (Vec<_>, Vec<_>) = legacy.into_iter().partition(Rule::display_only);
+        if !display.is_empty() {
+            record.lock().unwrap().display = Some((self.rules.clone(), display));
+        }
         let mut matched = HttpRules {
             client_head,
             legacy,

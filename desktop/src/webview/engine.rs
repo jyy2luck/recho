@@ -36,7 +36,9 @@ pub(super) enum Command {
     Clear {
         group: Option<String>,
     },
-    HistoryStorage { release: bool },
+    HistoryStorage {
+        release: bool,
+    },
     CaptureGroup {
         group: String,
     },
@@ -221,6 +223,8 @@ pub(super) enum Command {
         #[serde(deserialize_with = "deserialize_phase")]
         phase: Phase,
         original: bool,
+        #[serde(default)]
+        transmitted: bool,
         raw: bool,
         #[serde(default)]
         encoded: bool,
@@ -364,7 +368,11 @@ pub(super) struct AccessTokenSummary {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Message {
     Status(Status),
-    HistoryStorage { bytes: Option<u64>, released: Option<u64>, error: Option<String> },
+    HistoryStorage {
+        bytes: Option<u64>,
+        released: Option<u64>,
+        error: Option<String>,
+    },
     Rows {
         group: String,
         replace: bool,
@@ -502,6 +510,7 @@ pub(super) enum Message {
         #[serde(flatten)]
         preview: BodyPreview,
         original: OriginalMessage,
+        transmitted: Option<OriginalMessage>,
         rule_changes: Vec<RuleChange>,
         rule_sources: Vec<RuleSource>,
     },
@@ -580,10 +589,16 @@ async fn run(
         }
     };
     let initial = engine.status().await;
-    if !initial.incognito && !initial.auto_save_captures
-        && let Err(message) = engine.request("PATCH", "/settings", json!({"incognito": true})).await
+    if !initial.incognito
+        && !initial.auto_save_captures
+        && let Err(message) = engine
+            .request("PATCH", "/settings", json!({"incognito": true}))
+            .await
     {
-        publish(Message::Error { message, request: None });
+        publish(Message::Error {
+            message,
+            request: None,
+        });
     }
     if let Err(message) = system_proxy.recover(&engine).await {
         publish(Message::Error {
@@ -613,6 +628,7 @@ async fn run(
     let mut body_save: Option<response::SaveHandle> = None;
     let mut history_delete: Option<(String, HistoryDeletePlan)> = None;
     let mut pending_requests = FuturesUnordered::new();
+    let mut details = FuturesUnordered::new();
     let mut response_downloads = BTreeMap::<String, records::ResponseDownload>::new();
     let mut request_code_preview: Option<(u64, &'static str, String)> = None;
     let mut composer_save: Option<(u64, response::SaveHandle)> = None;
@@ -630,6 +646,7 @@ async fn run(
 
     loop {
         let result = tokio::select! {
+            Some(message)=details.next()=>{publish(message);Ok(())}
             Ok(()) = rule_changes.changed() => {
                 publish(Message::RuleWorkspaceChanged);
                 Ok(())
@@ -1200,9 +1217,15 @@ async fn run(
                         || engine.detail_with_encoded_body(&row.id, phase, encoded),
                         Ok,
                     );
-                    publish(match result {
-                        Ok(detail) => detail_message(request, &row, detail, expanded, offset, encoded),
-                        Err(message) => Message::Error { message, request: Some(request) },
+                    let live=live_details.clone();
+                    details.push(async move {
+                        match result {
+                            Ok(detail) => {
+                                let (detail,transmitted)=if encoded{(detail,None)}else{live.display_detail(detail).await};
+                                detail_message(request,&row,detail,expanded,offset,encoded,transmitted)
+                            }
+                            Err(message)=>Message::Error{message,request:Some(request)},
+                        }
                     });
                     continue;
                 }
@@ -1239,10 +1262,11 @@ async fn run(
                         crate::composer::capture_curl(&row, &detail, &detail.bytes)
                     }).map(|text| publish(Message::Clipboard { text }))
                 }
-                Some(Command::CaptureBody { row, phase, original, raw, encoded, action }) => (|| {
+                Some(Command::CaptureBody { row, phase, original, transmitted, raw, encoded, action }) => (|| {
                     let detail = live_details.get_with_encoded_body(&row.id, phase, encoded).map_or_else(
                         || engine.detail_with_encoded_body(&row.id, phase, encoded), Ok,
                     )?;
+                    let detail=if encoded || transmitted {detail}else{live_details.apply_display(detail).0};
                     let actual = detail.headers.as_str();
                     let original_line = if original { detail.original.start_line.as_deref() } else { None };
                     let headers = if original { detail.original.headers.as_deref().unwrap_or(actual) } else { actual };
@@ -1661,6 +1685,7 @@ fn detail_message(
     expanded: bool,
     offset: usize,
     encoded: bool,
+    transmitted: Option<recho_core::native::OriginalDetail>,
 ) -> Message {
     let Detail {
         phase,
@@ -1675,26 +1700,30 @@ fn detail_message(
     } = detail;
     let is_request = phase == Phase::Request;
     let raw_head = crate::workbench::raw_head(row, is_request, None, &headers);
-    let original_head = crate::workbench::raw_head(
-        row,
-        is_request,
-        original.start_line.as_deref(),
-        original.headers.as_deref().unwrap_or(&headers),
-    );
-    let original = OriginalMessage {
-        start_line: original.start_line,
-        headers: original.headers,
-        preview: (original.bytes.is_some() || original.body_notice.is_some()).then(|| {
-            body_preview(
-                original.bytes.as_deref().unwrap_or_default(),
-                original.body_notice,
-                expanded,
-                offset,
-                encoded,
-            )
-        }),
-        raw_head: original_head,
+    let preview_stage = |original: recho_core::native::OriginalDetail| {
+        let original_head = crate::workbench::raw_head(
+            row,
+            is_request,
+            original.start_line.as_deref(),
+            original.headers.as_deref().unwrap_or(&headers),
+        );
+        OriginalMessage {
+            start_line: original.start_line,
+            headers: original.headers,
+            preview: (original.bytes.is_some() || original.body_notice.is_some()).then(|| {
+                body_preview(
+                    original.bytes.as_deref().unwrap_or_default(),
+                    original.body_notice,
+                    expanded,
+                    offset,
+                    encoded,
+                )
+            }),
+            raw_head: original_head,
+        }
     };
+    let original = preview_stage(original);
+    let transmitted = transmitted.map(preview_stage);
     Message::Detail {
         request,
         headers,
@@ -1702,6 +1731,7 @@ fn detail_message(
         raw_head,
         preview: body_preview(&bytes, notice, expanded, offset, encoded),
         original,
+        transmitted,
         rule_changes,
         rule_sources,
     }
@@ -1933,7 +1963,7 @@ mod tests {
                 original: Default::default(),
             };
             let Message::Detail { preview, .. } =
-                detail_message(7, &Row::default(), detail, false, 0, false)
+                detail_message(7, &Row::default(), detail, false, 0, false, None)
             else {
                 panic!("expected detail message");
             };

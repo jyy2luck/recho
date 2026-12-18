@@ -269,15 +269,17 @@ def invoke(payload, progress=None):
     with contextlib.redirect_stdout(sys.stderr):
         if progress: progress(4)
         exec(compile(payload['source'], '<recho-script>', 'exec'), namespace)
-        hook = namespace.get('onResponse' if response else 'onRequest')
+        name = ('after' if payload.get('after') else 'on') + ('Response' if response else 'Request')
+        hook = namespace.get(name)
+        if payload.get('after') and not hook: raise ValueError(f'Missing {name} hook')
         if progress: progress(5)
         value = hook(context, response if response else request) if hook else (response if response else request)
         if value is None: raise Interrupted('Script returned None; request was interrupted')
         if response:
-            if not isinstance(value, HttpResponse): raise TypeError('onResponse must return HttpResponse or None')
+            if not isinstance(value, HttpResponse): raise TypeError(f'{name} must return HttpResponse or None')
             response = value
         else:
-            if not isinstance(value, HttpRequest): raise TypeError('onRequest must return HttpRequest or None')
+            if not isinstance(value, HttpRequest): raise TypeError(f'{name} must return HttpRequest or None')
             request = value
         if progress: progress(6)
         result = {'request': request.wire(), 'shared': context.wire()}

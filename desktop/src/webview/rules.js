@@ -8,7 +8,7 @@ const rewriteOperations = {
 };
 const ruleOperations = [...new Set([
   ...Object.values(rewriteOperations).flat().filter(name => name !== 'url'),
-   'reqScript', 'resScript', 'breakpoint', 'reqDelay', 'resDelay', 'includeFilter', 'excludeFilter', 'lineProps',
+   'reqScript', 'resScript', 'afterReqScript', 'afterResScript', 'breakpoint', 'reqDelay', 'resDelay', 'includeFilter', 'excludeFilter', 'lineProps',
 ])];
 let ruleSequence = 0;
 const ruleCallbacks = new Map();

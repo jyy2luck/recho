@@ -1395,6 +1395,11 @@ function ruleSnippetToolbar(view, source) {
   ];
   const group = (prefix, title) => [[title, () => {}, true], ...filters.map(([label, items]) =>
     [label, items.map(([name, operand]) => [name, () => insert(prefix + 'Filter://' + operand)])])];
+  const after = (label, text) => {
+    const item = button(label, text);
+    item.title = '仅修改抓包展示内容，不影响实际通信';
+    return item;
+  };
   toolbar.append(
     button('替换请求', 'reqBody://{new-request-body}'),
     button('替换响应', 'resBody://{new-response-body}'),
@@ -1414,6 +1419,8 @@ function ruleSnippetToolbar(view, source) {
     ]),
     button('修改请求脚本', 'reqScript://{A.check}'),
     button('修改响应脚本', 'resScript://{A.format}'),
+    after('请求后脚本', 'afterReqScript://{A.check}'),
+    after('响应后脚本', 'afterResScript://{A.format}'),
     button('指向 IP', 'host://127.0.0.1'),
     button('本地文件响应', navigator.userAgent.includes('Windows')
       ? 'file://D:\\mock_data\\response.json' : 'file:///Users/me/mock_data/response.json'),
@@ -1464,7 +1471,7 @@ function ruleCompletionPrefix(text, caret) {
 }
 
 function ruleValueChoices(values, {operation, prefix}) {
-  const script = operation === 'reqScript' || operation === 'resScript';
+  const script = operation.endsWith('Script');
   let folder = '';
   for (const {group} of values) {
     if (!group) continue;

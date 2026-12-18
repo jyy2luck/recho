@@ -67,3 +67,9 @@ api.test/items resBody://{response.json}
 | URL | `*/api/*`、`!/debug/i` | 路径通配符、完整 URL 正则取反 |
 
 操作符为 `includeFilter://` 或 `excludeFilter://`。多个包含条件满足任意一个即可，任意排除命中都优先排除。请求头支持 req、reqH、reqHeader、reqHeaders 及 h、header。普通字符串按包含匹配，完全匹配请使用锚定正则并转义特殊字符。正则采用 Rust regex 语法，不支持环视和反向引用。正文匹配会在转发前按请求大小限制读取正文。
+
+以下规则仅对带有 Android 标记的 POST 请求执行展示脚本，缺少 User-Agent 时也会排除。
+
+```text
+example.test/api includeFilter://m:POST excludeFilter://reqH:user-agent!=Android afterResScript://{查看明文}
+```

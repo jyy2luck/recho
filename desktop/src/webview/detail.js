@@ -659,7 +659,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
 
   function transact(panel, name, raw = false, original = false, encoded = false) {
     const row = getRow(selected);
-    if (row) send({type: 'capture_body', row, phase: panel.phase, action: name, raw, original, encoded});
+    if (row) send({type: 'capture_body', row, phase: panel.phase, action: name, raw, original, transmitted: !!panel.active.dataset.transmitted, encoded});
   }
 
   function renderBody(panel, target, result, rawHead = null, encoded = false) {
@@ -832,7 +832,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     if (!row) return;
 
     const tab = panel.active.dataset.tab;
-    const original = panel.active.dataset.original === 'true' ? result?.original : null;
+    const original = panel.active.dataset.transmitted ? result?.transmitted : panel.active.dataset.original === 'true' ? result?.original : null;
     if (tab === "overview") {
       overview(row, target, result, original);
       if (result?.type === 'error') target.append(text('p', result.message));
@@ -912,7 +912,10 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     const changes = panel.result?.rule_changes ?? [];
     for (const tab of panel.tabs) {
       const kind = tab.dataset.tab;
-      if (tab.dataset.original === 'true') {
+      if (tab.dataset.transmitted) {
+        const sent = panel.result?.transmitted;
+        tab.hidden = !(kind === 'body' ? sent?.preview : sent?.headers != null);
+      } else if (tab.dataset.original === 'true') {
         tab.hidden = !available[kind];
       } else {
         if (kind === 'cookies') tab.hidden = !(cookies || originalCookies);
@@ -965,13 +968,24 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     for (const tab of panel.tabs.slice()) {
       tab.dataset.label = tab.textContent;
       if (['trailers', 'messages'].includes(tab.dataset.tab)) continue;
+      if (['body', 'headers'].includes(tab.dataset.tab)) {
+        const sent = tab.cloneNode(true);
+        sent.id += '-transmitted';
+        sent.dataset.transmitted = 'true';
+        sent.textContent += '（传输）';
+        sent.title = '实际传输的报文，展示脚本处理前';
+        sent.hidden = true;
+        tab.before(sent);
+        panel.tabs.splice(panel.tabs.indexOf(tab), 0, sent);
+      }
       const original = tab.cloneNode(true);
       original.id += '-original';
       original.dataset.original = 'true';
       original.title = '规则处理前的原始报文';
       original.hidden = true;
-      tab.before(original);
-      panel.tabs.splice(panel.tabs.indexOf(tab), 0, original);
+      const before = tab.previousElementSibling?.dataset.transmitted ? tab.previousElementSibling : tab;
+      before.before(original);
+      panel.tabs.splice(panel.tabs.indexOf(before), 0, original);
     }
     panel.tablist.addEventListener("click", (event) => {
       const tab = event.target.closest('[role="tab"]');
