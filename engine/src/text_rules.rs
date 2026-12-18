@@ -2145,6 +2145,7 @@ mod tests {
                 false,
             ),
             ("$example.com/v1", "http://example.com/v1?query", true),
+            ("$example.com/v1", "http://example.com/v1/", false),
             ("$example.com/v1", "http://example.com/v1/item", false),
             ("$example.com/v1?key", "http://example.com/v1?key=1", false),
             ("$example.com/v1?key", "http://example.com/v1?key", true),
