@@ -1853,6 +1853,9 @@ function drawRuleTree(view) {
     const button = workspaceButton('', event => {
       if (!view.busy) selectRuleTreeRow(view, key, event);
     });
+    for (const type of ['click', 'dblclick']) row.addEventListener(type, event => {
+      if (event.target === row && !button.disabled) button.dispatchEvent(new MouseEvent(type, event));
+    });
     if (part === 'values') button.append(valueKindIcon(entry));
     button.append(make('span', entry.name, 'rule-row-title'), marker);
     button.dataset.ruleKey = key;
