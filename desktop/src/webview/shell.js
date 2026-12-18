@@ -1092,12 +1092,12 @@ function conditionRowsFull() {
   return byId('condition-list').querySelectorAll('.condition').length >= maxConditionRows;
 }
 function conditionHandle(row) {
-  const handle = conditionButton('拖动或按上下方向键排序', '\ue945', () => {});
+  const handle = conditionButton('拖到组标题中间移入，上下键排序，左右方向键移出或移入', '\ue945', () => {});
   handle.classList.add('condition-handle');
   handle.draggable = true;
-  function move(before) {
-    if (before === row || before === row.nextElementSibling) return;
-    row.parentElement.insertBefore(row, before);
+  function move(before, parent = row.parentElement) {
+    if (parent === row.parentElement && (before === row || before === row.nextElementSibling)) return;
+    parent.insertBefore(row, before);
     updateConditionLimit();
     applyFilters();
     handle.focus();
@@ -1107,44 +1107,64 @@ function conditionHandle(row) {
     const next = row.nextElementSibling;
     if (event.key === 'ArrowUp' && prev?.previousElementSibling) move(prev);
     else if (event.key === 'ArrowDown' && next) move(next.nextElementSibling);
+    else if (event.key === 'ArrowLeft' && row.parentElement.dataset.depth !== '0') {
+      const group = row.parentElement;
+      move(group.nextElementSibling, group.parentElement);
+    } else if (event.key === 'ArrowRight' && prev?.matches('.condition-group')) move(null, prev);
     else return;
     event.preventDefault();
   };
   handle.ondragstart = event => {
-    const group = row.parentElement;
+    const list = byId('condition-list');
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('application/x-recho-condition', 'move');
     event.dataTransfer.setDragImage(row, 10, 12);
-    let marker, before;
+    let marker, parent, before;
     function clear() {
       marker?.removeAttribute('data-insert');
+      marker = null;
     }
-    group.ondragover = e => {
+    list.ondragover = e => {
       e.preventDefault();
       clear();
-      before = [...group.children].slice(1).find(child => {
-        const rect = child.getBoundingClientRect();
-        return e.clientY < rect.top + rect.height / 2;
-      }) ?? null;
-      marker = before ?? group.lastElementChild;
-      marker.dataset.insert = before ? 'before' : 'after';
+      const target = e.target.closest('.condition, .condition-group-header');
+      if (!target || row.contains(target)) {
+        e.dataTransfer.dropEffect = 'none';
+        return;
+      }
+      const rect = target.getBoundingClientRect();
+      const y = (e.clientY - rect.top) / rect.height;
+      const header = target.matches('.condition-group-header');
+      if (header && (target.parentElement.dataset.depth === '0' || (y >= .25 && y <= .75))) {
+        marker = target;
+        parent = target.parentElement;
+        before = null;
+        marker.dataset.insert = 'inside';
+      } else {
+        marker = header ? target.parentElement : target;
+        parent = marker.parentElement;
+        before = y < .5 ? marker : marker.nextElementSibling;
+        marker.dataset.insert = y < .5 ? 'before' : 'after';
+      }
     };
-    group.ondragleave = e => { if (!group.contains(e.relatedTarget)) clear(); };
-    group.ondrop = e => {
-      e.preventDefault();
-      if (marker?.hasAttribute('data-insert')) move(before);
-    };
-    handle.ondragend = () => {
+    list.ondragleave = e => { if (!list.contains(e.relatedTarget)) clear(); };
+    function finish() {
       clear();
-      group.ondragover = group.ondragleave = group.ondrop = null;
+      list.ondragover = list.ondragleave = list.ondrop = null;
+      handle.ondragend = null;
+    }
+    list.ondrop = e => {
+      e.preventDefault();
+      if (marker) move(before, parent);
+      finish();
     };
+    handle.ondragend = finish;
   };
   return handle;
 }
-function addConditionGroup(parent, conditions, depth = 0) {
+function addConditionGroup(parent, conditions) {
   const group = make('div', '', 'condition-group');
-  group.dataset.depth = depth;
-  group.style.setProperty('--condition-depth', depth);
+  const nested = parent.matches('.condition-group');
   parent.append(group);
   const header = make('div', '', 'condition-group-header');
   const mode = selectOptions([['And', '全部满足 (AND)'], ['Or', '任一满足 (OR)']], conditions.any ? 'Or' : 'And');
@@ -1156,16 +1176,17 @@ function addConditionGroup(parent, conditions, depth = 0) {
   });
   add.classList.add('condition-add');
   const addGroup = conditionButton('添加条件组', '\ue145', () => {
-    const child = addConditionGroup(group, { any: false, items: [] }, depth + 1);
+    const child = addConditionGroup(group, { any: false, items: [] });
     if (conditionRowsFull()) child.querySelector('select').focus();
     else addCondition(child).focus();
     updateConditionLimit();
     applyFilters();
   });
   addGroup.classList.add('condition-add-group');
-  if (depth) header.append(conditionHandle(group));
+  if (nested) header.append(conditionHandle(group));
   header.append(mode, add, addGroup);
-  if (depth) header.append(conditionButton('删除条件组', '\ue872', () => {
+  if (nested) header.append(conditionButton('删除条件组', '\ue872', () => {
+    const parent = group.parentElement;
     group.remove();
     updateConditionLimit();
     (parent.querySelector('.condition-add:enabled') ?? parent.querySelector('select')).focus();
@@ -1173,7 +1194,7 @@ function addConditionGroup(parent, conditions, depth = 0) {
   }));
   group.append(header);
   for (const item of conditions.items) {
-    if (item.group) addConditionGroup(group, item.group, depth + 1);
+    if (item.group) addConditionGroup(group, item.group);
     else addCondition(group, item);
   }
   return group;
@@ -1207,7 +1228,7 @@ function addCondition(group, item = {}) {
   const groupNext = conditionButton('与下一条成组', '{', () => {
     const owner = line.parentElement;
     const next = line.nextElementSibling;
-    const child = addConditionGroup(owner, { any: false, items: [] }, Number(owner.dataset.depth) + 1);
+    const child = addConditionGroup(owner, { any: false, items: [] });
     line.before(child);
     child.append(line, next);
     child.querySelector('select').focus();
@@ -1234,6 +1255,11 @@ function addCondition(group, item = {}) {
 function updateConditionLimit() {
   const list = byId('condition-list');
   const groups = [...list.querySelectorAll('.condition-group')];
+  for (const group of groups) {
+    const depth = Number(group.parentElement.dataset.depth ?? -1) + 1;
+    group.dataset.depth = depth;
+    group.style.setProperty('--condition-depth', depth);
+  }
   list.style.setProperty('--condition-gutter', `${(Math.max(0, ...groups.map(group => Number(group.dataset.depth))) + 1) * 12}px`);
   const rowsFull = conditionRowsFull();
   const groupsFull = groups.length > maxConditionRows;

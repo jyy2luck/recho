@@ -577,6 +577,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .condition-handle:enabled:hover { color: var(--text); }
 .condition-group > [data-insert="before"] { box-shadow: 0 -2px var(--focus); }
 .condition-group > [data-insert="after"] { box-shadow: 0 2px var(--focus); }
+.condition-group-header[data-insert="inside"] { outline: 2px solid var(--focus); border-radius: 6px; }
 .condition select { min-width: 0; }
 .condition label { display: flex; gap: 2px; align-items: center; white-space: nowrap; }
 .condition label:has(input:disabled), .workspace-highlight-row label:has(input:disabled) { color: var(--muted); }
