@@ -1131,6 +1131,58 @@ const maxConditionRows = 32;
 function conditionRowsFull() {
   return byId('condition-list').querySelectorAll('.condition').length >= maxConditionRows;
 }
+function conditionHandle(row) {
+  const handle = workspaceButton('⠿', () => {});
+  handle.className = 'condition-handle';
+  handle.title = '拖动或按上下方向键排序';
+  handle.setAttribute('aria-label', handle.title);
+  handle.draggable = true;
+  function move(before) {
+    if (before === row || before === row.nextElementSibling) return;
+    row.parentElement.insertBefore(row, before);
+    updateConditionLimit();
+    applyFilters();
+    handle.focus();
+  }
+  handle.onkeydown = event => {
+    const prev = row.previousElementSibling;
+    const next = row.nextElementSibling;
+    if (event.key === 'ArrowUp' && prev?.previousElementSibling) move(prev);
+    else if (event.key === 'ArrowDown' && next) move(next.nextElementSibling);
+    else return;
+    event.preventDefault();
+  };
+  handle.ondragstart = event => {
+    const group = row.parentElement;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('application/x-recho-condition', 'move');
+    event.dataTransfer.setDragImage(row, 10, 12);
+    let marker, before;
+    function clear() {
+      marker?.removeAttribute('data-insert');
+    }
+    group.ondragover = e => {
+      e.preventDefault();
+      clear();
+      before = [...group.children].slice(1).find(child => {
+        const rect = child.getBoundingClientRect();
+        return e.clientY < rect.top + rect.height / 2;
+      }) ?? null;
+      marker = before ?? group.lastElementChild;
+      marker.dataset.insert = before ? 'before' : 'after';
+    };
+    group.ondragleave = e => { if (!group.contains(e.relatedTarget)) clear(); };
+    group.ondrop = e => {
+      e.preventDefault();
+      if (marker?.hasAttribute('data-insert')) move(before);
+    };
+    handle.ondragend = () => {
+      clear();
+      group.ondragover = group.ondragleave = group.ondrop = null;
+    };
+  };
+  return handle;
+}
 function addConditionGroup(parent, conditions, depth = 0) {
   const group = make('div', '', 'condition-group');
   group.dataset.depth = depth;
@@ -1153,6 +1205,7 @@ function addConditionGroup(parent, conditions, depth = 0) {
     applyFilters();
   });
   addGroup.classList.add('condition-add-group');
+  if (depth) header.append(conditionHandle(group));
   header.append(mode, add, addGroup);
   if (depth) header.append(conditionButton('删除条件组', '\ue872', () => {
     group.remove();
@@ -1216,7 +1269,7 @@ function addCondition(group, item = {}) {
   enable.firstElementChild.setAttribute('aria-label', enable.title);
   const actions = make('div', '', 'condition-actions');
   actions.append(conditionToggle('sensitive', '区分大小写', item.sensitive), deep, groupNext, remove);
-  line.append(enable, field, operator, value, actions);
+  line.append(conditionHandle(line), enable, field, operator, value, actions);
   group.append(line);
   return value;
 }
@@ -1250,7 +1303,7 @@ function captureConditions(activeOnly = false) {
         if (!activeOnly || conditionHasValue(item)) items.push(item);
       }
     }
-    return { any: group.firstElementChild.firstElementChild.value === 'Or', items };
+    return { any: group.firstElementChild.querySelector('select').value === 'Or', items };
   }
   const root = byId('condition-list').firstElementChild;
   return root ? readGroup(root) : { any: false, items: [] };
