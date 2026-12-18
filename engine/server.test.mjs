@@ -86,7 +86,7 @@ function httpsThroughProxy(proxy = engine, trustedCA = ca, localAddress) {
 }
 
 async function verifyCA(proxy = engine, trustedCA = ca, localAddress) {
-  const response = await tlsGet('cert.recho.local:443', '/verify', { servername: 'cert.recho.local', ca: trustedCA }, proxy, localAddress);
+  const response = await tlsGet('cert.recho:443', '/verify', { servername: 'cert.recho', ca: trustedCA }, proxy, localAddress);
   assert.match(response, /^HTTP\/1\.1 200[\s\S]*CA 验证成功/);
 }
 
@@ -696,7 +696,7 @@ test('the shared proxy port accepts TLS for HTTP forwarding and CONNECT', async 
 });
 
 test('a verified peer is decrypted automatically while another peer stays tunneled', async () => {
-  const invalid = await request({ host: '127.0.0.1', port: engine.proxyPort, path: 'http://cert.recho.local/verify' });
+  const invalid = await request({ host: '127.0.0.1', port: engine.proxyPort, path: 'http://cert.recho/verify' });
   assert.equal(invalid.status, 404);
   await assert.rejects(verifyCA(engine, null));
   await verifyCA();
@@ -1693,7 +1693,7 @@ test('the reserved certificate URL serves only the current public CA through the
   const history = (await api('/history?limit=200')).value;
   const bodyFiles = await readdir(path.join(directory, 'capture-bodies'));
   const expected = new X509Certificate(await readFile(engine.caPath));
-  const download = (url = 'http://cert.recho.local/ca', method = 'GET') => request({ host: '127.0.0.1', port: engine.proxyPort, path: url, method, signal: AbortSignal.timeout(3000) });
+  const download = (url = 'http://cert.recho/ca', method = 'GET') => request({ host: '127.0.0.1', port: engine.proxyPort, path: url, method, signal: AbortSignal.timeout(3000) });
   const certificate = await download();
   assert.equal(certificate.status, 200);
   assert.equal(certificate.headers['content-type'], 'application/x-x509-ca-cert');
@@ -1712,14 +1712,14 @@ test('the reserved certificate URL serves only the current public CA through the
   assert.equal(head.body.length, 0);
   assert.equal(Number(head.headers['content-length']), expected.raw.length);
   for (const url of [
-    'http://cert.recho.local/ca.key',
-    'http://cert.recho.local/certificates/ca.key',
-    'http://cert.recho.local/%2e%2e/ca.key',
-    'http://cert.recho.local/ca/../ca',
-    'http://cert.recho.local/ca?file=ca.key',
-    'http://cert.recho.local/CA',
-    'http://cert.recho.local:81/ca',
-    'https://cert.recho.local/ca',
+    'http://cert.recho/ca.key',
+    'http://cert.recho/certificates/ca.key',
+    'http://cert.recho/%2e%2e/ca.key',
+    'http://cert.recho/ca/../ca',
+    'http://cert.recho/ca?file=ca.key',
+    'http://cert.recho/CA',
+    'http://cert.recho:81/ca',
+    'https://cert.recho/ca',
   ]) {
     const rejected = await download(url);
     assert.equal(rejected.status, 404, url);
@@ -1733,7 +1733,7 @@ test('the reserved certificate URL serves only the current public CA through the
   assert.deepEqual((await api('/history?limit=200')).value, history);
   assert.deepEqual(await readdir(path.join(directory, 'capture-bodies')), bodyFiles);
   assert.equal((await request({ host: '127.0.0.1', port: engine.controlPort, path: '/ca' })).status, 401);
-  assert.equal((await download('http://cert.recho.local.evil/ca')).body.toString(), 'ordinary forwarded response');
+  assert.equal((await download('http://cert.recho.evil/ca')).body.toString(), 'ordinary forwarded response');
   assert.equal(forwarded, 1);
   await api('/settings', 'PATCH', { accessProfiles: [{ id: 'ca-deny', name: 'Deny CA download', mode: 'deny', patterns: ['127.0.0.1'] }], activeAccessProfile: 'ca-deny', accessEnabled: true });
   await assert.rejects(download(), error => ['ECONNRESET', 'EPIPE'].includes(error.code));

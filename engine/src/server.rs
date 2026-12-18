@@ -2378,7 +2378,7 @@ impl Engine {
     ) -> Reply {
         if target.as_ref().is_some_and(|target| {
             target.scheme() == "https"
-                && target.host_str() == Some(crate::identity::CA_HOST)
+                && target.host_str().is_some_and(crate::identity::is_ca_host)
                 && target.port_or_known_default() == Some(443)
         }) && reverse.is_none()
         {
@@ -2390,7 +2390,7 @@ impl Engine {
             && request
                 .uri()
                 .host()
-                .is_some_and(|host| host.eq_ignore_ascii_case(crate::identity::CA_HOST))
+                .is_some_and(crate::identity::is_ca_host)
         {
             return self.ca_download(&request).unwrap_or_else(error_reply);
         }
@@ -2467,8 +2467,7 @@ impl Engine {
         let uri = request.uri();
         let authority = uri.authority().map(|value| value.as_str()).unwrap_or("");
         if uri.scheme_str() != Some("http")
-            || !(authority.eq_ignore_ascii_case(crate::identity::CA_HOST)
-                || authority.eq_ignore_ascii_case(&format!("{}:80", crate::identity::CA_HOST)))
+            || !crate::identity::is_ca_host(authority.strip_suffix(":80").unwrap_or(authority))
             || uri.path_and_query().map(|value| value.as_str()) != Some(crate::identity::CA_PATH)
         {
             return Err(Error::new(404, "Certificate download not found"));
@@ -3972,7 +3971,7 @@ impl Engine {
         });
         let client_ip = connection.map(|connection| connection.client.ip());
         let local_client = request.extensions().get::<LocalTlsClient>().is_some();
-        if host == crate::identity::CA_HOST && port == 443 {
+        if crate::identity::is_ca_host(host) && port == 443 {
             let certificate = self.authority.certificate(host).await?;
             let upgraded = hyper::upgrade::on(&mut request);
             let engine = self.clone();
