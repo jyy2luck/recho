@@ -701,7 +701,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     const jsonFormat = format === 'JSON' && json !== undefined;
     const controls = panel.toolbar ?? target;
     const toolbar = text('div', '');
-    toolbar.className = 'detail-formats';
+    toolbar.className = raw ? 'detail-formats' : 'detail-formats view-tabs';
     const availableFormats = panel.phase === 'response' ? ['JSON', 'Tree', 'Raw', 'Hex'] : ['Raw', 'JSON', 'Tree', 'Hex'];
     for (const name of raw ? [] : availableFormats) {
       const button = action(name, () => {
@@ -709,6 +709,8 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
         const next = redraw() ?? controls;
         next.querySelector('.detail-formats [aria-pressed="true"]')?.focus();
       });
+      button.classList.add('view-tab');
+      button.classList.toggle('active', name === format);
       button.disabled = binary && name !== 'Hex';
       button.setAttribute('aria-pressed', name === format);
       toolbar.append(button);
@@ -799,7 +801,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       return;
     }
     const toolbar = text('div', '');
-    toolbar.className = 'detail-formats';
+    toolbar.className = raw ? 'detail-formats' : 'detail-formats view-tabs';
     const go = next => {
       messageOffset = next;
       messageRequest = null;
