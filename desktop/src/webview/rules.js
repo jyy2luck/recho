@@ -395,6 +395,116 @@ function highlightHttpLine(line, index, firstBodyLine, content) {
   content.append(line);
 }
 
+function editorPattern(query, sensitive, whole, regex) {
+  let pattern = regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (whole) pattern = '(?<![\\p{L}\\p{N}_])(?:' + pattern + ')(?![\\p{L}\\p{N}_])';
+  return new RegExp(pattern, sensitive ? 'gmu' : 'gimu');
+}
+
+function attachEditorSearch(editor, panel, source) {
+  const bar = make('span', '', 'editor-find');
+  const layer = make('span', '', 'editor-matches');
+  layer.setAttribute('aria-hidden', 'true');
+  const query = make('input');
+  query.type = 'search';
+  query.placeholder = '查找';
+  query.setAttribute('aria-label', '在当前编辑器中查找');
+  const count = make('span');
+  count.setAttribute('role', 'status');
+  let matches = [], index = 0;
+  function control(name, title, action) {
+    const button = workspaceButton(name, action);
+    button.title = title;
+    button.setAttribute('aria-label', title);
+    return button;
+  }
+  const flags = [['Aa', '区分大小写'], ['ab', '全词匹配'], ['.*', '正则表达式']].map(([name, title]) => {
+    const button = control(name, title, () => {
+      button.setAttribute('aria-pressed', button.getAttribute('aria-pressed') !== 'true');
+      search();
+      query.focus();
+    });
+    button.setAttribute('aria-pressed', 'false');
+    return button;
+  });
+  const prev = control('↑', '上一项', () => move(-1));
+  const next = control('↓', '下一项', () => move(1));
+  function close() {
+    bar.hidden = true;
+    layer.remove();
+    layer.replaceChildren();
+    layer.matchSource = '';
+    matches = [];
+    source.focus({preventScroll: true});
+  }
+  bar.append(query, ...flags, count, prev, next, control('×', '关闭查找', close));
+  bar.hidden = true;
+  editor.append(bar);
+  function align() {
+    if (bar.hidden) return;
+    layer.style.width = source.clientWidth + 'px';
+    layer.style.height = source.clientHeight + 'px';
+    layer.style.whiteSpace = getComputedStyle(source).whiteSpace;
+    layer.scrollTop = source.scrollTop;
+    layer.scrollLeft = source.scrollLeft;
+  }
+  function move(delta, reveal = true) {
+    if (!matches.length) return;
+    matches[index].classList.remove('current');
+    index = (index + delta + matches.length) % matches.length;
+    const mark = matches[index];
+    mark.classList.add('current');
+    count.textContent = (index + 1) + '/' + matches.length + (matches.length === 10000 ? '+' : '');
+    if (!reveal) return;
+    source.scrollTop = mark.offsetTop - source.clientHeight / 2;
+    source.scrollLeft = mark.offsetLeft - source.clientWidth / 2;
+    align();
+    bar.classList.toggle('below', mark.offsetTop - source.scrollTop < bar.offsetHeight + 4);
+  }
+  function search(reveal = true) {
+    if (bar.hidden) return;
+    matches = [];
+    let pattern;
+    count.textContent = query.value ? '无结果' : '';
+    try {
+      if (query.value) pattern = editorPattern(query.value, ...flags.map(b => b.getAttribute('aria-pressed') === 'true'));
+    } catch {
+      count.textContent = '正则无效';
+    }
+    layer.matchSource = pattern ? source.value : '';
+    renderMatchSource(layer, pattern, matches);
+    prev.disabled = next.disabled = !matches.length;
+    index = 0;
+    align();
+    move(0, reveal);
+  }
+  query.oninput = () => search();
+  bar.oninput = event => event.stopPropagation();
+  bar.onclick = event => event.stopPropagation();
+  source.addEventListener('input', () => search(false));
+  source.addEventListener('scroll', align);
+  editor.addEventListener('keydown', event => {
+    if (event.isComposing || event.altKey) return;
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && event.key.toLowerCase() === 'f') {
+      const selected = source.value.slice(source.selectionStart, source.selectionEnd);
+      if (selected && event.target === source) query.value = selected;
+      bar.hidden = false;
+      panel.append(layer);
+      query.focus();
+      query.select();
+      search();
+    } else if (bar.hidden) return;
+    else if (event.key === 'Escape') close();
+    else if (event.key === 'F3' || (mod && event.key.toLowerCase() === 'g') ||
+        (event.target === query && event.key === 'Enter')) move(event.shiftKey ? -1 : 1);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+  return align;
+}
+
 function decorateRuleSource(source, language, operations = ruleOperations, diffMarker) {
   const plain = language === 'text';
   const http = language === 'http';
@@ -420,6 +530,7 @@ function decorateRuleSource(source, language, operations = ruleOperations, diffM
   editor.append(gutter, panel);
   field.classList.add('rule-source-field');
   field.append(editor);
+  const alignSearch = attachEditorSearch(editor, panel, source);
 
   let lines, styles, firstBodyLine, renderedStart, renderedEnd, changedLines;
   function render() {
@@ -510,7 +621,7 @@ function decorateRuleSource(source, language, operations = ruleOperations, diffM
   source.addEventListener('input', update);
   source.addEventListener('scroll', render);
   const resize = new ResizeObserver(() => {
-    if (source.isConnected) render();
+    if (source.isConnected) { render(); alignSearch(); }
     else resize.disconnect();
   });
   resize.observe(source);

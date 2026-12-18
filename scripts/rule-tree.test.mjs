@@ -21,6 +21,19 @@ test('editor preserves MCP rule text and highlights operations and Value referen
   }
 });
 
+test('editor find handles literals, case, Unicode word boundaries and regular expressions', () => {
+  const rules = readFileSync(new URL('../desktop/src/webview/rules.js', import.meta.url), 'utf8');
+  const find = runInNewContext(rules + '\neditorPattern', {
+    RegExp,
+    document: {getElementById: () => ({addEventListener() {}})},
+  });
+  assert.deepEqual('A.b axb a.b'.match(find('a.b')), ['A.b', 'a.b']);
+  assert.deepEqual('A.b a.b'.match(find('a.b', true)), ['a.b']);
+  assert.deepEqual('游戏 游戏中心'.match(find('游戏', false, true)), ['游戏']);
+  assert.deepEqual('a1 a2'.match(find('a[12]', false, false, true)), ['a1', 'a2']);
+  assert.throws(() => find('[', false, false, true), {name: 'SyntaxError'});
+});
+
 test('refreshing selected rules and Values never builds a second editor in navigation', () => {
   const {selectRuleText, ruleTextKey} = runInNewContext(`${source}\n({selectRuleText, ruleTextKey})`, {
     startupRuleWorkspace: {}, make: () => assert.fail('sidebar built editor content'),
