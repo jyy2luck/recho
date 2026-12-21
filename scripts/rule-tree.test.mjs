@@ -5,6 +5,24 @@ import {runInNewContext} from 'node:vm';
 
 const source = readFileSync(new URL('../desktop/src/webview/rule_tree.js', import.meta.url), 'utf8');
 
+test('discarding a rule draft removes persisted edits and restores the saved entry', () => {
+  const sent = [];
+  const {ruleTextKey, cacheRuleDraft, discardRuleDraft, ruleTreeEntries} = runInNewContext(
+    source + '\n({ruleTextKey, cacheRuleDraft, discardRuleDraft, ruleTreeEntries})',
+    {startupRuleWorkspace: {}, ruleViews: [], drawWorkbenchTabs() {}, send: msg => sent.push(msg)});
+  for (const part of ['files', 'values']) {
+    const entry = {name: 'sample', id: '1', text: 'saved'};
+    const view = {part, data: {[part]: [entry]}};
+    const key = ruleTextKey(part, entry);
+    cacheRuleDraft(key, {part, previous: entry, entry: {...entry, text: 'edited'}});
+    assert.equal(ruleTreeEntries(view).get(key).entry.text, 'edited');
+    discardRuleDraft(view, key);
+    assert.equal(ruleTreeEntries(view).get(key).entry.text, 'saved');
+    assert.equal(sent.at(-1).key, key);
+    assert.equal(sent.at(-1).draft, null);
+  }
+});
+
 test('editor preserves MCP rule text and highlights operations and Value references', () => {
   const rules = readFileSync(new URL('../desktop/src/webview/rules.js', import.meta.url), 'utf8');
   const {highlightRuleLine, ruleOperations} = runInNewContext(`${rules}\n({highlightRuleLine, ruleOperations})`, {

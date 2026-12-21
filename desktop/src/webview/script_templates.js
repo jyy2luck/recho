@@ -188,7 +188,7 @@ function useScriptTemplate(view, {name, content}) {
   });
 }
 
-function saveScriptTemplates(view, library, selected = view.selected, created) {
+function saveScriptTemplates(view, library, selected = view.selected, created, onSaved) {
   ruleData(view, {type: 'save_script_templates', library, created}, () => {
     scriptTemplates = library;
     const old = view.selected;
@@ -197,6 +197,7 @@ function saveScriptTemplates(view, library, selected = view.selected, created) {
     view.dirty = false;
     drawWorkbenchTabs();
     for (const other of ruleViews) if (other.navigation === 'templates') drawRules(other);
+    if (onSaved) return onSaved();
     if (created && view.entryDocument && old?.startsWith('new:')) {
       view.dirty = false;
       discardTab('item:templates:' + old);
@@ -300,7 +301,12 @@ function editNewScriptTemplate(view) {
   })));
   form.append(actions);
   editor.append(form);
-  editor.ruleSave = () => form.requestSubmit();
+  let onSaved;
+  editor.ruleSave = callback => {
+    onSaved = callback;
+    form.requestSubmit();
+    onSaved = undefined;
+  };
   decorateRuleSource(line, undefined, ruleOperations);
   decorateRuleSource(text, kind.value);
   form.addEventListener('input', () => {
@@ -335,7 +341,7 @@ function editNewScriptTemplate(view) {
     const id = ruleId();
     const entry = {id, name: title, group: group.value,
       content: {line: line.value.trim(), script_name: '脚本', kind: kind.value, text: text.value}};
-    saveScriptTemplates(view, {...scriptTemplates, entries: [...scriptTemplates.entries, entry]}, id, id);
+    saveScriptTemplates(view, {...scriptTemplates, entries: [...scriptTemplates.entries, entry]}, id, id, onSaved);
   });
 }
 
@@ -461,19 +467,31 @@ function drawScriptTemplates(view) {
   const editable = selected.group !== undefined;
   rule.readOnly = script.readOnly = !editable;
   if (editable) {
-    const save = workspaceButton('保存', () => {
+    editor.ruleSave = onSaved => {
       if (view.busy || !view.dirty || !rule.value.trim()) return;
       const content = {...selected.content, line: rule.value.trim(), text: script.value};
       const entries = scriptTemplates.entries.map(item => item.id === selected.id ? {...item, content} : item);
-      saveScriptTemplates(view, {...scriptTemplates, entries});
-    });
-    save.disabled = true;
-    toolbar.append(save);
-    editor.ruleSave = () => save.click();
+      saveScriptTemplates(view, {...scriptTemplates, entries}, view.selected, undefined, onSaved);
+    };
+    const save = workspaceButton('保存', () => editor.ruleSave());
+    let active = script;
+    preview.addEventListener('focusin', event => { if (event.target.matches('textarea')) active = event.target; });
+    const edit = command => {
+      active.focus();
+      document.execCommand(command);
+    };
+    const discard = workspaceButton('放弃修改', () => withRuleConfirmation(view, () => {
+      view.dirty = false;
+      delete view.target.dataset.dirty;
+      drawRules(view);
+      drawWorkbenchTabs();
+    }));
+    discard.disabled = save.disabled = true;
+    toolbar.append(workspaceButton('撤销', () => edit('undo')), workspaceButton('重做', () => edit('redo')), discard, save);
     preview.addEventListener('input', () => {
       view.dirty = rule.value !== content.line || script.value !== content.text;
       view.target.dataset.dirty = String(view.dirty);
-      save.disabled = !view.dirty;
+      discard.disabled = save.disabled = !view.dirty;
       use.disabled = view.dirty;
       toolbar.querySelector('.script-template-actions').disabled = view.dirty;
       drawWorkbenchTabs();

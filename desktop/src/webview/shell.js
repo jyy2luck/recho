@@ -554,7 +554,7 @@ function isTrafficTab(key) {
 
 function openWorkbenchTab(kind, id = '', preview = false) {
   const key = kind + ':' + (id ?? '');
-  const openingPreview = preview && tabs.groupOf(key) < 0;
+  const openingPreview = preview && tabs.groupOf(key) < 0 && !ruleDrafts.has(navigationDocuments.get(id)?.entryId);
   if (kind !== 'composer') {
     if (openingPreview) collectionPreviews.add(key);
     else if (!preview) collectionPreviews.delete(key);
@@ -900,11 +900,27 @@ function closeWorkbenchTab(key) {
   const rule = [...ruleViews].find(view => view.target === tabPanels.get(key));
   if (tabPanels.get(key)?.environmentEditor && tabTitle(key)[2]) {
     dialog('放弃修改？', make('p', '关闭后将丢失未保存的环境修改。'), close, '放弃', {danger: true});
-  } else if (ruleDrafts.get(rule?.selected)?.script) {
-    withRuleConfirmation(rule, () => {
-      cacheRuleDraft(rule.selected, null);
+  } else if (rule && (ruleDrafts.has(rule.selected) || (rule.part === 'templates' && rule.dirty))) {
+    if (rule.busy) return;
+    const entry = rule.selected;
+    const content = make('div', '', 'workspace-toolbar');
+    content.append(make('p', '不保存将丢失当前修改。'), workspaceButton('不保存', () => {
+      ruleModal.close();
+      if (rule.part !== 'templates') discardRuleDraft(rule, entry);
       close();
-    }, '放弃未保存的模板规则？');
+    }));
+    dialog('保存对「' + tabTitle(key)[0] + '」的修改？', content, () => {
+      ruleModal.close();
+      if (rule.part === 'templates') {
+        rule.editor.ruleSave(close);
+        return false;
+      }
+      saveRuleText(rule, entry, () => {
+        key = [...tabPanels].find(([, panel]) => panel === rule.target)?.[0] ?? key;
+        close();
+      });
+      return false;
+    }, '保存', {primary: true});
   } else if (rule?.dirty || rule?.busy) withRuleConfirmation(rule, close);
   else close();
 }
@@ -2237,8 +2253,26 @@ function action(name, value, target, event) {
   }
 }
 
-async function closeWindow() {
+async function closeWindow(confirmed = false) {
   if (closePending) return;
+  const template = [...ruleViews].find(view => view.part === 'templates' && view.dirty);
+  if (confirmed !== true && template) {
+    const key = [...tabPanels].find(([, panel]) => panel === template.target)?.[0];
+    if (key) {
+      selectTab(key);
+      return closeWorkbenchTab(key);
+    }
+  }
+  if (confirmed !== true && ruleDrafts.size) {
+    const content = make('div', '', 'workspace-toolbar');
+    content.append(make('p', '下次打开时可继续编辑保留的草稿。'), workspaceButton('放弃全部修改并退出', () => {
+      dialog('确认放弃全部草稿？', make('p', '此操作无法撤销。'), () => {
+        for (const key of ruleDrafts.keys()) cacheRuleDraft(key, null);
+        closeWindow(true);
+      }, '放弃并退出', {danger: true});
+    }));
+    return dialog('有 ' + ruleDrafts.size + ' 项未保存的修改', content, () => closeWindow(true), '保留草稿并退出');
+  }
   closePending = true;
   try {
     await records.flushPending?.();

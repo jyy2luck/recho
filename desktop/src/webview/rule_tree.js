@@ -377,6 +377,7 @@ function selectRuleText(view, key) {
   view.sourceAction = null;
   view.selected = item ? key : null;
   if (view.navigation) return;
+  if (view.discardButton) view.discardButton.disabled = !ruleDrafts.has(key);
   showRuleDraftConflict(view);
   editor.ruleSave = null;
   editor.replaceChildren();
@@ -437,12 +438,20 @@ function selectRuleText(view, key) {
     const stored = storedRuleText(view, key);
     const dirty = !stored || !sameRuleText(stored, entry);
     cacheRuleDraft(key, dirty ? {...current, part, entry} : null);
+    if (view.discardButton) view.discardButton.disabled = !dirty;
     ruleRowDraft(view, key, dirty);
     showRuleDraftConflict(view);
     drawWorkbenchTabs();
   });
   source.addEventListener('keydown', event => {
-    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
+    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.isComposing) return;
+    if (['z', 'y'].includes(event.key.toLowerCase())) {
+      event.preventDefault();
+      event.stopPropagation();
+      document.execCommand(event.shiftKey || event.key.toLowerCase() === 'y' ? 'redo' : 'undo');
+      return;
+    }
+    if (event.key.toLowerCase() !== 's') return;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat && !event.isComposing) saveRuleText(view, key);
@@ -456,7 +465,12 @@ function updateRuleTreeData(view, data) {
   view.data = {valueCompletions: view.data?.valueCompletions, ...data};
 }
 
-function saveRuleText(view, key) {
+function discardRuleDraft(view, key) {
+  cacheRuleDraft(key, null);
+  redrawRuleDraft(view, key);
+}
+
+function saveRuleText(view, key, onSaved) {
   const item = ruleTreeEntries(view).get(key);
   if (view.busy || !item) return;
   const stored = storedRuleText(view, key);
@@ -507,6 +521,7 @@ function saveRuleText(view, key) {
     drawRules(view);
     if (view.entryDocument || view.navigation) updateRuleNavigation(view, new Map([[key, storedKey]]));
     report('已保存');
+    onSaved?.();
   }
   if (!item.previous && ruleTreeOrders[part]?.includes(key)) {
     if (ruleNameTaken(view, entry.name, entry.group, key) || ruleTreeEntries(view).has(storedKey)) {

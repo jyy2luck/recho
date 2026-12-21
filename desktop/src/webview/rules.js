@@ -240,7 +240,26 @@ function drawRules(view) {
   if (view.entryDocument && part !== 'templates') {
     const save = workspaceButton('保存', () => view.editor.ruleSave?.());
     save.title = '保存 (' + shortcutLabel('S') + ')';
-    tools.append(save);
+    const edit = command => {
+      const source = view.editor.querySelector('[data-rule-source]');
+      if (!source || view.busy) return;
+      source.focus();
+      document.execCommand(command);
+    };
+    view.discardButton = workspaceButton('放弃修改', () => {
+      const key = view.selected;
+      if (view.busy || !ruleDrafts.has(key)) return;
+      dialog('放弃修改？', make('p', '未保存的修改将会丢失。'), () => {
+        const existing = storedRuleText(view, key);
+        discardRuleDraft(view, key);
+        if (!existing) {
+          updateRuleNavigation(view, new Map(), new Set([key]));
+          refreshWorkbench();
+        }
+      }, '放弃修改', {danger: true});
+    });
+    view.discardButton.disabled = !ruleDrafts.has(view.selected);
+    tools.append(workspaceButton('撤销', () => edit('undo')), workspaceButton('重做', () => edit('redo')), view.discardButton, save);
   }
   if (part === 'files' || part === 'templates') {
     const templates = workspaceButton('脚本模板 ▾', event => openScriptTemplateMenu(view, event));
