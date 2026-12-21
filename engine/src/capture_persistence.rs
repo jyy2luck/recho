@@ -111,15 +111,22 @@ impl CaptureWriter {
         };
         if idle {
             let db = self.db.lock().unwrap();
-            let free: u64 = db.0.pragma_query_value(None, "freelist_count", |row| row.get(0))?;
+            let free: u64 =
+                db.0.pragma_query_value(None, "freelist_count", |row| row.get(0))?;
             if free == 0 {
                 maintenance.compacting = false;
             } else {
-                let pages: u64 = db.0.pragma_query_value(None, "page_count", |row| row.get(0))?;
-                let size: u64 = db.0.pragma_query_value(None, "page_size", |row| row.get(0))?;
+                let pages: u64 =
+                    db.0.pragma_query_value(None, "page_count", |row| row.get(0))?;
+                let size: u64 =
+                    db.0.pragma_query_value(None, "page_size", |row| row.get(0))?;
                 if maintenance.compacting
                     || (free * size >= 32 * 1024 * 1024 && free * 4 >= pages)
-                    || !db.0.query_row("SELECT EXISTS(SELECT 1 FROM sessions)", [], |row| row.get::<_, bool>(0))?
+                    || !db
+                        .0
+                        .query_row("SELECT EXISTS(SELECT 1 FROM sessions)", [], |row| {
+                            row.get::<_, bool>(0)
+                        })?
                 {
                     maintenance.compacting = true;
                     Self::compact(&db.0, 4096)?;
@@ -962,9 +969,15 @@ mod tests {
         let writer = store.capture_writer().unwrap();
         let history = Arc::new(Mutex::new(store));
         for release in [false, true] {
-            writer.db.lock().unwrap().0.execute_batch(
-                "CREATE TABLE filler AS SELECT zeroblob(1048576); DROP TABLE filler;"
-            ).unwrap();
+            writer
+                .db
+                .lock()
+                .unwrap()
+                .0
+                .execute_batch(
+                    "CREATE TABLE filler AS SELECT zeroblob(1048576); DROP TABLE filler;",
+                )
+                .unwrap();
             let before = writer.storage_bytes(false).unwrap();
             if !release {
                 writer.flush(&history, false).unwrap();

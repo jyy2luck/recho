@@ -8,9 +8,7 @@ mod toolbox_crypto;
 mod toolbox_media;
 
 use crate::{
-    capture_spaces::{
-        CAPTURE_ARCHIVE_INTERVALS, LIVE_CAPTURE_LIMITS, Space, Spaces,
-    },
+    capture_spaces::{CAPTURE_ARCHIVE_INTERVALS, LIVE_CAPTURE_LIMITS, Space, Spaces},
     search_presets::{SearchPresets, WebPresetAction},
     theme::Theme,
 };
