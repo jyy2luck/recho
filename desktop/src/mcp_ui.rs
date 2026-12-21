@@ -89,8 +89,7 @@ impl WebConfig {
             })
             .transpose()?;
         let token = match self.action {
-            Preview if self.http => selected_token.unwrap_or("<ACCESS_TOKEN>"),
-            Preview => "<ACCESS_TOKEN>",
+            Preview => selected_token.unwrap_or("<ACCESS_TOKEN>"),
             _ => selected_token.ok_or("请选择访问令牌")?,
         };
         let executable = std::env::current_exe().ok();
@@ -534,6 +533,12 @@ mod tests {
             }))
             .unwrap()
         };
+        let mut stdio = config("preview", "127.0.0.1", Some("fixture-id"));
+        stdio.http = false;
+        let result = stdio.perform(&access, 8080).unwrap();
+        for field in ["command", "config"] {
+            assert!(result[field].as_str().unwrap().contains("fixture-secret"));
+        }
         let preview = config("preview", "192.0.2.1", Some("fixture-id"))
             .perform(&access, 8080)
             .unwrap();
