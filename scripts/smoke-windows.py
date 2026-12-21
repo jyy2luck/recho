@@ -10,9 +10,11 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 from zipfile import ZipFile
+import tomllib
 
+version = tomllib.loads(Path("desktop/Cargo.toml").read_text())["package"]["version"]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("package", type=Path, nargs="?", default=Path("dist/recho-windows-x64.zip"))
+parser.add_argument("package", type=Path, nargs="?", default=Path(f"dist/recho-windows-{version}.zip"))
 args = parser.parse_args()
 
 with tempfile.TemporaryDirectory(prefix="recho-smoke-", ignore_cleanup_errors=True) as folder:

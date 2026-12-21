@@ -10,79 +10,103 @@ permissions:
 
 jobs:
   package:
-    if: github.event_name == 'workflow_dispatch' || github.event.created
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            filename: recho-macos-arm64.zip
-          - runner: windows-2025
-            filename: recho-windows-x64.zip
+        runner: [macos-15, windows-2025]
     runs-on: ${{ matrix.runner }}
-    env:
-      PACKAGE_PATH: dist/${{ matrix.filename }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> app/build"
-      - name: Package macOS
-        if: runner.os == 'macOS'
+      - name: Check version
+        shell: bash
         run: |
+          version=$(cargo pkgid --locked -p recho | sed 's/.*[#@]//')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected v$version from desktop/Cargo.toml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Package universal macOS app
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '12.0'
+        run: |
+          rustup target add x86_64-apple-darwin
           ./scripts/build.sh
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent app/build/release/recho.app "$PACKAGE_PATH"
-      - name: Package Windows
+          cargo build --release --locked -p recho --target x86_64-apple-darwin
+          cd app/build/release
+          binary=recho.app/Contents/MacOS/recho
+          lipo -create recho ../x86_64-apple-darwin/release/recho -output "$binary"
+          lipo -verify_arch arm64 x86_64 "$binary"
+          codesign --force --sign - recho.app
+          codesign --verify --strict recho.app
+          mkdir -p ../../../dist dmg
+          base="../../../dist/recho-macos-$VERSION"
+          ditto -c -k --sequesterRsrc --keepParent recho.app "$base.zip"
+          ditto recho.app dmg/recho.app
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Recho -srcfolder dmg -format UDZO "$base.dmg"
+          hdiutil verify "$base.dmg"
+      - name: Package Windows x64
         if: runner.os == 'Windows'
         run: |
           ./scripts/build.ps1
-          $licenses = 'app/build/release/licenses'
-          New-Item -ItemType Directory -Force dist,"$licenses/fonts" | Out-Null
-          Copy-Item -LiteralPath LICENSE-MIT,LICENSE-APACHE,LICENSE-BRAND,NOTICE -Destination $licenses
-          Copy-Item -LiteralPath desktop/assets/fonts/NOTICE,desktop/assets/fonts/SOURCES.md,desktop/assets/fonts/Geist-OFL.txt -Destination "$licenses/fonts"
-          Compress-Archive -LiteralPath app/build/release/recho.exe,$licenses -DestinationPath $env:PACKAGE_PATH -Force
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+          ./scripts/package-windows.ps1 -Version $env:VERSION
+          python scripts/smoke-windows.py "dist/recho-windows-$env:VERSION.zip"
       - uses: actions/upload-artifact@v7
         with:
-          path: ${{ env.PACKAGE_PATH }}
-          archive: false
+          name: ${{ runner.os }}
+          path: dist/*
+          compression-level: 0
           if-no-files-found: error
-          overwrite: true
 
-  draft-release:
-    if: github.event_name == 'push'
+  release:
+    if: github.ref_type == 'tag'
     needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-          skip-decompress: true
-      - name: Add both ZIPs to the release draft
+      - name: Publish complete release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        shell: bash
         run: |
-          assets=(dist/recho-macos-arm64.zip dist/recho-windows-x64.zip)
-          for asset in "${assets[@]}"; do
-            if [[ ! -s "$asset" ]]; then
-              echo "Missing or empty package: $asset" >&2
-              exit 1
-            fi
-          done
-
-          if is_draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null); then
-            if [[ "$is_draft" != true ]]; then
-              echo "Release $RELEASE_TAG is already published." >&2
-              exit 1
-            fi
-          else
-            gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes
+          v=${TAG#v}
+          assets=(dist/recho-macos-"$v".{zip,dmg} dist/recho-windows-"$v".{zip,exe})
+          for file in "${assets[@]}"; do test -s "$file"; done
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --draft --generate-notes --title "$TAG"
           fi
-          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          if [[ $(gh release view "$TAG" --json isDraft -q .isDraft) == true ]]; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --draft=false
+          else
+            # A mirror retry must use the original published binaries.
+            gh release download "$TAG" --dir dist --clobber -p "recho-*-$v.*"
+          fi
+          gh release view "$TAG" --json name,body,assets > release.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Mirror to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: node scripts/gitee-release.mjs
