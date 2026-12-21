@@ -1903,6 +1903,8 @@ impl History {
             };
         if let Some(item) = self.sessions.iter_mut().find(|s| s.id == session.id) {
             *item = session.clone();
+        }
+        if self.live_ids.contains_key(&session.id) {
             self.revision += 1;
             self.session_revisions
                 .insert(session.id.clone(), self.revision);

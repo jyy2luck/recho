@@ -1952,6 +1952,11 @@ impl Engine {
                     }
                     Ok(response)
                 }
+                ("POST", "/captures/query") => {
+                    let input = self.read_json(&mut request).await?;
+                    let result = crate::storage::capture_query::query(self.history.clone(), input, self.config.request).await?;
+                    Ok(json_reply(200, result))
+                }
                 ("GET", "/captures" | "/captures/by-id") => {
                     let query: BTreeMap<_, _> =
                         url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).collect();

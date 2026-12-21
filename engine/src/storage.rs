@@ -20,6 +20,8 @@ use crate::wire::{Capture, Headers, Result};
 mod capture_codec;
 #[path = "capture_persistence.rs"]
 mod capture_persistence;
+#[path = "capture_query.rs"]
+pub(crate) mod capture_query;
 #[path = "desktop_history.rs"]
 pub(crate) mod desktop_history;
 pub(crate) use capture_persistence::MAX_RECORDS as MAX_PENDING_CAPTURE_RECORDS;
@@ -509,10 +511,8 @@ impl History {
         self.assign_live_id(&session.id, &session.capture_group);
         self.sessions.insert(0, session.clone());
         if self.desktop_updates.is_some() {
-            if self.sessions.len() > self.limit {
-                let removed = self.sessions.pop().unwrap();
-                self.session_revisions.remove(&removed.id);
-            }
+            // Live records remain searchable after leaving the preview cache.
+            self.sessions.truncate(self.limit);
         } else {
             for removed in self.sessions.drain(self.limit.min(self.sessions.len())..) {
                 self.session_revisions.remove(&removed.id);
@@ -675,6 +675,9 @@ impl History {
             }
         } else if self.desktop_updates.is_some() {
             for (session, _, _) in &items {
+                self.revision += 1;
+                self.session_revisions
+                    .insert(session.id.clone(), self.revision);
                 self.assign_live_id(&session.id, &session.capture_group);
             }
             self.reset_capture_updates();

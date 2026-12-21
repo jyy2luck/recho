@@ -334,18 +334,22 @@ fn scoped_settings_tool(name: &str) -> Option<(crate::settings::ToolKind, bool)>
 fn tools() -> Value {
     let string = json!({"type":"string"});
     let object = json!({"type":"object"});
+    let fields = json!({"type":"array","items":string,"description":"Only return these capture properties, e.g. id, liveId, url, status, responseFinishedAt"});
     let mut specs = vec![
         (
             "capture_live_status",
-            "Get proxy status and current captured sessions",
-            schema(json!({}), &[]),
+            "Get proxy status and current captured sessions. Use cursorOnly before an action to obtain a lightweight sessionCursor",
+            schema(json!({"cursorOnly":{"type":"boolean"}}), &[]),
             true,
             false,
         ),
         (
             "capture_live_filter",
-            "Search live captures only by URL, method, or body text. For an unspecified scope, use capture_search",
-            schema(json!({"query":string}), &["query"]),
+            "Search live captures. Query alone searches previews and returns an array. Optional arguments return {sessions,sessionCursor,hasMore,timedOut,unavailableBodies}. Pass after to read new or updated records, finishedOnly to wait for completed responses, and fullText to search decoded bodies. Continue with sessionCursor when hasMore.",
+            schema(
+                json!({"query":string,"fields":fields,"after":string,"waitMs":{"type":"integer","maximum":60000},"finishedOnly":{"type":"boolean"},"fullText":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200}}),
+                &["query"],
+            ),
             true,
             false,
         ),
@@ -392,11 +396,14 @@ fn tools() -> Value {
         ),
         (
             "capture_live_get_by_id",
-            "Get a request by its numeric ID as displayed in the desktop capture list, or by its session UUID. Searches live first, then saved history unless liveOnly is true. For a numeric history match, returns the most recent matching date",
+            "Get a request by its numeric ID as displayed in the desktop capture list, or by its session UUID. Searches live first, then saved history unless liveOnly is true. For a numeric history match, returns the most recent matching date. BodyComplete describes capture, BodyReturnedComplete describes returned text. Set body to load decoded content, or use jsonPointer to extract a value without sending the body",
             schema(
                 json!({
                     "id":{"type":["integer","string"],"description":"Positive capture ID (number or numeric string), or a session UUID"},
-                    "liveOnly":{"type":"boolean","description":"Restrict the lookup to live captures"}
+                    "liveOnly":{"type":"boolean","description":"Restrict the lookup to live captures"},
+                    "fields":fields,
+                    "body":{"type":"string","enum":["request","response"]},
+                    "jsonPointer":{"type":"string","description":"RFC 6901 path such as /slots/0/id, default body=response. Returns jsonValue"}
                 }),
                 &["id"],
             ),
@@ -938,7 +945,21 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             )
             .await
         }
-        "capture_live_status" => api(directory, "GET", "/state", None).await,
+        "capture_live_status" if args["cursorOnly"] == true => {
+            api(directory, "POST", "/captures/query", Some(args.clone())).await
+        }
+        "capture_live_filter" if values.len() > 1 => {
+            api(directory, "POST", "/captures/query", Some(args.clone())).await
+        }
+        "capture_live_status" => {
+            let mut state = api(directory, "GET", "/state", None).await?;
+            if let Some(sessions) = state["sessions"].as_array_mut() {
+                for record in sessions {
+                    crate::storage::capture_query::mark_previews(record);
+                }
+            }
+            Ok(state)
+        }
         "capture_live_filter" | "capture_search" => {
             let query = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("query", text_arg(args, "query")?)
@@ -951,25 +972,22 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
                     },
                 )
                 .finish();
-            api(directory, "GET", &format!("/captures?{query}"), None).await
+            let mut list = api(directory, "GET", &format!("/captures?{query}"), None).await?;
+            if let Some(records) = list.as_array_mut() {
+                for record in records {
+                    crate::storage::capture_query::mark_previews(record);
+                }
+            }
+            Ok(list)
         }
         "capture_live_get_by_id" => {
             let id = match args["id"].as_u64() {
                 Some(number) => number.to_string(),
                 None => identifier(args)?.to_owned(),
             };
-            let query = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("id", &id)
-                .append_pair(
-                    "liveOnly",
-                    if args["liveOnly"] == true {
-                        "true"
-                    } else {
-                        "false"
-                    },
-                )
-                .finish();
-            api(directory, "GET", &format!("/captures/by-id?{query}"), None).await
+            let mut input = args.clone();
+            input["id"] = json!(id);
+            api(directory, "POST", "/captures/query", Some(input)).await
         }
         "capture_live_set_enabled" => {
             api(
@@ -1487,12 +1505,33 @@ mod tests {
         let origin_task = tokio::spawn(async move {
             let (mut socket, _) = origin.accept().await.unwrap();
             socket.read(&mut [0; 4096]).await.unwrap();
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+            use std::io::Write;
+            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            write!(
+                gzip,
+                "{}",
+                json!({"padding":"x".repeat(70000),"slots":[{"id":"needle-364"}]})
+            )
+            .unwrap();
+            let body = gzip.finish().unwrap();
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
         });
         let control = url::Url::parse(&format!(
             "http://127.0.0.1:{}/request",
             running.ready["controlPort"]
         ))
+        .unwrap();
+        let start = call_tool(
+            directory.path(),
+            "capture_live_status",
+            &json!({"cursorOnly":true}),
+        )
+        .await
         .unwrap();
         let capture = request_json(
             &control,
@@ -1552,6 +1591,39 @@ mod tests {
                 assert_eq!(record["liveId"], 1, "{name}");
             }
         }
+        let read = async |name, args| {
+            let result = call(name, args).await;
+            assert_eq!(result["isError"], false, "{result}");
+            serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let preview = read("capture_live_get_by_id", json!({"id":1})).await;
+        assert_eq!(preview["responseBodyComplete"], true);
+        assert_eq!(preview["responseBodyReturnedComplete"], false);
+        let full = read("capture_live_get_by_id", json!({"id":1,"body":"response"})).await;
+        assert_eq!(full["responseBodyReturnedComplete"], true);
+        assert!(
+            full["responseBody"]
+                .as_str()
+                .unwrap()
+                .contains("needle-364")
+        );
+        let value = read(
+            "capture_live_get_by_id",
+            json!({"id":1,"jsonPointer":"/slots/0/id"}),
+        )
+        .await;
+        assert_eq!(value, json!({"id":capture["id"],"jsonValue":"needle-364"}));
+        let found = read("capture_live_filter",json!({"query":"needle-364","after":start["sessionCursor"],"fullText":true,"finishedOnly":true,"fields":["id","status"]})).await;
+        assert_eq!(
+            found["sessions"],
+            json!([{"id":capture["id"],"status":200}])
+        );
+        let next = read(
+            "capture_live_filter",
+            json!({"query":url,"after":found["sessionCursor"],"waitMs":5}),
+        )
+        .await;
+        assert_eq!(next["timedOut"], true);
         let record = call("capture_live_get_by_id", json!({"id":2})).await;
         assert_eq!(record["isError"], false);
         let record: Value =

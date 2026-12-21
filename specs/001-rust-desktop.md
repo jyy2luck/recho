@@ -165,6 +165,10 @@ MCP 的 `history_get_by_id` 按历史日期和 ID 查询详情。旧记录仍可
 
 实时抓包列表和 MCP 使用引擎分配的同一套数字 ID。每个调试标签独立编号，清空标签后从 1 重新计数。MCP 的 `capture_live_get_by_id` 按数字 ID 查询当前调试标签，也可用会话 UUID 查询指定抓包。`capture_search` 按文本查询。默认先查实时，只有实时没有匹配项时才查历史。按数字 ID 回查历史时，返回最近日期的同号记录及其日期。限定实时范围时，ID 查询传入 `liveOnly: true`，文本查询使用 `capture_live_filter`。
 
+自动化操作前用 `capture_live_status({cursorOnly:true})` 获取 `sessionCursor`。操作后调用 `capture_live_filter({query:"slots:batchGet",after:sessionCursor,waitMs:10000,finishedOnly:true,fields:["id","liveId","status"]})` 查询新增或更新并完成响应的抓包。可选 `fullText:true` 同时搜索解压后的完整正文。增强查询按更新顺序返回 sessions、sessionCursor、hasMore、timedOut 和 unavailableBodies，后者记录无法检查的正文数量。单页上限 200，等待上限 60 秒。只传 query 保留原有数组格式。
+
+用返回的 UUID 调用 `capture_live_get_by_id({id,liveOnly:true,body:"response"})` 读取解压后的 UTF-8 正文。也可传 `jsonPointer:"/slots/0/id"` 提取 jsonValue，默认从响应体提取，指定 body 为 request 可读请求体。responseBodyComplete 表示抓取完整，responseBodyReturnedComplete 表示本次返回完整文本，请求体对应字段以 request 开头。
+
 ### 工作台启动验收
 
 按 WebView 加载顺序合并所有脚本并检查语法。Windows 预览包使用独立数据目录冷启动，确认调试标签、抓包侧栏正常显示，抓包引擎进入运行状态。
