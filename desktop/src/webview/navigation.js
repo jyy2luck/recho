@@ -25,6 +25,15 @@ function navigationIcon(kind) {
   return icon;
 }
 
+const navigationWidths = new Map();
+const navigationDivider = document.getElementById('navigation-divider');
+resizeWith(navigationDivider.querySelector('.pane-resize'), () => byId('navigation-sidebar').clientWidth, width => {
+  const size = Math.max(180, Math.min(400, width)) + 'px';
+  navigationWidths.set(byId('navigation-sidebar').dataset.kind, size);
+  byId('workbench').style.setProperty('--navigation-width', size);
+}, 1);
+document.getElementById('navigation-toggle').addEventListener('click', () => showNavigation(byId('navigation-sidebar').dataset.kind));
+
 function showNavigation(kind, forceOpen = false) {
   const root = byId('navigation-sidebar');
   const previous = root.dataset.kind;
@@ -33,8 +42,16 @@ function showNavigation(kind, forceOpen = false) {
   if (!opening && root.contains(document.activeElement)) {
     buttons.find(button => button.dataset.nav === previous)?.focus();
   }
+  if (!root.hidden && previous) navigationWidths.set(previous + ':scroll', root.scrollTop);
   root.hidden = !opening;
+  navigationDivider.hidden = !kind;
+  byId('workbench').toggleAttribute('data-navigation', Boolean(kind));
+  if (kind) {
+    byId('workbench').style.setProperty('--navigation-width', navigationWidths.get(kind) ?? '260px');
+    updatePaneToggle('navigation-toggle', navigationEntries[kind][0], opening);
+  }
   if (opening) root.dataset.kind = kind;
+  updateSidebarVisibility();
   for (const button of buttons) {
     button.setAttribute('aria-expanded', String(Boolean(opening && button.dataset.nav === kind)));
   }
@@ -58,6 +75,7 @@ function showNavigation(kind, forceOpen = false) {
     }
   }
   for (const child of root.children) child.hidden = child !== panel;
+  root.scrollTop = navigationWidths.get(kind + ':scroll') ?? 0;
   syncNavigationSelection();
 }
 

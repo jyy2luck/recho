@@ -178,14 +178,18 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
   --rail-alignment: flex-start;
   --rail-label-display: inline;
 }
-#workbench:has(#navigation-sidebar:not([hidden])) {
-  grid-template-columns: var(--rail-width, 44px) min(var(--sidebar-width), 32%) minmax(0, 1fr);
+#workbench[data-navigation] .workbench-pane[data-pane="0"] {
+  grid-template-columns: min(var(--navigation-width, 260px), 40%) var(--pane-divider-width) minmax(0, 1fr);
 }
-#workbench:has(#navigation-sidebar:not([hidden])) :is(#workspace, .document-catalog, .workbench-pane-content[data-collection]) {
+#workbench[data-navigation]:has(#navigation-sidebar[hidden]) .workbench-pane[data-pane="0"] {
+  grid-template-columns: var(--pane-divider-width) minmax(0, 1fr);
+}
+#workbench-tab-row { grid-column: 1 / -1; }
+#workbench[data-navigation] :is(#workspace, .document-catalog, .workbench-pane-content[data-collection]) {
   grid-template-columns: minmax(0, 1fr);
 }
-#workbench:has(#navigation-sidebar:not([hidden])) .workbench-pane-content[data-collection] > * { grid-column: 1; }
-#workbench:has(#navigation-sidebar:not([hidden])) :is(#sidebar, #sidebar-divider, .workbench-pane-content .collection-sidebar, .document-sidebar, .collection-create-fallback) {
+#workbench[data-navigation] .workbench-pane-content[data-collection] > * { grid-column: 1; }
+#workbench[data-navigation] :is(#sidebar, #sidebar-divider, .workbench-pane-content .collection-sidebar, .document-sidebar, .collection-create-fallback) {
   display: none;
 }
 #navigation-sidebar { min-height: 0; min-width: 0; overflow: auto; border-inline-end: 1px solid var(--line); background: var(--side); }
@@ -321,7 +325,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 }
 #workspace-divider:is(:hover, :focus-visible, :active) { background-color: var(--selected); }
 #workspace { display: grid; grid-template-columns: var(--sidebar-width) var(--pane-divider-width) minmax(0, 1fr); min-width: 0; min-height: 0; }
-#workbench:not(.sidebar-collapsed, .no-sidebar, :has(#navigation-sidebar:not([hidden]))) #workspace-layout:has(.workbench-pane[data-pane="1"]:not([hidden])) #workspace {
+#workbench:not(.sidebar-collapsed, .no-sidebar, [data-navigation]) #workspace-layout:has(.workbench-pane[data-pane="1"]:not([hidden])) #workspace {
   grid-template-columns: min(var(--sidebar-width), 34%, max(112px, calc(100% - 348px))) var(--pane-divider-width) minmax(0, 1fr);
 }
 #workbench.sidebar-collapsed #workspace { grid-template-columns: var(--pane-divider-width) minmax(0, 1fr); }
@@ -437,7 +441,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
   background: var(--side);
 }
 .pane-toggle i { font-size: 12px; }
-#sidebar-toggle[aria-expanded="false"] i, :is(#detail-toggle, #detail-toggle-secondary)[aria-expanded="true"] i { transform: rotate(180deg); }
+:is(#sidebar-toggle, #navigation-toggle)[aria-expanded="false"] i, :is(#detail-toggle, #detail-toggle-secondary)[aria-expanded="true"] i { transform: rotate(180deg); }
 #address { margin: 0 0 4px; padding: 8px; color: var(--muted); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 #proxy-dot { position: absolute; inset-block-start: 0; inset-inline-end: -3px; width: 7px; height: 7px; border-radius: 50%; background: var(--chrome); border: 1px solid var(--muted); }
 #proxy-dot[data-running="true"] { background: var(--focus); border-color: var(--focus); }

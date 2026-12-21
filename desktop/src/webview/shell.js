@@ -412,7 +412,7 @@ function syncNativeMenu() {
     clear: Boolean(status && selectedTab()?.startsWith('capture:') && !modal),
     save: Boolean(rules?.ruleSave || composer),
     close: Boolean(modal || selectedTab() !== defaultTab),
-    sidebar: sidebarVisible, theme,
+    sidebar: navigationDivider.hidden ? sidebarVisible : !byId('navigation-sidebar').hidden, theme,
   };
   const signature = JSON.stringify(state);
   if (signature !== menuState) {
@@ -2145,7 +2145,7 @@ function action(name, value, target, event) {
     case 'dismiss-error': return report('', true);
     case 'dismiss-notice': return report('');
     case 'sidebar':
-      if (!byId('navigation-sidebar').hidden) return showNavigation();
+      if (!navigationDivider.hidden) return showNavigation(byId('navigation-sidebar').dataset.kind);
       sidebarVisible = !sidebarVisible;
       return updateSidebarVisibility();
     case 'rail-toggle': {
@@ -2290,7 +2290,10 @@ document.addEventListener('click', event => {
   if (captureTabMenu.contains(control)) closeCaptureTabMenu(true);
   if (control?.closest('#menus')) byId('app-menu').open = false;
   if (control?.dataset.nav) showNavigation(control.dataset.nav);
-  else if (control?.dataset.page) navigate(control.dataset.page, control.dataset.page === 'capture');
+  else if (control?.dataset.page === 'capture' && navigationDivider.hidden && selectedTab()?.startsWith('capture:')) {
+    sidebarVisible = !sidebarVisible;
+    updateSidebarVisibility();
+  } else if (control?.dataset.page) navigate(control.dataset.page);
   else if (control?.dataset.action) action(control.dataset.action, control.dataset.value, control, event);
   closeMenus(event.target);
 });
