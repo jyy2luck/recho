@@ -81,6 +81,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -109,4 +110,11 @@ jobs:
       - name: Mirror to Gitee
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-        run: node scripts/gitee-release.mjs
+        run: |
+          if [[ -n "$GITEE_TOKEN" ]]; then
+            export GIT_ASKPASS="$RUNNER_TEMP/gitee-askpass"
+            printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$GITEE_TOKEN"' > "$GIT_ASKPASS"
+            chmod 700 "$GIT_ASKPASS"
+            git push https://inuyashajyy@gitee.com/inuyashajyy/recho.git "refs/tags/$TAG:refs/tags/$TAG"
+          fi
+          node scripts/gitee-release.mjs

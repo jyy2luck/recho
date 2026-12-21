@@ -27,7 +27,7 @@ const files = ['macos-@.zip', 'macos-@.dmg', 'windows-@.zip', 'windows-@.exe']
   .map(file => 'recho-' + file.replace('@', version))
 for (const file of files) assert(assets.some(asset => asset.name === file && asset.size > 0), file)
 
-// Require the linked repository to contain the exact revision before creating a tag.
+// Verify the mirrored revision before publishing attachments.
 const commit = await request('/commits/' + GITHUB_SHA)
 assert.equal(commit.sha, GITHUB_SHA)
 const existing = await request('/releases/tags/' + TAG)

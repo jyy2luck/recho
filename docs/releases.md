@@ -5,6 +5,6 @@
 - macOS 12 及以上提供 arm64 和 x64 通用 DMG、ZIP。使用临时签名，未经 Apple 公证。
 - Windows x64 提供 Inno Setup 6 当前用户安装程序和便携 ZIP，需安装 WebView2 Runtime。Windows 7 缺少应用使用的 DPI API，也无法更新 WebView2，暂不支持。
 
-在 GitHub 仓库的 Settings → Secrets and variables → Actions 中添加具有目标仓库发布权限的 GITEE_TOKEN。保留到 inuyashajyy/recho 的代码同步。未配置时仅发布 GitHub 并显示警告。请只允许可信维护者创建发布标签。
+在 GitHub 仓库的 Settings → Secrets and variables → Actions 中添加inuyashajyy 账号具有仓库写入和发布权限的 GITEE_TOKEN。工作流只推送当前版本标签到 inuyashajyy/recho，不覆盖已有标签或修改分支。未配置时仅发布 GitHub 并显示警告。请只允许可信维护者创建发布标签。
 
-若 Gitee 尚未同步提交或上传失败，待同步完成后重跑失败的发布任务。任务使用 GitHub 已发布的原文件，跳过 Gitee 已有的同名同大小附件。
+若标签推送或附件上传失败，修复权限或网络后重跑失败的发布任务。任务使用 GitHub 已发布的原文件，跳过 Gitee 已有的同名同大小附件。
