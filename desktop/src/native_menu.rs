@@ -121,8 +121,22 @@ thread_local! {
     static TARGET: RefCell<Option<Retained<RechoMenuTarget>>> = const { RefCell::new(None) };
 }
 
+static ENGLISH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn localized(title: &str) -> &str {
+    static LABELS: std::sync::LazyLock<std::collections::HashMap<String, String>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("webview/en-US.json")).expect("English labels")
+        });
+    if ENGLISH.get() == Some(&true) {
+        LABELS.get(title).map(String::as_str).unwrap_or(title)
+    } else {
+        title
+    }
+}
+
 fn top(mtm: MainThreadMarker, menu: &NSMenu, title: &str) -> Retained<NSMenu> {
-    let title = NSString::from_str(title);
+    let title = NSString::from_str(localized(title));
     let item = NSMenuItem::new(mtm);
     item.setTitle(&title);
     let submenu = NSMenu::new(mtm);
@@ -156,7 +170,7 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
         let item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 mtm.alloc(),
-                &NSString::from_str(title),
+                &NSString::from_str(localized(title)),
                 Some(sel!(rechoSelect:)),
                 &NSString::from_str(key),
             )
@@ -235,7 +249,7 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
         let item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 mtm.alloc(),
-                &NSString::from_str(title),
+                &NSString::from_str(localized(title)),
                 Some(selector),
                 &NSString::from_str(key),
             )
@@ -329,7 +343,8 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     target
 }
 
-pub(super) fn install_webview(dispatch: impl Fn(Action) + 'static) {
+pub(super) fn install_webview(english: bool, dispatch: impl Fn(Action) + 'static) {
+    ENGLISH.get_or_init(|| english);
     if let Some(mtm) = MainThreadMarker::new() {
         TARGET.with_borrow_mut(|target| {
             target.get_or_insert_with(|| install(mtm, Box::new(dispatch)));
@@ -404,8 +419,8 @@ pub(super) fn update_webview(state: WebState) {
                 Action::ToggleCapture => "启动调试",
                 _ => continue,
             };
-            if item.title().to_string() != title {
-                item.setTitle(&NSString::from_str(title));
+            if item.title().to_string() != localized(title) {
+                item.setTitle(&NSString::from_str(localized(title)));
             }
         }
     });

@@ -18,12 +18,12 @@ function readToolboxJwt(source) {
   const [header, payload, signature, ...extra] = source.trim().replace(/^Bearer\s+/i, '').split('.');
   if (!header || !payload || signature === undefined || extra.length ||
       ![header, payload, signature].every(segment => /^[A-Za-z0-9_-]*$/.test(segment))) {
-    throw new Error('请输入由头部、载荷和签名组成的 JWT');
+    throw new Error(t('请输入由头部、载荷和签名组成的 JWT'));
   }
   return [
-    '头部', formatExactJson(decodeToolboxBase64Url(header)),
-    '载荷', formatExactJson(decodeToolboxBase64Url(payload)),
-    '签名（未验证）', signature || '（空）',
+    t('头部'), formatExactJson(decodeToolboxBase64Url(header)),
+    t('载荷'), formatExactJson(decodeToolboxBase64Url(payload)),
+    t('签名（未验证）'), signature || t('（空）'),
   ].join('\n');
 }
 
@@ -70,7 +70,7 @@ function formatToolboxXml(source, pretty) {
 
 function parseToolboxHex(source) {
   const digits = source.replace(/\s/g, '');
-  if (!/^(?:[a-f\d]{2})*$/i.test(digits)) throw new Error('Hex 需要成对的十六进制数字');
+  if (!/^(?:[a-f\d]{2})*$/i.test(digits)) throw new Error(t('Hex 需要成对的十六进制数字'));
   return Uint8Array.from(digits.match(/../g) ?? [], pair => Number.parseInt(pair, 16));
 }
 
@@ -95,7 +95,7 @@ const toolboxCodecs = {
   }],
   url: ['URL', {'编码': encodeURIComponent, '解码': decodeURIComponent, '完整 URL 编码': encodeURI, '完整 URL 解码': decodeURI}],
   jwt: ['JWT', {'解析': readToolboxJwt}],
-  json_escape: ['JSON 转义', {
+  json_escape: [t('JSON 转义'), {
     '转义': value => JSON.stringify(value).slice(1, -1),
     '反转义': value => JSON.parse(value.startsWith('"') ? value : '"' + value + '"'),
   }],

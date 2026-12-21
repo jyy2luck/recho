@@ -19,10 +19,10 @@ function receiveToolboxMedia(message) {
 
 function openToolboxMedia(key) {
   const items = {
-    image: ['图片', drawToolboxImage],
-    color: ['色彩', drawToolboxColor],
-    qr: ['二维码', drawToolboxQr],
-    ip: ['IP 查询', drawToolboxIp],
+    image: [t('图片'), drawToolboxImage],
+    color: [t('色彩'), drawToolboxColor],
+    qr: [t('二维码'), drawToolboxQr],
+    ip: [t('IP 查询'), drawToolboxIp],
   };
   const [title, draw] = items[key];
   const panel = make('div', '', 'workspace-editor toolbox-media');
@@ -51,7 +51,7 @@ function toolboxImageType(base64) {
 }
 
 function drawToolboxImage(panel, showStatus) {
-  const source = networkInput(panel, 'Base64 或图片 Data URL', [], 'lines');
+  const source = networkInput(panel, t('Base64 或图片 Data URL'), [], 'lines');
   source.rows = 3;
   source.spellcheck = false;
   const file = make('input');
@@ -59,20 +59,20 @@ function drawToolboxImage(panel, showStatus) {
   file.accept = 'image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,image/x-icon';
   file.hidden = true;
   const image = make('img');
-  image.alt = '图片预览';
+  image.alt = t('图片预览');
   const preview = make('div', '', 'toolbox-image-preview');
   preview.hidden = true;
   preview.append(image);
   const actions = make('div', '', 'workspace-toolbar');
-  const zoom = selectOptions([['fit', '适应预览区'], ...[25, 50, 100, 200, 400].map(scale => [String(scale), scale + '%'])], 'fit');
-  zoom.setAttribute('aria-label', '缩放比例');
+  const zoom = selectOptions([['fit', t('适应预览区')], ...[25, 50, 100, 200, 400].map(scale => [String(scale), scale + '%'])], 'fit');
+  zoom.setAttribute('aria-label', t('缩放比例'));
   zoom.disabled = true;
   const metadata = make('span', '', 'muted');
   let selection = 0;
   let data = '';
-  const copy = workspaceButton('复制 Data URL', () => {
+  const copy = workspaceButton(t('复制 Data URL'), () => {
     if (data.length > 500_000) {
-      showStatus('图片超过剪贴板传输上限，可从输入框复制完整 Data URL。', true);
+      showStatus(t('图片超过剪贴板传输上限，可从输入框复制完整 Data URL。'), true);
       return;
     }
     copyText(data);
@@ -91,25 +91,25 @@ function drawToolboxImage(panel, showStatus) {
   function display(value) {
     clear();
     if (value.length > 24 * 1024 * 1024) {
-      showStatus('图片超过预览上限。', true);
+      showStatus(t('图片超过预览上限。'), true);
       return;
     }
     const encoded = value.replace(/\s+/g, '');
     const match = /^data:[\w.+/-]+;base64,([A-Za-z0-9+/]+={0,2})$/i.exec(encoded);
     const body = match?.[1] ?? encoded;
     if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body) || body.length % 4 === 1) {
-      showStatus('请输入图片的 Base64 或 Data URL。', true);
+      showStatus(t('请输入图片的 Base64 或 Data URL。'), true);
       return;
     }
     try {
       const mime = toolboxImageType(body);
-      if (!mime) throw new Error('无法识别图片格式。');
+      if (!mime) throw new Error(t('无法识别图片格式。'));
       image.src = 'data:image/' + mime + ';base64,' + body;
     } catch {
-      showStatus('无法识别图片格式。', true);
+      showStatus(t('无法识别图片格式。'), true);
       return;
     }
-    showStatus('正在读取图片…');
+    showStatus(t('正在读取图片…'));
   }
   image.addEventListener('load', () => {
     data = image.src;
@@ -120,14 +120,14 @@ function drawToolboxImage(panel, showStatus) {
   });
   image.addEventListener('error', () => {
     clear();
-    showStatus('无法读取图片。请检查格式或 Base64 内容。', true);
+    showStatus(t('无法读取图片。请检查格式或 Base64 内容。'), true);
   });
   file.addEventListener('change', () => {
     const chosen = file.files[0];
     file.value = '';
     if (!chosen) return;
     if (chosen.size > 16 * 1024 * 1024) {
-      showStatus('图片超过 16 MiB。', true);
+      showStatus(t('图片超过 16 MiB。'), true);
       return;
     }
     const current = ++selection;
@@ -138,12 +138,12 @@ function drawToolboxImage(panel, showStatus) {
       display(reader.result);
     });
     reader.addEventListener('error', () => {
-      if (current === selection) showStatus('无法读取图片文件。', true);
+      if (current === selection) showStatus(t('无法读取图片文件。'), true);
     });
     reader.readAsDataURL(chosen);
   });
-  const open = workspaceButton('打开图片', () => file.click());
-  const decode = workspaceButton('预览', () => {
+  const open = workspaceButton(t('打开图片'), () => file.click());
+  const decode = workspaceButton(t('预览'), () => {
     selection++;
     display(source.value);
   });
@@ -171,12 +171,12 @@ function toolboxColorValues(color) {
 }
 
 function drawToolboxColor(panel, showStatus) {
-  const picker = networkInput(panel, '颜色', '#4A74D7', 'color');
+  const picker = networkInput(panel, t('颜色'), '#4A74D7', 'color');
   const values = ['HEX', 'RGB', 'HSL'].map(label => {
     const row = make('div', '', 'workspace-toolbar');
     const field = networkInput(row, label, '');
     field.spellcheck = false;
-    row.append(workspaceButton('复制 ' + label, () => copyText(field.value)));
+    row.append(workspaceButton(t('复制 ') + label, () => copyText(field.value)));
     panel.append(row);
     return field;
   });
@@ -195,12 +195,12 @@ function drawToolboxColor(panel, showStatus) {
     const hex = /^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value);
     const css = hex ? '#' + value.replace(/^#/, '') : value;
     if ((!hex && !/^(?:rgb|hsl)\([\d.%,\s+-]+\)$/i.test(value)) || !CSS.supports('color', css)) {
-      showStatus('请输入 3 或 6 位 HEX、RGB 或 HSL 颜色。', true);
+      showStatus(t('请输入 3 或 6 位 HEX、RGB 或 HSL 颜色。'), true);
       return;
     }
     context.fillStyle = css;
     if (!/^#[0-9a-f]{6}$/i.test(context.fillStyle)) {
-      showStatus('请输入不带透明度的颜色。', true);
+      showStatus(t('请输入不带透明度的颜色。'), true);
       return;
     }
     update(context.fillStyle);
@@ -219,24 +219,24 @@ function drawToolboxColor(panel, showStatus) {
 }
 
 function drawToolboxQr(panel, showStatus) {
-  const content = networkInput(panel, '文本或网址', [], 'lines');
+  const content = networkInput(panel, t('文本或网址'), [], 'lines');
   content.rows = 3;
   content.maxLength = 3_000;
   const preview = make('div', '', 'toolbox-qr-preview');
   const actions = make('div', '', 'workspace-toolbar');
-  const save = workspaceButton('保存 PNG', () => {
+  const save = workspaceButton(t('保存 PNG'), () => {
     const png = preview.firstElementChild.toDataURL('image/png').split(',')[1];
     save.disabled = true;
     requestToolboxMedia(panel, 'save_qr', {png}, (saved, error) => {
       save.disabled = !preview.firstElementChild;
-      showStatus(error || (saved ? '已保存二维码。' : ''), Boolean(error));
+      showStatus(error || (saved ? t('已保存二维码。') : ''), Boolean(error));
     });
   });
   save.disabled = true;
-  const generate = workspaceButton('生成', () => {
+  const generate = workspaceButton(t('生成'), () => {
     const text = content.value;
     generate.disabled = true;
-    showStatus('正在生成…');
+    showStatus(t('正在生成…'));
     requestToolboxMedia(panel, 'qr', {text}, (code, error) => {
       generate.disabled = false;
       if (error) {
@@ -247,7 +247,7 @@ function drawToolboxQr(panel, showStatus) {
         showStatus('');
         return;
       }
-      preview.replaceChildren(qrCodeCanvas(code, '生成的二维码'));
+      preview.replaceChildren(qrCodeCanvas(code, t('生成的二维码')));
       save.disabled = false;
       showStatus('');
     });
@@ -264,38 +264,38 @@ function drawToolboxQr(panel, showStatus) {
 }
 
 function drawToolboxIp(panel, showStatus) {
-  const address = networkInput(panel, 'IP 地址', '');
+  const address = networkInput(panel, t('IP 地址'), '');
   address.spellcheck = false;
   address.maxLength = 45;
-  address.placeholder = '留空查询当前公网 IP';
-  const source = make('p', '查询由 IPWHO.IS 提供。点击查询后会发送输入的 IP 地址。', 'muted toolbox-media-note');
+  address.placeholder = t('留空查询当前公网 IP');
+  const source = make('p', t('查询由 IPWHO.IS 提供。点击查询后会发送输入的 IP 地址。'), 'muted toolbox-media-note');
   const results = make('div');
-  const lookup = workspaceButton('查询', () => {
+  const lookup = workspaceButton(t('查询'), () => {
     lookup.disabled = address.disabled = true;
     results.replaceChildren();
-    showStatus('正在查询…');
+    showStatus(t('正在查询…'));
     requestToolboxMedia(panel, 'ip', {address: address.value}, (data, error) => {
       lookup.disabled = address.disabled = false;
       showStatus(error || '', Boolean(error));
       if (error) return;
       const fields = [
-        ['IP 地址', data.ip],
-        ['类型', data.type],
-        ['位置', [data.country, data.region, data.city].filter(Boolean).join(' · ')],
-        ['经纬度', data.latitude != null && data.longitude != null ? `${data.latitude}, ${data.longitude}` : ''],
-        ['组织', data.connection?.org],
-        ['运营商', data.connection?.isp],
+        [t('IP 地址'), data.ip],
+        [t('类型'), data.type],
+        [t('位置'), [data.country, data.region, data.city].filter(Boolean).join(' · ')],
+        [t('经纬度'), data.latitude != null && data.longitude != null ? `${data.latitude}, ${data.longitude}` : ''],
+        [t('组织'), data.connection?.org],
+        [t('运营商'), data.connection?.isp],
         ['ASN', data.connection?.asn ? 'AS' + data.connection.asn : ''],
-        ['时区', data.timezone?.id],
+        [t('时区'), data.timezone?.id],
       ];
-      const [table, rows] = workspaceTable(['项目', '结果']);
+      const [table, rows] = workspaceTable([t('项目'), t('结果')]);
       for (const [name, value] of fields) {
         if (!value) continue;
         const row = rows.insertRow();
         row.insertCell().textContent = name;
         row.insertCell().textContent = value;
       }
-      results.append(table, workspaceButton('复制查询结果', () =>
+      results.append(table, workspaceButton(t('复制查询结果'), () =>
         copyText(fields.filter(([, value]) => value).map(([name, value]) => name + ' ' + value).join('\n'))));
     });
   });

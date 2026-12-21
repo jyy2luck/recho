@@ -97,9 +97,9 @@ function initializeDetailDock({getElement = id => document.getElementById(id), r
     for (const button of positions) button.setAttribute('aria-pressed', button.dataset.dock === position);
     const bottom = position === 'bottom';
     divider.setAttribute('aria-orientation', bottom ? 'horizontal' : 'vertical');
-    divider.setAttribute('aria-label', bottom ? '调整详情面板高度' : '调整详情面板宽度');
+    divider.setAttribute('aria-label', bottom ? t('调整详情面板高度') : t('调整详情面板宽度'));
     messageDivider.setAttribute('aria-orientation', bottom ? 'vertical' : 'horizontal');
-    messageDivider.setAttribute('aria-label', bottom ? '调整请求和响应宽度' : '调整请求和响应高度');
+    messageDivider.setAttribute('aria-label', bottom ? t('调整请求和响应宽度') : t('调整请求和响应高度'));
     messageDivider.setAttribute('aria-valuenow', messageDivider.dataset[bottom ? 'width' : 'height'] ?? '48');
   }
 
@@ -183,12 +183,12 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
   }
 
   function certificateReason(message) {
-    if (/not valid for name|NotValidForName/i.test(message)) return '证书域名不匹配';
-    if (/expired/i.test(message)) return '证书已过期';
-    if (/not yet valid|NotValidYet/i.test(message)) return '证书尚未生效';
-    if (/UnknownIssuer/i.test(message)) return '证书颁发机构不受信任';
-    if (/revoked/i.test(message)) return '证书已被吊销';
-    return '服务器证书验证失败';
+    if (/not valid for name|NotValidForName/i.test(message)) return t('证书域名不匹配');
+    if (/expired/i.test(message)) return t('证书已过期');
+    if (/not yet valid|NotValidYet/i.test(message)) return t('证书尚未生效');
+    if (/UnknownIssuer/i.test(message)) return t('证书颁发机构不受信任');
+    if (/revoked/i.test(message)) return t('证书已被吊销');
+    return t('服务器证书验证失败');
   }
 
   function overview(row, target, result, original) {
@@ -197,7 +197,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     if (message) {
       const details = document.createElement('details');
       details.className = rejected ? 'certificate-error' : 'certificate-warning';
-      const action = rejected ? '已拒绝连接' : '已忽略服务器证书错误';
+      const action = rejected ? t('已拒绝连接') : t('已忽略服务器证书错误');
       details.append(text('summary', action + '：' + certificateReason(message)), text('p', message));
       target.append(details);
     }
@@ -210,41 +210,41 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     const size = value => value == null ? '—' : formatCaptureSize(value);
     const address = (host, port) => !host || port == null ? show(host) : `${host.includes(':') ? `[${host}]` : host}:${port}`;
     target.append(table([
-      ["方法", original?.start_line?.split(' ', 1)[0] || row.method],
-      [row.client_protocol && row.server_ip && row.method !== 'CONNECT' && !row.websocket ? "代理 → 上游协议" : "协议", row.protocol || "—"],
-      ...(row.client_protocol ? [["客户端 → 代理协议", row.client_protocol]] : []),
-      ["应用程序", row.application_inferred ? `${row.application}（根据 User-Agent 推断）` : row.application || "—"],
-      ["状态", row.status || "—"],
-      ["客户端", address(row.client_ip, row.client_port)],
-      ["服务器", address(row.server_ip, row.server_port)],
-      ["连接 ID", show(row.connection_id)],
-      ["流 ID", show(row.stream_id)],
-      ["代理", show(row.proxy)],
-      ["来源", show(row.source)],
-      ["请求体大小", size(row.request_bytes)],
-      ["响应体大小", size(row.response_wire_bytes)],
-      ["总大小", size(row.total_bytes)],
+      [t("方法"), original?.start_line?.split(' ', 1)[0] || row.method],
+      [row.client_protocol && row.server_ip && row.method !== 'CONNECT' && !row.websocket ? t("代理 → 上游协议") : t("协议"), row.protocol || "—"],
+      ...(row.client_protocol ? [[t("客户端 → 代理协议"), row.client_protocol]] : []),
+      [t("应用程序"), row.application_inferred ? t`${row.application}（根据 User-Agent 推断）` : row.application || "—"],
+      [t("状态"), row.status || "—"],
+      [t("客户端"), address(row.client_ip, row.client_port)],
+      [t("服务器"), address(row.server_ip, row.server_port)],
+      [t("连接 ID"), show(row.connection_id)],
+      [t("流 ID"), show(row.stream_id)],
+      [t("代理"), show(row.proxy)],
+      [t("来源"), show(row.source)],
+      [t("请求体大小"), size(row.request_bytes)],
+      [t("响应体大小"), size(row.response_wire_bytes)],
+      [t("总大小"), size(row.total_bytes)],
     ]), table([
-      ["请求开始", show(row.started_at)],
-      ["请求结束", show(row.request_finished_at)],
-      ["响应开始", show(row.response_started_at)],
-      ["响应结束", show(row.response_finished_at)],
-      ["请求阶段", detailElapsed(row.started_at, row.request_finished_at)],
-      ["等待响应", detailElapsed(row.request_finished_at, row.response_started_at)],
-      ["接收响应", detailElapsed(row.response_started_at, row.response_finished_at)],
-      ["总耗时", row.duration_ms == null ? '—' : `${row.duration_ms} ms`],
-    ], '时间'));
+      [t("请求开始"), show(row.started_at)],
+      [t("请求结束"), show(row.request_finished_at)],
+      [t("响应开始"), show(row.response_started_at)],
+      [t("响应结束"), show(row.response_finished_at)],
+      [t("请求阶段"), detailElapsed(row.started_at, row.request_finished_at)],
+      [t("等待响应"), detailElapsed(row.request_finished_at, row.response_started_at)],
+      [t("接收响应"), detailElapsed(row.response_started_at, row.response_finished_at)],
+      [t("总耗时"), row.duration_ms == null ? '—' : `${row.duration_ms} ms`],
+    ], t('时间')));
     if (row.interceptors?.length || row.notes) target.append(table([
-      ...(row.interceptors?.length ? [['拦截器', row.interceptors.join('、')]] : []),
-      ...(row.notes ? [['备注', row.notes]] : []),
-    ], '会话信息'));
+      ...(row.interceptors?.length ? [[t('拦截器'), row.interceptors.join('、')]] : []),
+      ...(row.notes ? [[t('备注'), row.notes]] : []),
+    ], t('会话信息')));
     if (result?.rule_sources?.length) {
-      target.append(text('strong', '命中的规则'));
+      target.append(text('strong', t('命中的规则')));
       for (const source of result.rule_sources) {
         const entry = text('div', '');
         entry.className = 'detail-rule-source';
         const path = source.group ? `${source.group}/${source.file}` : source.file;
-        entry.append(action(`${path} · 第 ${source.line} 行`, () => onRuleSource(source)), text('pre', source.text));
+        entry.append(action(t`${path} · 第 ${source.line} 行`, () => onRuleSource(source)), text('pre', source.text));
         target.append(entry);
       }
     }
@@ -312,12 +312,12 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       .map(value => detailPairs(value.split(';').filter(part => part.trim()), '='))
       .filter(parts => parts.length);
     if (!cookies.length) {
-      target.append(text('p', panel.phase === 'request' ? '无 Cookie' : '无 Set-Cookie'));
+      target.append(text('p', panel.phase === 'request' ? t('无 Cookie') : t('无 Set-Cookie')));
       return;
     }
     if (panel.phase === 'request') target.append(table(cookies.flat()));
     else for (const [cookie, ...attributes] of cookies) {
-      target.append(table([['值', cookie[1]], ...attributes], cookie[0] || 'Set-Cookie'));
+      target.append(table([[t('值'), cookie[1]], ...attributes], cookie[0] || 'Set-Cookie'));
     }
   }
 
@@ -389,7 +389,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     list.className = 'detail-tree-rows';
     list.tabIndex = 0;
     list.setAttribute('role', 'tree');
-    list.setAttribute('aria-label', 'JSON 树');
+    list.setAttribute('aria-label', t('JSON 树'));
     list.style.setProperty('--tree-row-height', `${rowHeight}px`);
     content.append(toggle, list);
 
@@ -486,7 +486,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       });
       activeIndex = Math.min(activeIndex, rowCount - 1);
       const expand = canExpand();
-      toggle.title = expand ? '展开全部节点' : '收起全部节点';
+      toggle.title = expand ? t('展开全部节点') : t('收起全部节点');
       toggle.setAttribute('aria-label', toggle.title);
       toggle.firstElementChild.textContent = expand ? '\ue5d7' : '\ue5d6';
       paint(true);
@@ -616,8 +616,8 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     search.className = 'detail-search';
     const input = text('input', '');
     input.type = 'search';
-    input.placeholder = '搜索正文';
-    input.setAttribute('aria-label', '搜索正文');
+    input.placeholder = t('搜索正文');
+    input.setAttribute('aria-label', t('搜索正文'));
     input.value = panel.query;
     const count = text('span', '');
     count.setAttribute('aria-live', 'polite');
@@ -627,7 +627,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     function select(step, reveal = true) {
       matches[current]?.classList.remove('active');
       current = total ? (current + step + total) % total : 0;
-      count.textContent = total ? `${current + 1} / ${total}` : panel.query ? '无匹配' : '';
+      count.textContent = total ? `${current + 1} / ${total}` : panel.query ? t('无匹配') : '';
       if (tree) { tree.select(current, reveal); return; }
       const match = matches[current];
       if (!match || !reveal) return;
@@ -653,7 +653,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
         select(event.shiftKey ? -1 : 1);
       }
     });
-    search.append(input, count, action('上一处', () => select(-1)), action('下一处', () => select(1)));
+    search.append(input, count, action(t('上一处'), () => select(-1)), action(t('下一处'), () => select(1)));
     search.hidden = !panel.searchOpen;
     if (input.value || target.querySelector('.detail-json')) update(false);
     return {search, input};
@@ -671,31 +671,31 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       rawHead,
       redraw: () => render(panel),
       copy: (_, json) => transact(panel, json ? 'copy_json' : 'copy', raw, original, encoded),
-      copyLabel: encoded ? '复制十六进制报文' : null,
+      copyLabel: encoded ? t('复制十六进制报文') : null,
       save: panel.phase === 'response' || raw ? () => transact(panel, 'save', raw, original, encoded) : null,
       canSave: !encoded || Boolean(result.body),
-      saveLabel: encoded ? '保存原始正文' : '保存正文',
+      saveLabel: encoded ? t('保存原始正文') : t('保存正文'),
       appendTools(toolbar) {
-        if (result.limited && !panel.expanded) toolbar.append(action('加载更多正文', () => {
+        if (result.limited && !panel.expanded) toolbar.append(action(t('加载更多正文'), () => {
           panel.expanded = true;
           if (!expandedBodies.has(selected)) expandedBodies.set(selected, new Set());
           expandedBodies.get(selected).add(panel.phase);
           load(panel);
         }));
-        if (panel.offsets.length > 1) toolbar.append(action('上一段正文', () => {
+        if (panel.offsets.length > 1) toolbar.append(action(t('上一段正文'), () => {
           panel.offsets.pop();
           load(panel);
         }));
-        if (panel.expanded && result.byte_end < result.byte_count) toolbar.append(action('下一段正文', () => {
+        if (panel.expanded && result.byte_end < result.byte_count) toolbar.append(action(t('下一段正文'), () => {
           panel.offsets.push(result.byte_end);
           load(panel);
         }));
       },
     });
-    if (encoded) target.prepend(text('p', '重建起始行和头部，并以十六进制显示解压前的正文。'));
+    if (encoded) target.prepend(text('p', t('重建起始行和头部，并以十六进制显示解压前的正文。')));
   }
 
-  function renderBodyView(panel, target, result, {rawHead = null, redraw, copy, copyLabel, save, canSave = true, saveLabel = '保存正文', allowWrap = false, appendTools}) {
+  function renderBodyView(panel, target, result, {rawHead = null, redraw, copy, copyLabel, save, canSave = true, saveLabel = t('保存正文'), allowWrap = false, appendTools}) {
     const body = result.body || '';
     const raw = rawHead !== null;
     const binary = result.body_kind === 'hex' || result.body_kind === 'base64';
@@ -738,7 +738,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       content.append(pre);
     }
     const {search, input} = findInBody(panel, content, tree);
-    const searchButton = workspaceIconButton('搜索正文（' + shortcutLabel('F') + '）', '\ue8b6', () => {
+    const searchButton = workspaceIconButton(t('搜索正文（') + shortcutLabel('F') + '）', '\ue8b6', () => {
       panel.searchOpen = !panel.searchOpen;
       search.hidden = !panel.searchOpen;
       searchButton.setAttribute('aria-pressed', panel.searchOpen);
@@ -757,7 +757,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     });
     toolbar.append(searchButton);
     if (allowWrap && output !== undefined && format !== 'Hex') {
-      const button = workspaceIconButton('自动换行', '\ue25b', () => {
+      const button = workspaceIconButton(t('自动换行'), '\ue25b', () => {
         panel.wrap = !panel.wrap;
         content.querySelector('pre').classList.toggle('detail-no-wrap', !panel.wrap);
         button.setAttribute('aria-pressed', panel.wrap);
@@ -765,7 +765,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       button.setAttribute('aria-pressed', panel.wrap);
       toolbar.append(button);
     }
-    const copyButton = workspaceIconButton(copyLabel ?? (jsonFormat ? '复制格式化 JSON' : '复制正文'), '\ue14d', () => copy(output ?? body, jsonFormat));
+    const copyButton = workspaceIconButton(copyLabel ?? (jsonFormat ? t('复制格式化 JSON') : t('复制正文')), '\ue14d', () => copy(output ?? body, jsonFormat));
     copyButton.disabled = !body && !rawHead || format === 'JSON' && !jsonFormat;
     toolbar.append(copyButton);
     if (save) {
@@ -776,7 +776,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     appendTools?.(toolbar);
     controls.append(toolbar, search);
     if (result.notice) target.append(text('p', result.notice));
-    if (['JSON', 'Tree'].includes(format) && json === undefined) target.append(text('p', '正文不是有效 JSON 或预览不完整'));
+    if (['JSON', 'Tree'].includes(format) && json === undefined) target.append(text('p', t('正文不是有效 JSON 或预览不完整')));
     else {
       target.append(content);
       tree?.mount();
@@ -797,11 +797,11 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
   }
 
   function renderProtocolMessages(target, row) {
-    if (!protocolResult) { target.append(text('p', '正在读取消息…')); return; }
+    if (!protocolResult) { target.append(text('p', t('正在读取消息…'))); return; }
     if (protocolResult.error) { target.append(text('p', protocolResult.error)); return; }
     const {offset, total, items} = protocolResult.data;
     if (!items.length) {
-      target.append(text('p', row.pending ? '等待消息…' : '没有已捕获的消息'));
+      target.append(text('p', row.pending ? t('等待消息…') : t('没有已捕获的消息')));
       return;
     }
     const toolbar = text('div', '');
@@ -811,19 +811,19 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       messageRequest = null;
       refreshMessages();
     };
-    const previous = action('上一页消息', () => go(Math.max(0, offset - items.length)));
-    const next = action('下一页消息', () => go(offset + items.length));
+    const previous = action(t('上一页消息'), () => go(Math.max(0, offset - items.length)));
+    const next = action(t('下一页消息'), () => go(offset + items.length));
     previous.disabled = offset === 0;
     next.disabled = offset + items.length >= total;
     toolbar.append(previous, next, text('span', `${offset + 1}–${offset + items.length} / ${total}`));
     target.append(toolbar);
     for (const item of items) {
       const entry = text('details', '');
-      const direction = item.direction === 'request' ? '请求' : '响应';
+      const direction = item.direction === 'request' ? t('请求') : t('响应');
       const label = [direction, item.label, item.timestamp, item.size == null ? '' : formatCaptureSize(item.size)]
         .filter(Boolean).join(' · ');
       entry.append(text('summary', label), text('pre', item.body));
-      if (item.truncated) entry.append(text('p', '载荷预览已截断'));
+      if (item.truncated) entry.append(text('p', t('载荷预览已截断')));
       target.append(entry);
     }
   }
@@ -843,12 +843,12 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       return;
     }
     if (panel.phase === 'response' && certificateRejected(row)) {
-      target.append(text('p', 'TLS 握手失败，未收到 HTTP 响应。'));
+      target.append(text('p', t('TLS 握手失败，未收到 HTTP 响应。')));
       return;
     }
     if (tab === 'query') {
       const params = detailQuery(requestUrl(row, original));
-      target.append(params.size ? table(params) : text('p', '无查询参数'));
+      target.append(params.size ? table(params) : text('p', t('无查询参数')));
       return;
     }
     if (tab === 'cookies') {
@@ -860,7 +860,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       return;
     }
     if (!result || (['raw', 'raw2', 'body'].includes(tab) && (tab === 'raw2') !== panel.resultEncoded)) {
-      target.append(text("p", "正在读取详情…"));
+      target.append(text("p", t("正在读取详情…")));
       return;
     }
     if (result.type === "error") {
@@ -876,7 +876,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     }
     if (tab === "headers") {
       const headers = original?.headers ?? result.headers;
-      target.append(headers ? table(detailHeaderFields(headers)) : text('p', '无头部'));
+      target.append(headers ? table(detailHeaderFields(headers)) : text('p', t('无头部')));
       return;
     }
     if (tab === 'trailers') {
@@ -887,7 +887,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     if (tab === 'raw' || tab === 'raw2') {
       renderBody(panel, target, body, original?.raw_head ?? result.raw_head, tab === 'raw2');
     } else if (body.body || panel.offsets.length > 1) renderBody(panel, target, body);
-    else target.append(text("p", body.notice || (panel.phase === "request" ? "无请求体" : "无响应体")));
+    else target.append(text("p", body.notice || (panel.phase === "request" ? t("无请求体") : t("无响应体"))));
   }
 
   const rawParts = ['startLine', 'headers', 'body'];
@@ -927,10 +927,10 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
         if (kind === 'messages') {
           const mime = row?.content_type ?? '';
           tab.hidden = !row?.websocket && !mime.startsWith('application/grpc') && mime !== 'text/event-stream';
-          tab.dataset.label = row?.websocket ? 'WebSocket 帧' : mime === 'text/event-stream' ? 'SSE 事件' : 'gRPC 消息';
+          tab.dataset.label = row?.websocket ? t('WebSocket 帧') : mime === 'text/event-stream' ? t('SSE 事件') : t('gRPC 消息');
         }
         const names = [...new Set(changes.filter(change => change.parts.some(part => tabParts[kind].includes(part))).map(change => change.name))];
-        tab.title = names.join('\n') || (available[kind] ? '规则处理后的报文' : '');
+        tab.title = names.join('\n') || (available[kind] ? t('规则处理后的报文') : '');
         tab.textContent = tab.dataset.label + (tab.title ? '*' : '');
       }
     }
@@ -944,7 +944,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
     if (panel.phase === 'response') {
       statusRule.title = [...new Set(changes.filter(change => change.parts.includes('startLine')).map(change => change.name))].join('\n');
       statusRule.hidden = !statusRule.title || status.hidden;
-      status.title = statusRule.title || 'HTTP 状态码';
+      status.title = statusRule.title || t('HTTP 状态码');
       copyHeaders.disabled = !panel.result?.headers;
       copyResponse.disabled = panel.result?.body_kind !== 'text' || Boolean(panel.result?.notice && !panel.result?.limited);
     } else {
@@ -976,8 +976,8 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
         const sent = tab.cloneNode(true);
         sent.id += '-transmitted';
         sent.dataset.transmitted = 'true';
-        sent.textContent += '（传输）';
-        sent.title = '实际传输的报文，展示脚本处理前';
+        sent.textContent += t('（传输）');
+        sent.title = t('实际传输的报文，展示脚本处理前');
         sent.hidden = true;
         tab.before(sent);
         panel.tabs.splice(panel.tabs.indexOf(tab), 0, sent);
@@ -985,7 +985,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       const original = tab.cloneNode(true);
       original.id += '-original';
       original.dataset.original = 'true';
-      original.title = '规则处理前的原始报文';
+      original.title = t('规则处理前的原始报文');
       original.hidden = true;
       const before = tab.previousElementSibling?.dataset.transmitted ? tab.previousElementSibling : tab;
       before.before(original);

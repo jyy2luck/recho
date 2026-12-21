@@ -1,4 +1,4 @@
-const ruleFeatures = {rewrite: '重写', breakpoint: '断点', script: '脚本'};
+const ruleFeatures = {rewrite: t('重写'), breakpoint: t('断点'), script: t('脚本')};
 const rewriteOperations = {
   replaceRequest: ['reqBody'],
   replaceResponse: ['resBody', 'file', 'statusCode'],
@@ -24,7 +24,7 @@ function ruleRequest(action, callback) {
   const message = action.type === 'save_script_templates'
     ? {...action, request} : {type: 'rule_workspace', request, action};
   if (new TextEncoder().encode(JSON.stringify(message)).length > 512 * 1024) {
-    queueMicrotask(() => callback(null, '规则工作区请求超过 512 KiB 传输上限'));
+    queueMicrotask(() => callback(null, t('规则工作区请求超过 512 KiB 传输上限')));
     return;
   }
   ruleCallbacks.set(request, callback);
@@ -42,7 +42,7 @@ function ruleData(view, action, callback = () => {}, finished = () => {}, {listO
     const stale = isRuleWorkspaceConflict(error);
     if (stale) ruleRefreshPending = true;
     if (!view.toolbar.isConnected) return;
-    view.error.textContent = stale ? (listOperation ? '列表已更新，请重试' : '工作区已更新，请核对后重试') : error || data?.error || '';
+    view.error.textContent = stale ? (listOperation ? t('列表已更新，请重试') : t('工作区已更新，请核对后重试')) : error || data?.error || '';
     if (!error) {
       if (!data?.error && ['save', 'move', 'save_tree', 'reorder_tree', 'delete_tree', 'rewrite_kind', 'use_script_template'].includes(action.type)) view.changed = true;
       callback(data);
@@ -78,7 +78,7 @@ function renderRules(target, {category = 'rules', part = 'files', rewriteKind = 
   const editor = make('section', '', 'rule-workspace-editor');
   const search = make('input');
   search.type = 'search';
-  search.placeholder = {values: '搜索规则资源', templates: '搜索模板'}[part] || '搜索规则';
+  search.placeholder = {values: t('搜索规则资源'), templates: t('搜索模板')}[part] || t('搜索规则');
   search.setAttribute('aria-label', search.placeholder);
   const sidebarControls = make('div', '', 'rule-sidebar-controls');
   sidebarControls.append(search, actions);
@@ -174,13 +174,13 @@ function withRuleConfirmation(view, callback, message) {
   if (view.dirty || message) {
     const previousFocus = document.activeElement;
     const confirmation = make('div', '', 'workspace-toolbar rule-confirm');
-    const keep = workspaceButton(message ? '取消' : '继续编辑', () => {
+    const keep = workspaceButton(message ? t('取消') : t('继续编辑'), () => {
       confirmation.remove();
       previousFocus?.focus();
     });
     confirmation.setAttribute('role', 'group');
-    confirmation.setAttribute('aria-label', message || '放弃未保存的修改？');
-    confirmation.append(make('p', message || '放弃未保存的修改？'), workspaceButton(message ? '确定' : '放弃修改', () => {
+    confirmation.setAttribute('aria-label', message || t('放弃未保存的修改？'));
+    confirmation.append(make('p', message || t('放弃未保存的修改？')), workspaceButton(message ? t('确定') : t('放弃修改'), () => {
       confirmation.remove();
       callback();
     }), keep);
@@ -218,8 +218,8 @@ function drawRules(view) {
   if (view.navigation) {
     toolbar.append(make('h2', navigationEntries[view.navigation][0]));
   } else if (category !== 'breakpoint' && !view.entryDocument) {
-    const parts = workspaceTabList('规则工作区');
-    for (const [key, label] of [['files', '规则'], ['values', '规则资源'], ['templates', '模板管理']]) {
+    const parts = workspaceTabList(t('规则工作区'));
+    for (const [key, label] of [['files', t('规则')], ['values', t('规则资源')], ['templates', t('模板管理')]]) {
       const selected = part === key;
       parts.append(workspaceTab(label, area, () => switchTab(key), selected));
     }
@@ -228,47 +228,47 @@ function drawRules(view) {
   }
   if (category === 'breakpoint') {
     const current = view.data?.features?.[category] !== false;
-    const toggle = networkInput(toolbar, '启用' + ruleFeatures[category], current, 'checkbox');
+    const toggle = networkInput(toolbar, t('启用') + ruleFeatures[category], current, 'checkbox');
     toggle.addEventListener('change', () => {
       const enabled = toggle.checked;
       if (view.busy) { toggle.checked = current; return; }
       ruleData(view, {type: 'feature', feature: category, enabled, expected: current}, () => loadRules(view));
     });
-    toolbar.append(workspaceButton('待处理断点 (' + pendingBreakpoints.length + ')', openBreakpointQueue));
+    toolbar.append(workspaceButton(t('待处理断点 (') + pendingBreakpoints.length + ')', openBreakpointQueue));
   }
   const tools = make('div', '', 'workspace-toolbar rule-workspace-tools');
   if (view.entryDocument && part !== 'templates') {
-    const save = workspaceButton('保存', () => view.editor.ruleSave?.());
-    save.title = '保存 (' + shortcutLabel('S') + ')';
+    const save = workspaceButton(t('保存'), () => view.editor.ruleSave?.());
+    save.title = t('保存 (') + shortcutLabel('S') + ')';
     const edit = command => {
       const source = view.editor.querySelector('[data-rule-source]');
       if (!source || view.busy) return;
       source.focus();
       document.execCommand(command);
     };
-    view.discardButton = workspaceButton('放弃修改', () => {
+    view.discardButton = workspaceButton(t('放弃修改'), () => {
       const key = view.selected;
       if (view.busy || !ruleDrafts.has(key)) return;
-      dialog('放弃修改？', make('p', '未保存的修改将会丢失。'), () => {
+      dialog(t('放弃修改？'), make('p', t('未保存的修改将会丢失。')), () => {
         const existing = storedRuleText(view, key);
         discardRuleDraft(view, key);
         if (!existing) {
           updateRuleNavigation(view, new Map(), new Set([key]));
           refreshWorkbench();
         }
-      }, '放弃修改', {danger: true});
+      }, t('放弃修改'), {danger: true});
     });
     view.discardButton.disabled = !ruleDrafts.has(view.selected);
-    tools.append(workspaceButton('撤销', () => edit('undo')), workspaceButton('重做', () => edit('redo')), view.discardButton, save);
+    tools.append(workspaceButton(t('撤销'), () => edit('undo')), workspaceButton(t('重做'), () => edit('redo')), view.discardButton, save);
   }
   if (part === 'files' || part === 'templates') {
-    const templates = workspaceButton('脚本模板 ▾', event => openScriptTemplateMenu(view, event));
+    const templates = workspaceButton(t('脚本模板 ▾'), event => openScriptTemplateMenu(view, event));
     templates.setAttribute('aria-haspopup', 'menu');
-    tools.append(templates, ruleMenuButton(view, '规则工具', [
-      ['重写语法帮助', openRewriteHelp],
-      ['脚本语法帮助', openScriptHelp],
-      ['脚本控制台', openRuleLogs],
-      ['Python 环境', openScriptRuntime],
+    tools.append(templates, ruleMenuButton(view, t('规则工具'), [
+      [t('重写语法帮助'), openRewriteHelp],
+      [t('脚本语法帮助'), openScriptHelp],
+      [t('脚本控制台'), openRuleLogs],
+      [t('Python 环境'), openScriptRuntime],
     ]));
   }
   if (part === 'templates') {
@@ -276,13 +276,13 @@ function drawRules(view) {
     return drawScriptTemplates(view);
   }
   const importRules = () => withRuleConfirmation(view, openRuleTransfer);
-  tools.append(part === 'values' ? workspaceButton('导入', importRules) : ruleMenuButton(view, '导入', [
-    ['从文件导入…', importRules],
+  tools.append(part === 'values' ? workspaceButton(t('导入'), importRules) : ruleMenuButton(view, t('导入'), [
+    [t('从文件导入…'), importRules],
 
   ]));
   tools.append(
-    workspaceButton(part === 'values' ? '导出规则资源' : '导出规则', () => exportRules(part === 'values')),
-    workspaceButton('刷新', () => {
+    workspaceButton(part === 'values' ? t('导出规则资源') : t('导出规则'), () => exportRules(part === 'values')),
+    workspaceButton(t('刷新'), () => {
       withRuleConfirmation(view, () => {
         view.dirty = false;
         loadRules(view, () => {
@@ -426,8 +426,8 @@ function attachEditorSearch(editor, panel, source) {
   layer.setAttribute('aria-hidden', 'true');
   const query = make('input');
   query.type = 'search';
-  query.placeholder = '查找';
-  query.setAttribute('aria-label', '在当前编辑器中查找');
+  query.placeholder = t('查找');
+  query.setAttribute('aria-label', t('在当前编辑器中查找'));
   const count = make('span');
   count.setAttribute('role', 'status');
   let matches = [], index = 0;
@@ -437,7 +437,7 @@ function attachEditorSearch(editor, panel, source) {
     button.setAttribute('aria-label', title);
     return button;
   }
-  const flags = [['Aa', '区分大小写'], ['ab', '全词匹配'], ['.*', '正则表达式']].map(([name, title]) => {
+  const flags = [['Aa', t('区分大小写')], ['ab', t('全词匹配')], ['.*', t('正则表达式')]].map(([name, title]) => {
     const button = control(name, title, () => {
       button.setAttribute('aria-pressed', button.getAttribute('aria-pressed') !== 'true');
       search();
@@ -446,8 +446,8 @@ function attachEditorSearch(editor, panel, source) {
     button.setAttribute('aria-pressed', 'false');
     return button;
   });
-  const prev = control('↑', '上一项', () => move(-1));
-  const next = control('↓', '下一项', () => move(1));
+  const prev = control('↑', t('上一项'), () => move(-1));
+  const next = control('↓', t('下一项'), () => move(1));
   function close() {
     bar.hidden = true;
     layer.remove();
@@ -456,7 +456,7 @@ function attachEditorSearch(editor, panel, source) {
     matches = [];
     source.focus({preventScroll: true});
   }
-  bar.append(query, ...flags, count, prev, next, control('×', '关闭查找', close));
+  bar.append(query, ...flags, count, prev, next, control('×', t('关闭查找'), close));
   bar.hidden = true;
   editor.append(bar);
   function align() {
@@ -483,11 +483,11 @@ function attachEditorSearch(editor, panel, source) {
     if (bar.hidden) return;
     matches = [];
     let pattern;
-    count.textContent = query.value ? '无结果' : '';
+    count.textContent = query.value ? t('无结果') : '';
     try {
       if (query.value) pattern = editorPattern(query.value, ...flags.map(b => b.getAttribute('aria-pressed') === 'true'));
     } catch {
-      count.textContent = '正则无效';
+      count.textContent = t('正则无效');
     }
     layer.matchSource = pattern ? source.value : '';
     renderMatchSource(layer, pattern, matches);
@@ -652,10 +652,10 @@ function decorateRuleSource(source, language, operations = ruleOperations, diffM
 }
 
 function defaultRuleFile({group = '', url: address, method: requestMethod, captureAction} = {}) {
-  let name = '新建规则';
+  let name = t('新建规则');
   let text = '';
   if (address) {
-    try { name = '规则 ' + new URL(address).host; } catch {}
+    try { name = t('规则 ') + new URL(address).host; } catch {}
     const pattern = '$' + address.replace(/\s/g, encodeURIComponent);
     const method = /^[A-Z]+$/i.test(requestMethod ?? '') ? ' includeFilter://m:' + requestMethod : '';
     const action = captureAction === 'add-script' ? ' reqScript://{A.check}' : captureAction === 'add-breakpoint' ? ' breakpoint://request' : '';
@@ -685,7 +685,7 @@ function showRuleSource(view, source) {
   }
   if (!entry && !source.group && candidates.length === 1) [entry] = candidates;
   if (!entry) {
-    view.error.textContent = candidates.length > 1 ? '请在左侧选择对应文件夹下的同名规则' : '规则文件已移除';
+    view.error.textContent = candidates.length > 1 ? t('请在左侧选择对应文件夹下的同名规则') : t('规则文件已移除');
     return;
   }
   const match = sourceLines.find(item => (item.group || '') === (entry.group || ''));
@@ -696,16 +696,16 @@ function showRuleSource(view, source) {
   const status = match?.editableStatus;
   if (!status) return;
   const row = make('div', '', 'workspace-toolbar');
-  const value = networkInput(row, '响应状态码', status.code, 'number');
+  const value = networkInput(row, t('响应状态码'), status.code, 'number');
   value.min = 200;
   value.max = 599;
-  row.append(workspaceButton('更新草稿', () => {
+  row.append(workspaceButton(t('更新草稿'), () => {
     if (!control || view.busy || ruleDrafts.has(key) || !value.reportValidity()) return;
     const lines = entry.text.split('\n');
     const bytes = new TextEncoder().encode(lines[match.line - 1]);
     const decode = bytes => new TextDecoder().decode(bytes);
     if (decode(bytes.slice(status.start, status.end)) !== String(status.code)) {
-      view.error.textContent = '文件规则已变更，请刷新后重新选择。';
+      view.error.textContent = t('文件规则已变更，请刷新后重新选择。');
       return;
     }
     lines[match.line - 1] = decode(bytes.slice(0, status.start)) + value.value + decode(bytes.slice(status.end));
@@ -728,7 +728,7 @@ function openRulesTab(options, captureTab) {
   else tabs.open(key);
   refreshWorkbench(view ? undefined : options);
   if (!options || !view) return focusTab(key);
-  if (view.busy) return report('规则工作区正在处理，请稍后重试', true);
+  if (view.busy) return report(t('规则工作区正在处理，请稍后重试'), true);
   withRuleConfirmation(view, () => {
     view.selections.set(view.part, view.selected);
     renderRules(target, {selections: view.selections, changed: view.changed, ...options});
@@ -746,11 +746,11 @@ function openRuleSource(source) {
 }
 
 function openRewriteHelp() {
-  openRuleHelp('rewrite_help', '重写语法帮助');
+  openRuleHelp('rewrite_help', t('重写语法帮助'));
 }
 
 function openScriptHelp() {
-  openRuleHelp('script_help', '脚本语法帮助');
+  openRuleHelp('script_help', t('脚本语法帮助'));
 }
 
 function openRuleHelp(type, title) {
@@ -779,10 +779,10 @@ function saveActiveRule() {
 }
 
 function appendScriptLogs(root, filter = {}) {
-  const status = make('p', '正在读取…', 'muted');
+  const status = make('p', t('正在读取…'), 'muted');
   const logs = make('div', '', 'rule-preview rule-script-output');
   logs.tabIndex = 0;
-  logs.setAttribute('aria-label', '脚本日志');
+  logs.setAttribute('aria-label', t('脚本日志'));
   logs.hidden = true;
   let timer;
   let pending;
@@ -803,7 +803,7 @@ function appendScriptLogs(root, filter = {}) {
         logs.hidden = !hasLogs;
         logs.replaceChildren(...entries.map(log => {
           const time = new Date(log.timestamp).toLocaleTimeString();
-          const phase = log.phase === 'response' ? '响应' : '请求';
+          const phase = log.phase === 'response' ? t('响应') : t('请求');
           const message = make('div', '', 'rule-script-output-entry');
           message.append(
             make('div', `${time} · ${phase} · ${log.url}`, 'muted'),
@@ -814,12 +814,12 @@ function appendScriptLogs(root, filter = {}) {
         if (tail) logs.scrollTop = logs.scrollHeight;
       }
       since = data?.revision ?? since;
-      status.textContent = error ?? (hasLogs ? '' : '暂无脚本日志');
+      status.textContent = error ?? (hasLogs ? '' : t('暂无脚本日志'));
       status.hidden = !status.textContent;
       timer = setTimeout(refresh, filter.value_id ? 250 : 1500);
     });
   }
-  if (!filter.value_id) root.append(workspaceButton('刷新', refresh));
+  if (!filter.value_id) root.append(workspaceButton(t('刷新'), refresh));
   root.append(status, logs);
   queueMicrotask(refresh);
 }
@@ -827,20 +827,20 @@ function appendScriptLogs(root, filter = {}) {
 function openRuleLogs() {
   const root = make('div');
   appendScriptLogs(root);
-  dialog('脚本日志', root);
+  dialog(t('脚本日志'), root);
 }
 
 function openScriptRuntime() {
   const form = make('fieldset', '', 'workspace-editor');
-  const executable = networkInput(form, 'Python 3 可执行文件', '');
+  const executable = networkInput(form, t('Python 3 可执行文件'), '');
   executable.required = true;
   executable.disabled = true;
   executable.placeholder = 'python3';
-  const status = make('p', '正在读取…', 'workspace-error');
+  const status = make('p', t('正在读取…'), 'workspace-error');
   let expected;
-  const save = workspaceButton('保存', () => {
+  const save = workspaceButton(t('保存'), () => {
     if (!executable.reportValidity()) return;
-    if (!executable.value.trim()) { status.textContent = '请输入 Python 命令或可执行文件路径。'; return; }
+    if (!executable.value.trim()) { status.textContent = t('请输入 Python 命令或可执行文件路径。'); return; }
     save.disabled = executable.disabled = true;
     ruleRequest({type: 'script_runtime', executable: executable.value.trim(), expected}, (_, error) => {
       if (!form.isConnected) return;
@@ -854,12 +854,12 @@ function openScriptRuntime() {
   });
   save.disabled = true;
   const footer = make('div', '', 'workspace-toolbar');
-  footer.append(save, workspaceButton('返回规则', () => {
+  footer.append(save, workspaceButton(t('返回规则'), () => {
     byId('shell-dialog').close();
     openRulesTab();
   }));
   form.append(status, footer);
-  dialog('Python 环境', form);
+  dialog(t('Python 环境'), form);
   ruleRequest({type: 'script_runtime'}, (data, error) => {
     if (!form.isConnected) return;
     status.textContent = error ?? '';
@@ -872,7 +872,7 @@ function openScriptRuntime() {
 function exportRules(values, folder) {
   ruleRequest({type: 'export', values, folder}, (data, error) => {
     if (error) report(error, true);
-    else if (data.name) report('已导出 ' + data.name);
+    else if (data.name) report(t('已导出 ') + data.name);
   });
 }
 
@@ -888,7 +888,7 @@ function openRuleTransfer({view, folder} = {}) {
   function request(action, callback) {
     root.disabled = true;
     state.classList.remove('workspace-error');
-    state.textContent = '正在处理…';
+    state.textContent = t('正在处理…');
     ruleRequest(action, (data, error) => {
       root.disabled = false;
       state.classList.toggle('workspace-error', Boolean(error));
@@ -898,8 +898,8 @@ function openRuleTransfer({view, folder} = {}) {
   }
   function draw() {
     sources.replaceChildren();
-    const sourcesToPick = view?.part === 'values' ? [['values', 'Values 文件']] :
-      [['rules', '规则文件或 Recho 导出包'], ['values', 'Values 文件']];
+    const sourcesToPick = view?.part === 'values' ? [['values', t('Values 文件')]] :
+      [['rules', t('规则文件或 Recho 导出包')], ['values', t('Values 文件')]];
     for (const [part, label] of sourcesToPick) {
       sources.append(workspaceButton(files[part] || label + '…', () => request({type: 'pick_import', values: part === 'values'}, data => {
         files = data;
@@ -907,7 +907,7 @@ function openRuleTransfer({view, folder} = {}) {
         choices = {};
         draw();
       })));
-      if (files[part]) sources.append(workspaceButton('移除', () => request({type: 'remove_import', values: part === 'values'}, data => {
+      if (files[part]) sources.append(workspaceButton(t('移除'), () => request({type: 'remove_import', values: part === 'values'}, data => {
         files = data;
         preview = undefined;
         choices = {};
@@ -919,29 +919,29 @@ function openRuleTransfer({view, folder} = {}) {
     commit.disabled = true;
     if (!preview) return;
     const {files: count, values} = preview.counts;
-    results.append(make('p', count + ' 份规则文件 · ' + values + ' 个 Values'));
+    results.append(make('p', count + t(' 份规则文件 · ') + values + t(' 个 Values')));
     function updateCommit() {
       commit.disabled = !preview.canImport || (preview.conflicts ?? []).some(item => !choices[item.key]);
     }
     for (const item of preview.conflicts ?? []) {
-      const control = networkInput(results, item.kind + ' · ' + item.name, choices[item.key] || '', {'': '请选择', keep: '保留现有', replace: '替换现有'});
+      const control = networkInput(results, item.kind + ' · ' + item.name, choices[item.key] || '', {'': t('请选择'), keep: t('保留现有'), replace: t('替换现有')});
       control.addEventListener('change', () => {
         if (control.value) choices[item.key] = control.value;
         else delete choices[item.key];
         commit.disabled = true;
         state.classList.remove('workspace-error');
-        state.textContent = '冲突选择已更改，请重新预览导入。';
+        state.textContent = t('冲突选择已更改，请重新预览导入。');
       });
-      if (item.affected?.length) results.append(make('p', '受影响 · ' + item.affected.join('、'), 'muted'));
+      if (item.affected?.length) results.append(make('p', t('受影响 · ') + item.affected.join('、'), 'muted'));
     }
     for (const item of preview.diagnostics ?? []) results.append(make('p', item.file + ':' + item.line + ' ' + item.message, 'muted'));
     updateCommit();
   }
   const destination = {folder, values_only: view?.part === 'values'};
-  const inspect = workspaceButton('预览导入', () => request({type: 'import', choices, ...destination}, data => { preview = data; draw(); }));
-  const commit = workspaceButton('导入', () => request({type: 'import', choices, ...destination, expected: preview.expected}, data => {
+  const inspect = workspaceButton(t('预览导入'), () => request({type: 'import', choices, ...destination}, data => { preview = data; draw(); }));
+  const commit = workspaceButton(t('导入'), () => request({type: 'import', choices, ...destination, expected: preview.expected}, data => {
     byId('shell-dialog').close();
-    report('已导入规则与 Values');
+    report(t('已导入规则与 Values'));
     const rulesPage = [...ruleViews].find(view => view.target === byId('workspace-page'));
     if (rulesPage && !rulesPage.dirty) loadRules(rulesPage, () => {
       if (folder && rulesPage.part !== 'templates' && rulesPage.part !== 'rules') {
@@ -951,23 +951,23 @@ function openRuleTransfer({view, folder} = {}) {
     });
     if (data.firstFile && !folder) openRuleSource({file: data.firstFile, group: data.firstFileGroup, line: 1});
   }));
-  const label = view?.part === 'values' ? '导入 Values' : '导入规则与 Values';
-  const hint = view?.part === 'values' ? '支持 Recho (.json) 和 Whistle Values (.txt)。' :
-    '支持 Recho (.json) 和 Whistle (.txt)，可同时导入规则与 Values。';
+  const label = view?.part === 'values' ? t('导入 Values') : t('导入规则与 Values');
+  const hint = view?.part === 'values' ? t('支持 Recho (.json) 和 Whistle Values (.txt)。') :
+    t('支持 Recho (.json) 和 Whistle (.txt)，可同时导入规则与 Values。');
   root.append(make('p', hint, 'muted'), sources, results, state, inspect, commit);
-  dialog(folder ? label + '到「' + folder + '」' : label, root);
+  dialog(folder ? label + t('到「') + folder + '」' : label, root);
   request({type: 'clear_import'}, draw);
 }
 
 function breakpointTitle(item) {
-  return (item.phase === 'request' ? '请求' : '响应') + '断点 · ' + item.ruleName;
+  return (item.phase === 'request' ? t('请求') : t('响应')) + t('断点 · ') + item.ruleName;
 }
 
 function openBreakpointQueue() {
   const root = make('div', '', 'workspace-editor');
   for (const item of pendingBreakpoints) root.append(workspaceButton([breakpointTitle(item), item.request.method, item.request.url].join(' · '), () => openBreakpoint(item)));
-  if (!pendingBreakpoints.length) root.append(make('p', '暂无待处理断点', 'muted'));
-  dialog('待处理断点', root);
+  if (!pendingBreakpoints.length) root.append(make('p', t('暂无待处理断点'), 'muted'));
+  dialog(t('待处理断点'), root);
 }
 
 function openBreakpoint(item) {
@@ -983,39 +983,39 @@ function openBreakpoint(item) {
     fields.disabled = view.waiting || !live;
     drop.disabled = view.waiting || !live;
     resume.disabled = view.waiting || !live || !read;
-    if (!live) state.textContent = '断点已失效，请求已结束、取消或超时。';
+    if (!live) state.textContent = t('断点已失效，请求已结束、取消或超时。');
   }
   function load() {
     view.waiting = true;
     update();
-    fields.replaceChildren(make('p', '正在读取报文…', 'muted'));
+    fields.replaceChildren(make('p', t('正在读取报文…'), 'muted'));
     ruleRequest({type: 'breakpoint', id: item.id}, (data, error) => {
       view.waiting = false;
       if (!root.isConnected) return;
       fields.replaceChildren();
       state.textContent = error ?? '';
-      if (error) fields.append(workspaceButton('重新读取报文', load));
+      if (error) fields.append(workspaceButton(t('重新读取报文'), load));
       else {
         const request = item.phase === 'request';
         const entry = data[item.phase];
-        const method = request && networkInput(fields, '方法', entry.method);
+        const method = request && networkInput(fields, t('方法'), entry.method);
         const url = request && networkInput(fields, 'URL', entry.url);
-        const status = !request && networkInput(fields, '状态码', entry.status ?? 200, 'number');
+        const status = !request && networkInput(fields, t('状态码'), entry.status ?? 200, 'number');
         if (status) { status.min = 100; status.max = 599; }
         const headerText = Object.entries(entry.headers ?? {}).flatMap(([name, value]) =>
           (Array.isArray(value) ? value : [value]).map(value => name + ': ' + value)).join('\n');
-        const headers = ruleArea(fields, '消息头', headerText, 5);
+        const headers = ruleArea(fields, t('消息头'), headerText, 5);
         const binary = 'bodyBase64' in entry;
         const original = entry.bodyBase64 ?? entry.body;
         let body;
-        const bodyTitle = binary ? 'Base64 正文' : '正文';
+        const bodyTitle = binary ? t('Base64 正文') : t('正文');
         if (original?.length > 256 * 1024 || original == null) {
-          const replace = workspaceButton(original == null ? '添加正文' : '替换完整正文', () => {
+          const replace = workspaceButton(original == null ? t('添加正文') : t('替换完整正文'), () => {
             body = ruleArea(fields, bodyTitle, '');
             replace.remove();
             body.focus();
           });
-          if (original != null) fields.append(make('p', '正文长度 ' + original.length + '，直接继续会保留原正文。', 'muted'));
+          if (original != null) fields.append(make('p', t('正文长度 ') + original.length + t('，直接继续会保留原正文。'), 'muted'));
           fields.append(replace);
         } else {
           body = ruleArea(fields, bodyTitle, original);
@@ -1023,7 +1023,7 @@ function openBreakpoint(item) {
         read = () => {
           const bodyChanged = body && body.value !== original;
           if (!bodyChanged && headers.value === headerText && (request ? method.value === entry.method && url.value === entry.url : status.valueAsNumber === entry.status)) return null;
-          if (status && !status.reportValidity()) throw new Error('状态码无效');
+          if (status && !status.reportValidity()) throw new Error(t('状态码无效'));
           return {...(request ? {method: method.value, url: url.value} : {status: status.valueAsNumber}),
             ...(headers.value !== headerText ? {headers: headers.value} : {}), ...(bodyChanged ? {body: body.value} : {})};
         };
@@ -1046,11 +1046,11 @@ function openBreakpoint(item) {
       } else byId('shell-dialog').close();
     });
   }
-  const defer = workspaceButton('稍后处理', () => byId('shell-dialog').close());
-  const drop = workspaceButton('中止', () => resolve(true));
-  const resume = workspaceButton('继续', () => resolve(false));
+  const defer = workspaceButton(t('稍后处理'), () => byId('shell-dialog').close());
+  const drop = workspaceButton(t('中止'), () => resolve(true));
+  const resume = workspaceButton(t('继续'), () => resolve(false));
   footer.append(defer, drop, resume);
-  root.append(make('p', item.request.method + '  ' + item.request.url), make('small', '到期时间 ' + item.expiresAt, 'muted'), state, fields, footer);
+  root.append(make('p', item.request.method + '  ' + item.request.url), make('small', t('到期时间 ') + item.expiresAt, 'muted'), state, fields, footer);
   dialog(breakpointTitle(item), root);
   deferredBreakpoints.add(item.id);
   view.update = update;

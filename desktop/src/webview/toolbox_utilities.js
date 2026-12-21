@@ -1,5 +1,5 @@
 const toolboxCryptoWaiters = new Map();
-const toolboxByteFormats = {text: 'UTF-8 文本', hex: 'Hex', base64: 'Base64'};
+const toolboxByteFormats = {text: t('UTF-8 文本'), hex: 'Hex', base64: 'Base64'};
 const toolboxDigestFormats = {hex: 'Hex', base64: 'Base64'};
 const toolboxDigestAlgorithms = {
   Md5: 'MD5', Sha1: 'SHA-1', Sha224: 'SHA-224',
@@ -14,12 +14,12 @@ function receiveToolboxCrypto(message) {
 function runToolboxCrypto(operation) {
   const message = {type: 'toolbox_crypto', request: ++nextToolboxCryptoRequest, operation};
   if (new TextEncoder().encode(JSON.stringify(message)).length > 512 * 1024) {
-    throw new Error('输入超过 512 KiB 的处理上限');
+    throw new Error(t('输入超过 512 KiB 的处理上限'));
   }
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       toolboxCryptoWaiters.delete(message.request);
-      reject(new Error('处理超时，请重试'));
+      reject(new Error(t('处理超时，请重试')));
     }, 5000);
     toolboxCryptoWaiters.set(message.request, ({result, error}) => {
       clearTimeout(timeout);
@@ -38,7 +38,7 @@ function finishToolboxUtility(title, view, output, actionLabel, calculate) {
   status.setAttribute('role', 'alert');
   status.hidden = true;
   const actions = make('div', '', 'workspace-toolbar');
-  const copyResult = workspaceButton('复制结果', () => copyText(output.value));
+  const copyResult = workspaceButton(t('复制结果'), () => copyText(output.value));
   copyResult.disabled = true;
   const run = workspaceButton(actionLabel, async () => {
     run.disabled = copyResult.disabled = true;
@@ -65,20 +65,20 @@ function openToolboxCrypto(tool) {
   const view = make('div', '', 'workspace-editor toolbox-dialog');
   const aes = tool === 'aes';
   const title = {hash: 'Hash', hmac: 'HMAC', aes: 'AES'}[tool];
-  const mode = networkInput(view, aes ? '模式' : '算法', aes ? 'cbc' : 'Sha256',
-    aes ? {cbc: 'CBC（PKCS#7）', ecb: 'ECB（PKCS#7）', gcm: 'GCM（附认证标签）'} : toolboxDigestAlgorithms);
-  const direction = aes ? networkInput(view, '操作', 'encrypt', {encrypt: '加密', decrypt: '解密'}) : null;
-  const key = tool === 'hash' ? null : networkInput(view, '密钥', '', 'password');
-  const keyEncoding = key ? networkInput(view, '密钥格式', 'text', toolboxByteFormats) : null;
+  const mode = networkInput(view, aes ? t('模式') : t('算法'), aes ? 'cbc' : 'Sha256',
+    aes ? {cbc: 'CBC（PKCS#7）', ecb: 'ECB（PKCS#7）', gcm: t('GCM（附认证标签）')} : toolboxDigestAlgorithms);
+  const direction = aes ? networkInput(view, t('操作'), 'encrypt', {encrypt: t('加密'), decrypt: t('解密')}) : null;
+  const key = tool === 'hash' ? null : networkInput(view, t('密钥'), '', 'password');
+  const keyEncoding = key ? networkInput(view, t('密钥格式'), 'text', toolboxByteFormats) : null;
   const iv = aes ? networkInput(view, 'IV / Nonce', '') : null;
-  const ivEncoding = iv ? networkInput(view, 'IV / Nonce 格式', 'text', toolboxByteFormats) : null;
-  const inputFormat = networkInput(view, '输入格式', 'text', toolboxByteFormats);
-  const input = networkInput(view, '输入', [], 'lines');
+  const ivEncoding = iv ? networkInput(view, t('IV / Nonce 格式'), 'text', toolboxByteFormats) : null;
+  const inputFormat = networkInput(view, t('输入格式'), 'text', toolboxByteFormats);
+  const input = networkInput(view, t('输入'), [], 'lines');
   input.autofocus = true;
   input.spellcheck = false;
-  const outputFormat = networkInput(view, '输出格式', aes ? 'base64' : 'hex',
+  const outputFormat = networkInput(view, t('输出格式'), aes ? 'base64' : 'hex',
     aes ? toolboxByteFormats : toolboxDigestFormats);
-  const output = networkInput(view, '结果', [], 'lines');
+  const output = networkInput(view, t('结果'), [], 'lines');
   if (aes) {
     mode.addEventListener('change', () => {
       iv.parentElement.hidden = ivEncoding.parentElement.hidden = mode.value === 'ecb';
@@ -89,7 +89,7 @@ function openToolboxCrypto(tool) {
       outputFormat.value = decrypt ? 'text' : 'base64';
     });
   }
-  finishToolboxUtility(title, view, output, '运行', () => {
+  finishToolboxUtility(title, view, output, t('运行'), () => {
     const operation = {tool, text: input.value, input: inputFormat.value, output: outputFormat.value};
     if (key) Object.assign(operation, {key: key.value, key_encoding: keyEncoding.value});
     if (aes) {
@@ -110,41 +110,41 @@ function toolboxTimestamp(operation, input, now = Date.now()) {
     const calendar = /^\d{4}-\d{2}-\d{2}(?=T|$)/.exec(value)?.[0];
     const day = Date.parse(calendar);
     if (calendar && (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== calendar)) {
-      throw new Error('日期无效，请输入 YYYY-MM-DD HH:mm:ss 或 ISO 8601');
+      throw new Error(t('日期无效，请输入 YYYY-MM-DD HH:mm:ss 或 ISO 8601'));
     }
   } else if (operation === 'seconds' || operation === 'milliseconds') {
-    if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(input.trim())) throw new Error('请输入有效的时间戳');
+    if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(input.trim())) throw new Error(t('请输入有效的时间戳'));
     millis = Number(input) * (operation === 'seconds' ? 1000 : 1);
   }
   const date = new Date(millis);
-  if (Number.isNaN(date.getTime())) throw new Error('请输入有效的日期或时间戳');
+  if (Number.isNaN(date.getTime())) throw new Error(t('请输入有效的日期或时间戳'));
   return [
-    '秒     ' + date.getTime() / 1000,
-    '毫秒   ' + date.getTime(),
-    '本地   ' + date.toLocaleString(),
+    t('秒     ') + date.getTime() / 1000,
+    t('毫秒   ') + date.getTime(),
+    t('本地   ') + date.toLocaleString(),
     'UTC    ' + date.toISOString(),
   ].join('\n');
 }
 
 function openToolboxTimestamp() {
   const view = make('div', '', 'workspace-editor toolbox-dialog');
-  const mode = networkInput(view, '操作', 'now', {
-    now: '当前时间', seconds: '秒时间戳 → 日期', milliseconds: '毫秒时间戳 → 日期', date: '日期 → 时间戳',
+  const mode = networkInput(view, t('操作'), 'now', {
+    now: t('当前时间'), seconds: t('秒时间戳 → 日期'), milliseconds: t('毫秒时间戳 → 日期'), date: t('日期 → 时间戳'),
   });
   mode.autofocus = true;
-  const input = networkInput(view, '输入', '');
-  const output = networkInput(view, '结果', [], 'lines');
+  const input = networkInput(view, t('输入'), '');
+  const output = networkInput(view, t('结果'), [], 'lines');
   const update = () => {
     input.parentElement.hidden = mode.value === 'now';
-    input.placeholder = mode.value === 'date' ? 'YYYY-MM-DD HH:mm:ss' : 'Unix 时间戳';
+    input.placeholder = mode.value === 'date' ? 'YYYY-MM-DD HH:mm:ss' : t('Unix 时间戳');
   };
   mode.addEventListener('change', update);
   update();
-  finishToolboxUtility('时间戳', view, output, '转换', () => toolboxTimestamp(mode.value, input.value)).click();
+  finishToolboxUtility(t('时间戳'), view, output, t('转换'), () => toolboxTimestamp(mode.value, input.value)).click();
 }
 
 function toolboxUuids(count, uppercase, hyphens) {
-  if (!Number.isInteger(count) || count < 1 || count > 1000) throw new Error('请输入 1 到 1000 的整数');
+  if (!Number.isInteger(count) || count < 1 || count > 1000) throw new Error(t('请输入 1 到 1000 的整数'));
   return Array.from({length: count}, () => {
     let uuid = networkId();
     if (uppercase) uuid = uuid.toUpperCase();
@@ -155,17 +155,17 @@ function toolboxUuids(count, uppercase, hyphens) {
 
 function openToolboxUuid() {
   const view = make('div', '', 'workspace-editor toolbox-dialog');
-  const count = networkInput(view, '数量', '1', 'number');
+  const count = networkInput(view, t('数量'), '1', 'number');
   count.autofocus = true;
   count.max = 1000;
-  const uppercase = networkInput(view, '使用大写', false, 'checkbox');
-  const hyphens = networkInput(view, '显示连字符', true, 'checkbox');
+  const uppercase = networkInput(view, t('使用大写'), false, 'checkbox');
+  const hyphens = networkInput(view, t('显示连字符'), true, 'checkbox');
   const output = networkInput(view, 'UUID v4', [], 'lines');
-  finishToolboxUtility('UUID', view, output, '生成',
+  finishToolboxUtility('UUID', view, output, t('生成'),
     () => toolboxUuids(count.valueAsNumber, uppercase.checked, hyphens.checked)).click();
 }
 
-function toolboxRegexTask({pattern, flags, input, substitute, replacement}) {
+function toolboxRegexTask({pattern, flags, input, substitute, replacement, labels = {}}) {
   const regex = new RegExp(pattern, flags);
   const first = flags.includes('g') ? input.matchAll(regex) : [regex.exec(input)].filter(Boolean);
   const matches = [];
@@ -177,8 +177,8 @@ function toolboxRegexTask({pattern, flags, input, substitute, replacement}) {
       line += (index ? ',' : '') + JSON.stringify(group ?? null);
       longestMatch = Math.max(longestMatch, group?.length ?? 0);
       if (matches.length < 2000 && chars + line.length + 1 < 512 * 1024) continue;
-      if (substitute) throw new Error('匹配结果太多，请缩小范围后重试');
-      matches.push('仅显示部分匹配结果');
+      if (substitute) throw new Error((labels['匹配结果太多，请缩小范围后重试'] ?? '匹配结果太多，请缩小范围后重试'));
+      matches.push((labels['仅显示部分匹配结果'] ?? '仅显示部分匹配结果'));
       break nextMatch;
     }
     chars += line.length + 1;
@@ -188,10 +188,10 @@ function toolboxRegexTask({pattern, flags, input, substitute, replacement}) {
     const contextTokens = replacement.match(/\$[\x60']/g)?.length ?? 0;
     const groupTokens = replacement.match(/\$(?:&|\d{1,2}|<[^>]+>)/g)?.length ?? 0;
     const expanded = replacement.length + contextTokens * input.length + groupTokens * longestMatch;
-    if (input.length + expanded * matches.length > 512 * 1024) throw new Error('替换结果超过 512 KiB');
+    if (input.length + expanded * matches.length > 512 * 1024) throw new Error((labels['替换结果超过 512 KiB'] ?? '替换结果超过 512 KiB'));
     return input.replace(regex, replacement);
   }
-  return matches.join('\n') || '没有匹配';
+  return matches.join('\n') || (labels['没有匹配'] ?? '没有匹配');
 }
 
 function runToolboxRegex(operation) {
@@ -205,7 +205,7 @@ function runToolboxRegex(operation) {
     } finally {
       URL.revokeObjectURL(url);
     }
-    const timeout = setTimeout(() => finish({error: '匹配超时，请缩小输入范围或简化表达式'}), 1500);
+    const timeout = setTimeout(() => finish({error: t('匹配超时，请缩小输入范围或简化表达式')}), 1500);
     function finish({result, error}) {
       clearTimeout(timeout);
       worker.terminate();
@@ -213,29 +213,31 @@ function runToolboxRegex(operation) {
       else resolve(result);
     }
     worker.onmessage = ({data}) => finish(data);
-    worker.onerror = () => finish({error: '无法启动正则表达式工具'});
-    worker.postMessage(operation);
+    worker.onerror = () => finish({error: t('无法启动正则表达式工具')});
+    const labels = {};
+    for (const key of ['匹配结果太多，请缩小范围后重试', '仅显示部分匹配结果', '替换结果超过 512 KiB', '没有匹配']) labels[key] = t(key);
+    worker.postMessage({...operation, labels});
   });
 }
 
 function openToolboxRegex() {
   const view = make('div', '', 'workspace-editor toolbox-dialog');
-  const mode = networkInput(view, '操作', 'match', {match: '匹配', replace: '替换'});
-  const pattern = networkInput(view, '表达式', '');
+  const mode = networkInput(view, t('操作'), 'match', {match: t('匹配'), replace: t('替换')});
+  const pattern = networkInput(view, t('表达式'), '');
   pattern.autofocus = true;
   pattern.spellcheck = false;
-  const flags = networkInput(view, '标志', 'g');
+  const flags = networkInput(view, t('标志'), 'g');
   flags.placeholder = 'gimsu';
   flags.spellcheck = false;
-  const replacement = networkInput(view, '替换文本', '');
+  const replacement = networkInput(view, t('替换文本'), '');
   replacement.parentElement.hidden = true;
   mode.addEventListener('change', () => { replacement.parentElement.hidden = mode.value !== 'replace'; });
-  const input = networkInput(view, '测试文本', [], 'lines');
-  const output = networkInput(view, '结果', [], 'lines');
-  finishToolboxUtility('正则表达式', view, output, '运行', () => {
-    if (!/^[gimsu]*$/.test(flags.value)) throw new Error('标志支持 g、i、m、s、u');
+  const input = networkInput(view, t('测试文本'), [], 'lines');
+  const output = networkInput(view, t('结果'), [], 'lines');
+  finishToolboxUtility(t('正则表达式'), view, output, t('运行'), () => {
+    if (!/^[gimsu]*$/.test(flags.value)) throw new Error(t('标志支持 g、i、m、s、u'));
     if (input.value.length > 512 * 1024 || pattern.value.length > 4096 || replacement.value.length > 4096) {
-      throw new Error('测试文本最多 512 KiB，表达式和替换文本各最多 4096 字符');
+      throw new Error(t('测试文本最多 512 KiB，表达式和替换文本各最多 4096 字符'));
     }
     return runToolboxRegex({
       pattern: pattern.value, flags: flags.value, input: input.value,

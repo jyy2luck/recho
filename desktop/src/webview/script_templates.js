@@ -52,11 +52,11 @@ if (body) {
 `;
 
 const builtInScriptTemplates = [
-  ['request', 'Python 请求示例', 'reqScript', pythonScriptStarter.request],
-  ['response', 'Python 响应示例', 'resScript', pythonScriptStarter.response],
-  ['after-request', 'Python 请求后示例', 'afterReqScript', pythonScriptStarter.request.replace('def onRequest', 'def afterRequest')],
-  ['after-response', 'Python 响应后示例', 'afterResScript', pythonScriptStarter.response.replace('def onResponse', 'def afterResponse')],
-  ['aes-encrypt', 'AES 加密', 'reqScript', `// 示例采用 AES-CBC 和 PKCS#7。按目标接口的约定替换示例密钥和 IV。
+  ['request', t('Python 请求示例'), 'reqScript', pythonScriptStarter.request],
+  ['response', t('Python 响应示例'), 'resScript', pythonScriptStarter.response],
+  ['after-request', t('Python 请求后示例'), 'afterReqScript', pythonScriptStarter.request.replace('def onRequest', 'def afterRequest')],
+  ['after-response', t('Python 响应后示例'), 'afterResScript', pythonScriptStarter.response.replace('def onResponse', 'def afterResponse')],
+  ['aes-encrypt', t('AES 加密'), 'reqScript', `// 示例采用 AES-CBC 和 PKCS#7。按目标接口的约定替换示例密钥和 IV。
 const key = "1234567812345678";
 const iv = "1234567812345678";
 
@@ -68,10 +68,10 @@ if (body) {
     delete request.headers["content-encoding"];
 }
 `, {kind: 'javascript'}],
-  ['aes-decrypt', 'AES 解密', 'resScript', aesDecrypt, {kind: 'javascript'}],
-  ['after-decrypt-request', 'AES 请求解密（仅展示）', 'afterReqScript', aesDecrypt.replaceAll('response.', 'request.'), {kind: 'javascript'}],
-  ['after-decrypt-response', 'AES 响应解密（仅展示）', 'afterResScript', aesDecrypt, {kind: 'javascript'}],
-  ['oss-sign', '阿里云 OSS 签名', 'reqScript', String.raw`import base64
+  ['aes-decrypt', t('AES 解密'), 'resScript', aesDecrypt, {kind: 'javascript'}],
+  ['after-decrypt-request', t('AES 请求解密（仅展示）'), 'afterReqScript', aesDecrypt.replaceAll('response.', 'request.'), {kind: 'javascript'}],
+  ['after-decrypt-response', t('AES 响应解密（仅展示）'), 'afterResScript', aesDecrypt, {kind: 'javascript'}],
+  ['oss-sign', t('阿里云 OSS 签名'), 'reqScript', String.raw`import base64
 import hmac
 from email.utils import formatdate
 from urllib.parse import unquote
@@ -93,7 +93,7 @@ def onRequest(context, request):
     request.headers["Authorization"] = f"OSS {ACCESS_KEY_ID}:{signature}"
     return request
 `, {pattern: 'https://bucket.oss-cn-hangzhou.aliyuncs.com', filter: ' includeFilter://m:GET'}],
-  ['aws-sign', 'AWS 签名', 'reqScript', String.raw`import hashlib
+  ['aws-sign', t('AWS 签名'), 'reqScript', String.raw`import hashlib
 import hmac
 from datetime import datetime, timezone
 from urllib.parse import quote_from_bytes, unquote_to_bytes, urlsplit
@@ -151,7 +151,7 @@ def onRequest(context, request):
     )
     return request
 `, {pattern: 'https://bucket.s3.us-east-1.amazonaws.com'}],
-  ['query-md5', '请求参数 MD5 签名', 'reqScript', String.raw`import hashlib
+  ['query-md5', t('请求参数 MD5 签名'), 'reqScript', String.raw`import hashlib
 from recho import HttpQueries
 
 
@@ -212,22 +212,22 @@ function saveScriptTemplates(view, library, selected = view.selected, created, o
     }
     if (view.part === 'templates') drawRules(view);
     if (created) view.items.querySelector('[data-template][aria-pressed="true"]')?.focus();
-    report('已更新模板');
+    report(t('已更新模板'));
   });
 }
 
 function openScriptTemplateMenu(view, event) {
-  const options = [['内置模板', () => {}, true]];
+  const options = [[t('内置模板'), () => {}, true]];
   for (const entry of builtInScriptTemplates) options.push([entry.name, () => useScriptTemplate(view, entry)]);
-  if (scriptTemplates.entries.length) options.push(['本地模板', () => {}, true]);
+  if (scriptTemplates.entries.length) options.push([t('本地模板'), () => {}, true]);
   for (const entry of scriptTemplates.entries) {
     const label = entry.group ? entry.group + ' / ' + entry.name : entry.name;
     options.push([label, () => useScriptTemplate(view, entry)]);
   }
   if (view.part === 'files') {
-    options.push(['将当前规则保存为模板…', () => saveCurrentScriptTemplate(view), !view.selected]);
+    options.push([t('将当前规则保存为模板…'), () => saveCurrentScriptTemplate(view), !view.selected]);
   }
-  if (view.part !== 'templates') options.push(['管理模板', () => switchRuleTab(view, 'templates')]);
+  if (view.part !== 'templates') options.push([t('管理模板'), () => switchRuleTab(view, 'templates')]);
   ruleTreeMenu(view, event, options);
 }
 
@@ -240,20 +240,20 @@ function saveCurrentScriptTemplate(view) {
   const line = source.value.slice(start, end < 0 ? undefined : end).trim();
   const {name, group = ''} = item.entry;
   ruleData(view, {type: 'capture_script_template', name, group, line}, content => {
-    ruleTreePrompt(view, '模板名称', item.entry.name, name => {
-      if (!name) return '请输入名称';
-      if (scriptTemplates.entries.some(entry => !entry.group && entry.name === name)) return '顶层已有同名模板';
+    ruleTreePrompt(view, t('模板名称'), item.entry.name, name => {
+      if (!name) return t('请输入名称');
+      if (scriptTemplates.entries.some(entry => !entry.group && entry.name === name)) return t('顶层已有同名模板');
       const entry = {id: ruleId(), name, group: '', content};
       saveScriptTemplates(view, {...scriptTemplates, entries: [...scriptTemplates.entries, entry]});
-    }, undefined, '保存', [content.line, content.script_name + ' (' + scriptFileKinds[content.kind] + ')']);
+    }, undefined, t('保存'), [content.line, content.script_name + ' (' + scriptFileKinds[content.kind] + ')']);
   });
 }
 
 function nameTemplateGroup(view, previous = '') {
-  ruleTreePrompt(view, '分组名称', previous, name => {
-    if (!name) return '请输入分组名称';
+  ruleTreePrompt(view, t('分组名称'), previous, name => {
+    if (!name) return t('请输入分组名称');
     if (name === previous) return;
-    if (scriptTemplates.groups.includes(name)) return '已有同名分组';
+    if (scriptTemplates.groups.includes(name)) return t('已有同名分组');
     const {groups, entries} = scriptTemplates;
     saveScriptTemplates(view, previous ? {
       groups: groups.map(group => group === previous ? name : group),
@@ -264,9 +264,9 @@ function nameTemplateGroup(view, previous = '') {
 
 function changeLocalTemplate(view, entry, changes) {
   const next = {...entry, ...changes};
-  if (!next.name) return '请输入名称';
+  if (!next.name) return t('请输入名称');
   if (scriptTemplates.entries.some(item => item.id !== entry.id && item.group === next.group && item.name === next.name)) {
-    return '该位置已有同名模板';
+    return t('该位置已有同名模板');
   }
   const entries = scriptTemplates.entries.map(item => item.id === entry.id ? next : item);
   if (changes.group) view.closedGroups.delete(changes.group);
@@ -281,18 +281,18 @@ const templateStarter = {
 function editNewScriptTemplate(view) {
   const {editor, templateDraft: draft} = view;
   const form = make('form', '', 'workspace-editor rule-text-editor script-template-form');
-  const name = networkInput(form, '模板名称', draft.name);
-  const group = networkInput(form, '分组', draft.group,
-    Object.fromEntries([['', '顶层'], ...scriptTemplates.groups.map(group => [group, group])]));
-  const kind = networkInput(form, '脚本语言', draft.kind, scriptFileKinds);
-  const line = ruleArea(form, '规则', draft.line, 1);
-  const text = ruleArea(form, '脚本', draft.text);
+  const name = networkInput(form, t('模板名称'), draft.name);
+  const group = networkInput(form, t('分组'), draft.group,
+    Object.fromEntries([['', t('顶层')], ...scriptTemplates.groups.map(group => [group, group])]));
+  const kind = networkInput(form, t('脚本语言'), draft.kind, scriptFileKinds);
+  const line = ruleArea(form, t('规则'), draft.line, 1);
+  const text = ruleArea(form, t('脚本'), draft.text);
   line.parentElement.classList.add('script-template-rule');
   const actions = make('div', '', 'workspace-toolbar');
-  const save = make('button', '保存模板', 'button-primary');
+  const save = make('button', t('保存模板'), 'button-primary');
   save.type = 'submit';
   for (const control of [name, line, text]) control.required = true;
-  actions.append(save, workspaceButton('取消', () => withRuleConfirmation(view, () => {
+  actions.append(save, workspaceButton(t('取消'), () => withRuleConfirmation(view, () => {
     view.templateDraft = null;
     view.dirty = false;
     if (view.entryDocument) return closeWorkbenchTab('item:templates:' + view.selected);
@@ -329,18 +329,18 @@ function editNewScriptTemplate(view) {
     if (view.busy) return;
     const title = name.value.trim();
     if (!title) {
-      view.error.textContent = '请输入模板名称';
+      view.error.textContent = t('请输入模板名称');
       name.focus();
       return;
     }
     if (scriptTemplates.entries.some(entry => entry.group === group.value && entry.name === title)) {
-      view.error.textContent = '该位置已有同名模板';
+      view.error.textContent = t('该位置已有同名模板');
       name.focus();
       return;
     }
     const id = ruleId();
     const entry = {id, name: title, group: group.value,
-      content: {line: line.value.trim(), script_name: '脚本', kind: kind.value, text: text.value}};
+      content: {line: line.value.trim(), script_name: t('脚本'), kind: kind.value, text: text.value}};
     saveScriptTemplates(view, {...scriptTemplates, entries: [...scriptTemplates.entries, entry]}, id, id, onSaved);
   });
 }
@@ -358,15 +358,15 @@ function drawScriptTemplates(view) {
   const visibleGroups = groups.filter(group => !query || group.toLowerCase().includes(query) || local.some(entry => entry.group === group));
   const hasMatches = builtIn.length > 0 || topLevel.length > 0 || visibleGroups.length > 0;
   const scroll = items.scrollTop;
-  actions.replaceChildren(workspaceButton('新建模板', () => {
-    if (view.navigation) return openRuleNavigationItem(view, 'new:' + ruleId(), '新建模板', false);
+  actions.replaceChildren(workspaceButton(t('新建模板'), () => {
+    if (view.navigation) return openRuleNavigationItem(view, 'new:' + ruleId(), t('新建模板'), false);
     if (!view.templateDraft) {
       view.templateDraft = {name: '', group: '', kind: 'python',
         line: 'api.example.com/path reqScript://{脚本}', text: templateStarter.python};
     }
     drawScriptTemplates(view);
     editor.querySelector('input')?.focus();
-  }), workspaceButton('新建分组', () => nameTemplateGroup(view)));
+  }), workspaceButton(t('新建分组'), () => nameTemplateGroup(view)));
   items.replaceChildren();
   editor.replaceChildren();
   editor.ruleSave = null;
@@ -395,10 +395,10 @@ function drawScriptTemplates(view) {
     }
   }
   if (builtIn.length) {
-    items.append(make('div', '内置模板', 'script-template-heading muted'));
+    items.append(make('div', t('内置模板'), 'script-template-heading muted'));
     rows(items, builtIn);
   }
-  if (!query || topLevel.length || visibleGroups.length) items.append(make('div', '本地模板', 'script-template-heading muted'));
+  if (!query || topLevel.length || visibleGroups.length) items.append(make('div', t('本地模板'), 'script-template-heading muted'));
   rows(items, topLevel);
   for (const group of visibleGroups) {
     const members = entries.filter(entry => entry.group === group);
@@ -407,18 +407,18 @@ function drawScriptTemplates(view) {
     const summary = make('summary', '');
     summary.append(make('span', group));
     const menu = workspaceButton('…', event => ruleTreeMenu(view, event, [
-      ['重命名分组…', () => nameTemplateGroup(view, group)],
-      ['删除分组…', () => ruleTreePrompt(view, '删除「' + group + '」？组内模板会移到顶层。', null, () => {
+      [t('重命名分组…'), () => nameTemplateGroup(view, group)],
+      [t('删除分组…'), () => ruleTreePrompt(view, t('删除「') + group + t('」？组内模板会移到顶层。'), null, () => {
         const names = new Set(entries.filter(entry => !entry.group).map(entry => entry.name));
         if (members.some(entry => names.has(entry.name))) {
-          view.error.textContent = '顶层已有同名模板，请先重命名';
+          view.error.textContent = t('顶层已有同名模板，请先重命名');
           return;
         }
         saveScriptTemplates(view, {groups: groups.filter(name => name !== group),
           entries: entries.map(entry => entry.group === group ? {...entry, group: ''} : entry)});
-      }, undefined, '删除分组')],
+      }, undefined, t('删除分组'))],
     ]));
-    menu.setAttribute('aria-label', '分组操作 ' + group);
+    menu.setAttribute('aria-label', t('分组操作 ') + group);
     summary.append(menu);
     folder.append(summary);
     folder.addEventListener('toggle', () => {
@@ -429,7 +429,7 @@ function drawScriptTemplates(view) {
     rows(folder, members.filter(matches));
     items.append(folder);
   }
-  if (!hasMatches) items.append(make('p', '没有匹配的模板', 'script-template-heading muted'));
+  if (!hasMatches) items.append(make('p', t('没有匹配的模板'), 'script-template-heading muted'));
   items.scrollTop = scroll;
   if (view.entryDocument && view.selected?.startsWith('new:') && !view.templateDraft) {
     view.templateDraft = {name: '', group: '', kind: 'python', line: 'api.example.com/path reqScript://{脚本}', text: templateStarter.python};
@@ -440,30 +440,30 @@ function drawScriptTemplates(view) {
     return;
   }
   if (!selected) {
-    if (hasMatches) editor.append(make('p', '选择模板以预览', 'muted'));
+    if (hasMatches) editor.append(make('p', t('选择模板以预览'), 'muted'));
     return;
   }
   const toolbar = make('header', '', 'rule-editor-header script-template-preview-tools');
   const name = make('strong', selected.name, 'rule-editor-name');
   name.title = selected.name;
-  const use = workspaceButton('使用模板', () => useScriptTemplate(view, selected));
+  const use = workspaceButton(t('使用模板'), () => useScriptTemplate(view, selected));
   toolbar.append(name, use);
   if (selected.group !== undefined) {
-    const actions = ruleMenuButton(view, '更多', [
-      ['重命名', () => ruleTreePrompt(view, '模板名称', selected.name,
+    const actions = ruleMenuButton(view, t('更多'), [
+      [t('重命名'), () => ruleTreePrompt(view, t('模板名称'), selected.name,
         name => changeLocalTemplate(view, selected, {name}))],
-      ['移动到…', () => ruleTreePrompt(view, '移动到', selected.group,
-        group => changeLocalTemplate(view, selected, {group}), [['', '顶层'], ...groups.map(group => [group, group])])],
-      ['删除', () => ruleTreePrompt(view, '删除模板「' + selected.name + '」？', null, () =>
-        saveScriptTemplates(view, {groups, entries: entries.filter(entry => entry !== selected)}, null), undefined, '删除')],
+      [t('移动到…'), () => ruleTreePrompt(view, t('移动到'), selected.group,
+        group => changeLocalTemplate(view, selected, {group}), [['', t('顶层')], ...groups.map(group => [group, group])])],
+      [t('删除'), () => ruleTreePrompt(view, t('删除模板「') + selected.name + '」？', null, () =>
+        saveScriptTemplates(view, {groups, entries: entries.filter(entry => entry !== selected)}, null), undefined, t('删除'))],
     ]);
     actions.classList.add('script-template-actions');
     toolbar.append(actions);
   }
   const {content} = selected;
   const preview = make('div', '', 'workspace-editor rule-text-editor script-template-preview');
-  const rule = ruleArea(preview, '规则', content.line, 1);
-  const script = ruleArea(preview, '脚本 (' + scriptFileKinds[content.kind] + ')', content.text);
+  const rule = ruleArea(preview, t('规则'), content.line, 1);
+  const script = ruleArea(preview, t('脚本 (') + scriptFileKinds[content.kind] + ')', content.text);
   const editable = selected.group !== undefined;
   rule.readOnly = script.readOnly = !editable;
   if (editable) {
@@ -473,21 +473,21 @@ function drawScriptTemplates(view) {
       const entries = scriptTemplates.entries.map(item => item.id === selected.id ? {...item, content} : item);
       saveScriptTemplates(view, {...scriptTemplates, entries}, view.selected, undefined, onSaved);
     };
-    const save = workspaceButton('保存', () => editor.ruleSave());
+    const save = workspaceButton(t('保存'), () => editor.ruleSave());
     let active = script;
     preview.addEventListener('focusin', event => { if (event.target.matches('textarea')) active = event.target; });
     const edit = command => {
       active.focus();
       document.execCommand(command);
     };
-    const discard = workspaceButton('放弃修改', () => withRuleConfirmation(view, () => {
+    const discard = workspaceButton(t('放弃修改'), () => withRuleConfirmation(view, () => {
       view.dirty = false;
       delete view.target.dataset.dirty;
       drawRules(view);
       drawWorkbenchTabs();
     }));
     discard.disabled = save.disabled = true;
-    toolbar.append(workspaceButton('撤销', () => edit('undo')), workspaceButton('重做', () => edit('redo')), discard, save);
+    toolbar.append(workspaceButton(t('撤销'), () => edit('undo')), workspaceButton(t('重做'), () => edit('redo')), discard, save);
     preview.addEventListener('input', () => {
       view.dirty = rule.value !== content.line || script.value !== content.text;
       view.target.dataset.dirty = String(view.dirty);

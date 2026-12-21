@@ -49,7 +49,7 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
     const active = selected && Object.hasOwn(entries, selected) && key(entries[selected]) === key(getConditions());
     icon.textContent = active ? '\ue866' : '\ue867';
     caption.textContent = active ? ` ${[...selected].slice(0, 14).join('')}${[...selected].length > 14 ? '…' : ''}` : '';
-    toggle.title = active ? `已保存搜索 · ${selected}` : '已保存搜索';
+    toggle.title = active ? t`已保存搜索 · ${selected}` : t('已保存搜索');
     toggle.setAttribute('aria-label', toggle.title);
   }
 
@@ -87,13 +87,13 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
     const conditions = getConditions();
     const entry = document.createElement('input');
     entry.value = previous ?? '';
-    entry.placeholder = '例如「接口错误」';
-    entry.setAttribute('aria-label', '名称');
+    entry.placeholder = t('例如「接口错误」');
+    entry.setAttribute('aria-label', t('名称'));
     close();
-    dialog(previous ? '重命名已保存搜索' : '保存搜索条件', entry, () => {
+    dialog(previous ? t('重命名已保存搜索') : t('保存搜索条件'), entry, () => {
       const name = entry.value.trim();
       if (!name || [...name].length > 80 || /\p{Cc}/u.test(name)) {
-        entry.setCustomValidity('搜索名称须为 1 到 80 个字符，且不能包含控制字符。');
+        entry.setCustomValidity(t('搜索名称须为 1 到 80 个字符，且不能包含控制字符。'));
         entry.reportValidity();
         return false;
       }
@@ -101,7 +101,7 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
         pendingRename = {previous, name};
         request('rename', {name: previous, next_name: name});
       } else if (!previous) request('save', {name, conditions});
-    }, '保存');
+    }, t('保存'));
     entry.addEventListener('input', () => entry.setCustomValidity(''));
     entry.focus();
     entry.select();
@@ -111,13 +111,13 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
     const entry = document.createElement('textarea');
     entry.className = 'search-preset-import';
     entry.rows = 6;
-    entry.setAttribute('aria-label', '搜索条件分享内容');
-    entry.placeholder = '粘贴分享的搜索条件';
+    entry.setAttribute('aria-label', t('搜索条件分享内容'));
+    entry.placeholder = t('粘贴分享的搜索条件');
     close();
-    dialog('导入搜索条件', entry, () => {
+    dialog(t('导入搜索条件'), entry, () => {
       if (!entry.value.trim()) return false;
       request('import', {text: entry.value.trim()});
-    }, '导入');
+    }, t('导入'));
     entry.focus();
   }
 
@@ -125,17 +125,17 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
     if (trigger === submenuTrigger) return;
     closeSubmenu();
     const actions = [
-      menuButton('重命名', () => editName(name)),
-      menuButton('复制分享内容', () => {
+      menuButton(t('重命名'), () => editName(name)),
+      menuButton(t('复制分享内容'), () => {
         close();
         toggle.focus();
         request('copy', {name});
       }),
-      menuButton('删除已保存搜索…', () => {
+      menuButton(t('删除已保存搜索…'), () => {
         const confirmation = document.createElement('p');
-        confirmation.textContent = `删除「${name}」？`;
+        confirmation.textContent = t`删除「${name}」？`;
         close();
-        dialog('删除已保存搜索', confirmation, () => request('remove', {name}), '删除', {danger: true});
+        dialog(t('删除已保存搜索'), confirmation, () => request('remove', {name}), t('删除'), {danger: true});
       }),
     ];
     for (const action of actions) action.setAttribute('role', 'menuitem');
@@ -161,10 +161,10 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
     const conditions = getConditions();
     const active = conditions.items.length > 0;
     menu.replaceChildren(
-      menuButton('保存当前搜索…', () => editName(), loading || !active),
-      menuButton('导入搜索条件…', importPreset, loading),
+      menuButton(t('保存当前搜索…'), () => editName(), loading || !active),
+      menuButton(t('导入搜索条件…'), importPreset, loading),
     );
-    if (active) menu.append(menuButton('清除搜索条件', () => {
+    if (active) menu.append(menuButton(t('清除搜索条件'), () => {
       selected = undefined;
       applyConditions({any: false, items: []});
       refreshSelection();
@@ -186,7 +186,7 @@ function initializePresets({send, getConditions, applyConditions, dialog, report
       const manage = menuButton('›', event => managePreset(name, event.currentTarget), loading);
       manage.className = 'search-preset-more';
       manage.id = `search-preset-more-${index++}`;
-      manage.setAttribute('aria-label', `管理 ${name}`);
+      manage.setAttribute('aria-label', t`管理 ${name}`);
       manage.setAttribute('aria-haspopup', 'menu');
       manage.setAttribute('aria-controls', submenu.id);
       manage.setAttribute('aria-expanded', 'false');

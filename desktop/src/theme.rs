@@ -32,7 +32,46 @@ impl Appearance {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Language {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "zh-CN")]
+    Chinese,
+    #[serde(rename = "en-US")]
+    English,
+}
+
+impl Language {
+    pub(super) fn english(self) -> bool {
+        match self {
+            Self::English => true,
+            Self::Chinese => false,
+            Self::System => {
+                #[cfg(windows)]
+                {
+                    // The low ten bits identify the primary Windows language.
+                    unsafe {
+                        windows_sys::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff != 4
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    !objc2_foundation::NSLocale::preferredLanguages()
+                        .firstObject()
+                        .is_some_and(|language| language.to_string().starts_with("zh"))
+                }
+                #[cfg(not(any(windows, target_os = "macos")))]
+                true
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Theme {
+    #[serde(default)]
+    pub(super) language: Language,
     pub(super) color: ThemeColor,
     pub(super) appearance: Appearance,
     #[serde(default)]
@@ -118,6 +157,7 @@ mod tests {
             color: Monochrome,
             appearance: System,
             request_layout: RequestLayout::SideBySide,
+            language: Language::System,
         };
         assert_eq!(Theme::load(&path).unwrap(), default);
 
@@ -146,6 +186,7 @@ mod tests {
                     color,
                     appearance,
                     request_layout: RequestLayout::Stacked,
+                    language: Language::English,
                 };
                 expected.save(&path).unwrap();
                 assert_eq!(Theme::load(&path).unwrap(), expected);

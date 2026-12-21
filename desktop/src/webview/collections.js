@@ -134,7 +134,7 @@ function initializeCollections() {
     view.savedApi.hidden = !folder;
     if (!folder) return;
     const item = folder.requests.find(request => request.id === lastSavedApi);
-    const [table, body] = workspaceTable(['最近保存的 API', '方法', 'URL', '保存位置']);
+    const [table, body] = workspaceTable([t('最近保存的 API'), t('方法'), 'URL', t('保存位置')]);
     table.classList.add('collection-recent-api');
     const row = body.insertRow();
     row.insertCell().append(requestItem(item, false));
@@ -147,11 +147,11 @@ function initializeCollections() {
 
   function remove(name, type, id) {
     const folder = type === 'remove_folder';
-    const label = folder ? `删除「${name}」及其中的子文件夹和已保存 API？` : `删除「${name}」？`;
-    dialog(folder ? `删除「${name}」` : '确认删除', make('p', label), () => {
+    const label = folder ? t`删除「${name}」及其中的子文件夹和已保存 API？` : t`删除「${name}」？`;
+    dialog(folder ? t`删除「${name}」` : t('确认删除'), make('p', label), () => {
       if (folder || type === 'remove_request') records.flushPending().then(removeEntry).catch(error => report(error.message, true));
       else removeEntry();
-    }, '删除', {danger: true});
+    }, t('删除'), {danger: true});
     function removeEntry() {
       request({ type, id }, data => {
         if (type === 'remove_request') removeCollectionTabs([id]);
@@ -178,7 +178,7 @@ function initializeCollections() {
       refresh();
       const view = workspaceCatalog('collections');
       if (view) loadWorkspaceCatalog(view, 0);
-      report([`已导入「${data.name}」，共 ${data.requests} 个请求`, ...data.warnings].join('。'));
+      report([t`已导入「${data.name}」，共 ${data.requests} 个请求`, ...data.warnings].join('。'));
     }, onError);
   }
 
@@ -194,9 +194,9 @@ function initializeCollections() {
     drop.autofocus = true;
     const glyph = make('i', '\ue2c8');
     glyph.setAttribute('aria-hidden', 'true');
-    const instruction = make('strong', '拖拽集合文件到此处');
-    drop.append(glyph, instruction, make('span', '或选择文件', 'muted'));
-    const formats = make('p', '支持 Recho、Postman、Insomnia、Swagger / OpenAPI 和 HAR。单个文件最大 16 MiB。', 'muted');
+    const instruction = make('strong', t('拖拽集合文件到此处'));
+    drop.append(glyph, instruction, make('span', t('或选择文件'), 'muted'));
+    const formats = make('p', t('支持 Recho、Postman、Insomnia、Swagger / OpenAPI 和 HAR。单个文件最大 16 MiB。'), 'muted');
     formats.id = 'collection-import-formats';
     const error = make('p', '', 'workspace-error');
     error.id = 'collection-import-error';
@@ -206,25 +206,25 @@ function initializeCollections() {
     const showError = message => {
       if (!active()) return report(message, true);
       drop.disabled = false;
-      instruction.textContent = '拖拽集合文件到此处';
+      instruction.textContent = t('拖拽集合文件到此处');
       error.textContent = message;
       drop.focus();
     };
     async function choose(files) {
       if (drop.disabled || !files.length) return;
-      if (files.length !== 1) return showError('每次可导入一个集合文件');
+      if (files.length !== 1) return showError(t('每次可导入一个集合文件'));
       const file = files[0];
-      if (file.size > 16 * 1024 * 1024) return showError('导入文件超过 16 MiB');
+      if (file.size > 16 * 1024 * 1024) return showError(t('导入文件超过 16 MiB'));
       drop.disabled = true;
       error.textContent = '';
-      instruction.textContent = `正在导入 ${file.name}…`;
+      instruction.textContent = t`正在导入 ${file.name}…`;
       try {
         const text = new TextDecoder('utf-8', {fatal: true}).decode(await file.arrayBuffer());
         if (!active()) return;
-        if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(text)) return showError('请选择 UTF-8 文本格式的集合文件');
+        if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(text)) return showError(t('请选择 UTF-8 文本格式的集合文件'));
         importCollection(text, file.name, () => { if (active()) modal.close(); }, showError);
       } catch {
-        showError('无法读取文件，请选择 UTF-8 文本格式的集合文件');
+        showError(t('无法读取文件，请选择 UTF-8 文本格式的集合文件'));
       }
     }
     input.addEventListener('change', () => {
@@ -246,14 +246,14 @@ function initializeCollections() {
       choose(event.dataTransfer.files);
     });
     panel.append(input, drop, formats, error);
-    dialog('导入集合', panel);
+    dialog(t('导入集合'), panel);
   }
 
   function transferWorkspace(importing) {
-    const title = importing ? '导入工作区' : '导出工作区';
+    const title = importing ? t('导入工作区') : t('导出工作区');
     const description = importing
-      ? '新增集合、草稿和环境，保留现有条目及当前环境。上限 16 MiB。'
-      : '导出集合、草稿、环境和 Protobuf 规范。JSON 文件内含已保存的授权与变量值，上限 16 MiB。';
+      ? t('新增集合、草稿和环境，保留现有条目及当前环境。上限 16 MiB。')
+      : t('导出集合、草稿、环境和 Protobuf 规范。JSON 文件内含已保存的授权与变量值，上限 16 MiB。');
     dialog(title, make('p', description), () => {
       records.flushPending().then(() => request(importing ? {type: 'import', workspace: true} : {type: 'export_workspace'}, data => {
         if (!data) return;
@@ -264,10 +264,10 @@ function initializeCollections() {
             const view = workspaceCatalog(kind);
             if (view) loadWorkspaceCatalog(view, 0);
           }
-          report(`已导入 ${data.collections} 个集合、${data.requests} 个请求和 ${data.environments} 个环境`);
-        } else report(`已导出「${data.name}」`);
+          report(t`已导入 ${data.collections} 个集合、${data.requests} 个请求和 ${data.environments} 个环境`);
+        } else report(t`已导出「${data.name}」`);
       }));
-    }, importing ? '选择文件' : '保存文件');
+    }, importing ? t('选择文件') : t('保存文件'));
   }
 
   function refreshCatalog() {
@@ -303,16 +303,16 @@ function initializeCollections() {
   }
 
   function nameFolder(parent = '', folder) {
-    const title = folder ? '重命名集合' : parent ? '新建文件夹' : '新建集合';
+    const title = folder ? t('重命名集合') : parent ? t('新建文件夹') : t('新建集合');
     const panel = make('fieldset', '', 'workspace-editor');
-    const name = networkInput(panel, '名称', folder?.name ?? '');
+    const name = networkInput(panel, t('名称'), folder?.name ?? '');
     name.required = true;
     name.maxLength = 512;
     name.autofocus = true;
-    submitDialog(title, folder ? '保存' : '新建', panel, () => {
+    submitDialog(title, folder ? t('保存') : t('新建'), panel, () => {
       const value = name.value.trim();
       if (!value || value.includes('/')) {
-        name.setCustomValidity('请输入名称，名称不能包含 /');
+        name.setCustomValidity(t('请输入名称，名称不能包含 /'));
         name.reportValidity();
         return;
       }
@@ -370,11 +370,11 @@ function initializeCollections() {
     const parents = [...(source.kind === 'folder' ? [''] : []), ...index.folders.map(folder => folder.id)];
     const choices = parents.filter(parent => canMove(source, parent));
     return [
-      ['上移', () => moveEntry(view, source, source.parent, siblings[position - 1].id), position <= 0],
-      ['下移', () => moveEntry(view, source, source.parent, siblings[position + 1].id, true), position >= siblings.length - 1],
-      ['移动到…', () => ruleTreePrompt(view, '移动到', source.parent, parent => {
+      [t('上移'), () => moveEntry(view, source, source.parent, siblings[position - 1].id), position <= 0],
+      [t('下移'), () => moveEntry(view, source, source.parent, siblings[position + 1].id, true), position >= siblings.length - 1],
+      [t('移动到…'), () => ruleTreePrompt(view, t('移动到'), source.parent, parent => {
         if (parent !== source.parent) moveEntry(view, source, parent);
-      }, choices.map(path => [path, path.split('/').join(' / ') || '集合根目录']), '移动'),
+      }, choices.map(path => [path, path.split('/').join(' / ') || t('集合根目录')]), t('移动')),
       !choices.some(path => path !== source.parent)],
     ];
   }
@@ -383,32 +383,32 @@ function initializeCollections() {
     request({type: 'duplicate_folder', id: folder.id}, data => {
       refreshCatalog();
       openFolder(data.id);
-      report(`已复制「${folder.name}」`);
+      report(t`已复制「${folder.name}」`);
     });
   }
 
   function clearFolder(folder, count) {
-    const label = `将删除「${folder.name}」中的 ${count} 个请求和所有子文件夹。`;
-    dialog(`清空「${folder.name}」`, make('p', label), () => {
+    const label = t`将删除「${folder.name}」中的 ${count} 个请求和所有子文件夹。`;
+    dialog(t`清空「${folder.name}」`, make('p', label), () => {
       records.flushPending().then(() => request({type: 'clear_folder', id: folder.id}, data => {
         removeCollectionTabs(data.requestIDs ?? [], folder.id, false);
         refreshCatalog();
-        report(`已清空「${folder.name}」`);
+        report(t`已清空「${folder.name}」`);
       })).catch(error => report(error.message, true));
-    }, '清空', {danger: true});
+    }, t('清空'), {danger: true});
   }
 
   function importRequest(folder, format, initial = '', initialError = '') {
     const raw = format === 'raw';
     const curl = format === 'curl';
-    const title = raw ? '从原始报文导入' : curl ? '从 cURL 导入' : '粘贴请求';
+    const title = raw ? t('从原始报文导入') : curl ? t('从 cURL 导入') : t('粘贴请求');
     const panel = make('fieldset', '', 'workspace-editor');
-    const text = ruleArea(panel, raw ? 'HTTP/1.x 请求报文' : curl ? 'cURL 命令' : '请求 JSON、cURL 或原始报文', initial, 8);
+    const text = ruleArea(panel, raw ? t('HTTP/1.x 请求报文') : curl ? t('cURL 命令') : t('请求 JSON、cURL 或原始报文'), initial, 8);
     text.required = true;
     text.autofocus = true;
-    const url = curl ? null : networkInput(panel, '服务器 URL（可选）', '');
+    const url = curl ? null : networkInput(panel, t('服务器 URL（可选）'), '');
     if (url) url.placeholder = 'https://example.com';
-    submitDialog(`${title}到「${folder.name}」`, '导入', panel, () => {
+    submitDialog(t`${title}到「${folder.name}」`, t('导入'), panel, () => {
       if (!text.value.trim()) return;
       return {type: 'import_request', id: folder.id, format, text: text.value, url: url?.value};
     }, (data, wasOpen) => importedRequest(folder, data, wasOpen));
@@ -417,13 +417,13 @@ function initializeCollections() {
 
   function importedRequest(folder, data, activate = true) {
     revealSavedApi(data.id, folder.id);
-    report(`已导入请求到「${folder.name}」`);
+    report(t`已导入请求到「${folder.name}」`);
     if (activate) records.open({saved: data.request, collectionId: data.id});
   }
 
   function paste(message) {
     const folder = index?.folders.find(folder => folder.id === message.collection_id);
-    if (!folder) return report('集合不存在', true);
+    if (!folder) return report(t('集合不存在'), true);
     if (!message.text?.trim()) return importRequest(folder, 'auto', '', message.error);
     request({type: 'import_request', id: folder.id, text: message.text, format: 'auto'}, data => importedRequest(folder, data),
       error => importRequest(folder, 'auto', message.text, error));
@@ -433,8 +433,8 @@ function initializeCollections() {
     const input = make('input');
     input.value = item.name ?? '';
     input.required = true;
-    input.setAttribute('aria-label', '请求名称');
-    dialog('重命名请求', input, () => {
+    input.setAttribute('aria-label', t('请求名称'));
+    dialog(t('重命名请求'), input, () => {
       if (!input.value.trim()) return false;
       request({ type: 'rename', id: item.id, name: input.value }, data => {
         records.collectionChanged(item.id, data.request?.name, item.name);
@@ -442,7 +442,7 @@ function initializeCollections() {
         const view = workspaceCatalog('collections');
         if (view?.editId) inspectWorkspaceCatalog(view, view.editId);
       });
-    }, '保存');
+    }, t('保存'));
     input.select();
   }
 
@@ -452,10 +452,10 @@ function initializeCollections() {
     name.title = item.name || item.url;
     const menu = make('details', '', 'library-item-menu');
     const toggle = make('summary', '⋯');
-    toggle.setAttribute('aria-label', '请求操作');
+    toggle.setAttribute('aria-label', t('请求操作'));
     const actions = make('div', '', 'menu-items');
-    actions.append(workspaceButton('固定标签', () => open(item.id)), workspaceButton('重命名', () => rename(item)),
-      workspaceButton('删除 API', () => remove(item.name || item.url, 'remove_request', item.id)));
+    actions.append(workspaceButton(t('固定标签'), () => open(item.id)), workspaceButton(t('重命名'), () => rename(item)),
+      workspaceButton(t('删除 API'), () => remove(item.name || item.url, 'remove_request', item.id)));
     menu.append(toggle, actions);
     row.append(name, menu);
     return row;
@@ -497,30 +497,30 @@ function initializeCollections() {
       drawDirectories();
     };
     return [
-      ['固定标签', () => openFolder(folder.id)],
+      [t('固定标签'), () => openFolder(folder.id)],
       null,
-      ['新建 HTTP', () => openCollectionRequest('http', folder.id), false, undefined, modifier + 'N'],
-      ['新建 WebSocket', () => openCollectionRequest('websocket', folder.id)],
-      ['新建文件夹', () => nameFolder(folder.id)],
+      [t('新建 HTTP'), () => openCollectionRequest('http', folder.id), false, undefined, modifier + 'N'],
+      [t('新建 WebSocket'), () => openCollectionRequest('websocket', folder.id)],
+      [t('新建文件夹'), () => nameFolder(folder.id)],
       null,
-      ['从 cURL 导入…', () => importRequest(folder, 'curl')],
-      ['从原始报文导入…', () => importRequest(folder, 'raw')],
-      ['导出', [
-        ['Recho 集合 JSON…', () => exportCollectionFile(folder.id, 'recho')],
-        ['Postman 集合 JSON…', () => exportCollectionFile(folder.id, 'postman')],
+      [t('从 cURL 导入…'), () => importRequest(folder, 'curl')],
+      [t('从原始报文导入…'), () => importRequest(folder, 'raw')],
+      [t('导出'), [
+        [t('Recho 集合 JSON…'), () => exportCollectionFile(folder.id, 'recho')],
+        [t('Postman 集合 JSON…'), () => exportCollectionFile(folder.id, 'postman')],
       ]],
       null,
-      ['复制新建', () => duplicateFolder(folder), false, undefined, modifier + 'D'],
-      ['粘贴', () => send({type: 'clipboard_read', collection_id: folder.id}), false, undefined, modifier + 'V'],
+      [t('复制新建'), () => duplicateFolder(folder), false, undefined, modifier + 'D'],
+      [t('粘贴'), () => send({type: 'clipboard_read', collection_id: folder.id}), false, undefined, modifier + 'V'],
       null,
-      ['全部展开', () => expand(true), Boolean(searchText.trim()) || !expandable.some(item => collapsed.has(item.id))],
-      ['全部折叠', () => expand(false), Boolean(searchText.trim()) || !expandable.some(item => !collapsed.has(item.id))],
+      [t('全部展开'), () => expand(true), Boolean(searchText.trim()) || !expandable.some(item => collapsed.has(item.id))],
+      [t('全部折叠'), () => expand(false), Boolean(searchText.trim()) || !expandable.some(item => !collapsed.has(item.id))],
       null,
       ...moveCommands(view, node),
       null,
-      ['重命名', () => nameFolder(folder.parent, folder), false, undefined, modifier + 'R'],
-      ['清空', () => clearFolder(folder, count), count === 0 && branch.length === 1],
-      ['删除', () => remove(folder.name, 'remove_folder', folder.id), false, undefined, 'Delete'],
+      [t('重命名'), () => nameFolder(folder.parent, folder), false, undefined, modifier + 'R'],
+      [t('清空'), () => clearFolder(folder, count), count === 0 && branch.length === 1],
+      [t('删除'), () => remove(folder.name, 'remove_folder', folder.id), false, undefined, 'Delete'],
     ];
   }
 
@@ -530,7 +530,7 @@ function initializeCollections() {
     name.className = 'collection-tree-label';
     name.dataset.collectionControl = 'request:' + item.id;
     if (view.target.dataset.request === item.id) name.setAttribute('aria-current', 'page');
-    const label = item.name || item.url || '未命名';
+    const label = item.name || item.url || t('未命名');
     markCollectionRow(row, name, {kind: 'request', id: item.id, label, parent});
     name.title = item.url && item.url !== label ? label + '\n' + item.url : label;
     const method = {websocket: 'WS', rawHTTP: 'RAW', grpc: 'gRPC'}[item.kind] ?? item.method ?? 'GET';
@@ -538,14 +538,14 @@ function initializeCollections() {
     indicator.title = method;
     name.append(indicator, make('span', label));
     row.append(name);
-    attachMenu(view, row, name, label + '的请求操作', () => [
-      ['固定标签', () => open(item.id)],
-      ['复制请求', () => read(item.id, data => copyText(JSON.stringify(data.request, null, 2)))],
+    attachMenu(view, row, name, label + t('的请求操作'), () => [
+      [t('固定标签'), () => open(item.id)],
+      [t('复制请求'), () => read(item.id, data => copyText(JSON.stringify(data.request, null, 2)))],
       null,
       ...moveCommands(view, row.collectionNode),
       null,
-      ['重命名', () => rename(item)],
-      ['删除 API', () => remove(label, 'remove_request', item.id)],
+      [t('重命名'), () => rename(item)],
+      [t('删除 API'), () => remove(label, 'remove_request', item.id)],
     ]);
     return row;
   }
@@ -562,7 +562,7 @@ function initializeCollections() {
       drawDirectories();
     });
     toggle.className = 'collection-disclosure';
-    toggle.title = (expanded ? '折叠' : '展开') + '「' + folder.name + '」';
+    toggle.title = (expanded ? t('折叠') : t('展开')) + '「' + folder.name + '」';
     toggle.setAttribute('aria-label', toggle.title);
     toggle.dataset.collectionControl = 'expand:' + folder.id;
     toggle.disabled = !canExpand || searching;
@@ -579,7 +579,7 @@ function initializeCollections() {
     icon.setAttribute('aria-hidden', 'true');
     name.append(icon, make('span', folder.name), make('span', '(' + count + ')', 'collection-count'));
     row.append(toggle, name);
-    attachMenu(view, row, name, '「' + folder.name + '」的集合操作', () => folderCommands(view, folder, count, row.collectionNode));
+    attachMenu(view, row, name, '「' + folder.name + t('」的集合操作'), () => folderCommands(view, folder, count, row.collectionNode));
     group.append(row);
     if (canExpand && expanded) {
       const children = make('div', '', 'collection-children');
@@ -706,12 +706,12 @@ function initializeCollections() {
     const scroll = items.scrollTop;
     if (search.value !== searchText) search.value = searchText;
     items.replaceChildren();
-    if (!index) return items.append(make('p', '正在读取…', 'muted'));
+    if (!index) return items.append(make('p', t('正在读取…'), 'muted'));
     const branches = collectionTree(index.folders, searchText.trim().toLowerCase());
     for (const branch of branches) items.append(renderBranch(view, branch));
     if (!branches.length) {
-      items.append(make('p', searchText ? '没有匹配的集合或请求' : '暂无集合', 'muted'));
-      if (searchText) items.append(workspaceButton('清除搜索', () => {
+      items.append(make('p', searchText ? t('没有匹配的集合或请求') : t('暂无集合'), 'muted'));
+      if (searchText) items.append(workspaceButton(t('清除搜索'), () => {
         searchText = '';
         drawDirectories();
         search.focus();
@@ -741,7 +741,7 @@ function initializeCollections() {
       const header = make('header', '', 'collection-sidebar-header');
       const search = make('input');
       search.type = 'search';
-      search.placeholder = '搜索集合、文件夹和请求';
+      search.placeholder = t('搜索集合、文件夹和请求');
       search.setAttribute('aria-label', search.placeholder);
       search.addEventListener('input', () => {
         searchText = search.value;
@@ -749,19 +749,19 @@ function initializeCollections() {
       });
       const items = make('div', '', 'collection-tree');
       items.setAttribute('role', 'group');
-      items.setAttribute('aria-label', '集合目录');
+      items.setAttribute('aria-label', t('集合目录'));
       view = {target: sidebar, items, search};
       attachCollectionDrag(view);
-      const more = workspaceIconButton('更多集合操作', '\ue5d3', event => ruleTreeMenu(view, event, [
-        ['集合总览', () => openWorkbenchTab('page', 'collections')],
-        ['从剪贴板导入', () => action('import-clipboard')],
-        ['导入工作区…', () => transferWorkspace(true)],
-        ['导出工作区…', () => transferWorkspace(false)],
+      const more = workspaceIconButton(t('更多集合操作'), '\ue5d3', event => ruleTreeMenu(view, event, [
+        [t('集合总览'), () => openWorkbenchTab('page', 'collections')],
+        [t('从剪贴板导入'), () => action('import-clipboard')],
+        [t('导入工作区…'), () => transferWorkspace(true)],
+        [t('导出工作区…'), () => transferWorkspace(false)],
       ]));
       more.setAttribute('aria-haspopup', 'menu');
       more.setAttribute('aria-expanded', 'false');
-      header.append(make('strong', '集合'), workspaceIconButton('新建集合', '\ue2cc', () => nameFolder()),
-        workspaceIconButton('导入集合', '\ue890', openCollectionImport), more);
+      header.append(make('strong', t('集合')), workspaceIconButton(t('新建集合'), '\ue2cc', () => nameFolder()),
+        workspaceIconButton(t('导入集合'), '\ue890', openCollectionImport), more);
       sidebar.replaceChildren(header, search, items);
       directoryViews.set(sidebar, view);
     }
@@ -773,11 +773,11 @@ function initializeCollections() {
     if (kind === 'environments') {
       const focused = sidebar.contains(document.activeElement) ? document.activeElement : null;
       const header = make('header', '', 'collection-sidebar-header');
-      const create = workspaceIconButton('新建环境', '\ue145', () => openEnvironment());
-      header.append(make('strong', '环境变量'), create);
+      const create = workspaceIconButton(t('新建环境'), '\ue145', () => openEnvironment());
+      header.append(make('strong', t('环境变量')), create);
       const list = make('div', '', 'navigation-environments');
       if (!index?.environments.length) {
-        list.append(make('p', index ? '暂无环境变量' : '正在读取…', 'muted'));
+        list.append(make('p', index ? t('暂无环境变量') : t('正在读取…'), 'muted'));
       }
       for (const environment of index?.environments ?? []) {
         const row = make('div', '', 'sidebar-workspace-row');
@@ -796,7 +796,7 @@ function initializeCollections() {
           select.type = 'checkbox';
           select.checked = active;
           select.dataset.environmentChoice = id;
-          select.setAttribute('aria-label', '激活 ' + environment.name);
+          select.setAttribute('aria-label', t('激活 ') + environment.name);
           select.addEventListener('click', event => {
             event.preventDefault();
             activate();
@@ -815,8 +815,8 @@ function initializeCollections() {
         }
         const rename = () => {
           const form = make('div', '', 'workspace-editor');
-          const input = networkInput(form, '名称', environment.name);
-          dialog('重命名环境', form, () => request({type: 'rename_environment', id, name: input.value}, () => {
+          const input = networkInput(form, t('名称'), environment.name);
+          dialog(t('重命名环境'), form, () => request({type: 'rename_environment', id, name: input.value}, () => {
             const panel = tabPanels.get('item:environments:' + id);
             if (panel) {
               navigationDocuments.get('environments:' + id).title = input.value.trim();
@@ -828,11 +828,11 @@ function initializeCollections() {
           input.select();
         };
         row.oncontextmenu = event => ruleTreeMenu({target: sidebar}, event, [
-          ...fixed ? [] : [[active ? '取消激活' : '激活', activate], null],
-          ['复制', () => request({type: 'copy_environment', id})],
-          ['导出', () => request({type: 'export_environment', id})], null,
-          ['重命名', rename, fixed || tabPanels.get('item:environments:' + id)?.dataset.dirty === 'true'],
-          ['删除', () => remove(environment.name, 'remove_environment', id), fixed],
+          ...fixed ? [] : [[active ? t('取消激活') : t('激活'), activate], null],
+          [t('复制'), () => request({type: 'copy_environment', id})],
+          [t('导出'), () => request({type: 'export_environment', id})], null,
+          [t('重命名'), rename, fixed || tabPanels.get('item:environments:' + id)?.dataset.dirty === 'true'],
+          [t('删除'), () => remove(environment.name, 'remove_environment', id), fixed],
         ], name);
         list.append(row);
       }

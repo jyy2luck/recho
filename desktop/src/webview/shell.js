@@ -1,31 +1,31 @@
 const isMac = /^Mac/.test(navigator.platform);
 const shortcutLabel = key => (isMac ? '⌘' : 'Ctrl+') + key;
 document.querySelector('.capture-toolbar [data-action="clear"]').title =
-  '清空捕获 (' + (isMac ? '⇧⌘R' : 'Ctrl+Shift+R') + ')';
+  t('清空捕获 (') + (isMac ? '⇧⌘R' : 'Ctrl+Shift+R') + ')';
 let currentDocument;
 const byId = id => (id === 'workspace-page' && currentDocument) || document.getElementById(id);
-const pageNames = { capture: '工作区', collections: '集合', environments: '环境变量', history: '全部历史', rules: '规则', settings: '设置' };
+const pageNames = { capture: t('工作区'), collections: t('集合'), environments: t('环境变量'), history: t('全部历史'), rules: t('规则'), settings: t('设置') };
 const quickGroups = [
   ['protocol', ['HTTP', 'HTTPS', 'WebSocket', 'SSE']],
   ['version', ['HTTP1', 'HTTP2', 'HTTP3']],
-  ['content', [['json', 'JSON'], ['xml', 'XML'], ['text/plain', '文本'], ['html', 'HTML'], ['javascript', 'JS'], ['image/', '图片'], ['video/', '媒体'], ['binary', '二进制']]],
+  ['content', [['json', 'JSON'], ['xml', 'XML'], ['text/plain', t('文本')], ['html', 'HTML'], ['javascript', 'JS'], ['image/', t('图片')], ['video/', t('媒体')], ['binary', t('二进制')]]],
   ['status', ['1xx', '2xx', '3xx', '4xx', '5xx']],
 ];
 const saveModeButton = byId('save-mode');
 const liveLimit = byId('live-limit');
 const saveInterval = byId('save-interval');
 const historyRetention = byId('history-retention');
-for (const limit of captureLimits) liveLimit.add(new Option(limit + ' 条', limit));
-for (const seconds of captureIntervals) saveInterval.add(new Option(seconds + ' 秒', seconds));
+for (const limit of captureLimits) liveLimit.add(new Option(limit + t(' 条'), limit));
+for (const seconds of captureIntervals) saveInterval.add(new Option(seconds + t(' 秒'), seconds));
 const quick = {};
-const groups = new Map([['default', { name: '调试', rows: new Map(), paths: new Map() }]]);
+const groups = new Map([['default', { name: t('调试'), rows: new Map(), paths: new Map() }]]);
 const history = { request: 0, date: null, offset: 0, days: [], hasMore: false, loading: false, deleting: false, tabs: new Map(), selected: new Set(), anchor: null };
 let page = 'capture';
 let status;
 let activeGroup = 'default';
 let selectedCount = 0;
 let protectedCaptures = new Set();
-const captureFacets = [['devices', '设备'], ['apps', '应用程序'], ['hosts', '域名']];
+const captureFacets = [['devices', t('设备')], ['apps', t('应用程序')], ['hosts', t('域名')]];
 const facetFilters = {devices: new Set(), apps: new Set(), hosts: new Set()};
 let sidebarVisible = true;
 let inspectorVisible = false;
@@ -59,7 +59,7 @@ function button(label, action, value) {
 const captureTabMenu = make('div', '', 'menu-items capture-tab-menu');
 captureTabMenu.hidden = true;
 captureTabMenu.setAttribute('role', 'menu');
-captureTabMenu.setAttribute('aria-label', '标签操作');
+captureTabMenu.setAttribute('aria-label', t('标签操作'));
 document.body.append(captureTabMenu);
 let captureTabMenuAnchor;
 
@@ -73,14 +73,14 @@ function openCaptureTabMenu(tab, x, y) {
   const key = tab.dataset.value;
   const [kind, id] = readTab(key);
   const target = 1 - tabs.groupOf(key);
-  const move = button(target === 1 ? '移到右侧' : '移到左侧', 'move-workbench-tab', key);
+  const move = button(target === 1 ? t('移到右侧') : t('移到左侧'), 'move-workbench-tab', key);
   move.disabled = !tabs.canMove(key, target);
   const items = [move];
   if (kind === 'capture') {
-    const rename = button('重命名标签', 'rename-group', id);
+    const rename = button(t('重命名标签'), 'rename-group', id);
     rename.disabled = key === defaultTab;
-    const clear = button('清空捕获', 'clear-group', id);
-    const exportHar = button('导出此会话 HAR', 'export-group-har', id);
+    const clear = button(t('清空捕获'), 'clear-group', id);
+    const exportHar = button(t('导出此会话 HAR'), 'export-group-har', id);
     clear.disabled = !status;
     exportHar.disabled = ![...ensureGroup(id).rows.values()].some(row => !row.incognito);
     items.push(rename, exportHar, clear);
@@ -253,7 +253,7 @@ for (const type of ['dragover', 'drop']) {
     }
   });
 }
-function dialog(title, content, confirm, label = '确定', {danger = false, primary = false} = {}) {
+function dialog(title, content, confirm, label = t('确定'), {danger = false, primary = false} = {}) {
   const modal = byId('shell-dialog');
   if (modal.open) modal.close();
   byId('shell-dialog-title').textContent = title;
@@ -266,7 +266,7 @@ function dialog(title, content, confirm, label = '确定', {danger = false, prim
   submit.classList.toggle('button-primary', primary);
   submit.disabled = false;
   for (const control of modal.querySelectorAll('[data-dialog-close]')) control.disabled = false;
-  dismiss.textContent = confirm ? '取消' : '关闭';
+  dismiss.textContent = confirm ? t('取消') : t('关闭');
   modal.returnValue = '';
   confirmDialog = confirm;
   modal.showModal();
@@ -290,8 +290,8 @@ for (const modal of document.querySelectorAll('dialog')) {
   const heading = modal.querySelector('header');
   const resizeHandle = make('button', '', 'resize-grip');
   resizeHandle.type = 'button';
-  resizeHandle.setAttribute('aria-label', '调整弹窗大小');
-  resizeHandle.title = '拖动或用方向键调整弹窗大小';
+  resizeHandle.setAttribute('aria-label', t('调整弹窗大小'));
+  resizeHandle.title = t('拖动或用方向键调整弹窗大小');
   modal.append(resizeHandle);
   let x = 0, y = 0, drag, resizeDrag, backdropPress;
   function positionModal(left, top) {
@@ -374,7 +374,7 @@ const captures = initializeCaptures({
   },
   onCount(visible, total, count, matches, selection) {
     selectedCount = count;
-    byId('status-count').textContent = `共 ${visible} 项 · 已选择 ${count}`;
+    byId('status-count').textContent = t`共 ${visible} 项 · 已选择 ${count}`;
     const next = new Set(page === 'capture' ? [...matches, ...selection] : []);
     if (next.size !== protectedCaptures.size || [...next].some(id => !protectedCaptures.has(id))) {
       protectedCaptures = next;
@@ -437,7 +437,7 @@ function setThemePreference(key, value) {
 
 function updatePaneToggle(id, label, expanded) {
   const toggle = byId(id);
-  toggle.title = `${expanded ? '收起' : '展开'}${label}`;
+  toggle.title = `${expanded ? t('收起') : t('展开')}${label}`;
   toggle.setAttribute('aria-label', toggle.title);
   toggle.setAttribute('aria-expanded', expanded);
   toggle.previousElementSibling.hidden = !expanded;
@@ -449,7 +449,7 @@ function setInspector(visible) {
   inspectorVisible = visible;
   byId('capture-split').classList.toggle('with-detail', visible);
   byId('detail').hidden = !visible;
-  updatePaneToggle('detail-toggle', '详情面板', visible);
+  updatePaneToggle('detail-toggle', t('详情面板'), visible);
   if (visible) detail.setVisible(true);
   if (restoreFocus) byId('capture-grid').focus({ preventScroll: true });
 }
@@ -510,16 +510,16 @@ function setDetailPosition(position) {
 }
 function updateSidebarVisibility() {
   byId('workbench').classList.toggle('sidebar-collapsed', !sidebarVisible);
-  updatePaneToggle('sidebar-toggle', '侧边栏', sidebarVisible);
+  updatePaneToggle('sidebar-toggle', t('侧边栏'), sidebarVisible);
   for (const control of document.querySelectorAll('[data-action="sidebar"]:not(#sidebar-toggle)')) control.setAttribute('aria-pressed', sidebarVisible);
   syncNativeMenu();
 }
 
 const newTabItems = [
-  ['new-request', '新建 HTTP'], ['new-raw', '新建 HTTP 报文'],
-  ['new-websocket', '新建 WebSocket'], ['new-grpc', '新建 gRPC'],
-  ['protobuf', 'Protobuf 规范'], ['new-group', '新建临时捕获'],
-  ['import-clipboard', '从剪贴板导入'],
+  ['new-request', t('新建 HTTP')], ['new-raw', t('新建 HTTP 报文')],
+  ['new-websocket', t('新建 WebSocket')], ['new-grpc', t('新建 gRPC')],
+  ['protobuf', t('Protobuf 规范')], ['new-group', t('新建临时捕获')],
+  ['import-clipboard', t('从剪贴板导入')],
 ];
 const tabs = createTabLayout();
 const tabPanels = new Map();
@@ -590,10 +590,10 @@ function tabTitle(key) {
     const group = ensureGroup(id);
     return [group.name, group.rows.size];
   }
-  if (kind === 'history') return [id || '全部历史', undefined, false, collectionPreviews.has(key), 'history'];
+  if (kind === 'history') return [id || t('全部历史'), undefined, false, collectionPreviews.has(key), 'history'];
   if (kind === 'composer') {
     const entry = records.entries().find(entry => entry.id === id);
-    return [entry?.title || '未命名', undefined, entry?.unsaved, entry?.preview, entry?.collectionId ? 'collections' : undefined];
+    return [entry?.title || t('未命名'), undefined, entry?.unsaved, entry?.preview, entry?.collectionId ? 'collections' : undefined];
   }
   if (kind === 'collection') return [collections.folder(id)?.name ?? id.split('/').at(-1), undefined, false, collectionPreviews.has(key), 'collections'];
   if (kind === 'item') {
@@ -601,7 +601,7 @@ function tabTitle(key) {
     const dirty = ruleDrafts.has(document?.entryId) || tabPanels.get(key)?.dataset.dirty === 'true';
     return [document?.title, undefined, dirty, collectionPreviews.has(key), document?.navigation];
   }
-  if (kind === 'library') return ['书签与对比池'];
+  if (kind === 'library') return [t('书签与对比池')];
   return [pageNames[id]];
 }
 
@@ -613,7 +613,7 @@ function setCaptureTabCount(tab, count) {
   const counter = tab.querySelector('.tab-count');
   const full = String(count);
   if (counter.title === full) return;
-  counter.textContent = count < 10_000 ? `(${full})` : '(1万+)';
+  counter.textContent = count < 10_000 ? `(${full})` : t('(1万+)');
   counter.title = full;
   tab.setAttribute('aria-label', `${tab.dataset.title} (${full})`);
 }
@@ -665,12 +665,12 @@ function drawWorkbenchTabs() {
       if (kind === 'capture') control.addEventListener('dblclick', () => renameGroup(id));
       if (preview) control.addEventListener('dblclick', () => pinWorkbenchTab(key));
       row.append(control);
-      if (unsaved) control.setAttribute('aria-label', `${title}，未保存`);
-      else if (preview) control.setAttribute('aria-label', `${title}，预览`);
+      if (unsaved) control.setAttribute('aria-label', t`${title}，未保存`);
+      else if (preview) control.setAttribute('aria-label', t`${title}，预览`);
       if (key !== defaultTab) {
         const close = button('', 'close-workbench-tab', key);
         close.className = 'workbench-tab-close';
-        close.title = `关闭 ${title}`;
+        close.title = t`关闭 ${title}`;
         close.setAttribute('aria-label', close.title);
         row.append(close);
       }
@@ -742,7 +742,7 @@ function updateCollectionSidebar(host, key, pane) {
   if (!sidebar) {
     sidebar = make('aside', '', 'document-sidebar collection-sidebar');
     sidebar.dataset.kind = 'collections';
-    sidebar.setAttribute('aria-label', '集合目录');
+    sidebar.setAttribute('aria-label', t('集合目录'));
     host.prepend(sidebar);
     collectionSidebars[pane] = sidebar;
     collections.render(sidebar, 'collections');
@@ -899,17 +899,17 @@ function closeWorkbenchTab(key) {
   };
   const rule = [...ruleViews].find(view => view.target === tabPanels.get(key));
   if (tabPanels.get(key)?.environmentEditor && tabTitle(key)[2]) {
-    dialog('放弃修改？', make('p', '关闭后将丢失未保存的环境修改。'), close, '放弃', {danger: true});
+    dialog(t('放弃修改？'), make('p', t('关闭后将丢失未保存的环境修改。')), close, t('放弃'), {danger: true});
   } else if (rule && (ruleDrafts.has(rule.selected) || (rule.part === 'templates' && rule.dirty))) {
     if (rule.busy) return;
     const entry = rule.selected;
     const content = make('div', '', 'workspace-toolbar');
-    content.append(make('p', '不保存将丢失当前修改。'), workspaceButton('不保存', () => {
+    content.append(make('p', t('不保存将丢失当前修改。')), workspaceButton(t('不保存'), () => {
       ruleModal.close();
       if (rule.part !== 'templates') discardRuleDraft(rule, entry);
       close();
     }));
-    dialog('保存对「' + tabTitle(key)[0] + '」的修改？', content, () => {
+    dialog(t('保存对「') + tabTitle(key)[0] + t('」的修改？'), content, () => {
       ruleModal.close();
       if (rule.part === 'templates') {
         rule.editor.ruleSave(close);
@@ -920,7 +920,7 @@ function closeWorkbenchTab(key) {
         close();
       });
       return false;
-    }, '保存', {primary: true});
+    }, t('保存'), {primary: true});
   } else if (rule?.dirty || rule?.busy) withRuleConfirmation(rule, close);
   else close();
 }
@@ -977,21 +977,21 @@ layoutRoot.addEventListener('keydown', event => {
 
 function renderMenus() {
   const menus = [
-    ['文件', [...newTabItems, ['import-har', '导入 HAR / Charles…'], ['export-har', '导出所选 HAR…'], ['save-tab', '保存'], ['close-tab', '关闭标签'], ['exit', '退出']]],
-    ['编辑', [['copy-url', '复制所选 URL']]],
-    ['视图', ['capture', ...Object.keys(navigationEntries), 'settings'].map(id => ['page', navigationEntries[id]?.[0] ?? pageNames[id], id]).concat([['sidebar', '显示侧边栏']])],
-    ['工具', [['library', '书签与对比池'], ['proxy_terminal', '代理终端'], ['codec', '编码与格式化'], ['mcp', 'MCP'], ['tokens', '访问令牌']]],
-    ['调试', [['capture', '开始／停止调试'], ['clear', '清空捕获'], ['capture-settings', '抓包与存储'],
-      ['highlights', '自动高亮'], ['breakpoint', '断点'], ['report_server', '报告服务器']]],
-    ['代理', [['connection', '连接设置'], ['system-proxy', '系统代理'], ['restore-proxy', '恢复系统代理'],
-      ...[['http', 'HTTP'], ['https', 'HTTPS'], ['socks', 'SOCKS5'], ['auto', '随调试启动启用系统代理']].map(([key, label]) => ['proxy-preference', label, key]),
-      ['ssl', 'SSL 配置'], ['upstream_tls', '上游 TLS 证书'], ['access', '访问控制'], ['upstream', '二级代理'],
-      ['gateway', '网关'], ['mirror', '镜像'], ['reverse', '反向代理'], ['network_condition', '网络环境']]],
-    ['证书', [['certificate', '查看 CA 证书', 'details'], ['certificate', '安装 CA 证书到本机'],
-      ['certificate-device', '安装 CA 证书到 Android 设备', 'android'], ['certificate-device', '安装 CA 证书到 iOS 设备', 'ios'],
-      ['certificate-device', '安装 CA 证书到 Firefox', 'firefox'], ['certificate-device', '安装 CA 证书到 Java VM', 'java'],
-      ['certificate-device', '使用 Magisk 安装 CA 证书', 'magisk'], ['export-ca', '导出 CA 证书']]],
-    ['帮助', [['about', '关于 recho']]],
+    [t('文件'), [...newTabItems, ['import-har', t('导入 HAR / Charles…')], ['export-har', t('导出所选 HAR…')], ['save-tab', t('保存')], ['close-tab', t('关闭标签')], ['exit', t('退出')]]],
+    [t('编辑'), [['copy-url', t('复制所选 URL')]]],
+    [t('视图'), ['capture', ...Object.keys(navigationEntries), 'settings'].map(id => ['page', navigationEntries[id]?.[0] ?? pageNames[id], id]).concat([['sidebar', t('显示侧边栏')]])],
+    [t('工具'), [['library', t('书签与对比池')], ['proxy_terminal', t('代理终端')], ['codec', t('编码与格式化')], ['mcp', 'MCP'], ['tokens', t('访问令牌')]]],
+    [t('调试'), [['capture', t('开始／停止调试')], ['clear', t('清空捕获')], ['capture-settings', t('抓包与存储')],
+      ['highlights', t('自动高亮')], ['breakpoint', t('断点')], ['report_server', t('报告服务器')]]],
+    [t('代理'), [['connection', t('连接设置')], ['system-proxy', t('系统代理')], ['restore-proxy', t('恢复系统代理')],
+      ...[['http', 'HTTP'], ['https', 'HTTPS'], ['socks', 'SOCKS5'], ['auto', t('随调试启动启用系统代理')]].map(([key, label]) => ['proxy-preference', label, key]),
+      ['ssl', t('SSL 配置')], ['upstream_tls', t('上游 TLS 证书')], ['access', t('访问控制')], ['upstream', t('二级代理')],
+      ['gateway', t('网关')], ['mirror', t('镜像')], ['reverse', t('反向代理')], ['network_condition', t('网络环境')]]],
+    [t('证书'), [['certificate', t('查看 CA 证书'), 'details'], ['certificate', t('安装 CA 证书到本机')],
+      ['certificate-device', t('安装 CA 证书到 Android 设备'), 'android'], ['certificate-device', t('安装 CA 证书到 iOS 设备'), 'ios'],
+      ['certificate-device', t('安装 CA 证书到 Firefox'), 'firefox'], ['certificate-device', t('安装 CA 证书到 Java VM'), 'java'],
+      ['certificate-device', t('使用 Magisk 安装 CA 证书'), 'magisk'], ['export-ca', t('导出 CA 证书')]]],
+    [t('帮助'), [['about', t('关于 recho')]]],
   ];
   for (const additions of document.querySelectorAll('#workbench-new .menu-items, #workbench-new-right .menu-items')) {
     for (const [id, label] of newTabItems) additions.append(button(label, id));
@@ -1073,20 +1073,20 @@ function renderQuickFilters() {
     }
     root.append(group);
   }
-  if (page === 'capture' && status?.enabled_list_filters?.length) root.append(make('span', `MCP 筛选 (${status.enabled_list_filters.length})`, 'muted'));
+  if (page === 'capture' && status?.enabled_list_filters?.length) root.append(make('span', t`MCP 筛选 (${status.enabled_list_filters.length})`, 'muted'));
 }
 const conditionFields = [
-  ['All', '全部'], ['Url', 'URL'], ['Method', '方法'], ['RequestType', '请求类型'],
-  ['RequestHeaders', '请求头'], ['RequestBody', '请求体'], ['ResponseType', '响应类型'],
-  ['ResponseHeaders', '响应头'], ['ResponseBody', '响应体'], ['Status', '状态码'],
-  ['Server', '服务器地址'], ['Client', '客户端地址'], ['Highlight', '高亮'],
-  ['Interceptor', '拦截器'], ['Notes', '备注'], ['Console', '控制台'], ['Host', '域名'],
-  ['Path', '路径'], ['Application', '应用程序'],
+  ['All', t('全部')], ['Url', 'URL'], ['Method', t('方法')], ['RequestType', t('请求类型')],
+  ['RequestHeaders', t('请求头')], ['RequestBody', t('请求体')], ['ResponseType', t('响应类型')],
+  ['ResponseHeaders', t('响应头')], ['ResponseBody', t('响应体')], ['Status', t('状态码')],
+  ['Server', t('服务器地址')], ['Client', t('客户端地址')], ['Highlight', t('高亮')],
+  ['Interceptor', t('拦截器')], ['Notes', t('备注')], ['Console', t('控制台')], ['Host', t('域名')],
+  ['Path', t('路径')], ['Application', t('应用程序')],
 ];
 const conditionOperators = [
-  ['Contains', '包含'], ['NotContains', '不包含'], ['Equal', '等于'], ['NotEqual', '不等于'],
-  ['Starts', '开始于'], ['Ends', '结束于'], ['Wildcard', '匹配通配符'], ['NotWildcard', '不匹配通配符'],
-  ['Regex', '匹配正则'], ['NotRegex', '不匹配正则'],
+  ['Contains', t('包含')], ['NotContains', t('不包含')], ['Equal', t('等于')], ['NotEqual', t('不等于')],
+  ['Starts', t('开始于')], ['Ends', t('结束于')], ['Wildcard', t('匹配通配符')], ['NotWildcard', t('不匹配通配符')],
+  ['Regex', t('匹配正则')], ['NotRegex', t('不匹配正则')],
 ];
 function conditionToggle(name, label, checked = false) {
   const container = make('label', label);
@@ -1135,7 +1135,7 @@ function conditionRowsFull() {
   return byId('condition-list').querySelectorAll('.condition').length >= maxConditionRows;
 }
 function conditionHandle(row) {
-  const handle = conditionButton('拖到组标题中间移入，上下键排序，左右方向键移出或移入', '\ue945', () => {});
+  const handle = conditionButton(t('拖到组标题中间移入，上下键排序，左右方向键移出或移入'), '\ue945', () => {});
   handle.classList.add('condition-handle');
   handle.draggable = true;
   function move(before, parent = row.parentElement) {
@@ -1216,15 +1216,15 @@ function addConditionGroup(parent, conditions) {
   const nested = parent.matches('.condition-group');
   parent.append(group);
   const header = make('div', '', 'condition-group-header');
-  const mode = selectOptions([['And', '全部满足 (AND)'], ['Or', '任一满足 (OR)']], conditions.any ? 'Or' : 'And');
-  mode.setAttribute('aria-label', '分组匹配方式');
-  const add = conditionButton('添加条件', '\ue145', () => {
+  const mode = selectOptions([['And', t('全部满足 (AND)')], ['Or', t('任一满足 (OR)')]], conditions.any ? 'Or' : 'And');
+  mode.setAttribute('aria-label', t('分组匹配方式'));
+  const add = conditionButton(t('添加条件'), '\ue145', () => {
     addCondition(group).focus();
     updateConditionLimit();
     applyFilters();
   });
   add.classList.add('condition-add');
-  const addGroup = conditionButton('添加条件组', '\ue145', () => {
+  const addGroup = conditionButton(t('添加条件组'), '\ue145', () => {
     const child = addConditionGroup(group, { any: false, items: [] });
     if (conditionRowsFull()) child.querySelector('select').focus();
     else addCondition(child).focus();
@@ -1234,7 +1234,7 @@ function addConditionGroup(parent, conditions) {
   addGroup.classList.add('condition-add-group');
   if (nested) header.append(conditionHandle(group));
   header.append(mode, add, addGroup);
-  if (nested) header.append(conditionButton('解除分组', '\ue236', () => {
+  if (nested) header.append(conditionButton(t('解除分组'), '\ue236', () => {
     const owner = group.parentElement;
     const ownerMode = owner.firstElementChild.querySelector('select');
     if (owner.childElementCount === 2) ownerMode.value = mode.value;
@@ -1243,7 +1243,7 @@ function addConditionGroup(parent, conditions) {
     ownerMode.focus();
     applyFilters();
   }));
-  if (nested) header.append(conditionButton('删除条件组', '\ue872', () => {
+  if (nested) header.append(conditionButton(t('删除条件组'), '\ue872', () => {
     const parent = group.parentElement;
     group.remove();
     updateConditionLimit();
@@ -1261,21 +1261,21 @@ function addCondition(group, item = {}) {
   const line = make('div', '', 'condition');
   const field = selectOptions(conditionFields, item.field);
   field.name = 'field';
-  field.setAttribute('aria-label', '字段');
+  field.setAttribute('aria-label', t('字段'));
   const operator = selectOptions(conditionOperators, item.operator);
   operator.name = 'operator';
-  operator.setAttribute('aria-label', '匹配方式');
+  operator.setAttribute('aria-label', t('匹配方式'));
   const value = make('input');
   value.name = 'value';
   value.maxLength = 1000;
-  value.placeholder = '匹配内容';
+  value.placeholder = t('匹配内容');
   value.value = item.values?.join(', ') || item.value || '';
   if (item.values?.length) {
     value.dataset.values = JSON.stringify(item.values);
     value.addEventListener('input', () => delete value.dataset.values, { once: true });
   }
-  value.setAttribute('aria-label', '匹配内容');
-  const deep = conditionToggle('deep', '深入', item.deep);
+  value.setAttribute('aria-label', t('匹配内容'));
+  const deep = conditionToggle('deep', t('深入'), item.deep);
   const deepInput = deep.firstElementChild;
   function updateField() {
     deepInput.disabled = field.value !== 'All';
@@ -1283,7 +1283,7 @@ function addCondition(group, item = {}) {
   }
   field.addEventListener('input', updateField);
   updateField();
-  const groupNext = conditionButton('与下一条成组', '{', () => {
+  const groupNext = conditionButton(t('与下一条成组'), '{', () => {
     const owner = line.parentElement;
     const next = line.nextElementSibling;
     const child = addConditionGroup(owner, { any: false, items: [] });
@@ -1294,7 +1294,7 @@ function addCondition(group, item = {}) {
     applyFilters();
   });
   groupNext.classList.add('condition-group-next');
-  const remove = conditionButton('删除条件', '\ue872', () => {
+  const remove = conditionButton(t('删除条件'), '\ue872', () => {
     const owner = line.parentElement;
     line.remove();
     updateConditionLimit();
@@ -1302,10 +1302,10 @@ function addCondition(group, item = {}) {
     applyFilters();
   });
   const enable = conditionToggle('enabled', '', item.enabled ?? true);
-  enable.title = '启用条件';
+  enable.title = t('启用条件');
   enable.firstElementChild.setAttribute('aria-label', enable.title);
   const actions = make('div', '', 'condition-actions');
-  actions.append(conditionToggle('sensitive', '区分大小写', item.sensitive), deep, groupNext, remove);
+  actions.append(conditionToggle('sensitive', t('区分大小写'), item.sensitive), deep, groupNext, remove);
   line.append(conditionHandle(line), enable, field, operator, value, actions);
   group.append(line);
   return value;
@@ -1478,8 +1478,8 @@ function renameGroup(id) {
   const name = make('input');
   name.value = group.name;
   name.maxLength = 80;
-  name.setAttribute('aria-label', '调试会话名称');
-  dialog('重命名调试标签', name, () => {
+  name.setAttribute('aria-label', t('调试会话名称'));
+  dialog(t('重命名调试标签'), name, () => {
     if (!name.value.trim()) return false;
     group.name = name.value.trim();
     renderTabs();
@@ -1488,7 +1488,7 @@ function renameGroup(id) {
   name.select();
 }
 function ensureGroup(id) {
-  if (!groups.has(id)) groups.set(id, { name: `调试 ${groups.size + 1}`, rows: new Map(), paths: new Map() });
+  if (!groups.has(id)) groups.set(id, { name: t`调试 ${groups.size + 1}`, rows: new Map(), paths: new Map() });
   return groups.get(id);
 }
 function newGroup() {
@@ -1561,11 +1561,11 @@ function renderSidebar() {
     const search = make('input');
     search.id = 'capture-sidebar-search';
     search.type = 'search';
-    search.placeholder = '搜索设备、应用程序和域名';
+    search.placeholder = t('搜索设备、应用程序和域名');
     search.setAttribute('aria-label', search.placeholder);
     search.addEventListener('input', filterCaptureSidebar);
     sidebar.append(search);
-    for (const [id, label] of [...captureFacets, ['paths', '路径']]) {
+    for (const [id, label] of [...captureFacets, ['paths', t('路径')]]) {
       const items = make('div', '', 'side-items');
       items.id = id;
       const facet = section(label, items);
@@ -1578,7 +1578,7 @@ function renderSidebar() {
       const wrapper = make('div', '', 'capture-facet');
       const count = button('', 'clear-facet', id);
       count.id = id + '-selection-count';
-      count.title = '清空' + label + '选择';
+      count.title = t('清空') + label + t('选择');
       wrapper.append(count, facet);
       sidebar.append(wrapper);
     }
@@ -1587,15 +1587,15 @@ function renderSidebar() {
     const dates = make('div', '', 'side-items');
     dates.id = 'history-dates';
     dates.tabIndex = 0;
-    dates.append(button('删除所选', 'history-delete-dates'), button('全部日期', 'history-date'));
+    dates.append(button(t('删除所选'), 'history-delete-dates'), button(t('全部日期'), 'history-date'));
     for (const day of history.days) {
       const row = make('div', '', 'history-date');
       const remove = button('×', 'history-delete-date', day.date);
-      remove.title = `删除 ${day.date} 的记录`;
+      remove.title = t`删除 ${day.date} 的记录`;
       row.append(button(`${day.date}  (${day.total})`, 'history-date', day.date), remove);
       dates.append(row);
     }
-    sidebar.append(section('日期', dates));
+    sidebar.append(section(t('日期'), dates));
     renderHistoryDateSelection();
   } else if (page === 'collections' || page === 'environments') {
     const catalog = make('div');
@@ -1661,7 +1661,7 @@ function selectCapturePath(filters, path, checked) {
 }
 function captureDevice(row) {
   const ip = row.client_ip;
-  return ip === '::1' || ip?.startsWith('127.') || (ip && ip === status?.host) ? '本机' : ip;
+  return ip === '::1' || ip?.startsWith('127.') || (ip && ip === status?.host) ? t('本机') : ip;
 }
 function matchesFacet(id, value) {
   return !facetFilters[id].size || facetFilters[id].has(value);
@@ -1698,7 +1698,7 @@ function renderPathTree(root, group) {
         function pathControl(control) {
           control.dataset.path = path;
           control.title = title;
-          control.setAttribute('aria-label', `路径 ${title}`);
+          control.setAttribute('aria-label', t`路径 ${title}`);
           const showMenu = (x, y) => {
             const ids = entries.flatMap(([, records]) => records.map(row => row.id));
             captures.openPathMenu(ids, x, y, control);
@@ -1718,7 +1718,7 @@ function renderPathTree(root, group) {
           const choice = make('input');
           choice.type = 'checkbox';
           choice.dataset.path = path;
-          choice.title = `筛选路径 ${title}`;
+          choice.title = t`筛选路径 ${title}`;
           choice.setAttribute('aria-label', choice.title);
           choice.addEventListener('change', () => {
             selectCapturePath(filters, path, choice.checked);
@@ -1777,7 +1777,7 @@ function renderFacetCount(id, label, total) {
   const count = byId(id + '-selection-count');
   count.hidden = !total;
   count.textContent = total;
-  count.setAttribute('aria-label', `已选 ${total} 个${label}，清空选择`);
+  count.setAttribute('aria-label', t`已选 ${total} 个${label}，清空选择`);
 }
 function filterCaptureSidebar() {
   const search = byId('capture-sidebar-search');
@@ -1819,7 +1819,7 @@ function renderFacets() {
       const focused = target.contains(document.activeElement) && document.activeElement.closest('.facet-option')?.dataset.value;
       target.dataset.signature = signature;
       target.replaceChildren();
-      if (!values.length && id === 'apps') target.append(make('span', '暂无应用程序', 'muted'));
+      if (!values.length && id === 'apps') target.append(make('span', t('暂无应用程序'), 'muted'));
       for (const value of values) {
         const option = make('label', '', 'facet-option');
         option.dataset.value = value;
@@ -1843,7 +1843,7 @@ function renderFacets() {
     }
   }
   const paths = byId('paths');
-  if (paths) renderFacetCount('paths', '路径', [...group.paths.values()].filter(Boolean).length);
+  if (paths) renderFacetCount('paths', t('路径'), [...group.paths.values()].filter(Boolean).length);
   if (paths?.parentElement.open) renderPathTree(paths, group);
   filterCaptureSidebar();
 }
@@ -1878,7 +1878,7 @@ function updateActions() {
   byId('status-count').hidden = !isTrafficTab(selectedTab());
   const evictions = byId('capture-evictions');
   evictions.hidden = page !== 'capture' || !status?.capture_evictions;
-  if (!evictions.hidden) evictions.textContent = `实时缓冲区已满，已移出 ${status.capture_evictions} 条记录`;
+  if (!evictions.hidden) evictions.textContent = t`实时缓冲区已满，已移出 ${status.capture_evictions} 条记录`;
   secondaryTraffic?.refreshActions();
   syncNativeMenu();
 }
@@ -1898,31 +1898,31 @@ statusProxy.onclick = event => {
       preferredHost = host;
       renderProxy();
     }, false, proxyAddress() === host + ':' + status.port ? '\ue5ca' : '']),
-    null, ['复制代理地址', () => copyText(proxyAddress())],
-    ['修改端口', () => settings.openPort()], ['代理设置', () => settings.open('connection')],
+    null, [t('复制代理地址'), () => copyText(proxyAddress())],
+    [t('修改端口'), () => settings.openPort()], [t('代理设置'), () => settings.open('connection')],
   ]);
 };
 byId('status-ca').onclick = event => ruleTreeMenu(statusView, event, [
-  ['CA 证书 · ' + certificates.trustState(), null, true], null,
-  ['安装到本机', () => certificates.open()],
-  ['安装到 Android 设备', () => certificates.open('android')],
-  ['安装到 iOS 设备', () => certificates.open('ios')],
-  ['更多安装方式', [['Firefox', 'firefox'], ['Java VM', 'java'], ['Magisk', 'magisk']]
+  [t('CA 证书 · ') + certificates.trustState(), null, true], null,
+  [t('安装到本机'), () => certificates.open()],
+  [t('安装到 Android 设备'), () => certificates.open('android')],
+  [t('安装到 iOS 设备'), () => certificates.open('ios')],
+  [t('更多安装方式'), [['Firefox', 'firefox'], ['Java VM', 'java'], ['Magisk', 'magisk']]
     .map(([label, page]) => [label, () => certificates.open(page)])],
-  null, ['查看 CA 证书', () => certificates.open('details')], ['导出 CA 证书', () => certificates.open('exports')],
+  null, [t('查看 CA 证书'), () => certificates.open('details')], [t('导出 CA 证书'), () => certificates.open('exports')],
 ]);
 statusMcp.onclick = event => {
   const endpoint = 'http://127.0.0.1:' + status.port + '/mcp';
   const enabled = status.mcp_enabled;
   ruleTreeMenu(statusView, event, [
     [statusMcp.title, null, true], null,
-    ['复制服务地址', () => copyText(endpoint)],
-    ['复制 MCP 配置（不含令牌）', () => copyText(JSON.stringify({mcpServers: {recho: {
+    [t('复制服务地址'), () => copyText(endpoint)],
+    [t('复制 MCP 配置（不含令牌）'), () => copyText(JSON.stringify({mcpServers: {recho: {
       url: endpoint + '?scope=minimal', headers: {Authorization: 'Bearer <ACCESS_TOKEN>'},
     }}}, null, 2))],
-    ['配置 MCP 客户端', () => mcp.open()], null,
-    [enabled ? '暂停服务（本次运行）' : '启动服务', () => send({type: 'mcp_enabled', enabled: !enabled})],
-    ['MCP 设置', () => mcp.open('service')],
+    [t('配置 MCP 客户端'), () => mcp.open()], null,
+    [enabled ? t('暂停服务（本次运行）') : t('启动服务'), () => send({type: 'mcp_enabled', enabled: !enabled})],
+    [t('MCP 设置'), () => mcp.open('service')],
   ]);
 };
 
@@ -1930,22 +1930,22 @@ function renderProxy() {
   captures.setRunning(status.running);
   secondaryTraffic?.setRunning(status.running);
   const address = byId('address');
-  address.textContent = '代理地址  ' + proxyAddress();
+  address.textContent = t('代理地址  ') + proxyAddress();
   address.title = proxyAddress();
   statusProxy.disabled = statusMcp.disabled = !status.port;
   statusProxy.textContent = proxyAddress();
   statusProxy.dataset.running = status.running;
-  statusProxy.title = (status.running ? '抓包运行中' : '抓包已停止') + (status.system_proxy ? ' · 系统代理已开启' : ' · 系统代理已关闭');
+  statusProxy.title = (status.running ? t('抓包运行中') : t('抓包已停止')) + (status.system_proxy ? t(' · 系统代理已开启') : t(' · 系统代理已关闭'));
   statusMcp.dataset.running = status.mcp_enabled;
-  statusMcp.title = status.mcp_enabled ? 'MCP 服务运行中' : 'MCP 服务已暂停';
+  statusMcp.title = status.mcp_enabled ? t('MCP 服务运行中') : t('MCP 服务已暂停');
   address.dataset.running = status.running;
   byId('proxy-dot').dataset.running = status.running;
   const toggle = byId('capture');
   toggle.querySelector('i').textContent = status.running ? '\ue047' : '\ue037';
-  toggle.querySelector('span').textContent = status.running ? '停止' : '调试';
+  toggle.querySelector('span').textContent = status.running ? t('停止') : t('调试');
   for (const proxy of document.querySelectorAll('[data-action="system-proxy"]')) {
     proxy.setAttribute('aria-pressed', status.system_proxy);
-    proxy.title = status.system_proxy_pending || status.system_proxy ? '恢复系统代理' : '启用系统代理';
+    proxy.title = status.system_proxy_pending || status.system_proxy ? t('恢复系统代理') : t('启用系统代理');
   }
   for (const control of document.querySelectorAll('[data-action="proxy-preference"]')) {
     const key = control.dataset.value;
@@ -1953,9 +1953,9 @@ function renderProxy() {
     control.disabled = !status.proxy_preferences || key === 'socks' && !status.socks_supported;
   }
   const captureMenu = byId('menus').querySelector('[data-action="capture"]');
-  captureMenu.textContent = (status.running ? '停止调试   ' : '启动调试   ') + shortcutLabel('G');
+  captureMenu.textContent = (status.running ? t('停止调试   ') : t('启动调试   ')) + shortcutLabel('G');
   saveModeButton.setAttribute('aria-checked', status.incognito);
-  saveModeButton.title = status.incognito ? '新抓包仅保留在内存中' : '新抓包自动存入历史记录';
+  saveModeButton.title = status.incognito ? t('新抓包仅保留在内存中') : t('新抓包自动存入历史记录');
   liveLimit.value = status.live_capture_limit;
   saveInterval.value = status.archive_interval;
   historyRetention.value = status.retention_days;
@@ -1969,7 +1969,7 @@ function loadHistory(offset = 0) {
   storeHistoryTab();
   history.loading = true;
   history.hasMore = false;
-  byId('history-page').textContent = '正在读取历史记录…';
+  byId('history-page').textContent = t('正在读取历史记录…');
   updateActions();
   send({
     type: 'history', request: ++history.request, date: history.date, offset, query: byId('traffic-search').value.trim(),
@@ -1984,7 +1984,7 @@ function receiveHistory(message) {
   }
   if (page !== 'history' || message.request !== history.request) return;
   history.loading = false;
-  byId('history-page').textContent = `第 ${Math.floor(history.offset / 100) + 1} 页`;
+  byId('history-page').textContent = t`第 ${Math.floor(history.offset / 100) + 1} 页`;
   if (message.error) { updateActions(); return report(message.error, true); }
   updateNavigationHistory(message.days);
   history.hasMore = message.has_more;
@@ -2007,13 +2007,13 @@ function confirmHistoryDeletion(message) {
     send({ type: 'confirm_history_delete', token: message.token, accepted: false });
     history.deleting = false;
     updateActions();
-    if (!message.count) report('没有可删除的历史记录');
+    if (!message.count) report(t('没有可删除的历史记录'));
     return;
   }
   const scope = message.dates.length ? `（${message.dates.join('、')}）` : '';
-  const extra = message.active ? ' 列表中仍打开的匹配记录也会被移除。' : '';
+  const extra = message.active ? t(' 列表中仍打开的匹配记录也会被移除。') : '';
   const modal = byId('shell-dialog');
-  dialog('删除历史记录', make('p', `确定删除 ${message.count} 条历史记录${scope}？${extra}`), () => {}, '删除', {danger: true});
+  dialog(t('删除历史记录'), make('p', t`确定删除 ${message.count} 条历史记录${scope}？${extra}`), () => {}, t('删除'), {danger: true});
   modal.addEventListener('close', () => {
     const accepted = modal.returnValue === 'confirm';
     send({ type: 'confirm_history_delete', token: message.token, accepted });
@@ -2098,13 +2098,13 @@ function openRepeat(rows) {
     input.required = true;
     return input;
   };
-  const count = number('每条请求的发送次数', 1, Math.floor(100 / rows.length));
-  const delay = number('开始延迟（毫秒）', 0, 60_000);
-  const interval = number('请求间隔（毫秒）', 0, 60_000);
-  dialog(`重放所选的 ${rows.length} 条请求`, fields, () => {
+  const count = number(t('每条请求的发送次数'), 1, Math.floor(100 / rows.length));
+  const delay = number(t('开始延迟（毫秒）'), 0, 60_000);
+  const interval = number(t('请求间隔（毫秒）'), 0, 60_000);
+  dialog(t`重放所选的 ${rows.length} 条请求`, fields, () => {
     if (![count, delay, interval].every(input => input.reportValidity())) return false;
     send({type: 'repeat_captures', ids: rows.map(row => row.id), count: count.valueAsNumber, delay: delay.valueAsNumber, interval: interval.valueAsNumber});
-  }, '开始重放');
+  }, t('开始重放'));
 }
 
 function clearGroup(id) {
@@ -2121,9 +2121,9 @@ function focusedCaptures() {
 function selectedAction(action, rows = focusedCaptures()?.getSelected() ?? []) {
   if (action === 'view-url' && rows[0]) {
     const content = make('div', '', 'workspace-editor');
-    const url = ruleArea(content, '完整 URL', rows[0].url, 4);
+    const url = ruleArea(content, t('完整 URL'), rows[0].url, 4);
     url.readOnly = true;
-    return dialog('查看 URL', content, () => copyText(url.value), '复制 URL');
+    return dialog(t('查看 URL'), content, () => copyText(url.value), t('复制 URL'));
   }
   if (action === 'copy_curl' && rows.length) return send({ type: 'copy_curl', row: rows[0] });
   if (action === 'repeat' && rows.length) return openRepeat(rows);
@@ -2149,7 +2149,7 @@ function selectedAction(action, rows = focusedCaptures()?.getSelected() ?? []) {
     return openCaptureRule(action, rows[0], selectedTab());
   if (action === 'add-mirror' || action === 'add-gateway')
     return openTool(action.slice(4), null, rows[0]);
-  if (action === 'clipboard_error') return report('无法访问剪贴板', true);
+  if (action === 'clipboard_error') return report(t('无法访问剪贴板'), true);
   if (action === 'edit_resend') return records.open({ row: rows[0] });
   return openTool(action, null, rows);
 }
@@ -2167,7 +2167,7 @@ function action(name, value, target, event) {
     case 'rail-toggle': {
       const expanded = target.getAttribute('aria-expanded') === 'false';
       target.setAttribute('aria-expanded', expanded);
-      target.title = expanded ? '收起应用侧栏' : '展开应用侧栏';
+      target.title = expanded ? t('收起应用侧栏') : t('展开应用侧栏');
       target.setAttribute('aria-label', target.title);
       return;
     }
@@ -2265,13 +2265,13 @@ async function closeWindow(confirmed = false) {
   }
   if (confirmed !== true && ruleDrafts.size) {
     const content = make('div', '', 'workspace-toolbar');
-    content.append(make('p', '下次打开时可继续编辑保留的草稿。'), workspaceButton('放弃全部修改并退出', () => {
-      dialog('确认放弃全部草稿？', make('p', '此操作无法撤销。'), () => {
+    content.append(make('p', t('下次打开时可继续编辑保留的草稿。')), workspaceButton(t('放弃全部修改并退出'), () => {
+      dialog(t('确认放弃全部草稿？'), make('p', t('此操作无法撤销。')), () => {
         for (const key of ruleDrafts.keys()) cacheRuleDraft(key, null);
         closeWindow(true);
-      }, '放弃并退出', {danger: true});
+      }, t('放弃并退出'), {danger: true});
     }));
-    return dialog('有 ' + ruleDrafts.size + ' 项未保存的修改', content, () => closeWindow(true), '保留草稿并退出');
+    return dialog(t('有 ') + ruleDrafts.size + t(' 项未保存的修改'), content, () => closeWindow(true), t('保留草稿并退出'));
   }
   closePending = true;
   try {
@@ -2299,14 +2299,14 @@ function importClipboard(message) {
   if (message.error) panel.append(make('p', message.error, 'workspace-error'));
   const input = make('textarea');
   input.rows = 8;
-  input.placeholder = '粘贴 cURL、请求 JSON 或集合 JSON';
-  input.setAttribute('aria-label', '请求文本');
+  input.placeholder = t('粘贴 cURL、请求 JSON 或集合 JSON');
+  input.setAttribute('aria-label', t('请求文本'));
   panel.append(input);
-  dialog('从剪贴板导入', panel, () => {
+  dialog(t('从剪贴板导入'), panel, () => {
     if (!input.value.trim()) return false;
     const text = input.value;
     byId('shell-dialog').addEventListener('close', () => importText(text), { once: true });
-  }, '导入');
+  }, t('导入'));
 }
 
 document.addEventListener('pointerdown', event => {
@@ -2454,11 +2454,16 @@ historyRetention.addEventListener('change', event => {
   event.target.value = String(previous);
   const save = () => send({ type: 'history_retention', previous, days });
   if (days && (!previous || days < previous)) {
-    dialog('缩短历史保留时间', make('p', `超过 ${days} 天的历史记录将被删除。`), save, '保存');
+    dialog(t('缩短历史保留时间'), make('p', t`超过 ${days} 天的历史记录将被删除。`), save, t('保存'));
   } else save();
 });
 
 window.rechoReceive = message => {
+  if (typeof message.error === 'string') message.error = t(message.error);
+  if (typeof message.notice === 'string') message.notice = t(message.notice);
+  if (typeof message.message === 'string' && ['notice', 'error', 'close_failed', 'reset_failed'].includes(message.type)) {
+    message.message = t(message.message);
+  }
   settings.receive(message);
   certificates.receive(message);
   mcp.receive(message);
@@ -2471,7 +2476,7 @@ window.rechoReceive = message => {
     case 'window_maximized': {
       byId('window-resize').hidden = message.maximized;
       const control = document.querySelector('[data-action="window-maximize"]');
-      control.title = message.maximized ? '还原' : '最大化';
+      control.title = message.maximized ? t('还原') : t('最大化');
       control.setAttribute('aria-label', control.title);
       control.querySelector('i').textContent = message.maximized ? '\ue3e0' : '\ue3c6';
       return;
@@ -2479,7 +2484,7 @@ window.rechoReceive = message => {
     case 'pending_breakpoints': {
       const badge = byId('pending-breakpoints');
       badge.hidden = !message.entries?.length;
-      badge.textContent = `断点 ${message.entries?.length ?? 0}`;
+      badge.textContent = t`断点 ${message.entries?.length ?? 0}`;
       return receiveWorkspace(message);
     }
     case 'status': {
@@ -2526,7 +2531,7 @@ window.rechoReceive = message => {
       secondaryTraffic?.receive(message);
       break;
     case 'clipboard_written':
-      report(message.error ? `无法访问剪贴板：${message.error}` : '已复制', Boolean(message.error));
+      report(message.error ? t`无法访问剪贴板：${message.error}` : t('已复制'), Boolean(message.error));
       break;
     case 'toolbox_crypto': receiveToolboxCrypto(message); break;
     case 'request_draft': case 'request_result': case 'request_progress': case 'record_workspace': case 'composer_changed': case 'composer_socket': records.receive(message); break;
@@ -2539,7 +2544,7 @@ window.rechoReceive = message => {
     case 'history_delete_plan': confirmHistoryDeletion(message); break;
     case 'history_deleted':
       history.deleting = false;
-      report(`已删除 ${message.count} 条历史记录`);
+      report(t`已删除 ${message.count} 条历史记录`);
       if (page === 'history') {
         captures.clearSelection();
         loadHistory();
@@ -2576,7 +2581,7 @@ window.rechoReceive = message => {
     case 'har_imported': {
       ensureGroup(message.group).name = message.name;
       selectGroup(message.group);
-      report(`已导入 ${message.count} 条记录`);
+      report(t`已导入 ${message.count} 条记录`);
       break;
     }
     case 'certificate': break;

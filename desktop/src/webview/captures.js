@@ -6,36 +6,36 @@ function formatCaptureSize(bytes) {
 }
 
 function captureIcon(record) {
-  if (record.tls_decrypted === false) return {glyph: '\ue897', label: 'SSL 流量未解密'};
-  if (record.error) return {glyph: '\ue000', label: '请求失败'};
-  if (record.pending && !record.status && !record.content_type) return {glyph: '\ue8b5', label: '请求进行中'};
+  if (record.tls_decrypted === false) return {glyph: '\ue897', label: t('SSL 流量未解密')};
+  if (record.error) return {glyph: '\ue000', label: t('请求失败')};
+  if (record.pending && !record.status && !record.content_type) return {glyph: '\ue8b5', label: t('请求进行中')};
   if (record.websocket) return {glyph: '\ue8d4', label: 'WebSocket'};
 
   const mime = record.content_type ?? '';
   if (mime === 'text/event-stream') return {glyph: '\ue0e5', label: 'SSE'};
   if (/^application\/(?:x-x509-[\w-]+|pkix-cert|pkcs7-mime|x-pem-file)$/.test(mime)) {
-    return {glyph: '\ue8e8', label: '证书'};
+    return {glyph: '\ue8e8', label: t('证书')};
   }
   if (mime.startsWith('application/grpc') || /[/+.](?:x-)?protobuf$/.test(mime)) {
     return {glyph: '\ue30d', label: 'Protobuf / gRPC'};
   }
-  if (mime.endsWith('mpegurl') || mime === 'application/dash+xml') return {glyph: '\ue639', label: '流媒体'};
-  if (mime.startsWith('image/')) return {glyph: '\ue3f4', label: '图片'};
-  if (mime.startsWith('audio/')) return {glyph: '\ue405', label: '音频'};
-  if (mime.startsWith('video/')) return {glyph: '\ue038', label: '视频'};
+  if (mime.endsWith('mpegurl') || mime === 'application/dash+xml') return {glyph: '\ue639', label: t('流媒体')};
+  if (mime.startsWith('image/')) return {glyph: '\ue3f4', label: t('图片')};
+  if (mime.startsWith('audio/')) return {glyph: '\ue405', label: t('音频')};
+  if (mime.startsWith('video/')) return {glyph: '\ue038', label: t('视频')};
   if (/[/+]json$/.test(mime)) return {glyph: '\uead3', label: 'JSON'};
   if (mime === 'text/html' || mime === 'application/xhtml+xml') return {glyph: '\ueb7e', label: 'HTML'};
   if (/[/+]xml$/.test(mime)) return {glyph: '\ue86f', label: 'XML'};
   if (mime.includes('javascript') || mime.includes('ecmascript')) return {glyph: '\ueb7c', label: 'JavaScript'};
   if (mime === 'text/css') return {glyph: '\ueb93', label: 'CSS'};
-  if (mime.startsWith('text/')) return {glyph: '\ue873', label: '文本'};
+  if (mime.startsWith('text/')) return {glyph: '\ue873', label: t('文本')};
   if (/^application\/(?:zip|gzip|zstd|vnd\.rar|java-archive|x-(?:zip-compressed|gzip|rar-compressed|7z-compressed|tar|bzip2|xz))$/.test(mime)) {
-    return {glyph: '\ue149', label: '压缩包'};
+    return {glyph: '\ue149', label: t('压缩包')};
   }
-  if (mime === 'application/octet-stream') return {glyph: '\ue322', label: '二进制数据'};
+  if (mime === 'application/octet-stream') return {glyph: '\ue322', label: t('二进制数据')};
   return record.response_bytes > 0 || record.binary
-    ? {glyph: '\ue24d', label: '普通响应'}
-    : {glyph: '\ue835', label: '空响应'};
+    ? {glyph: '\ue24d', label: t('普通响应')}
+    : {glyph: '\ue835', label: t('空响应')};
 }
 
 const applicationGlyphs = new Map([
@@ -44,10 +44,10 @@ const applicationGlyphs = new Map([
   ['chrome', '\ue894'], ['google chrome', '\ue894'], ['chromium', '\ue894'],
   ['edge', '\ue894'], ['msedge', '\ue894'], ['firefox', '\ue894'],
   ['brave', '\ue894'], ['opera', '\ue894'], ['safari', '\ue894'],
-  ['uc 浏览器', '\ue894'], ['三星浏览器', '\ue894'],
-  ['微信', '\ue0b7'], ['qq', '\ue0b7'], ['企业微信', '\ue0b7'], ['钉钉', '\ue0b7'], ['微博', '\ue0b7'],
-  ['淘宝', '\ue8cc'], ['天猫', '\ue8cc'], ['京东', '\ue8cc'], ['拼多多', '\ue8cc'],
-  ['支付宝', '\ue8a1'], ['中金财富', '\ue8a1'], ['高德地图', '\ue55b'], ['百度', '\ue8b6'],
+  [t('uc 浏览器'), '\ue894'], [t('三星浏览器'), '\ue894'],
+  [t('微信'), '\ue0b7'], ['qq', '\ue0b7'], [t('企业微信'), '\ue0b7'], [t('钉钉'), '\ue0b7'], [t('微博'), '\ue0b7'],
+  [t('淘宝'), '\ue8cc'], [t('天猫'), '\ue8cc'], [t('京东'), '\ue8cc'], [t('拼多多'), '\ue8cc'],
+  [t('支付宝'), '\ue8a1'], [t('中金财富'), '\ue8a1'], [t('高德地图'), '\ue55b'], [t('百度'), '\ue8b6'],
   ['cfnetwork', '\ue157'], ['okhttp', '\ue157'], ['cronet', '\ue157'],
   ['curl', '\ue86f'], ['postman', '\ue86f'], ['python', '\ue86f'],
 ]);
@@ -96,35 +96,35 @@ function initializeCaptures({
   const rowHeight = Number.parseFloat(getComputedStyle(table).getPropertyValue("--capture-row-height"));
   const columns = [
     {title: "ID", field: "live_id", width: 60, min: 44, align: 'center'},
-    {title: "图标", field: "icon", width: 60, min: 48, align: 'center', value: record => captureIcon(record).label},
-    {title: "方法", field: "method", width: 80, min: 52},
+    {title: t("图标"), field: "icon", width: 60, min: 48, align: 'center', value: record => captureIcon(record).label},
+    {title: t("方法"), field: "method", width: 80, min: 52},
     {title: "URL", field: "url", width: 64, min: 64},
-    {title: "应用程序", field: "application", width: 108, min: 74},
-    {title: "状态码", field: "status", width: 65, min: 64, align: 'center'},
-    {title: "服务器 IP", field: "server_ip", width: 112, min: 78},
-    {title: "时长", field: "duration_ms", width: 75, min: 54, align: 'right'},
-    {title: "大小", field: "total_bytes", width: 75, min: 54, align: 'right'},
-    {title: "名称", field: "name", width: 140, value: record => decodeCaptureUrl(capturePath(record.url).split('/').at(-1))},
-    {title: "路径", field: "path", width: 220, value: record => decodeCaptureUrl(capturePath(record.url))},
-    {title: "协议", field: "protocol", width: 86},
-    {title: "域名", field: "host", width: 150},
-    {title: "流 ID", field: "stream_id", width: 72, align: 'right'},
-    {title: "连接 ID", field: "connection_id", width: 84, align: 'right'},
-    {title: "来源", field: "source", width: 98},
-    {title: "代理", field: "proxy", width: 78},
-    {title: "拦截器", field: "interceptors", width: 120, value: record => record.interceptors?.join('、')},
-    {title: "设备", field: "device", width: 110, value: record => record.device || record.client_ip},
-    {title: "应用 ID", field: "application_id", width: 152},
-    {title: "备注", field: "notes", width: 170},
-    {title: "服务器端口", field: "server_port", width: 92, align: 'right', group: '地址'},
-    {title: "本机 IP", field: "client_ip", width: 112, group: '地址'},
-    {title: "本机端口", field: "client_port", width: 92, align: 'right', group: '地址'},
-    {title: "请求开始", field: "started_at", width: 190, group: '时间'},
-    {title: "请求结束", field: "request_finished_at", width: 190, group: '时间'},
-    {title: "响应开始", field: "response_started_at", width: 190, group: '时间'},
-    {title: "响应结束", field: "response_finished_at", width: 190, group: '时间'},
-    {title: "请求体大小", field: "request_bytes", width: 92, align: 'right', group: '大小'},
-    {title: "响应体大小", field: "response_wire_bytes", width: 92, align: 'right', group: '大小'},
+    {title: t("应用程序"), field: "application", width: 108, min: 74},
+    {title: t("状态码"), field: "status", width: 65, min: 64, align: 'center'},
+    {title: t("服务器 IP"), field: "server_ip", width: 112, min: 78},
+    {title: t("时长"), field: "duration_ms", width: 75, min: 54, align: 'right'},
+    {title: t("大小"), field: "total_bytes", width: 75, min: 54, align: 'right'},
+    {title: t("名称"), field: "name", width: 140, value: record => decodeCaptureUrl(capturePath(record.url).split('/').at(-1))},
+    {title: t("路径"), field: "path", width: 220, value: record => decodeCaptureUrl(capturePath(record.url))},
+    {title: t("协议"), field: "protocol", width: 86},
+    {title: t("域名"), field: "host", width: 150},
+    {title: t("流 ID"), field: "stream_id", width: 72, align: 'right'},
+    {title: t("连接 ID"), field: "connection_id", width: 84, align: 'right'},
+    {title: t("来源"), field: "source", width: 98},
+    {title: t("代理"), field: "proxy", width: 78},
+    {title: t("拦截器"), field: "interceptors", width: 120, value: record => record.interceptors?.join('、')},
+    {title: t("设备"), field: "device", width: 110, value: record => record.device || record.client_ip},
+    {title: t("应用 ID"), field: "application_id", width: 152},
+    {title: t("备注"), field: "notes", width: 170},
+    {title: t("服务器端口"), field: "server_port", width: 92, align: 'right', group: t('地址')},
+    {title: t("本机 IP"), field: "client_ip", width: 112, group: t('地址')},
+    {title: t("本机端口"), field: "client_port", width: 92, align: 'right', group: t('地址')},
+    {title: t("请求开始"), field: "started_at", width: 190, group: t('时间')},
+    {title: t("请求结束"), field: "request_finished_at", width: 190, group: t('时间')},
+    {title: t("响应开始"), field: "response_started_at", width: 190, group: t('时间')},
+    {title: t("响应结束"), field: "response_finished_at", width: 190, group: t('时间')},
+    {title: t("请求体大小"), field: "request_bytes", width: 92, align: 'right', group: t('大小')},
+    {title: t("响应体大小"), field: "response_wire_bytes", width: 92, align: 'right', group: t('大小')},
   ];
   const defaultColumns = columns.slice(0, 9);
   const idColumn = columns[0];
@@ -165,7 +165,7 @@ function initializeCaptures({
   let columnMenuTop;
 
   function makeHeaderColumn(side, name) {
-    const label = side === 'request' ? '请求头' : '响应头';
+    const label = side === 'request' ? t('请求头') : t('响应头');
     const lowerName = name.toLowerCase();
     return {
       field: `${side}:${lowerName}`, title: `${label} · ${name}`, side, name, width: 160,
@@ -313,8 +313,8 @@ function initializeCaptures({
     const noCaptures = !rows.size && !history;
     emptyMessage.hidden = noCaptures;
     shortcuts.hidden = !noCaptures;
-    if (noCaptures) shortcuts.querySelector('span').textContent = running ? '停止调试' : '启动调试';
-    else emptyMessage.textContent = history ? '没有匹配的历史记录' : '没有符合当前筛选条件的请求';
+    if (noCaptures) shortcuts.querySelector('span').textContent = running ? t('停止调试') : t('启动调试');
+    else emptyMessage.textContent = history ? t('没有匹配的历史记录') : t('没有符合当前筛选条件的请求');
   }
 
   function setSort(column) {
@@ -335,7 +335,7 @@ function initializeCaptures({
   }
 
   function columnTitle(column) {
-    return column === idColumn && allDates ? '日期 / ID' : column.title;
+    return column === idColumn && allDates ? t('日期 / ID') : column.title;
   }
 
   function addHeading(column) {
@@ -405,7 +405,7 @@ function initializeCaptures({
     resize.tabIndex = 0;
     resize.setAttribute("role", "separator");
     resize.setAttribute("aria-orientation", "vertical");
-    resize.setAttribute("aria-label", `调整${columnTitle(column)}列宽`);
+    resize.setAttribute("aria-label", t`调整${columnTitle(column)}列宽`);
     resize.setAttribute("aria-valuemin", column.min ?? 50);
     resize.setAttribute("aria-valuemax", 1600);
     resize.setAttribute("aria-valuenow", columnWidth(column));
@@ -488,7 +488,7 @@ function initializeCaptures({
     row.dataset.id = record.id;
     row.dataset.state = captureRowState(record);
     row.setAttribute("role", "row");
-    row.setAttribute('aria-description', {pending: '进行中', failed: '失败', completed: '已完成'}[row.dataset.state]);
+    row.setAttribute('aria-description', {pending: t('进行中'), failed: t('失败'), completed: t('已完成')}[row.dataset.state]);
     for (const column of visibleColumns) {
       const cell = document.createElement("div");
       cell.setAttribute("role", "gridcell");
@@ -523,7 +523,7 @@ function initializeCaptures({
         const mark = document.createElement("span");
         mark.className = "capture-rule-hit";
         mark.textContent = "•";
-        mark.title = "命中本地规则";
+        mark.title = t("命中本地规则");
         cell.prepend(mark);
       }
       if (field === 'application') {
@@ -533,7 +533,7 @@ function initializeCaptures({
         const application = record.application?.toLowerCase();
         icon.textContent = applicationGlyphs.get(application) ?? '\ue069';
         if (application === 'android') icon.classList.add('capture-app-android');
-        if (record.application_inferred) cell.title = `${record.application}（根据 User-Agent 推断）`;
+        if (record.application_inferred) cell.title = t`${record.application}（根据 User-Agent 推断）`;
         cell.prepend(icon);
       }
       if (field === 'status' && record.status) {
@@ -607,7 +607,7 @@ function initializeCaptures({
         remove.type = 'button';
         remove.dataset.field = column.field;
         remove.textContent = '×';
-        remove.setAttribute('aria-label', `移除${column.title}`);
+        remove.setAttribute('aria-label', t`移除${column.title}`);
         remove.addEventListener('click', () => {
           customHeaders = customHeaders.filter(item => item !== column);
           widths.delete(column.field);
@@ -821,7 +821,7 @@ function initializeCaptures({
     const side = headerForm.elements.side.value;
     const proposed = makeHeaderColumn(side, name);
     const existing = columnFromField(proposed.field);
-    const message = headerName.test(name) ? '' : '请输入有效的 HTTP 头部名称';
+    const message = headerName.test(name) ? '' : t('请输入有效的 HTTP 头部名称');
     headerError.textContent = message;
     headerError.hidden = !message;
     if (message) return;

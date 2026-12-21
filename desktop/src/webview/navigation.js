@@ -1,11 +1,11 @@
 const navigationEntries = {
-  collections: ['集合', '\ue53b'],
-  environments: ['环境变量', '\ue24a'],
-  history: ['全部历史', '\ue889'],
-  rules: ['规则', 'rules'],
-  values: ['规则资源', 'values'],
-  templates: ['模板管理', 'templates'],
-  tools: ['工具箱', '\ue869'],
+  collections: [t('集合'), '\ue53b'],
+  environments: [t('环境变量'), '\ue24a'],
+  history: [t('全部历史'), '\ue889'],
+  rules: [t('规则'), 'rules'],
+  values: [t('规则资源'), 'values'],
+  templates: [t('模板管理'), 'templates'],
+  tools: [t('工具箱'), '\ue869'],
 };
 const ruleNavigationParts = {rules: 'files', values: 'values', templates: 'templates'};
 const navigationDocuments = new Map();
@@ -171,7 +171,7 @@ function updateRuleNavigation(view, keys = new Map(), removed = new Set()) {
 
 function openEnvironment(environment, preview = false) {
   const entryId = environment?.id ?? '';
-  openNavigationDocument({navigation: 'environments', entryId, title: environment?.name ?? '新建环境', mount(target) {
+  openNavigationDocument({navigation: 'environments', entryId, title: environment?.name ?? t('新建环境'), mount(target) {
     const view = {kind: 'environments', target, editor: target, editId: entryId,
       tabKey: 'item:environments:' + entryId};
     target.classList.add('environment-document');
@@ -219,18 +219,18 @@ function updateEnvironmentDocuments(active) {
 }
 
 function renderHistoryDates(panel) {
-  panel.replaceChildren(make('header', '全部历史', 'navigation-heading'));
+  panel.replaceChildren(make('header', t('全部历史'), 'navigation-heading'));
   const dates = make('div', '', 'side-items history-date-list');
   dates.tabIndex = 0;
-  const all = button('全部日期', 'history-date');
+  const all = button(t('全部日期'), 'history-date');
   all.addEventListener('dblclick', () => openHistoryTab(null));
-  dates.append(button('删除所选', 'history-delete-dates'), all);
+  dates.append(button(t('删除所选'), 'history-delete-dates'), all);
   for (const day of history.days) {
     const row = make('div', '', 'history-date');
     const entry = button(`${day.date}  (${day.total})`, 'history-date', day.date);
     entry.addEventListener('dblclick', () => openHistoryTab(day.date));
     const remove = button('×', 'history-delete-date', day.date);
-    remove.setAttribute('aria-label', `删除 ${day.date} 的记录`);
+    remove.setAttribute('aria-label', t`删除 ${day.date} 的记录`);
     row.append(entry, remove);
     dates.append(row);
   }

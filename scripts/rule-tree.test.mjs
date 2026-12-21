@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {runInNewContext} from 'node:vm';
+import {runInNewContext} from './webview-context.mjs';
 
 const source = readFileSync(new URL('../desktop/src/webview/rule_tree.js', import.meta.url), 'utf8');
 

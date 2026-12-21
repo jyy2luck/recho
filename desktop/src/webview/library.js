@@ -51,20 +51,20 @@ function initializeLibrary() {
     const name = make('input');
     name.value = item?.name ?? '';
     name.required = true;
-    const titleLabel = make('label', '名称');
+    const titleLabel = make('label', t('名称'));
     titleLabel.append(name);
     panel.append(titleLabel);
     const folder = make('input');
     if (item) {
       folder.value = item.folder ?? '';
-      const folderLabel = make('label', '文件夹');
+      const folderLabel = make('label', t('文件夹'));
       folderLabel.append(folder);
       panel.append(folderLabel);
-    } else name.placeholder = '使用 / 建立层级';
+    } else name.placeholder = t('使用 / 建立层级');
     dialog(title, panel, () => {
       if (!name.value.trim()) return false;
       submit(name.value, folder.value);
-    }, '保存');
+    }, t('保存'));
   }
 
   function confirm(title, description, action) {
@@ -75,16 +75,16 @@ function initializeLibrary() {
     const { root, compare, folder, id, preview } = view;
     focusTab ||= root.contains(document.activeElement) && document.activeElement.getAttribute('role') === 'tab';
     const controls = make('div', '', 'library-toolbar');
-    const returnButton = workspaceButton('返回抓包', () => navigate('capture', true));
-    controls.append(returnButton, make('h2', '书签与对比池'), workspaceButton('刷新书签库', refresh));
+    const returnButton = workspaceButton(t('返回抓包'), () => navigate('capture', true));
+    controls.append(returnButton, make('h2', t('书签与对比池')), workspaceButton(t('刷新书签库'), refresh));
     const tablist = make('div', '', 'view-tabs');
     tablist.setAttribute('role', 'tablist');
-    tablist.setAttribute('aria-label', '书签与对比池');
+    tablist.setAttribute('aria-label', t('书签与对比池'));
     const content = make('div', '', 'library-content');
     content.id = 'library-view-content';
     content.setAttribute('role', 'tabpanel');
     content.tabIndex = 0;
-    const tabs = [['bookmarks', '书签', false], ['pool', '对比池', true]].map(([key, label, showPool]) => {
+    const tabs = [['bookmarks', t('书签'), false], ['pool', t('对比池'), true]].map(([key, label, showPool]) => {
       const tab = workspaceButton(label, () => { view.compare = showPool; render(true); });
       tab.className = 'view-tab';
       tab.id = 'library-tab-' + key;
@@ -100,21 +100,21 @@ function initializeLibrary() {
     tablist.addEventListener('keydown', handleViewTabKey);
     root.replaceChildren(controls, tablist, content);
     if (focusTab) selected.focus({preventScroll: true});
-    if (!model) return content.append(make('p', '正在读取书签库…', 'muted'));
-    for (const [label, save] of [['导入书签库', false], ['导出书签库', true]]) {
+    if (!model) return content.append(make('p', t('正在读取书签库…'), 'muted'));
+    for (const [label, save] of [[t('导入书签库'), false], [t('导出书签库'), true]]) {
       controls.append(workspaceButton(label, () => sendAction({ export: save }, data => {
         if (!data?.written) return;
-        report(save ? '已导出书签库' : '已导入书签库');
+        report(save ? t('已导出书签库') : t('已导入书签库'));
         if (!save) refresh();
       }, true)));
     }
     if (!compare) {
-      const folders = selectOptions([['', '全部文件夹'], ...model.folders.map(name => [name, name])], folder);
-      folders.setAttribute('aria-label', '文件夹');
+      const folders = selectOptions([['', t('全部文件夹')], ...model.folders.map(name => [name, name])], folder);
+      folders.setAttribute('aria-label', t('文件夹'));
       folders.addEventListener('change', () => { view.folder = folders.value; render(); });
-      const remove = workspaceButton('删除文件夹', () => confirm('删除文件夹', `删除「${folder}」和其中的书签？`, { type: 'remove_folder', name: folder }));
+      const remove = workspaceButton(t('删除文件夹'), () => confirm(t('删除文件夹'), t`删除「${folder}」和其中的书签？`, { type: 'remove_folder', name: folder }));
       remove.disabled = !folder;
-      controls.append(folders, workspaceButton('新建文件夹', () => edit('新建文件夹', name => sendAction({ type: 'add_folder', name }, setModel))), remove);
+      controls.append(folders, workspaceButton(t('新建文件夹'), () => edit(t('新建文件夹'), name => sendAction({ type: 'add_folder', name }, setModel))), remove);
     }
     const list = make('aside', '', 'library-entries');
     const detail = make('div', '', 'library-preview');
@@ -125,7 +125,7 @@ function initializeLibrary() {
       if (compare) {
         const toggle = make('input');
         toggle.type = 'checkbox';
-        toggle.setAttribute('aria-label', `对比 ${item.name}`);
+        toggle.setAttribute('aria-label', t`对比 ${item.name}`);
         toggle.checked = model.pair?.includes(item.id) ?? false;
         toggle.addEventListener('change', () => sendAction({ type: 'toggle_pair', id: item.id }, setModel));
         row.append(toggle);
@@ -138,18 +138,18 @@ function initializeLibrary() {
       name.setAttribute('aria-pressed', item.id === id);
       const menu = make('details', '', 'library-item-menu');
       const summary = make('summary', '⋯');
-      summary.setAttribute('aria-label', `${item.name} 的操作`);
+      summary.setAttribute('aria-label', t`${item.name} 的操作`);
       const choices = make('div', '', 'menu-items');
       const replay = () => sendAction({ type: 'replay', id: item.id, compare }, saved => records.open({ saved }));
-      choices.append(workspaceButton('编辑请求', replay));
+      choices.append(workspaceButton(t('编辑请求'), replay));
       if (!compare) {
-        choices.append(workspaceButton('重命名或移动', () => edit('编辑书签', (name, folder) =>
+        choices.append(workspaceButton(t('重命名或移动'), () => edit(t('编辑书签'), (name, folder) =>
           sendAction({ type: 'edit', id: item.id, name, folder }, setModel), item)));
-        choices.append(workspaceButton('加入对比池', () => sendAction({ type: 'add_to_pool', id: item.id }, setModel)));
-        if (id === item.id) detail.append(make('h3', item.name), workspaceButton('编辑请求', replay));
+        choices.append(workspaceButton(t('加入对比池'), () => sendAction({ type: 'add_to_pool', id: item.id }, setModel)));
+        if (id === item.id) detail.append(make('h3', item.name), workspaceButton(t('编辑请求'), replay));
       }
-      choices.append(workspaceButton(compare ? '移出对比池' : '删除书签', () => confirm(
-        compare ? '移出对比池' : '删除书签', item.name, { type: 'remove', id: item.id, compare })));
+      choices.append(workspaceButton(compare ? t('移出对比池') : t('删除书签'), () => confirm(
+        compare ? t('移出对比池') : t('删除书签'), item.name, { type: 'remove', id: item.id, compare })));
       menu.append(summary, choices);
       row.append(name, menu);
       if (!compare && item.folder) row.append(make('small', item.folder, 'muted'));
@@ -157,15 +157,15 @@ function initializeLibrary() {
     }
     const hasEntries = list.childElementCount > 0;
     if (!hasEntries) {
-      const empty = compare ? '暂无对比记录' : folder ? '此文件夹暂无书签' : '暂无书签';
+      const empty = compare ? t('暂无对比记录') : folder ? t('此文件夹暂无书签') : t('暂无书签');
       list.append(make('p', empty, 'muted workspace-empty'));
     }
     const output = compare ? model.diff : preview;
     if (output) {
-      if (output.partial) detail.append(make('p', '包含不完整正文，仅显示已保存内容。', 'library-partial'));
+      if (output.partial) detail.append(make('p', t('包含不完整正文，仅显示已保存内容。'), 'library-partial'));
       if (compare && output.text == null) {
-        detail.append(make('p', '报文超过逐行对比上限，可分别查看两份报文。', 'muted'));
-        for (const [label, key] of [['第一份报文', 'before'], ['第二份报文', 'after']]) {
+        detail.append(make('p', t('报文超过逐行对比上限，可分别查看两份报文。'), 'muted'));
+        for (const [label, key] of [[t('第一份报文'), 'before'], [t('第二份报文'), 'after']]) {
           const section = make('details');
           section.append(make('summary', label), make('pre', output[key]));
           detail.append(section);
@@ -177,7 +177,7 @@ function initializeLibrary() {
         text.append(lines);
         detail.append(text);
       } else detail.append(make('pre', output.text));
-    } else if (hasEntries) detail.append(make('p', compare ? '选择两条记录逐行对比。' : '选择书签查看已保存的请求和响应。', 'muted'));
+    } else if (hasEntries) detail.append(make('p', compare ? t('选择两条记录逐行对比。') : t('选择书签查看已保存的请求和响应。'), 'muted'));
   }
 
   function receive(message) {

@@ -13,13 +13,13 @@ function initializeRecords({send, dialog, openTab}) {
   const requestHistory = new Map();
   const collectionResponses = new Map();
   const workspaces = new Map();
-  const types = {http: 'HTTP', rawHTTP: 'HTTP 报文', websocket: 'WebSocket', grpc: 'gRPC', protobuf: 'Protobuf'};
+  const types = {http: 'HTTP', rawHTTP: t('HTTP 报文'), websocket: 'WebSocket', grpc: 'gRPC', protobuf: 'Protobuf'};
   let preferences = {};
   let loaded = false;
   let preparing = false;
   const httpMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'CONNECT', 'TRACE'];
 
-  function requestHost(url, fallback = '未命名') {
+  function requestHost(url, fallback = t('未命名')) {
     try { return new URL(url).hostname || fallback; }
     catch { return fallback; }
   }
@@ -66,7 +66,7 @@ function initializeRecords({send, dialog, openTab}) {
       id: networkId(), name: requestHost(row?.url, row?.host || undefined),
       kind, url: row?.url ?? '', method: row?.method || 'GET',
       protocolVersion: ['HTTP/2', 'HTTP/3'].includes(row?.protocol?.replace(/\.0$/, '')) ? row.protocol.replace(/\.0$/, '') : 'HTTP/1.1',
-      headers: '', authorizationType: '无', authorizationUser: '', authorizationSecret: '', authorizationLocation: 'header',
+      headers: '', authorizationType: t('无'), authorizationUser: '', authorizationSecret: '', authorizationLocation: 'header',
       bodyMode: '文本', body: kind === 'rawHTTP' ? 'GET / HTTP/1.1\r\nUser-Agent: recho/0.1.0\r\n\r\n' : kind === 'grpc' ? '{}' : '',
       bodyFields: [], bodyMIME: '', bodyFile: '', scriptEnabled: false, scriptLanguage: 'python',
       pythonScript: 'def onRequest(context, request):\n    return request\n\ndef onResponse(context, response):\n    return response\n',
@@ -87,7 +87,7 @@ function initializeRecords({send, dialog, openTab}) {
     if (row && kind === 'http') {
       state.loading = ++nextRequest;
       requests.set(state.loading, state);
-      state.notice = '正在读取请求';
+      state.notice = t('正在读取请求');
       send({type: 'load_request', request: state.loading, id: row.id});
     }
     activate(state);
@@ -119,7 +119,7 @@ function initializeRecords({send, dialog, openTab}) {
 
   function entries() {
     return Array.from(drafts.values(), ({draft, dirty, preview}) => ({
-      id: draft.id, title: draft.name || '未命名', kind: draft.kind,
+      id: draft.id, title: draft.name || t('未命名'), kind: draft.kind,
       collectionId: draft.collectionEntryID, preview,
       unsaved: dirty || (draft.kind === 'protobuf' ? !draft.specificationID : !draft.collectionEntryID),
     }));
@@ -205,11 +205,11 @@ function initializeRecords({send, dialog, openTab}) {
   function closeDraft(state) {
     if (state?.draft.kind !== 'protobuf' || !state.dirty) { removeDraft(state); return; }
     const choice = make('div', '', 'workspace-toolbar');
-    choice.append(workspaceButton('保存', () => saveSpecification(state, true)), workspaceButton('不保存', () => {
+    choice.append(workspaceButton(t('保存'), () => saveSpecification(state, true)), workspaceButton(t('不保存'), () => {
       byId('shell-dialog').close();
       removeDraft(state);
     }));
-    dialog('保存对「' + state.draft.name + '」的更改？', choice);
+    dialog(t('保存对「') + state.draft.name + t('」的更改？'), choice);
   }
 
   function removeDraft(state) {
@@ -335,7 +335,7 @@ function initializeRecords({send, dialog, openTab}) {
       }
       if (!error) {
         collections.revealSavedApi(data.draft.collectionEntryID, data.folder);
-        report('API 已保存');
+        report(t('API 已保存'));
       } else if (!done) {
         report(error, true);
       }
@@ -354,18 +354,18 @@ function initializeRecords({send, dialog, openTab}) {
       return;
     }
     const panel = make('fieldset', '', 'workspace-editor composer-save-api');
-    const name = networkInput(panel, '名称', state.draft.name);
+    const name = networkInput(panel, t('名称'), state.draft.name);
     name.required = true;
     name.autofocus = true;
     const heading = make('div', '', 'workspace-toolbar');
     const destination = make('span', '', 'composer-save-destination');
     destination.setAttribute('aria-live', 'polite');
     const folderActions = make('div', '', 'workspace-toolbar');
-    const goBack = workspaceIconButton('返回上一级', '\ue5c4', () => {
+    const goBack = workspaceIconButton(t('返回上一级'), '\ue5c4', () => {
       const previous = currentFolder;
       navigateFolder(parentOf(previous), previous);
     });
-    const addCollection = workspaceIconButton('新建文件夹', '\ue2cc', () => {
+    const addCollection = workspaceIconButton(t('新建文件夹'), '\ue2cc', () => {
       creator.hidden = false;
       folderName.focus();
     });
@@ -374,10 +374,10 @@ function initializeRecords({send, dialog, openTab}) {
     const folders = make('div', '', 'composer-save-folders');
     folders.tabIndex = -1;
     folders.setAttribute('role', 'group');
-    folders.setAttribute('aria-label', '保存位置的子文件夹');
+    folders.setAttribute('aria-label', t('保存位置的子文件夹'));
     const creator = make('div', '', 'workspace-toolbar composer-save-create');
     creator.hidden = true;
-    const folderName = networkInput(creator, '名称', '');
+    const folderName = networkInput(creator, t('名称'), '');
     const status = make('p', '', 'workspace-error');
     status.setAttribute('role', 'status');
     status.hidden = true;
@@ -406,8 +406,8 @@ function initializeRecords({send, dialog, openTab}) {
     }
     function showFolders() {
       const location = currentFolder ? currentFolder.split('/').join(' / ') : '';
-      destination.title = destination.textContent = location ? '保存至 ' + location : '选择集合';
-      addCollection.title = currentFolder ? '新建文件夹' : '新建集合';
+      destination.title = destination.textContent = location ? t('保存至 ') + location : t('选择集合');
+      addCollection.title = currentFolder ? t('新建文件夹') : t('新建集合');
       addCollection.setAttribute('aria-label', addCollection.title);
       goBack.disabled = !currentFolder;
       folders.replaceChildren();
@@ -423,7 +423,7 @@ function initializeRecords({send, dialog, openTab}) {
         row.append(folderIcon, make('span', label), chevron);
         folders.append(row);
       }
-      if (!folders.childElementCount) folders.append(make('p', currentFolder ? '没有子文件夹' : '暂无集合', 'muted'));
+      if (!folders.childElementCount) folders.append(make('p', currentFolder ? t('没有子文件夹') : t('暂无集合'), 'muted'));
       updateSubmit();
     }
     function navigateFolder(path, focusPath) {
@@ -441,7 +441,7 @@ function initializeRecords({send, dialog, openTab}) {
     function createCollection() {
       if (busy || !folderName.value.trim()) { folderName.focus(); return; }
       setBusy(true);
-      setStatus(currentFolder ? '正在创建文件夹…' : '正在创建集合…');
+      setStatus(currentFolder ? t('正在创建文件夹…') : t('正在创建集合…'));
       requestWorkspace(null, {type: 'create_collection', name: folderName.value, parent: currentFolder}, (data, error) => {
         if (!error) {
           preferences.folders = data.folders;
@@ -459,7 +459,7 @@ function initializeRecords({send, dialog, openTab}) {
         navigateFolder(data.folder);
       });
     }
-    creator.append(workspaceButton('新建', createCollection), workspaceButton('取消新建', () => {
+    creator.append(workspaceButton(t('新建'), createCollection), workspaceButton(t('取消新建'), () => {
       creator.hidden = true;
       addCollection.focus();
     }));
@@ -468,11 +468,11 @@ function initializeRecords({send, dialog, openTab}) {
     });
     name.addEventListener('input', updateSubmit);
     panel.append(heading, folders, creator, status);
-    dialog(newCopy ? '另存 API' : '保存 API', panel, () => {
+    dialog(newCopy ? t('另存 API') : t('保存 API'), panel, () => {
       if (busy || !name.value.trim() || !paths.includes(currentFolder)) return false;
       pin(state.draft.id);
       setBusy(true);
-      setStatus('正在保存…');
+      setStatus(t('正在保存…'));
       commitApi(state, {folder: currentFolder, name: name.value, newCopy}, error => {
         if (panel.isConnected && modal.open) {
           setBusy(false);
@@ -481,7 +481,7 @@ function initializeRecords({send, dialog, openTab}) {
         } else if (error) report(error, true);
       });
       return false;
-    }, '保存', {primary: true});
+    }, t('保存'), {primary: true});
     const dialogListeners = new AbortController();
     modal.addEventListener('cancel', event => { if (busy && panel.isConnected) event.preventDefault(); }, {signal: dialogListeners.signal});
     modal.addEventListener('close', () => { if (!modal.open || !panel.isConnected) dialogListeners.abort(); }, {signal: dialogListeners.signal});
@@ -537,9 +537,9 @@ function initializeRecords({send, dialog, openTab}) {
   function openRequestImport(state, format = 'json') {
     const panel = make('fieldset', '', 'workspace-editor');
     const raw = format === 'raw';
-    const title = raw ? '导入报文' : format === 'curl' ? '导入 cURL' : '导入请求 JSON';
-    const input = ruleArea(panel, raw ? 'HTTP/1.x 请求报文' : format === 'curl' ? 'cURL 命令' : 'Recho 请求 JSON', '', 8);
-    const address = raw ? networkInput(panel, '服务器 URL（可选）', '') : null;
+    const title = raw ? t('导入报文') : format === 'curl' ? t('导入 cURL') : t('导入请求 JSON');
+    const input = ruleArea(panel, raw ? t('HTTP/1.x 请求报文') : format === 'curl' ? t('cURL 命令') : t('Recho 请求 JSON'), '', 8);
+    const address = raw ? networkInput(panel, t('服务器 URL（可选）'), '') : null;
     if (address) address.placeholder = 'https://example.com';
     const status = make('p', '', 'workspace-error');
     status.setAttribute('role', 'status');
@@ -548,7 +548,7 @@ function initializeRecords({send, dialog, openTab}) {
     dialog(title, panel, () => {
       if (waiting || !input.value.trim()) return false;
       waiting = true;
-      status.textContent = '正在导入…';
+      status.textContent = t('正在导入…');
       const modal = byId('shell-dialog');
       requestWorkspace(panel, {type: 'parse_request', text: input.value, format, url: address?.value}, (data, error) => {
         if (!modal.open) return;
@@ -559,7 +559,7 @@ function initializeRecords({send, dialog, openTab}) {
         replaceDraft(state, data.draft);
       });
       return false;
-    }, '导入');
+    }, t('导入'));
   }
 
   function saveComposerResponse(state) {
@@ -569,45 +569,45 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function clearRequest(state) {
-    dialog('清除请求内容', make('p', '清除 URL、参数、请求头、请求体和授权？'), () => {
+    dialog(t('清除请求内容'), make('p', t('清除 URL、参数、请求头、请求体和授权？')), () => {
       const draft = {...state.draft, method: 'GET', url: '', headers: '', bodyMode: '文本', body: '', bodyFields: [],
-        bodyFile: '', bodyMIME: '', bodyIncomplete: false, authorizationType: '无', authorizationUser: '', authorizationSecret: ''};
+        bodyFile: '', bodyMIME: '', bodyIncomplete: false, authorizationType: t('无'), authorizationUser: '', authorizationSecret: ''};
       delete draft.queryFields;
       delete draft.headerFields;
       byId('shell-dialog').addEventListener('close', () => replaceDraft(state, draft), {once: true});
-    }, '清除', {danger: true});
+    }, t('清除'), {danger: true});
   }
 
   function showRequestCode(state) {
     const draft = structuredClone(state.draft);
     const panel = make('section', '', 'request-code');
     const toolbar = make('div', '', 'workspace-toolbar');
-    const client = networkInput(toolbar, '客户端', 'python-httpx', {});
+    const client = networkInput(toolbar, t('客户端'), 'python-httpx', {});
     client.disabled = true;
-    const status = make('p', '正在读取客户端…');
+    const status = make('p', t('正在读取客户端…'));
     status.setAttribute('role', 'status');
     const code = make('pre', '', 'request-code-preview');
     code.tabIndex = 0;
-    code.setAttribute('aria-label', '生成代码预览');
-    const wrap = workspaceIconButton('自动换行', '\ue25b', () => {
+    code.setAttribute('aria-label', t('生成代码预览'));
+    const wrap = workspaceIconButton(t('自动换行'), '\ue25b', () => {
       const wrapped = code.toggleAttribute('data-wrap');
       wrap.setAttribute('aria-pressed', String(wrapped));
     });
     wrap.setAttribute('aria-pressed', 'false');
     let generation;
     let revision = 0;
-    const download = workspaceIconButton('下载代码', '\ue2c4', () =>
+    const download = workspaceIconButton(t('下载代码'), '\ue2c4', () =>
       requestWorkspace(null, {type: 'save_request_code', generation}, (_, error) => {
         if (error) report(error, true);
       }));
     toolbar.append(wrap, download);
     panel.append(toolbar, status, code);
-    dialog('生成代码', panel, () => {
+    dialog(t('生成代码'), panel, () => {
       requestWorkspace(null, {type: 'copy_request_code', generation}, (_, error) => {
         if (error) report(error, true);
       });
       return false;
-    }, '复制', {primary: true});
+    }, t('复制'), {primary: true});
     const copy = byId('shell-confirm');
     copy.disabled = download.disabled = true;
 
@@ -636,7 +636,7 @@ function initializeRecords({send, dialog, openTab}) {
       generation = undefined;
       code.replaceChildren();
       status.classList.remove('workspace-error');
-      status.textContent = '正在生成代码…';
+      status.textContent = t('正在生成代码…');
       copy.disabled = download.disabled = true;
       requestWorkspace(panel, {type: 'request_code', draft, format}, (data, error) => {
         if (current !== revision) return;
@@ -679,23 +679,23 @@ function initializeRecords({send, dialog, openTab}) {
     const http = draft.kind === 'http' || draft.kind === 'rawHTTP';
     const noExport = busy || draft.kind !== 'http' || !draft.url.trim();
     const options = http ? [
-      ['下载', () => saveComposerResponse(state), !state.response?.downloadable || busy, '\ue2c4'],
-      ['重置', () => resetRequest(state), !state.dirty || busy, '\ue5d5'],
-      ['清除', () => clearRequest(state), busy, '\ue16c'],
-      ['导入报文', () => openRequestImport(state, 'raw'), busy, '\ue2c3'],
-      ['导入 cURL', () => openRequestImport(state, 'curl'), busy, '\ue890'],
-      ['导出 cURL', () => requestWorkspace(null, {type: 'copy_curl', draft}, (data, error) => {
+      [t('下载'), () => saveComposerResponse(state), !state.response?.downloadable || busy, '\ue2c4'],
+      [t('重置'), () => resetRequest(state), !state.dirty || busy, '\ue5d5'],
+      [t('清除'), () => clearRequest(state), busy, '\ue16c'],
+      [t('导入报文'), () => openRequestImport(state, 'raw'), busy, '\ue2c3'],
+      [t('导入 cURL'), () => openRequestImport(state, 'curl'), busy, '\ue890'],
+      [t('导出 cURL'), () => requestWorkspace(null, {type: 'copy_curl', draft}, (data, error) => {
         if (error) report(error, true);
-        else { copyText(data.text); report('已复制 cURL'); }
+        else { copyText(data.text); report(t('已复制 cURL')); }
       }), noExport, '\ue89e'],
-      ['生成代码', () => showRequestCode(state), noExport, '\ue86f'],
-      ['管理 Cookie', () => openCookieJar(state), !draft.url.trim(), '\uea15'],
+      [t('生成代码'), () => showRequestCode(state), noExport, '\ue86f'],
+      [t('管理 Cookie'), () => openCookieJar(state), !draft.url.trim(), '\uea15'],
       null,
     ] : [];
     options.push(
-      ['复制请求 JSON', () => copyText(JSON.stringify(draft, null, 2)), false, '\ue14d'],
-      ['导入请求 JSON', () => openRequestImport(state), busy, '\ue2c6'],
-      ['另存 API', () => saveApi(state, true), busy, '\ue161'],
+      [t('复制请求 JSON'), () => copyText(JSON.stringify(draft, null, 2)), false, '\ue14d'],
+      [t('导入请求 JSON'), () => openRequestImport(state), busy, '\ue2c6'],
+      [t('另存 API'), () => saveApi(state, true), busy, '\ue161'],
     );
     ruleTreeMenu({target: state.panel, items: state.panel}, event, options);
   }
@@ -726,7 +726,7 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function drawEnvironment(select) {
-    select.replaceChildren(...[['', '无环境'], ...(preferences.environments ?? []).filter(env => env.id !== 'global').map(env => [env.id, env.name])].map(([value, label]) => {
+    select.replaceChildren(...[['', t('无环境')], ...(preferences.environments ?? []).filter(env => env.id !== 'global').map(env => [env.id, env.name])].map(([value, label]) => {
       const option = make('option', label);
       option.value = value;
       return option;
@@ -751,10 +751,10 @@ function initializeRecords({send, dialog, openTab}) {
     const list = controls.historyList = make('div', '', 'menu-items capture-tab-menu composer-history-list');
     list.id = 'composer-history-' + state.draft.id;
     list.setAttribute('role', 'menu');
-    list.setAttribute('aria-label', '请求记录');
+    list.setAttribute('aria-label', t('请求记录'));
     list.tabIndex = -1;
     let listeners;
-    const button = controls.historyButton = workspaceIconButton('请求记录', '\ue889', () => {
+    const button = controls.historyButton = workspaceIconButton(t('请求记录'), '\ue889', () => {
       if (list.hidden) open();
       else close(true);
     });
@@ -832,12 +832,12 @@ function initializeRecords({send, dialog, openTab}) {
     if (!list || list.hidden) return;
     const focus = list.contains(document.activeElement) && document.activeElement.dataset.request;
     list.replaceChildren();
-    if (!requestHistory.size) list.append(make('p', '暂无请求记录', 'workspace-empty muted'));
+    if (!requestHistory.size) list.append(make('p', t('暂无请求记录'), 'workspace-empty muted'));
     for (const record of [...requestHistory.values()].reverse()) {
       const {draft, response, id} = record;
       const url = response?.request?.url || draft.url;
       const method = response?.request?.method || draft.method;
-      const status = record.pending ? '发送中' : record.error ? '失败' : String(response?.status || '—');
+      const status = record.pending ? t('发送中') : record.error ? t('失败') : String(response?.status || '—');
       const duration = response?.duration == null ? '—' : response.duration + ' ms';
       const size = response?.body_bytes == null ? '—' : formatCaptureSize(response.body_bytes);
       const button = workspaceButton('', () => {
@@ -882,13 +882,13 @@ function initializeRecords({send, dialog, openTab}) {
   function updateHistoryResponse(state, record) {
     state.response = record.response && {...record.response, downloadable: false};
     state.progress = record.progress;
-    state.notice = record.error || (record.pending ? '正在等待响应…' : '');
+    state.notice = record.error || (record.pending ? t('正在等待响应…') : '');
     state.failed = Boolean(record.error);
   }
 
   function appendReadOnlyFields(panel, fields, empty) {
     if (!fields.length) { panel.append(make('p', empty, 'workspace-empty muted')); return; }
-    const [table, rows] = workspaceTable(['名称', '值']);
+    const [table, rows] = workspaceTable([t('名称'), t('值')]);
     for (const [name, value] of fields) {
       const row = rows.insertRow();
       row.insertCell().textContent = name;
@@ -916,9 +916,9 @@ function initializeRecords({send, dialog, openTab}) {
       headers: sent.headers, bodyMode: '文本', body: sent.body,
     } : draft;
     const options = [
-      ['还原', () => replaceDraft(state, draft), !!(state.sending || state.loading)],
+      [t('还原'), () => replaceDraft(state, draft), !!(state.sending || state.loading)],
       null,
-      ['在新标签页打开', () => {
+      [t('在新标签页打开'), () => {
         const id = open({saved: draft});
         const tab = drafts.get(id);
         tab.historySelection = record;
@@ -926,8 +926,8 @@ function initializeRecords({send, dialog, openTab}) {
         drawResponse(tab);
         refreshComposerStatus(tab);
       }],
-      ['查看响应', () => restoreHistoryRequest(state, record, true), !!(state.sending || state.loading || state.curlImport)],
-      ['添加到对比池', () => requestWorkspace(null, {
+      [t('查看响应'), () => restoreHistoryRequest(state, record, true), !!(state.sending || state.loading || state.curlImport)],
+      [t('添加到对比池'), () => requestWorkspace(null, {
         type: 'compare_composer_request',
         capture: record.response?.request_id,
         snapshot: {
@@ -943,22 +943,22 @@ function initializeRecords({send, dialog, openTab}) {
             && record.response.headers.length <= 16384 && record.response.body.length <= 16384,
           status: record.response?.status ?? 0,
         },
-      }, (_, error) => report(error ?? '已添加到对比池', !!error)), record.pending],
+      }, (_, error) => report(error ?? t('已添加到对比池'), !!error)), record.pending],
       null,
-      ['复制 URL', () => copyText(record.response?.request?.url || draft.url)],
-      ['复制 cURL', () => requestWorkspace(null, {type: 'copy_curl', draft: copyDraft}, (data, error) => {
+      [t('复制 URL'), () => copyText(record.response?.request?.url || draft.url)],
+      [t('复制 cURL'), () => requestWorkspace(null, {type: 'copy_curl', draft: copyDraft}, (data, error) => {
         if (error) report(error, true);
-        else { copyText(data.text); report('已复制 cURL'); }
+        else { copyText(data.text); report(t('已复制 cURL')); }
       })],
       null,
-      ['删除', () => dialog('删除请求记录', make('p', '删除这次发送的请求记录？'), () => {
+      [t('删除'), () => dialog(t('删除请求记录'), make('p', t('删除这次发送的请求记录？')), () => {
         requestHistory.delete(record.request);
         for (const current of drafts.values()) {
           if (current.historySelection === record) current.historySelection = null;
           drawRequestHistory(current);
         }
-        report('已删除请求记录');
-      }, '删除', {danger: true})],
+        report(t('已删除请求记录'));
+      }, t('删除'), {danger: true})],
     ];
     const commands = options.map(option => {
       if (!option) return null;
@@ -979,8 +979,8 @@ function initializeRecords({send, dialog, openTab}) {
     state.panel = root;
     const controls = state.controls = {};
     controls.name = bound(state, toolbar, '', 'name');
-    controls.name.setAttribute('aria-label', '请求名称');
-    controls.name.placeholder = '请求名称';
+    controls.name.setAttribute('aria-label', t('请求名称'));
+    controls.name.placeholder = t('请求名称');
     const isHttp = draft.kind === 'http' || draft.kind === 'rawHTTP';
     if (isHttp) {
       const layout = make('div', '', 'composer-history-layout');
@@ -988,7 +988,7 @@ function initializeRecords({send, dialog, openTab}) {
       state.panel = layout;
       mountHistoryMenu(state, toolbar, layout);
     }
-    const environment = controls.environment = networkInput(toolbar, '环境', '', {'': '无环境'});
+    const environment = controls.environment = networkInput(toolbar, t('环境'), '', {'': t('无环境')});
     drawEnvironment(environment);
     environment.addEventListener('change', () => requestWorkspace(null, {type: 'select_environment', id: environment.value}, (data, error) => {
       if (error) report(error, true);
@@ -998,10 +998,10 @@ function initializeRecords({send, dialog, openTab}) {
       }
       drawEnvironments();
     }));
-    controls.saveApi = workspaceButton('保存', () => saveApi(state));
-    controls.actions = workspaceButton('请求操作', event => openRequestActions(state, event));
+    controls.saveApi = workspaceButton(t('保存'), () => saveApi(state));
+    controls.actions = workspaceButton(t('请求操作'), event => openRequestActions(state, event));
     controls.actions.setAttribute('aria-haspopup', 'menu');
-    toolbar.append(workspaceButton('管理环境', () => showNavigation('environments', true)), controls.saveApi, controls.actions);
+    toolbar.append(workspaceButton(t('管理环境'), () => showNavigation('environments', true)), controls.saveApi, controls.actions);
     root.append(toolbar);
 
     const status = controls.status = make('p', '', 'composer-status');
@@ -1009,7 +1009,7 @@ function initializeRecords({send, dialog, openTab}) {
     const results = draft.kind !== 'protobuf' ? controls.results = make('section', '', 'composer-results') : null;
     if (draft.kind === 'websocket' || draft.kind === 'grpc') drawProtocol(state, root);
     else if (draft.kind === 'protobuf') {
-      bound(state, root, 'Protobuf 规范', 'body', 'lines').rows = 16;
+      bound(state, root, t('Protobuf 规范'), 'body', 'lines').rows = 16;
     } else {
       drawHttp(state, root, results);
     }
@@ -1025,11 +1025,11 @@ function initializeRecords({send, dialog, openTab}) {
   function appendMethod(state, parent) {
     const select = selectOptions([]);
     select.classList.add('composer-method');
-    select.setAttribute('aria-label', '方法');
+    select.setAttribute('aria-label', t('方法'));
     function refresh() {
       const method = state.draft.method;
       const methods = method && !httpMethods.includes(method) ? [...httpMethods, method] : httpMethods;
-      select.replaceChildren(...methods.map(name => make('option', name)), make('option', '自定义'));
+      select.replaceChildren(...methods.map(name => make('option', name)), make('option', t('自定义')));
       select.lastElementChild.value = '';
       select.value = method || 'GET';
     }
@@ -1042,13 +1042,13 @@ function initializeRecords({send, dialog, openTab}) {
       }
       refresh();
       const form = make('div', '', 'workspace-editor');
-      const input = networkInput(form, '方法', state.draft.method);
+      const input = networkInput(form, t('方法'), state.draft.method);
       input.required = true;
       input.addEventListener('input', () => input.setCustomValidity(''));
-      dialog('自定义方法', form, () => {
+      dialog(t('自定义方法'), form, () => {
         const method = input.value.trim();
         if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method)) {
-          input.setCustomValidity('请输入有效的 HTTP 方法');
+          input.setCustomValidity(t('请输入有效的 HTTP 方法'));
           input.reportValidity();
           return false;
         }
@@ -1067,11 +1067,11 @@ function initializeRecords({send, dialog, openTab}) {
     const raw = state.draft.kind === 'rawHTTP';
     if (!raw) appendMethod(state, urlbar);
     const url = state.controls.url = bound(state, urlbar, '', 'url');
-    url.setAttribute('aria-label', raw ? '服务器 URL' : '请求 URL');
+    url.setAttribute('aria-label', raw ? t('服务器 URL') : t('请求 URL'));
     url.placeholder = 'https://example.com/';
-    const sendButton = state.controls.send = workspaceButton('发送', () => transmit(state));
+    const sendButton = state.controls.send = workspaceButton(t('发送'), () => transmit(state));
     sendButton.classList.add('button-primary');
-    const cancel = state.controls.cancel = workspaceButton('取消发送', () => cancelRequest(state));
+    const cancel = state.controls.cancel = workspaceButton(t('取消发送'), () => cancelRequest(state));
     url.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) transmit(state); });
     if (!raw) {
       url.addEventListener('paste', event => {
@@ -1088,7 +1088,7 @@ function initializeRecords({send, dialog, openTab}) {
     root.append(urlbar);
     root.classList.add('composer-http');
     const request = appendComposerSplit(state, root, results, `composer-request-${state.draft.id}`);
-    const choice = workspaceTabList('请求编辑器');
+    const choice = workspaceTabList(t('请求编辑器'));
     const panel = make('div', '', 'workspace-editor composer-request-content');
     const tabs = raw
       ? {'请求': drawRawRequest, '脚本': drawScripts, '授权': drawRawAuthorization, '文档': drawDocumentation,
@@ -1105,7 +1105,7 @@ function initializeRecords({send, dialog, openTab}) {
       persist(state);
     }
     for (const name of Object.keys(tabs)) {
-      const tab = state.controls.requestTabs[name] = workspaceTab(name, panel, () => display(name));
+      const tab = state.controls.requestTabs[name] = workspaceTab(t(name), panel, () => display(name));
       choice.append(tab);
     }
     request.append(choice, panel);
@@ -1113,8 +1113,8 @@ function initializeRecords({send, dialog, openTab}) {
     display(tabs[state.draft.editorTab] ? state.draft.editorTab : raw ? '请求' : '参数');
 
     function drawRawAuthorization() {
-      panel.append(workspaceButton('编辑 Authorization 请求头', () => {
-        display('请求');
+      panel.append(workspaceButton(t('编辑 Authorization 请求头'), () => {
+        display(t('请求'));
         const source = panel.querySelector('textarea');
         const headers = source.value.split('\n\n', 1)[0];
         const authorization = /\nAuthorization:[^\n]*/i.exec(headers);
@@ -1128,7 +1128,7 @@ function initializeRecords({send, dialog, openTab}) {
   function drawRawRequest(state, panel) {
     const editor = make('section', '', 'composer-raw-request rule-text-editor');
     panel.append(editor);
-    const source = bound(state, editor, 'HTTP/1.1 报文', 'body', 'lines');
+    const source = bound(state, editor, t('HTTP/1.1 报文'), 'body', 'lines');
     decorateRuleSource(source, 'http');
   }
 
@@ -1139,7 +1139,7 @@ function initializeRecords({send, dialog, openTab}) {
     const divider = make('div', '', 'pane-divider composer-divider');
     const handle = make('div', '', 'pane-resize');
     handle.setAttribute('role', 'separator');
-    handle.setAttribute('aria-label', '调整请求和响应区域大小');
+    handle.setAttribute('aria-label', t('调整请求和响应区域大小'));
     handle.setAttribute('aria-controls', request.id);
     handle.setAttribute('aria-valuemin', 28);
     handle.setAttribute('aria-valuemax', 72);
@@ -1214,7 +1214,7 @@ function initializeRecords({send, dialog, openTab}) {
       ['参数', queryString(state.draft.url).split('&').filter(Boolean).length],
       ['请求头', detailHeaderFields(state.draft.headers ?? '').length],
     ]) {
-      tabs[label].replaceChildren(label);
+      tabs[label].replaceChildren(t(label));
       if (count) tabs[label].append(make('span', ` (${count})`, 'composer-tab-count'));
     }
   }
@@ -1226,10 +1226,10 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function editableFields(panel, label, entries, update) {
-    const [table, rows] = workspaceTable(['启用', '名称', '值', '']);
+    const [table, rows] = workspaceTable([t('启用'), t('名称'), t('值'), '']);
     table.classList.add('composer-fields');
     table.setAttribute('aria-label', label);
-    if (label === '参数') table.tHead.hidden = true;
+    if (label === t('参数')) table.tHead.hidden = true;
     function appendRow(entry = {name: '', value: '', enabled: true}, blank = true) {
       const row = rows.insertRow();
       const enabled = make('input');
@@ -1241,14 +1241,14 @@ function initializeRecords({send, dialog, openTab}) {
       name.value = entry.name;
       value.value = entry.value;
       if (blank) {
-        name.placeholder = '名称';
-        value.placeholder = '值';
+        name.placeholder = t('名称');
+        value.placeholder = t('值');
       }
-      for (const [field, accessibleName] of [[enabled, `启用${label}`], [name, `${label}名称`], [value, `${label}值`]]) {
+      for (const [field, accessibleName] of [[enabled, t`启用${label}`], [name, t`${label}名称`], [value, t`${label}值`]]) {
         field.setAttribute('aria-label', accessibleName);
         row.insertCell().append(field);
       }
-      const remove = workspaceIconButton(`删除${label}`, '\ue872', () => {
+      const remove = workspaceIconButton(t`删除${label}`, '\ue872', () => {
         entries.splice(entries.indexOf(entry), 1);
         const next = row.nextElementSibling;
         row.remove();
@@ -1290,7 +1290,7 @@ function initializeRecords({send, dialog, openTab}) {
     });
     const serialize = entries => serializeFields(entries, '&', entry => new URLSearchParams([[entry.name, entry.value]]).toString());
     const entries = Array.isArray(draft.queryFields) && serialize(draft.queryFields) === queryString(draft.url) ? draft.queryFields : parse();
-    const draw = editableFields(panel, '参数', entries, fields => {
+    const draw = editableFields(panel, t('参数'), entries, fields => {
       const hash = draft.url.indexOf('#');
       const suffix = hash < 0 ? '' : draft.url.slice(hash);
       const query = serialize(fields);
@@ -1313,7 +1313,7 @@ function initializeRecords({send, dialog, openTab}) {
         const [[name, value]] = detailHeaderFields(raw);
         return {name, value, raw, originalName: name, originalValue: value, enabled: true};
       });
-    editableFields(panel, '请求头', entries, fields => {
+    editableFields(panel, t('请求头'), entries, fields => {
       draft.headers = serialize(fields);
       draft.headerFields = fields;
       updateComposerCounts(state);
@@ -1322,37 +1322,37 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function drawBody(state, panel) {
-    const type = bound(state, panel, '正文类型', 'bodyMode', {'文本': '文本', JSON: 'JSON', XML: 'XML', Base64: 'Base64', '表单 URL 编码': '表单 URL 编码', Multipart: 'Multipart', '文件': '文件'});
+    const type = bound(state, panel, t('正文类型'), 'bodyMode', {'文本': t('文本'), JSON: 'JSON', XML: 'XML', Base64: 'Base64', '表单 URL 编码': t('表单 URL 编码'), Multipart: 'Multipart', '文件': t('文件')});
     const body = make('div', '', 'workspace-editor');
     panel.append(body);
     function show() {
       body.replaceChildren();
-      if (['表单 URL 编码', 'Multipart'].includes(type.value)) {
+      if ([t('表单 URL 编码'), 'Multipart'].includes(type.value)) {
         const items = state.draft.bodyFields ??= [];
         function draw() {
           body.replaceChildren();
           for (const [index, item] of items.entries()) {
             const row = make('div', '', 'workspace-toolbar');
-            const enabled = networkInput(row, '启用', item.enabled !== false, 'checkbox');
-            const name = networkInput(row, '名称', item.name);
-            const value = networkInput(row, '值或本地文件路径', item.value);
-            const kind = type.value === 'Multipart' && networkInput(row, '文件', item.isFile, 'checkbox');
+            const enabled = networkInput(row, t('启用'), item.enabled !== false, 'checkbox');
+            const name = networkInput(row, t('名称'), item.name);
+            const value = networkInput(row, t('值或本地文件路径'), item.value);
+            const kind = type.value === 'Multipart' && networkInput(row, t('文件'), item.isFile, 'checkbox');
             row.addEventListener('input', () => {
               Object.assign(item, {enabled: enabled.checked, name: name.value, value: value.value, isFile: !!kind?.checked});
               markDirty(state);
             });
-            row.append(workspaceButton('删除', () => { items.splice(index, 1); markDirty(state); draw(); }));
+            row.append(workspaceButton(t('删除'), () => { items.splice(index, 1); markDirty(state); draw(); }));
             body.append(row);
           }
-          body.append(workspaceButton('添加字段', () => { items.push({name: '', value: '', enabled: true}); draw(); }));
+          body.append(workspaceButton(t('添加字段'), () => { items.push({name: '', value: '', enabled: true}); draw(); }));
         }
         draw();
       } else if (type.value === '文件') {
-        bound(state, body, '本地文件路径', 'bodyFile');
-        bound(state, body, 'MIME 类型', 'bodyMIME');
+        bound(state, body, t('本地文件路径'), 'bodyFile');
+        bound(state, body, t('MIME 类型'), 'bodyMIME');
       } else {
-        bound(state, body, '请求正文', 'body', 'lines');
-        const mime = bound(state, body, 'MIME 类型', 'bodyMIME');
+        bound(state, body, t('请求正文'), 'body', 'lines');
+        const mime = bound(state, body, t('MIME 类型'), 'bodyMIME');
         mime.placeholder = {JSON: 'application/json', XML: 'application/xml'}[type.value] ?? '';
       }
     }
@@ -1361,15 +1361,15 @@ function initializeRecords({send, dialog, openTab}) {
   }
 
   function drawAuthorization(state, panel) {
-    const type = bound(state, panel, '授权类型', 'authorizationType', {'无': '无', Inherit: '继承集合授权', Basic: 'Basic', Digest: 'Digest', Bearer: 'Bearer', 'API Key': 'API Key'});
-    const user = bound(state, panel, '用户名', 'authorizationUser');
-    const password = bound(state, panel, '密码或令牌', 'authorizationSecret', 'password');
-    const location = bound(state, panel, '添加到', 'authorizationLocation', {header: '请求头', query: '查询参数'});
+    const type = bound(state, panel, t('授权类型'), 'authorizationType', {'无': t('无'), Inherit: t('继承集合授权'), Basic: 'Basic', Digest: 'Digest', Bearer: 'Bearer', 'API Key': 'API Key'});
+    const user = bound(state, panel, t('用户名'), 'authorizationUser');
+    const password = bound(state, panel, t('密码或令牌'), 'authorizationSecret', 'password');
+    const location = bound(state, panel, t('添加到'), 'authorizationLocation', {header: t('请求头'), query: t('查询参数')});
     function show() {
       const apiKey = type.value === 'API Key';
       user.parentElement.hidden = !['Basic', 'Digest', 'API Key'].includes(type.value);
-      user.parentElement.firstChild.textContent = apiKey ? 'API Key 名称' : '用户名';
-      password.parentElement.hidden = ['无', 'Inherit'].includes(type.value);
+      user.parentElement.firstChild.textContent = apiKey ? t('API Key 名称') : t('用户名');
+      password.parentElement.hidden = [t('无'), 'Inherit'].includes(type.value);
       location.parentElement.hidden = !apiKey;
     }
     type.addEventListener('change', show);
@@ -1378,9 +1378,9 @@ function initializeRecords({send, dialog, openTab}) {
 
   function drawScripts(state, panel) {
     const options = make('div', '', 'workspace-toolbar composer-script-options');
-    bound(state, options, '启用请求脚本', 'scriptEnabled', 'checkbox');
-    const language = bound(state, options, '语言', 'scriptLanguage', {python: 'Python', javascript: 'JavaScript'});
-    const stages = networkInput(options, '执行阶段', state.scriptStage ?? 'beforeScript', {beforeScript: '请求前', afterScript: '响应后'});
+    bound(state, options, t('启用请求脚本'), 'scriptEnabled', 'checkbox');
+    const language = bound(state, options, t('语言'), 'scriptLanguage', {python: 'Python', javascript: 'JavaScript'});
+    const stages = networkInput(options, t('执行阶段'), state.scriptStage ?? 'beforeScript', {beforeScript: t('请求前'), afterScript: t('响应后')});
     const script = make('div', '', 'composer-script-editor');
     const file = make('input');
     file.type = 'file';
@@ -1390,7 +1390,7 @@ function initializeRecords({send, dialog, openTab}) {
       if (!drafts.has(state.draft.id)) return;
       const scriptLanguage = target === 'pythonScript' ? 'python' : 'javascript';
       const draft = {...state.draft, [target]: source, scriptLanguage};
-      if (!fitsWebview({type: 'send_request', draft})) return report('导入后请求超过 512 KiB 传输上限', true);
+      if (!fitsWebview({type: 'send_request', draft})) return report(t('导入后请求超过 512 KiB 传输上限'), true);
       Object.assign(state.draft, draft);
       language.value = scriptLanguage;
       if (scriptLanguage === 'javascript') state.scriptStage = stages.value = target;
@@ -1401,7 +1401,7 @@ function initializeRecords({send, dialog, openTab}) {
       if (error) report(error, true);
     });
     const tools = make('div', '', 'workspace-toolbar composer-script-tools');
-    const templates = workspaceIconButton('导入模板', '\ue24d', event => {
+    const templates = workspaceIconButton(t('导入模板'), '\ue24d', event => {
       const target = field();
       const isPython = target === 'pythonScript';
       const isAfter = target === 'afterScript';
@@ -1418,28 +1418,28 @@ function initializeRecords({send, dialog, openTab}) {
         .map(entry => [entry.group ? entry.group + ' / ' + entry.name : entry.name,
           () => applySource(target, entry.content.text)]);
       ruleTreeMenu({target: panel, items: panel}, event, [
-        ['默认模板', () => applySource(target, defaultSource)],
-        ['极简模板', () => applySource(target, minimalSource)],
-        ['我的模板', local, !local.length],
-        ['模板仓库', () => openRulesTab({part: 'templates'})],
-        ['保存为模板', () => saveComposerTemplate(state.draft[target], language.value, isAfter), !state.draft[target]?.trim()],
+        [t('默认模板'), () => applySource(target, defaultSource)],
+        [t('极简模板'), () => applySource(target, minimalSource)],
+        [t('我的模板'), local, !local.length],
+        [t('模板仓库'), () => openRulesTab({part: 'templates'})],
+        [t('保存为模板'), () => saveComposerTemplate(state.draft[target], language.value, isAfter), !state.draft[target]?.trim()],
       ]);
     });
     templates.setAttribute('aria-haspopup', 'menu');
     tools.append(
-      workspaceIconButton('脚本语法帮助', '\ue887', openScriptHelp),
-      workspaceIconButton('用 VS Code 打开脚本', '\ue86f', () => nativeAction('open_script_in_vscode')),
+      workspaceIconButton(t('脚本语法帮助'), '\ue887', openScriptHelp),
+      workspaceIconButton(t('用 VS Code 打开脚本'), '\ue86f', () => nativeAction('open_script_in_vscode')),
       templates,
-      workspaceIconButton('导入脚本文件', '\ue2c6', () => file.click()),
-      workspaceIconButton('复制脚本源码', '\ue14d', () => copyText(state.draft[field()] ?? '')),
-      workspaceIconButton('保存脚本文件', '\ue2c4', () => nativeAction('save_script')),
+      workspaceIconButton(t('导入脚本文件'), '\ue2c6', () => file.click()),
+      workspaceIconButton(t('复制脚本源码'), '\ue14d', () => copyText(state.draft[field()] ?? '')),
+      workspaceIconButton(t('保存脚本文件'), '\ue2c4', () => nativeAction('save_script')),
     );
     options.append(tools);
     panel.append(options, script, file);
     function show() {
       stages.parentElement.hidden = language.value !== 'javascript';
       script.replaceChildren();
-      const labels = {pythonScript: 'Python 请求与响应脚本', beforeScript: '请求前 JavaScript', afterScript: '响应后 JavaScript'};
+      const labels = {pythonScript: t('Python 请求与响应脚本'), beforeScript: t('请求前 JavaScript'), afterScript: t('响应后 JavaScript')};
       const source = bound(state, script, labels[field()], field(), 'lines');
       source.spellcheck = false;
       decorateRuleSource(source, language.value);
@@ -1453,32 +1453,32 @@ function initializeRecords({send, dialog, openTab}) {
       file.value = '';
       if (!selected) return;
       try {
-        if (selected.size > 128 * 1024) throw new Error('脚本文件超过 128 KiB');
+        if (selected.size > 128 * 1024) throw new Error(t('脚本文件超过 128 KiB'));
         applySource(target, await selected.text());
       } catch (error) { report(error.message, true); }
     });
     file.accept = '.py,.js,.txt';
     show();
     const actions = make('div', '', 'workspace-toolbar');
-    actions.append(workspaceButton('复制分享脚本', () => requestWorkspace(null, {type: 'copy_script', draft: state.draft}, (data, error) => {
+    actions.append(workspaceButton(t('复制分享脚本'), () => requestWorkspace(null, {type: 'copy_script', draft: state.draft}, (data, error) => {
       if (error) report(error, true);
       else copyText(data.text);
-    })), workspaceButton('导入分享脚本', () => openSharedScript(state)));
+    })), workspaceButton(t('导入分享脚本'), () => openSharedScript(state)));
     panel.append(actions);
   }
 
   function saveComposerTemplate(source, kind, isAfter) {
     const form = make('div', '', 'workspace-editor');
-    const name = networkInput(form, '模板名称', '');
+    const name = networkInput(form, t('模板名称'), '');
     name.required = true;
     name.autofocus = true;
     let saving = false;
-    dialog('保存为模板', form, () => {
+    dialog(t('保存为模板'), form, () => {
       if (saving) return false;
       const label = name.value.trim();
       const scriptName = label.replace(/[{}]/g, '-');
       if (!scriptName || scriptTemplates.entries.some(entry => !entry.group && entry.name === label)) {
-        name.setCustomValidity(scriptName ? '顶层已有同名模板' : '请输入名称');
+        name.setCustomValidity(scriptName ? t('顶层已有同名模板') : t('请输入名称'));
         name.reportValidity();
         return false;
       }
@@ -1492,20 +1492,20 @@ function initializeRecords({send, dialog, openTab}) {
         if (error) return report(error, true);
         scriptTemplates = library;
         if (form.isConnected) byId('shell-dialog').close();
-        report('已保存模板');
+        report(t('已保存模板'));
       });
       return false;
-    }, '保存');
+    }, t('保存'));
     name.addEventListener('input', () => name.setCustomValidity(''));
   }
 
   function openSharedScript(state) {
     const form = make('div', '', 'workspace-editor');
-    const source = ruleArea(form, '分享内容', '');
+    const source = ruleArea(form, t('分享内容'), '');
     const summary = make('pre', '', 'rule-preview');
     const status = make('p', '', 'workspace-error');
     let fields;
-    const preview = workspaceButton('预览', () => requestWorkspace(form, {
+    const preview = workspaceButton(t('预览'), () => requestWorkspace(form, {
       type: 'preview_script', text: source.value, target: state.draft.name,
     }, (data, error) => {
       fields = data?.fields;
@@ -1513,7 +1513,7 @@ function initializeRecords({send, dialog, openTab}) {
       status.textContent = error ?? '';
       apply.disabled = !fields;
     }));
-    const apply = workspaceButton('导入脚本', () => {
+    const apply = workspaceButton(t('导入脚本'), () => {
       if (!fields) return;
       Object.assign(state.draft, fields);
       markDirty(state);
@@ -1527,7 +1527,7 @@ function initializeRecords({send, dialog, openTab}) {
       summary.textContent = '';
     });
     form.append(status, summary, preview, apply);
-    dialog('导入分享脚本', form);
+    dialog(t('导入分享脚本'), form);
   }
 
   function drawDocumentation(state, panel) {
@@ -1536,14 +1536,14 @@ function initializeRecords({send, dialog, openTab}) {
     const search = make('div', '', 'workspace-toolbar composer-documentation-search');
     const input = make('input');
     input.type = 'search';
-    input.placeholder = '搜索文档';
-    input.setAttribute('aria-label', '搜索文档');
+    input.placeholder = t('搜索文档');
+    input.setAttribute('aria-label', t('搜索文档'));
     const status = make('span', '', 'muted');
     status.setAttribute('role', 'status');
-    const source = bound(state, editor, 'API 文档', 'description', 'lines');
+    const source = bound(state, editor, t('API 文档'), 'description', 'lines');
     source.parentElement.firstChild.remove();
-    source.setAttribute('aria-label', 'API 文档');
-    source.placeholder = '使用 Markdown 编写 API 文档';
+    source.setAttribute('aria-label', t('API 文档'));
+    source.placeholder = t('使用 Markdown 编写 API 文档');
     decorateRuleSource(source, 'text');
     source.wrap = state.documentationWrap ?? 'soft';
     search.hidden = true;
@@ -1556,7 +1556,7 @@ function initializeRecords({send, dialog, openTab}) {
         ? from >= 0 ? value.lastIndexOf(query, from) : -1
         : value.indexOf(query, from);
       if (match < 0) match = backward ? value.lastIndexOf(query) : value.indexOf(query);
-      status.textContent = match < 0 ? '没有匹配项' : '';
+      status.textContent = match < 0 ? t('没有匹配项') : '';
       if (match < 0) return;
       source.focus();
       source.setSelectionRange(match, match + query.length);
@@ -1564,7 +1564,7 @@ function initializeRecords({send, dialog, openTab}) {
       const marker = editor.querySelector(`.rule-source-gutter [data-line="${line}"]`);
       if (marker) source.scrollTop = marker.offsetTop;
     }
-    const findButton = workspaceIconButton('搜索文档', '\ue8b6', () => {
+    const findButton = workspaceIconButton(t('搜索文档'), '\ue8b6', () => {
       search.hidden = !search.hidden;
       findButton.setAttribute('aria-expanded', String(!search.hidden));
       if (!search.hidden) input.focus();
@@ -1582,29 +1582,29 @@ function initializeRecords({send, dialog, openTab}) {
         findButton.focus();
       }
     });
-    search.append(input, workspaceIconButton('上一处', '\ue5ce', () => find(true)),
-      workspaceIconButton('下一处', '\ue5cf', () => find(false)), status);
-    const wrap = workspaceIconButton('自动换行', '\ue25b', () => {
+    search.append(input, workspaceIconButton(t('上一处'), '\ue5ce', () => find(true)),
+      workspaceIconButton(t('下一处'), '\ue5cf', () => find(false)), status);
+    const wrap = workspaceIconButton(t('自动换行'), '\ue25b', () => {
       source.wrap = state.documentationWrap = source.wrap === 'off' ? 'soft' : 'off';
       wrap.setAttribute('aria-pressed', String(source.wrap !== 'off'));
     });
     wrap.setAttribute('aria-pressed', String(source.wrap !== 'off'));
-    const preview = workspaceIconButton('预览 Markdown', '\ue8f4', () =>
+    const preview = workspaceIconButton(t('预览 Markdown'), '\ue8f4', () =>
       requestWorkspace(editor, {type: 'render_documentation', source: source.value}, (data, error) => {
         if (error) return report(error, true);
         const content = make('article', '', 'rule-help');
         content.tabIndex = 0;
         content.innerHTML = data.html;
-        dialog('API 文档预览', content);
+        dialog(t('API 文档预览'), content);
       }));
-    const help = workspaceIconButton('Markdown 帮助', '\ue887', () => {
+    const help = workspaceIconButton(t('Markdown 帮助'), '\ue887', () => {
       const content = make('article', '', 'rule-help');
-      content.append(make('p', '用 # 写标题，用 - 写列表，用 **粗体** 强调文字。'),
-        make('p', '在代码上下各放一行三个反引号即可插入代码块。'));
-      dialog('Markdown 帮助', content);
+      content.append(make('p', t('用 # 写标题，用 - 写列表，用 **粗体** 强调文字。')),
+        make('p', t('在代码上下各放一行三个反引号即可插入代码块。')));
+      dialog(t('Markdown 帮助'), content);
     });
-    const copy = workspaceIconButton('复制 Markdown', '\ue14d', () => copyText(source.value));
-    const download = workspaceIconButton('下载 Markdown', '\ue2c4', () =>
+    const copy = workspaceIconButton(t('复制 Markdown'), '\ue14d', () => copyText(source.value));
+    const download = workspaceIconButton(t('下载 Markdown'), '\ue2c4', () =>
       requestWorkspace(null, {type: 'save_documentation', source: source.value}, (_, error) => {
         if (error) report(error, true);
       }));
@@ -1620,20 +1620,20 @@ function initializeRecords({send, dialog, openTab}) {
 
   function drawHttpSettings(state, panel, raw) {
     if (raw === true) {
-      bound(state, panel, '校验 TLS 证书', 'verifyTLS', 'checkbox');
-      bound(state, panel, '自动存储到历史', 'autoSaveHistory', 'checkbox');
-      const timeout = bound(state, panel, '超时（秒）', 'timeout', 'number');
+      bound(state, panel, t('校验 TLS 证书'), 'verifyTLS', 'checkbox');
+      bound(state, panel, t('自动存储到历史'), 'autoSaveHistory', 'checkbox');
+      const timeout = bound(state, panel, t('超时（秒）'), 'timeout', 'number');
       timeout.min = .05;
       timeout.max = 3600;
       timeout.step = .05;
     } else {
       const settings = make('section', '', 'workspace-editor composer-http-settings');
       panel.append(settings);
-      const protocol = bound(state, settings, '协议', 'protocolVersion', {AUTO: '自动', 'HTTP/1.1': 'HTTP/1.1', 'HTTP/2': 'HTTP/2', 'HTTP/3': 'HTTP/3'});
+      const protocol = bound(state, settings, t('协议'), 'protocolVersion', {AUTO: t('自动'), 'HTTP/1.1': 'HTTP/1.1', 'HTTP/2': 'HTTP/2', 'HTTP/3': 'HTTP/3'});
       if (!protocol.value) protocol.value = 'AUTO';
       const redirects = make('fieldset', '', 'composer-redirects');
       const directions = make('div', '', 'workspace-toolbar');
-      redirects.append(make('legend', '最大重定向次数'), directions);
+      redirects.append(make('legend', t('最大重定向次数')), directions);
       const buttons = Array.from({length: 11}, (_, limit) => {
         const button = workspaceButton(String(limit), () => {
           state.draft.redirectLimit = limit;
@@ -1641,27 +1641,27 @@ function initializeRecords({send, dialog, openTab}) {
           markDirty(state);
         });
         button.setAttribute('aria-pressed', limit === (state.draft.redirectLimit ?? (state.draft.followRedirects ? 10 : 0)));
-        if (!limit) button.title = '不跟随重定向';
+        if (!limit) button.title = t('不跟随重定向');
         directions.append(button);
         return button;
       });
       settings.append(redirects);
-      const proxy = bound(state, settings, '上游代理', 'proxyMode', {inherit: '跟随 Recho', direct: '直连'});
+      const proxy = bound(state, settings, t('上游代理'), 'proxyMode', {inherit: t('跟随 Recho'), direct: t('直连')});
       if (!proxy.value) proxy.value = 'inherit';
-      const timeout = bound(state, settings, '总超时（秒）', 'requestTimeout', 'number');
+      const timeout = bound(state, settings, t('总超时（秒）'), 'requestTimeout', 'number');
       timeout.min = 0;
       timeout.max = 3600;
       timeout.step = 'any';
       timeout.value ||= 0;
-      timeout.title = '0 使用代理默认值';
-      const autoSave = bound(state, settings, '自动保存到历史记录', 'autoSaveHistory', 'checkbox');
+      timeout.title = t('0 使用代理默认值');
+      const autoSave = bound(state, settings, t('自动保存到历史记录'), 'autoSaveHistory', 'checkbox');
       autoSave.checked = state.draft.autoSaveHistory !== false;
-      bound(state, settings, '在本次运行中保存和发送 Cookie', 'useCookies', 'checkbox');
-      settings.append(workspaceButton('管理当前源 Cookie', () => openCookieJar(state)));
-      bound(state, settings, '添加 X-Recho-Request-ID 请求标识', 'includeRequestID', 'checkbox');
-      const verify = bound(state, settings, '校验 TLS 证书', 'verifyTLS', 'checkbox');
+      bound(state, settings, t('在本次运行中保存和发送 Cookie'), 'useCookies', 'checkbox');
+      settings.append(workspaceButton(t('管理当前源 Cookie'), () => openCookieJar(state)));
+      bound(state, settings, t('添加 X-Recho-Request-ID 请求标识'), 'includeRequestID', 'checkbox');
+      const verify = bound(state, settings, t('校验 TLS 证书'), 'verifyTLS', 'checkbox');
       verify.checked = state.draft.verifyTLS !== false;
-      bound(state, settings, '空查询参数省略等号', 'omitEmptyQueryEquals', 'checkbox');
+      bound(state, settings, t('空查询参数省略等号'), 'omitEmptyQueryEquals', 'checkbox');
     }
   }
 
@@ -1671,8 +1671,8 @@ function initializeRecords({send, dialog, openTab}) {
     status.setAttribute('role', 'status');
     const content = make('div');
     const controls = make('div', '', 'workspace-toolbar');
-    const refresh = workspaceButton('刷新', () => load());
-    const clear = workspaceButton('清空此源 Cookie', () => load(true));
+    const refresh = workspaceButton(t('刷新'), () => load());
+    const clear = workspaceButton(t('清空此源 Cookie'), () => load(true));
     let origin;
     clear.disabled = true;
     controls.append(refresh, clear);
@@ -1680,7 +1680,7 @@ function initializeRecords({send, dialog, openTab}) {
 
     function load(remove = false) {
       refresh.disabled = clear.disabled = true;
-      status.textContent = remove ? '正在清空此源 Cookie…' : '正在读取 Cookie…';
+      status.textContent = remove ? t('正在清空此源 Cookie…') : t('正在读取 Cookie…');
       requestWorkspace(panel, {type: 'cookie_jar', url: remove ? origin : state.draft.url, clear: remove}, (data, error) => {
         if (!panel.closest('dialog')?.open) return;
         refresh.disabled = false;
@@ -1691,15 +1691,15 @@ function initializeRecords({send, dialog, openTab}) {
         }
         origin = data.origin;
         const cookies = data.cookies ?? [];
-        status.textContent = origin + (cookies.length ? '' : ' · 暂无 Cookie');
+        status.textContent = origin + (cookies.length ? '' : t(' · 暂无 Cookie'));
         clear.disabled = !cookies.length;
         if (!cookies.length) return;
-        const [table, rows] = workspaceTable(['名称', '值', '域名', '路径', '属性']);
+        const [table, rows] = workspaceTable([t('名称'), t('值'), t('域名'), t('路径'), t('属性')]);
         for (const cookie of cookies) {
           const row = rows.insertRow();
           row.insertCell().textContent = cookie.name;
           const value = make('details');
-          value.append(make('summary', '查看值'), make('pre', cookie.value, 'composer-response-text'));
+          value.append(make('summary', t('查看值')), make('pre', cookie.value, 'composer-response-text'));
           row.insertCell().append(value);
           row.insertCell().textContent = cookie.domain ?? '';
           row.insertCell().textContent = cookie.path;
@@ -1708,7 +1708,7 @@ function initializeRecords({send, dialog, openTab}) {
         content.append(table);
       });
     }
-    dialog('当前源 Cookie', panel);
+    dialog(t('当前源 Cookie'), panel);
     panel.closest('dialog').addEventListener('close', () => content.replaceChildren(), {once: true});
     load();
   }
@@ -1722,7 +1722,7 @@ function initializeRecords({send, dialog, openTab}) {
     const record = {id: networkId(), request: message.request, draft, time: new Date(), pending: true};
     requestHistory.set(record.request, record);
     if (!fitsWebview(message)) {
-      state.notice = '请求超过 512 KiB 传输上限。HTTP 编辑器可使用文件正文。';
+      state.notice = t('请求超过 512 KiB 传输上限。HTTP 编辑器可使用文件正文。');
       state.failed = true;
       record.pending = false;
       record.error = state.notice;
@@ -1733,7 +1733,7 @@ function initializeRecords({send, dialog, openTab}) {
     state.sending = message.request;
     state.responseDownloadId = draft.collectionEntryID ? 'collection:' + draft.collectionEntryID : draft.id;
     requests.set(state.sending, state);
-    state.notice = '正在发送请求';
+    state.notice = t('正在发送请求');
     state.response = null;
     state.progress = null;
     state.failed = false;
@@ -1752,12 +1752,12 @@ function initializeRecords({send, dialog, openTab}) {
     const metadata = make('dl');
     const [started, uploaded, received, finished] = (response.timestamps ?? []).map(time => Date.parse(time));
     for (const [label, value] of [
-      ['请求 ID', response.request_id],
-      ['协议', response.protocol],
-      ['请求时间', Number.isFinite(started) ? new Date(started).toLocaleString() : null],
+      [t('请求 ID'), response.request_id],
+      [t('协议'), response.protocol],
+      [t('请求时间'), Number.isFinite(started) ? new Date(started).toLocaleString() : null],
     ]) {
       const row = make('dd', value || '—');
-      if (label === '请求 ID' && value) row.append(workspaceIconButton('复制请求 ID', '\ue14d', () => copyText(value)));
+      if (label === t('请求 ID') && value) row.append(workspaceIconButton(t('复制请求 ID'), '\ue14d', () => copyText(value)));
       metadata.append(make('dt', label), row);
     }
     const summary = (label, value) => {
@@ -1768,8 +1768,8 @@ function initializeRecords({send, dialog, openTab}) {
     const waterfall = make('dl', '', 'composer-waterfall');
     const total = Math.max(1, response.duration, finished - started || 0);
     for (const [label, from, to] of [
-      ['DNS 解析'], ['Socket 连接'], ['TLS 握手'],
-      ['请求阶段', started, uploaded], ['等待响应', uploaded, received], ['接收响应', received, finished],
+      [t('DNS 解析')], [t('Socket 连接')], [t('TLS 握手')],
+      [t('请求阶段'), started, uploaded], [t('等待响应'), uploaded, received], [t('接收响应'), received, finished],
     ]) {
       const duration = to - from;
       const measured = duration >= 0 && from >= started;
@@ -1791,12 +1791,12 @@ function initializeRecords({send, dialog, openTab}) {
     const download = add(response.header_bytes, response.body_bytes);
     const traffic = make('dl', '', 'composer-traffic-size');
     for (const [label, bytes] of [
-      ['上传', upload], ['请求头文本', response.request_header_bytes], ['请求体', response.request_body_bytes],
-      ['下载', download], ['响应头文本', response.header_bytes], ['响应体（传输）', response.body_bytes],
-      ['响应体（解码）', response.decoded_body_bytes],
+      [t('上传'), upload], [t('请求头文本'), response.request_header_bytes], [t('请求体'), response.request_body_bytes],
+      [t('下载'), download], [t('响应头文本'), response.header_bytes], [t('响应体（传输）'), response.body_bytes],
+      [t('响应体（解码）'), response.decoded_body_bytes],
     ]) traffic.append(make('dt', label), make('dd', size(bytes)));
-    content.append(metadata, summary('用时', `${response.duration} ms`), waterfall,
-      summary('报文流量', size(add(upload, download))), traffic);
+    content.append(metadata, summary(t('用时'), `${response.duration} ms`), waterfall,
+      summary(t('报文流量'), size(add(upload, download))), traffic);
     body.append(content);
   }
 
@@ -1811,19 +1811,19 @@ function initializeRecords({send, dialog, openTab}) {
     const response = state.response;
     if (!response && !state.progress && !state.events.length) {
       if (state.draft.kind === 'http' || state.draft.kind === 'rawHTTP') {
-        root.setAttribute('aria-label', '响应');
-        root.append(make('p', state.sending || state.historySelection?.pending ? '正在等待响应…' : '尚未收到响应', 'workspace-empty muted'));
+        root.setAttribute('aria-label', t('响应'));
+        root.append(make('p', state.sending || state.historySelection?.pending ? t('正在等待响应…') : t('尚未收到响应'), 'workspace-empty muted'));
       }
       return;
     }
     const header = make('div', '', 'workspace-view-header');
-    const tabs = workspaceTabList('响应详情');
+    const tabs = workspaceTabList(t('响应详情'));
     const tools = view.toolbar = make('div', '', 'composer-response-tools');
     const body = view.content = make('div', '', 'detail-content composer-response-content');
     header.append(tabs);
     if (response) {
       const metrics = make('p', '', 'detail-response-metrics composer-metrics');
-      metrics.setAttribute('aria-label', '响应状态');
+      metrics.setAttribute('aria-label', t('响应状态'));
       for (const value of [response.protocol, response.status, `${response.duration} ms`,
         response.body_bytes != null ? formatCaptureSize(response.body_bytes) : '']) {
         if (value) metrics.append(make('span', String(value)));
@@ -1843,7 +1843,7 @@ function initializeRecords({send, dialog, openTab}) {
     let tab = state.draft.responseTab;
     if (!Object.hasOwn(choices, tab)) tab = response ? '响应体' : Object.keys(choices)[0];
     for (const key of Object.keys(choices)) {
-      const button = workspaceTab(key, body, () => {
+      const button = workspaceTab(t(key), body, () => {
         state.draft.responseTab = key;
         persist(state);
         drawResponse(state);
@@ -1864,15 +1864,15 @@ function initializeRecords({send, dialog, openTab}) {
           body: response.body,
           body_kind: response.body_encoding === 'base64' ? 'base64' : 'text',
           limited,
-          notice: limited ? (response.downloadable === false ? '响应体不完整。' : '预览已截断，可保存完整响应体。') : '',
+          notice: limited ? (response.downloadable === false ? t('响应体不完整。') : t('预览已截断，可保存完整响应体。')) : '',
         };
       }
       detail.renderBodyView(view, body, view.result, {
         redraw: () => { drawResponse(state); return view.toolbar; },
         copy: copyText,
-        copyLabel: view.result.limited ? '复制响应体预览' : null,
+        copyLabel: view.result.limited ? t('复制响应体预览') : null,
         save: () => saveComposerResponse(state),
-        saveLabel: '保存响应体',
+        saveLabel: t('保存响应体'),
         canSave: response.downloadable !== false,
         allowWrap: true,
       });
@@ -1881,10 +1881,10 @@ function initializeRecords({send, dialog, openTab}) {
     } else {
       const value = choices[tab] || '';
       if (tab === '响应头') {
-        if (response.truncated && response.body_truncated === false) body.append(make('p', '响应头预览已截断。'));
-        appendReadOnlyFields(body, detailHeaderFields(value), '没有响应头');
+        if (response.truncated && response.body_truncated === false) body.append(make('p', t('响应头预览已截断。')));
+        appendReadOnlyFields(body, detailHeaderFields(value), t('没有响应头'));
       } else body.append(make('pre', value || '—', 'composer-response-text'));
-      const copy = workspaceIconButton('复制', '\ue14d', () => copyText(value));
+      const copy = workspaceIconButton(t('复制'), '\ue14d', () => copyText(value));
       copy.disabled = !value;
       tools.append(copy);
     }
@@ -1901,7 +1901,7 @@ function initializeRecords({send, dialog, openTab}) {
     if (controls.cancel) controls.cancel.hidden = !state.sending;
     if (controls.connect) {
       const connected = state.socket === 'connected';
-      controls.connect.textContent = state.socket ? '断开' : '连接';
+      controls.connect.textContent = state.socket ? t('断开') : t('连接');
       controls.connect.classList.toggle('button-primary', !state.socket);
       controls.socketSend.disabled = !connected;
       controls.socketSend.classList.toggle('button-primary', connected);
@@ -1913,53 +1913,53 @@ function initializeRecords({send, dialog, openTab}) {
 
   function drawProtocol(state, root) {
     const {draft, controls} = state;
-    bound(state, root, draft.kind === 'grpc' ? 'gRPC 服务 URL' : 'WebSocket URL', 'url');
-    bound(state, root, draft.kind === 'grpc' ? '元信息（每行一条）' : '请求头', 'headers', 'lines').rows = 4;
-    const timeout = bound(state, root, '超时（秒）', 'timeout', 'number');
+    bound(state, root, draft.kind === 'grpc' ? t('gRPC 服务 URL') : 'WebSocket URL', 'url');
+    bound(state, root, draft.kind === 'grpc' ? t('元信息（每行一条）') : t('请求头'), 'headers', 'lines').rows = 4;
+    const timeout = bound(state, root, t('超时（秒）'), 'timeout', 'number');
     timeout.min = .05;
     timeout.max = 3600;
     timeout.step = .05;
     const actions = make('div', '', 'workspace-toolbar');
     if (draft.kind === 'websocket') {
-      bound(state, root, '子协议', 'subprotocols');
-      const proxy = bound(state, root, '通过 HTTP 代理连接', 'websocketUseProxy', 'checkbox');
-      const address = bound(state, root, 'HTTP 代理 URL', 'websocketProxyURL');
-      address.placeholder = '留空时使用当前代理';
+      bound(state, root, t('子协议'), 'subprotocols');
+      const proxy = bound(state, root, t('通过 HTTP 代理连接'), 'websocketUseProxy', 'checkbox');
+      const address = bound(state, root, t('HTTP 代理 URL'), 'websocketProxyURL');
+      address.placeholder = t('留空时使用当前代理');
       function showProxy() { address.parentElement.hidden = !proxy.checked; }
       proxy.addEventListener('change', showProxy);
       showProxy();
-      const ping = bound(state, root, 'Ping 间隔（秒）', 'pingInterval', 'number');
+      const ping = bound(state, root, t('Ping 间隔（秒）'), 'pingInterval', 'number');
       ping.value ||= 30;
       ping.min = 0;
       ping.max = 3600;
-      const mode = bound(state, root, '消息类型', 'websocketMode', {Text: '文本', JSON: 'JSON', XML: 'XML', Base64: 'Base64', Hex: 'Hex'});
+      const mode = bound(state, root, t('消息类型'), 'websocketMode', {Text: t('文本'), JSON: 'JSON', XML: 'XML', Base64: 'Base64', Hex: 'Hex'});
       mode.value = draft.websocketMode || 'Text';
-      bound(state, root, '消息内容', 'body', 'lines').rows = 5;
-      controls.connect = workspaceButton('连接', () => {
+      bound(state, root, t('消息内容'), 'body', 'lines').rows = 5;
+      controls.connect = workspaceButton(t('连接'), () => {
         if (state.socket) socket(state, {type: 'disconnect'});
         else {
           state.socket = 'connecting';
-          state.notice = '正在连接';
+          state.notice = t('正在连接');
           state.events = [];
           drawResponse(state);
           refreshComposerStatus(state);
           socket(state, {type: 'connect', draft});
         }
       });
-      controls.socketSend = workspaceButton('发送消息', () => socket(state, {type: 'send', draft}));
+      controls.socketSend = workspaceButton(t('发送消息'), () => socket(state, {type: 'send', draft}));
       actions.append(controls.connect, controls.socketSend);
     } else {
-      bound(state, root, '校验 TLS 证书', 'verifyTLS', 'checkbox');
-      bound(state, root, '入口规范文件名（可选）', 'protoRoot');
-      controls.grpcMethod = networkInput(root, '调用方法', '', {'': '请选择'});
+      bound(state, root, t('校验 TLS 证书'), 'verifyTLS', 'checkbox');
+      bound(state, root, t('入口规范文件名（可选）'), 'protoRoot');
+      controls.grpcMethod = networkInput(root, t('调用方法'), '', {'': t('请选择')});
       drawGrpcMethods(state);
       controls.grpcMethod.addEventListener('change', () => {
         state.draft.grpcMethod = controls.grpcMethod.value;
         if (!pin(state.draft.id)) persist(state);
         refreshComposerStatus(state);
       });
-      const body = bound(state, root, '请求消息 JSON', 'body', 'lines');
-      root.append(workspaceButton('填入消息模板', () => {
+      const body = bound(state, root, t('请求消息 JSON'), 'body', 'lines');
+      root.append(workspaceButton(t('填入消息模板'), () => {
         const method = state.schema?.services?.flatMap(service => service.methods).find(method => method.path === draft.grpcMethod);
         if (!method) return;
         body.value = JSON.stringify(method.template, null, 2);
@@ -1970,20 +1970,20 @@ function initializeRecords({send, dialog, openTab}) {
         state.schema = null;
         protocolRequest(state, {type: 'grpc_schema', draft}, data => {
           state.schema = data;
-          state.notice = '服务定义已加载';
+          state.notice = t('服务定义已加载');
           drawGrpcMethods(state);
         });
       };
-      controls.grpcStart = workspaceButton('发起调用', () => protocolRequest(state, {type: 'grpc_start', draft, descriptor: state.schema.descriptorSet}, data => {
+      controls.grpcStart = workspaceButton(t('发起调用'), () => protocolRequest(state, {type: 'grpc_start', draft, descriptor: state.schema.descriptorSet}, data => {
         state.grpc = {id: data.id, streaming: data.method?.clientStreaming, after: 0};
         state.events = [];
-        state.notice = '调用中';
+        state.notice = t('调用中');
         pollGrpc(state);
       }));
-      controls.grpcStream = [workspaceButton('发送消息', () => grpcCall(state, 'send')), workspaceButton('结束请求流', () => grpcCall(state, 'finish'))];
-      controls.grpcCancel = workspaceButton('取消调用', () => grpcCall(state, 'cancel'));
+      controls.grpcStream = [workspaceButton(t('发送消息'), () => grpcCall(state, 'send')), workspaceButton(t('结束请求流'), () => grpcCall(state, 'finish'))];
+      controls.grpcCancel = workspaceButton(t('取消调用'), () => grpcCall(state, 'cancel'));
       controls.grpcStart.classList.add('button-primary');
-      actions.append(workspaceButton('加载本地规范', () => load(false)), workspaceButton('服务反射', () => load(true)),
+      actions.append(workspaceButton(t('加载本地规范'), () => load(false)), workspaceButton(t('服务反射'), () => load(true)),
         controls.grpcStart, ...controls.grpcStream, controls.grpcCancel);
     }
     root.append(actions);
@@ -1993,7 +1993,7 @@ function initializeRecords({send, dialog, openTab}) {
     const select = state.controls?.grpcMethod;
     if (!select) return;
     const services = state.schema?.services ?? [];
-    const options = [['', '请选择'], ...services.flatMap(service => service.methods.map(method => [method.path, method.path]))];
+    const options = [['', t('请选择')], ...services.flatMap(service => service.methods.map(method => [method.path, method.path]))];
     select.replaceChildren(...options.map(([value, label]) => {
       const option = make('option', label);
       option.value = value;
@@ -2028,7 +2028,7 @@ function initializeRecords({send, dialog, openTab}) {
         state.grpc = null;
         const failedCode = (data?.code ?? 0) !== 0;
         const status = data?.events?.findLast(event => event.kind === 'status')?.value;
-        state.notice = error || (failedCode ? ['gRPC ' + data.code, status?.message].filter(Boolean).join(' · ') : '调用已结束');
+        state.notice = error || (failedCode ? ['gRPC ' + data.code, status?.message].filter(Boolean).join(' · ') : t('调用已结束'));
         state.failed = Boolean(error || failedCode);
       }
       for (const event of data?.events ?? []) appendEvent(state, event.kind, JSON.stringify(event.value, null, 2));
@@ -2058,7 +2058,7 @@ function initializeRecords({send, dialog, openTab}) {
         delete state.draft.unsavedChanges;
         if (close) { byId('shell-dialog').close(); removeDraft(state); return; }
         persist(state);
-        state.notice = '规范已保存';
+        state.notice = t('规范已保存');
         state.failed = false;
         if (state.controls?.name) state.controls.name.value = state.draft.name;
         renderWorkbenchTabs();
@@ -2071,7 +2071,7 @@ function initializeRecords({send, dialog, openTab}) {
     const request = ++nextRequest;
     const command = {type: 'record_workspace', request, action};
     if (!fitsWebview(command)) {
-      callback(null, '请求编辑内容超过 WebView 单次传输上限');
+      callback(null, t('请求编辑内容超过 WebView 单次传输上限'));
       return;
     }
     workspaces.set(request, {panel, callback});
@@ -2094,13 +2094,13 @@ function initializeRecords({send, dialog, openTab}) {
     const source = element("textarea");
     source.rows = 12;
     source.spellcheck = false;
-    const save = element("button", "校验并保存");
+    const save = element("button", t("校验并保存"));
     save.type = "button";
     const status = element("p");
     status.setAttribute("role", "status");
-    field(panel, "规范", select);
-    field(panel, "名称", name);
-    field(panel, "源码", source);
+    field(panel, t("规范"), select);
+    field(panel, t("名称"), name);
+    field(panel, t("源码"), source);
     panel.append(save, status);
     let id = null;
 
@@ -2115,7 +2115,7 @@ function initializeRecords({send, dialog, openTab}) {
       select.disabled = true;
       name.readOnly = true;
       source.readOnly = true;
-      status.textContent = "正在读取";
+      status.textContent = t("正在读取");
       requestWorkspace(panel, action, (data, error) => {
         save.disabled = false;
         select.disabled = false;
@@ -2128,7 +2128,7 @@ function initializeRecords({send, dialog, openTab}) {
     }
 
     function options(specs) {
-      const fresh = element("option", "新建 Protobuf");
+      const fresh = element("option", t("新建 Protobuf"));
       fresh.value = "";
       select.replaceChildren(fresh);
       for (const spec of specs) {
@@ -2151,12 +2151,12 @@ function initializeRecords({send, dialog, openTab}) {
       apply({type: "save_spec", id, name: name.value, source: source.value}, data => {
         show(data.spec);
         options(data.specs);
-        status.textContent = "规范已保存";
+        status.textContent = t("规范已保存");
       });
-      status.textContent = "正在校验规范";
+      status.textContent = t("正在校验规范");
     });
     show(null);
-    dialog("Protobuf 规范", panel);
+    dialog(t("Protobuf 规范"), panel);
     apply({type: "list_specs"}, ({specs}) => options(specs));
   }
 
@@ -2173,17 +2173,17 @@ function initializeRecords({send, dialog, openTab}) {
 
     function display({entries, pair}) {
       columns.replaceChildren();
-      status.textContent = entries.length ? "" : "暂无对比记录";
+      status.textContent = entries.length ? "" : t("暂无对比记录");
       if (!entries.length) return;
       const pairIds = pair.map(item => item.id);
-      for (const [index, side] of ["左侧", "右侧"].entries()) {
+      for (const [index, side] of [t("左侧"), t("右侧")].entries()) {
         const column = element("div");
         const select = element("select");
         select.setAttribute("aria-label", side);
         select.style.maxWidth = "100%";
         const item = pair[index];
         if (!item) {
-          const empty = element("option", "请选择记录");
+          const empty = element("option", t("请选择记录"));
           empty.value = "";
           select.append(empty);
         }
@@ -2204,12 +2204,12 @@ function initializeRecords({send, dialog, openTab}) {
           const title = element("h3", `${item.method} ${item.url}`);
           title.style.overflowWrap = "anywhere";
           column.append(title);
-          for (const [label, message] of [["请求", item.request], [`响应 ${item.status || ""}`, item.response]]) {
+          for (const [label, message] of [[t("请求"), item.request], [t`响应 ${item.status || ""}`, item.response]]) {
             const content = element("pre", [message.headers, message.body].filter(Boolean).join("\n\n") || "—");
             content.style.whiteSpace = "pre-wrap";
             content.style.overflowWrap = "anywhere";
             column.append(element("h4", label), content);
-            if (message.truncated) column.append(element("p", "报文不完整或已截断"));
+            if (message.truncated) column.append(element("p", t("报文不完整或已截断")));
           }
         }
         columns.append(column);
@@ -2217,14 +2217,14 @@ function initializeRecords({send, dialog, openTab}) {
     }
 
     function load(ids, add) {
-      status.textContent = "正在读取对比报文";
+      status.textContent = t("正在读取对比报文");
       requestWorkspace(panel, {type: "comparison", ids, add}, (data, error) => {
         if (error) status.textContent = error;
         else display(data);
       });
     }
 
-    dialog("对比池", panel);
+    dialog(t("对比池"), panel);
     const ids = rows.map(row => row.id);
     load(ids, ids.length > 0);
   }
@@ -2263,7 +2263,7 @@ function initializeRecords({send, dialog, openTab}) {
       if (!state) return;
       if (message.event === 'connected') {
         state.socket = 'connected';
-        state.notice = '已连接';
+        state.notice = t('已连接');
         state.failed = false;
       } else if (message.event === 'closed' || message.event === 'error') {
         if (state.socket === 'connecting' || message.event === 'closed') state.socket = null;
@@ -2284,7 +2284,7 @@ function initializeRecords({send, dialog, openTab}) {
         record.progress = message.progress;
         refreshRequestHistory(record);
       }
-      state.notice = [state.progress.status, '正在接收事件流', state.progress.truncated && '仅显示近期内容'].filter(Boolean).join(' · ');
+      state.notice = [state.progress.status, t('正在接收事件流'), state.progress.truncated && t('仅显示近期内容')].filter(Boolean).join(' · ');
       drawResponse(state);
       refreshComposerStatus(state);
       return;
@@ -2309,7 +2309,7 @@ function initializeRecords({send, dialog, openTab}) {
       state.draft.bodyMode = draft?.base64 ? 'Base64' : '文本';
       state.draft.bodyIncomplete = Boolean(draft?.notice || message.error);
       state.originalDraft = structuredClone(state.draft);
-      state.notice = state.volatile ? '无痕草稿仅在当前会话保留，请先另存 API。' : message.error ?? draft?.notice ?? '';
+      state.notice = state.volatile ? t('无痕草稿仅在当前会话保留，请先另存 API。') : message.error ?? draft?.notice ?? '';
       state.failed = Boolean(message.error);
       if (state.panel) drawComposer(state);
       persist(state);

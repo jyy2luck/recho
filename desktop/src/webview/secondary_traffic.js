@@ -3,12 +3,12 @@ function createSecondaryTraffic() {
   root.id = 'traffic-secondary';
   root.style.cssText = 'display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0';
   root.hidden = true;
-  root.setAttribute('aria-label', '分屏捕获记录');
+  root.setAttribute('aria-label', t('分屏捕获记录'));
 
   const toolbar = make('div', '', 'filter-toolbar');
   const search = make('input');
   search.type = 'search';
-  search.placeholder = '搜索请求、方法、状态';
+  search.placeholder = t('搜索请求、方法、状态');
   search.setAttribute('aria-label', search.placeholder);
   search.style.flex = '1';
   const actions = make('div', '', 'filter-actions');
@@ -16,7 +16,7 @@ function createSecondaryTraffic() {
   actions.append(position, byId('capture-column-toggle').cloneNode(true));
   toolbar.append(search, actions);
   const paging = make('div', '', 'capture-toolbar');
-  const remove = workspaceButton('删除所选', () => {
+  const remove = workspaceButton(t('删除所选'), () => {
     if (kind !== 'history' || history.deleting) return;
     const rows = traffic.getSelected();
     if (!rows.length) return;
@@ -24,8 +24,8 @@ function createSecondaryTraffic() {
     refreshActions();
   });
   remove.disabled = true;
-  const previous = workspaceButton('上一页', () => loadHistory(state.offset - 100));
-  const next = workspaceButton('下一页', () => loadHistory(state.offset + 100));
+  const previous = workspaceButton(t('上一页'), () => loadHistory(state.offset - 100));
+  const next = workspaceButton(t('下一页'), () => loadHistory(state.offset + 100));
   const summary = make('span');
   summary.setAttribute('role', 'status');
   paging.append(remove, previous, next, summary);
@@ -108,7 +108,7 @@ function createSecondaryTraffic() {
     detailVisible = visible;
     splitPane.classList.toggle('with-detail', visible);
     detailPanel.hidden = !visible;
-    detailToggle.title = visible ? '收起详情面板' : '展开详情面板';
+    detailToggle.title = visible ? t('收起详情面板') : t('展开详情面板');
     detailToggle.setAttribute('aria-label', detailToggle.title);
     detailToggle.setAttribute('aria-expanded', visible);
     detailToggle.previousElementSibling.hidden = !visible;
@@ -128,7 +128,7 @@ function createSecondaryTraffic() {
   function updatePaging(loading = false) {
     previous.disabled = loading || !state.offset;
     next.disabled = loading || !state.hasMore;
-    summary.textContent = loading ? '正在读取归档…' : `第 ${Math.floor(state.offset / 100) + 1} 页`;
+    summary.textContent = loading ? t('正在读取归档…') : t`第 ${Math.floor(state.offset / 100) + 1} 页`;
   }
 
   function loadHistory(offset = 0, preserveSelection = false) {

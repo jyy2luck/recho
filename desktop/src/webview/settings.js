@@ -36,6 +36,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
   const clearCache = element("settings-clear-cache");
   const resetApp = element("settings-reset");
   const dataFeedback = element("settings-data-feedback");
+  const language = element("settings-language");
   const requestLayout = element("settings-request-layout");
   const root = document.documentElement;
   const systemMode = matchMedia("(prefers-color-scheme: dark)");
@@ -53,7 +54,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
     compact.disabled = true;
     result.hidden = false;
     result.classList.remove("settings-error");
-    result.textContent = "正在释放空间…";
+    result.textContent = t("正在释放空间…");
     send({type: "history_storage", release: true});
   };
 
@@ -77,13 +78,13 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
 
   function maintainData(type) {
     const reset = type === "reset_app";
-    const label = reset ? "重置应用" : "清除缓存";
+    const label = reset ? t("重置应用") : t("清除缓存");
     const description = reset
-      ? "此操作会删除本地设置、规则、工作区、集合、环境、访问令牌、抓包历史和 Recho CA 文件，并重启应用。"
-      : "此操作会删除所有实时捕获、抓包历史及关联的正文。";
+      ? t("此操作会删除本地设置、规则、工作区、集合、环境、访问令牌、抓包历史和 Recho CA 文件，并重启应用。")
+      : t("此操作会删除所有实时捕获、抓包历史及关联的正文。");
     dialog(label, make("p", description), () => {
       dataPending = type;
-      dataStatus(reset ? "正在重置应用…" : "正在清除缓存…");
+      dataStatus(reset ? t("正在重置应用…") : t("正在清除缓存…"));
       renderDataControls();
       send({type});
     }, label, {danger: true});
@@ -92,17 +93,17 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
   function renderStatus() {
     if (!status) return;
     const ready = status.port > 0;
-    address.textContent = ready ? `代理地址  ${status.host}:${status.port}` : "正在启动引擎…";
+    address.textContent = ready ? t`代理地址  ${status.host}:${status.port}` : t("正在启动引擎…");
     portButton.disabled = copyAddress.disabled = copyHttpsAddress.disabled = !ready;
-    systemProxy.textContent = status.system_proxy || status.system_proxy_pending ? "恢复系统代理" : "启用系统代理";
+    systemProxy.textContent = status.system_proxy || status.system_proxy_pending ? t("恢复系统代理") : t("启用系统代理");
     systemProxy.disabled = proxyPending || !ready || !(status.running || status.system_proxy_pending || status.system_proxy);
-    proxyState.textContent = status.system_proxy ? "已启用" : status.system_proxy_pending ? "等待恢复" : "";
+    proxyState.textContent = status.system_proxy ? t("已启用") : status.system_proxy_pending ? t("等待恢复") : "";
     preferenceFields.disabled = !status.proxy_preferences || preferencesPending;
     for (const input of preferences) {
       input.checked = Boolean(status.proxy_preferences?.[input.dataset.proxy]);
       if (input.dataset.proxy === "socks") input.disabled = !status.socks_supported;
     }
-    element("settings-socks-label").title = status.socks_supported ? "" : "此平台的系统代理不支持 SOCKS5";
+    element("settings-socks-label").title = status.socks_supported ? "" : t("此平台的系统代理不支持 SOCKS5");
   }
 
   function openPort() {
@@ -157,6 +158,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
     const [key, value] = Object.entries(button.dataset)[0];
     button.addEventListener("click", () => saveTheme(key, value));
   }
+  language.addEventListener("change", () => saveTheme("language", language.value));
   requestLayout.addEventListener("change", () => saveTheme("request_layout", requestLayout.value));
   for (const button of page.querySelectorAll("[data-location]")) {
     button.addEventListener("click", () => send({type: "settings_location", location: button.dataset.location}));
@@ -164,7 +166,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
   element("open-user-guide").onclick = () => {
     const guide = element("user-guide").content.cloneNode(true);
     for (const key of guide.querySelectorAll("kbd")) key.textContent = shortcutLabel(key.dataset.key);
-    dialog("使用文档", guide);
+    dialog(t("使用文档"), guide);
   };
   clearCache.addEventListener("click", () => maintainData("clear_cache"));
   resetApp.addEventListener("click", () => maintainData("reset_app"));
@@ -182,7 +184,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
     event.preventDefault();
     const port = inputPort();
     if (port === null) {
-      error(portError, "端口必须是 0–65535");
+      error(portError, t("端口必须是 0–65535"));
       return;
     }
     sendPort({type: "port", port});
@@ -238,6 +240,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
     openPort,
     togglePreference,
     setTheme(theme) {
+      language.value = theme.language;
       appearance = theme.appearance;
       updateMode();
       root.dataset.appearance = appearance;
@@ -255,7 +258,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
           result.classList.toggle("settings-error", Boolean(message.error));
           result.hidden = !message.error && message.released == null;
           if (message.error) {
-            result.textContent = "历史库操作失败，" + message.error;
+            result.textContent = t("历史库操作失败，") + message.error;
             break;
           }
           element("history-size").textContent = (message.bytes / 1048576).toFixed(1) + " MiB";
@@ -263,13 +266,13 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
             const amount = message.released < 1048576
               ? (message.released / 1024).toFixed(1) + " KiB"
               : (message.released / 1048576).toFixed(1) + " MiB";
-            result.textContent = message.released ? "已释放 " + amount : "暂无可释放的空间";
+            result.textContent = message.released ? t("已释放 ") + amount : t("暂无可释放的空间");
           }
           break;
         case "clipboard_written":
           if (copyPending) {
             copyPending = false;
-            error(connectionError, message.error ? "无法复制代理地址" : "");
+            error(connectionError, message.error ? t("无法复制代理地址") : "");
           }
           break;
         case "status":
@@ -280,7 +283,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
           break;
         case "cache_cleared":
           dataPending = undefined;
-          dataStatus(message.error || "抓包缓存已清除", Boolean(message.error));
+          dataStatus(message.error || t("抓包缓存已清除"), Boolean(message.error));
           renderDataControls();
           break;
         case "reset_failed":
@@ -331,7 +334,7 @@ function initializeCertificates({send, copyText}) {
   const feedback = byId('certificate-feedback');
   const close = byId('certificate-close');
   const names = {android: 'Android', ios: 'iOS', firefox: 'Firefox', java: 'Java VM', magisk: 'Magisk'};
-  const formats = [['导出 .crt', 'export_der'], ['导出 .pem', 'export_pem'], ['导出 .0', 'export_android']];
+  const formats = [[t('导出 .crt'), 'export_der'], [t('导出 .pem'), 'export_pem'], [t('导出 .0'), 'export_android']];
   let page, previous, setup, manual, usb, status, certificate, network, pending, message, confirmation;
   let visibleQr = 'download';
   const qrToggles = [];
@@ -430,7 +433,7 @@ function initializeCertificates({send, copyText}) {
   function value(label, text) {
     if (!text) return make('span');
     const row = make('div', '', 'settings-row');
-    row.append(make('span', label), make('code', text), controls(['复制', () => copyText(text)]));
+    row.append(make('span', label), make('code', text), controls([t('复制'), () => copyText(text)]));
     return row;
   }
   function confirm(label, description, action) {
@@ -438,49 +441,49 @@ function initializeCertificates({send, copyText}) {
     render();
   }
   function trustState() {
-    return !certificate || certificate.trusted == null ? '信任状态未知'
-      : certificate.trusted ? '系统已信任' : certificate.installed ? '已安装，尚未信任' : '尚未安装';
+    return !certificate || certificate.trusted == null ? t('信任状态未知')
+      : certificate.trusted ? t('系统已信任') : certificate.installed ? t('已安装，尚未信任') : t('尚未安装');
   }
   function local() {
-    if (setup) content.append(make('p', '信任 Recho CA 后，调试时默认解密经过 Recho 的 HTTPS 流量。'));
+    if (setup) content.append(make('p', t('信任 Recho CA 后，调试时默认解密经过 Recho 的 HTTPS 流量。')));
     if (manual) {
-      step('导出 CA 证书', '保存 Recho 的公开根证书。', controls(formats[0]));
+      step(t('导出 CA 证书'), t('保存 Recho 的公开根证书。'), controls(formats[0]));
       const mac = navigator.platform.startsWith('Mac');
-      step(mac ? '导入到登录钥匙串' : '将证书导入当前用户',
-        mac ? '在钥匙串访问中打开「登录」，导入 .crt 后打开证书，展开「信任」，将 SSL 设为「始终信任」。'
-          : '打开 .crt，选择「安装证书 → 当前用户」，将证书放入「受信任的根证书颁发机构」。',
-        controls([mac ? '打开钥匙串访问' : '打开证书管理器', 'open_keychain'], ['重新检查信任', 'check']));
+      step(mac ? t('导入到登录钥匙串') : t('将证书导入当前用户'),
+        mac ? t('在钥匙串访问中打开「登录」，导入 .crt 后打开证书，展开「信任」，将 SSL 设为「始终信任」。')
+          : t('打开 .crt，选择「安装证书 → 当前用户」，将证书放入「受信任的根证书颁发机构」。'),
+        controls([mac ? t('打开钥匙串访问') : t('打开证书管理器'), 'open_keychain'], [t('重新检查信任'), 'check']));
       return;
     }
     const trusted = certificate?.trusted;
     content.append(make('strong', trustState()), controls(
-      [trusted ? '移除信任' : '安装并信任', () => confirm(trusted ? '移除 CA 证书信任' : '安装并信任 CA 证书',
-        trusted ? '确认移除 Recho CA 的系统信任。' : '仅在本机为你要调试的 HTTPS 连接信任此 CA。',
+      [trusted ? t('移除信任') : t('安装并信任'), () => confirm(trusted ? t('移除 CA 证书信任') : t('安装并信任 CA 证书'),
+        trusted ? t('确认移除 Recho CA 的系统信任。') : t('仅在本机为你要调试的 HTTPS 连接信任此 CA。'),
         trusted ? 'untrust' : 'trust')],
-      ['重新检查', 'check'],
-      ['查看 CA 证书', () => open('details', 'local')],
+      [t('重新检查'), 'check'],
+      [t('查看 CA 证书'), () => open('details', 'local')],
     ));
     if (!setup) content.append(controls(...Object.entries(names).map(([id, label]) => [label, () => open(id, 'local')])));
   }
   function wifi(android) {
-    const section = step('配置 Wi-Fi 代理', android
-      ? '将手机与电脑连到同一网络，在手机的 Wi-Fi 设置中选择「手动代理」。'
-      : '将 iOS 设备与电脑连到同一网络，在 Wi-Fi 详情中选择「配置代理 → 手动」。');
-    if (network?.lan && status?.port) section.append(value(android ? '主机' : '服务器', network.lan), value('端口', String(status.port)));
+    const section = step(t('配置 Wi-Fi 代理'), android
+      ? t('将手机与电脑连到同一网络，在手机的 Wi-Fi 设置中选择「手动代理」。')
+      : t('将 iOS 设备与电脑连到同一网络，在 Wi-Fi 详情中选择「配置代理 → 手动」。'));
+    if (network?.lan && status?.port) section.append(value(android ? t('主机') : t('服务器'), network.lan), value(t('端口'), String(status.port)));
     const hasDownload = Boolean(network?.lan && network.download);
-    const install = step('第 1 步 · 安装 CA 证书', !hasDownload
-      ? '将手机与电脑连接到同一局域网后，即可扫码下载 CA 证书。'
-      : status?.running ? '保存代理设置后，用手机扫描安装二维码下载 CA 证书。'
-      : '启动调试并保存代理设置后，用手机扫描二维码下载 CA 证书。');
+    const install = step(t('第 1 步 · 安装 CA 证书'), !hasDownload
+      ? t('将手机与电脑连接到同一局域网后，即可扫码下载 CA 证书。')
+      : status?.running ? t('保存代理设置后，用手机扫描安装二维码下载 CA 证书。')
+      : t('启动调试并保存代理设置后，用手机扫描二维码下载 CA 证书。'));
     if (hasDownload) {
-      if (!status?.running) install.append(controls(['启动调试', () => send({type: 'capture', running: true}), !status]));
-      appendQr(install, 'download', '安装', '下载地址');
+      if (!status?.running) install.append(controls([t('启动调试'), () => send({type: 'capture', running: true}), !status]));
+      appendQr(install, 'download', t('安装'), t('下载地址'));
     }
     return install;
   }
   function appendQr(section, kind, label, addressLabel) {
     const code = network[kind];
-    const qr = qrCodeCanvas(code, `${label}二维码`);
+    const qr = qrCodeCanvas(code, t`${label}二维码`);
     qr.id = `certificate-qr-${kind}`;
     const address = value(addressLabel, code.url);
     const toggle = make('button');
@@ -489,7 +492,7 @@ function initializeCertificates({send, copyText}) {
     const update = () => {
       const expanded = visibleQr === kind;
       qr.hidden = !expanded;
-      toggle.textContent = `${expanded ? '隐藏' : '显示'}${label}二维码`;
+      toggle.textContent = t`${expanded ? t('隐藏') : t('显示')}${label}二维码`;
       toggle.setAttribute('aria-expanded', String(expanded));
     };
     toggle.addEventListener('click', () => {
@@ -504,116 +507,116 @@ function initializeCertificates({send, copyText}) {
   function verify(mobile = true) {
     if (!network?.verify || !status?.running || (mobile && !network.lan)) return;
     if (!mobile) {
-      step('验证 CA 信任', '安装并信任 CA 后，从使用该信任库的应用通过 Recho 代理访问此地址。验证状态在重启后保留。', value('验证地址', network.verify.url));
+      step(t('验证 CA 信任'), t('安装并信任 CA 后，从使用该信任库的应用通过 Recho 代理访问此地址。验证状态在重启后保留。'), value(t('验证地址'), network.verify.url));
       return;
     }
     const activation = status.intercept_tls === false
-      ? '验证状态在重启后保留。当前 SSL 代理已关闭，请在 SSL 配置中开启。'
-      : '验证成功后，Recho 会按 SSL 配置解密此设备的流量，重启后仍然有效。';
-    const section = step('第 2 步 · 验证 CA 证书', `安装并信任 CA 后，用手机扫描验证二维码。${activation}`);
-    appendQr(section, 'verify', '验证', '验证地址');
+      ? t('验证状态在重启后保留。当前 SSL 代理已关闭，请在 SSL 配置中开启。')
+      : t('验证成功后，Recho 会按 SSL 配置解密此设备的流量，重启后仍然有效。');
+    const section = step(t('第 2 步 · 验证 CA 证书'), t`安装并信任 CA 后，用手机扫描验证二维码。${activation}`);
+    appendQr(section, 'verify', t('验证'), t('验证地址'));
   }
   function androidUsb() {
-    const section = step('通过 USB 发送证书', '用 USB 连接手机，开启 USB 调试，并在手机上批准调试授权。',
-      controls(['刷新设备', 'android_devices'], ['ADB 路径…', 'android_pick']),
-      make('code', adb || '自动查找 ADB'));
-    if (!devices.length) section.append(make('p', '未发现连接的设备', 'settings-note'));
+    const section = step(t('通过 USB 发送证书'), t('用 USB 连接手机，开启 USB 调试，并在手机上批准调试授权。'),
+      controls([t('刷新设备'), 'android_devices'], [t('ADB 路径…'), 'android_pick']),
+      make('code', adb || t('自动查找 ADB')));
+    if (!devices.length) section.append(make('p', t('未发现连接的设备'), 'settings-note'));
     for (const device of devices) {
       const card = make('div', '', 'certificate-step');
-      const state = {device: '已连接', unauthorized: '请在设备上授权 USB 调试', offline: '离线'}[device.state] ?? device.state;
+      const state = {device: t('已连接'), unauthorized: t('请在设备上授权 USB 调试'), offline: t('离线')}[device.state] ?? device.state;
       card.append(make('strong', device.model), make('p', `${device.serial} · ${state}`), controls(
-        ['发送 CA 证书', () => request('android_send', {serial: device.serial}), device.state !== 'device'],
-        ['打开设备安全设置', () => request('android_settings', {serial: device.serial}), device.state !== 'device'],
+        [t('发送 CA 证书'), () => request('android_send', {serial: device.serial}), device.state !== 'device'],
+        [t('打开设备安全设置'), () => request('android_settings', {serial: device.serial}), device.state !== 'device'],
       ));
       section.append(card);
     }
   }
   function java() {
-    const state = javaTrusted == null ? '未知证书安装状态' : javaTrusted ? 'CA 已安装到此 JDK' : '此 JDK 尚未安装 CA';
+    const state = javaTrusted == null ? t('未知证书安装状态') : javaTrusted ? t('CA 已安装到此 JDK') : t('此 JDK 尚未安装 CA');
     content.append(make('strong', state));
-    const section = step('Java 安装路径', '选择 JVM 实际使用的 JDK，Recho 会检查该 JDK 的 cacerts。',
-      controls(['选择 JDK 目录…', 'java_pick'], formats[0]));
+    const section = step(t('Java 安装路径'), t('选择 JVM 实际使用的 JDK，Recho 会检查该 JDK 的 cacerts。'),
+      controls([t('选择 JDK 目录…'), 'java_pick'], formats[0]));
     if (jdk) section.append(make('code', jdk), controls(
-      ['现在安装', () => confirm('安装 CA 到 Java 信任库', jdk, 'java_trust'), javaTrusted !== false],
-      ['重新检查', 'java_check'], ['复制手动安装命令', 'java_manual'],
+      [t('现在安装'), () => confirm(t('安装 CA 到 Java 信任库'), jdk, 'java_trust'), javaTrusted !== false],
+      [t('重新检查'), 'java_check'], [t('复制手动安装命令'), 'java_manual'],
     ));
   }
   function render() {
     if (!modal.open) return;
     const restoreTabFocus = content.contains(document.activeElement) && document.activeElement.matches('.view-tab');
-    const titles = {local: setup ? '首次 HTTPS 调试' : '安装 CA 证书到本机',
-      details: 'CA 证书信息', exports: '导出 CA 证书'};
-    title.textContent = confirmation?.label ?? titles[page] ?? `安装 CA 证书到 ${names[page]}`;
+    const titles = {local: setup ? t('首次 HTTPS 调试') : t('安装 CA 证书到本机'),
+      details: t('CA 证书信息'), exports: t('导出 CA 证书')};
+    title.textContent = confirmation?.label ?? titles[page] ?? t`安装 CA 证书到 ${names[page]}`;
     content.replaceChildren();
     qrToggles.length = 0;
     footer.replaceChildren();
     close.disabled = Boolean(pending);
     if (confirmation) {
       content.append(make('p', confirmation.description));
-      footer.append(controls(['取消', () => finish()], ['确认', confirmation.action]));
+      footer.append(controls([t('取消'), () => finish()], [t('确认'), confirmation.action]));
     } else {
       switch (page) {
         case 'local':
           local();
-          installationTabs('本机证书安装方式', Number(manual), [
-            ['自动', () => { manual = false; request('check'); }],
-            ['手动', () => { manual = true; render(); }],
+          installationTabs(t('本机证书安装方式'), Number(manual), [
+            [t('自动'), () => { manual = false; request('check'); }],
+            [t('手动'), () => { manual = true; render(); }],
           ]);
           break;
         case 'details': {
           const metadata = make('dl', '', 'certificate-metadata');
           if (certificate?.subject) {
-            for (const [label, key] of [['主题', 'subject'], ['签发者', 'issuer'], ['序列号', 'serial'],
-              ['有效期起始', 'not_before'], ['有效期截止', 'not_after'],
-              ['SHA-256', 'sha256'], ['SHA-1', 'sha1'], ['Android 文件名', 'android_name']]) {
+            for (const [label, key] of [[t('主题'), 'subject'], [t('签发者'), 'issuer'], [t('序列号'), 'serial'],
+              [t('有效期起始'), 'not_before'], [t('有效期截止'), 'not_after'],
+              ['SHA-256', 'sha256'], ['SHA-1', 'sha1'], [t('Android 文件名'), 'android_name']]) {
               metadata.append(make('dt', label), make('dd', certificate[key]));
             }
           }
           content.append(metadata, make('p', trustState()), controls(
-            ['复制 PEM', 'copy'], ['在文件管理器中显示', 'reveal'], ...formats));
+            [t('复制 PEM'), 'copy'], [t('在文件管理器中显示'), 'reveal'], ...formats));
           break;
         }
-        case 'exports': content.append(controls(...formats, ['导出 Magisk 模块 (.zip)', 'export_magisk'])); break;
+        case 'exports': content.append(controls(...formats, [t('导出 Magisk 模块 (.zip)'), 'export_magisk'])); break;
         case 'android': {
-          const guide = '在 Android 设置中打开「安全 → 加密与凭据 → 安装证书 → CA 证书」，选择下载或发送到手机的证书。';
+          const guide = t('在 Android 设置中打开「安全 → 加密与凭据 → 安装证书 → CA 证书」，选择下载或发送到手机的证书。');
           if (usb) {
             androidUsb();
-            step('第 1 步 · 安装 CA 证书', guide);
+            step(t('第 1 步 · 安装 CA 证书'), guide);
           } else wifi(true).append(make('p', guide));
           verify();
-          installationTabs('Android 证书安装方式', Number(usb), [
-            ['Wi-Fi 下载', () => { usb = false; visibleQr = 'download'; request('network'); }],
+          installationTabs(t('Android 证书安装方式'), Number(usb), [
+            [t('Wi-Fi 下载'), () => { usb = false; visibleQr = 'download'; request('network'); }],
             ['USB / ADB', () => { usb = true; request('android_devices'); }],
           ], controls(formats[0]));
           break;
         }
         case 'ios':
           wifi(false).append(
-            make('p', '打开「设置 → 通用 → VPN 与设备管理」，选中下载的描述文件并安装。'),
-            make('p', '打开「设置 → 通用 → 关于本机 → 证书信任设置」，为 Recho CA 启用完全信任。'),
+            make('p', t('打开「设置 → 通用 → VPN 与设备管理」，选中下载的描述文件并安装。')),
+            make('p', t('打开「设置 → 通用 → 关于本机 → 证书信任设置」，为 Recho CA 启用完全信任。')),
             controls(formats[0]),
           );
           verify();
           break;
         case 'firefox':
-          step('导出 CA 证书', '将 Recho CA 导入 Firefox 的证书颁发机构列表。', controls(formats[0]));
-          step('在 Firefox 中导入', '打开「设置 → 隐私与安全 → 证书 → 查看证书 → 证书颁发机构 → 导入」，选择导出的 .crt。',
-            value('设置地址', 'about:preferences#privacy'));
-          step('信任网站证书', '勾选「信任此 CA 来标识网站」，然后保存。');
+          step(t('导出 CA 证书'), t('将 Recho CA 导入 Firefox 的证书颁发机构列表。'), controls(formats[0]));
+          step(t('在 Firefox 中导入'), t('打开「设置 → 隐私与安全 → 证书 → 查看证书 → 证书颁发机构 → 导入」，选择导出的 .crt。'),
+            value(t('设置地址'), 'about:preferences#privacy'));
+          step(t('信任网站证书'), t('勾选「信任此 CA 来标识网站」，然后保存。'));
           verify(false);
           break;
         case 'magisk':
-          step('下载模块', '模块包含此 Recho 实例的公开 CA，适用于 Android 7–13 Magisk 设备。',
-            controls(['导出 Magisk 模块 (.zip)', 'export_magisk']));
-          if (certificate?.android_name) content.append(value('证书文件', certificate.android_name));
-          step('在 Magisk 中安装', '在设备上打开「模块 → 从本地安装」，选择导出的 ZIP，安装完成后重启设备。');
+          step(t('下载模块'), t('模块包含此 Recho 实例的公开 CA，适用于 Android 7–13 Magisk 设备。'),
+            controls([t('导出 Magisk 模块 (.zip)'), 'export_magisk']));
+          if (certificate?.android_name) content.append(value(t('证书文件'), certificate.android_name));
+          step(t('在 Magisk 中安装'), t('在设备上打开「模块 → 从本地安装」，选择导出的 ZIP，安装完成后重启设备。'));
           break;
         case 'java': java(); verify(false); break;
       }
       const trusted = certificate?.trusted === true;
-      footer.append(controls([previous ? '返回' : setup && !trusted ? '稍后安装' : '完成', () => finish()]));
+      footer.append(controls([previous ? t('返回') : setup && !trusted ? t('稍后安装') : t('完成'), () => finish()]));
     }
-    feedback.textContent = pending ? '正在处理…' : message?.error || message?.notice || '';
+    feedback.textContent = pending ? t('正在处理…') : message?.error || message?.notice || '';
     feedback.className = message?.error ? 'settings-error' : 'settings-note';
     feedback.hidden = !feedback.textContent;
     if (restoreTabFocus) content.querySelector('.view-tab[aria-selected="true"]')?.focus({preventScroll: true});
@@ -643,7 +646,7 @@ function initializeCertificates({send, copyText}) {
         if (reply.subject) certificate = reply;
         else if (reply.error && ['check', 'trust', 'untrust'].includes(action)) certificate = null;
         const badge = byId('status-ca');
-        badge.title = 'CA 证书 · ' + trustState();
+        badge.title = t('CA 证书 · ') + trustState();
         badge.toggleAttribute('data-untrusted', certificate?.trusted === false);
         badge.querySelector('i').textContent = certificate?.trusted === false ? '\ue002' : '\ue8e8';
         if (reply.download) network = reply;
@@ -664,7 +667,7 @@ function initializeMcp() {
   const clients = {
     claude: 'Claude Code', cursor: 'Cursor', codex: 'Codex', vs_code: 'VS Code',
     windsurf: 'Windsurf', copilot: 'Copilot', kiro: 'Kiro', gemini: 'Gemini CLI',
-    trae: 'TRAE', qoder: 'Qoder', code_buddy: 'CodeBuddy', other: '更多客户端',
+    trae: 'TRAE', qoder: 'Qoder', code_buddy: 'CodeBuddy', other: t('更多客户端'),
   };
   let view, serial = 0;
   let port = 0;
@@ -676,8 +679,8 @@ function initializeMcp() {
   function go(page, client = view?.client) {
     view ??= { root: make('div', '', 'mcp-settings') };
     Object.assign(view, {page, client, feedback: null, confirm: null, pending: null, data: null});
-    const title = page === 'client' ? `将 Recho 连接到 ${clients[client]}`
-      : page === 'service' ? 'MCP 服务' : '配置 MCP 客户端';
+    const title = page === 'client' ? t`将 Recho 连接到 ${clients[client]}`
+      : page === 'service' ? t('MCP 服务') : t('配置 MCP 客户端');
     if (!visible()) dialog(title, view.root);
     else byId('shell-dialog-title').textContent = title;
     if (page === 'client') preview();
@@ -747,9 +750,9 @@ function initializeMcp() {
     render();
   }
   function renderService(root) {
-    root.append(make('p', '将 Recho 接入 AI 客户端，查询抓包和调试数据。'));
+    root.append(make('p', t('将 Recho 接入 AI 客户端，查询抓包和调试数据。')));
     const options = toolbar();
-    const remote = networkInput(options, '允许远程访问', view.access?.remote_enabled, 'checkbox');
+    const remote = networkInput(options, t('允许远程访问'), view.access?.remote_enabled, 'checkbox');
     remote.disabled = !view.access || view.loading || view.saving || view.confirm;
     remote.addEventListener('change', () => {
       if (remote.checked) {
@@ -757,16 +760,16 @@ function initializeMcp() {
         render();
       } else saveRemote(false);
     });
-    if (port) options.append(make('span', `本机端口  ${port}`));
+    if (port) options.append(make('span', t`本机端口  ${port}`));
     if (view.access?.remote_enabled && view.access.remote_port) {
-      options.append(make('span', `远程端口  ${view.access.remote_port}`));
+      options.append(make('span', t`远程端口  ${view.access.remote_port}`));
     }
-    root.append(options, toolbar(action('管理访问令牌', manageTokens, !port),
-      action('配置 MCP 客户端', () => go('clients'), view.saving)));
+    root.append(options, toolbar(action(t('管理访问令牌'), manageTokens, !port),
+      action(t('配置 MCP 客户端'), () => go('clients'), view.saving)));
     if (view.confirm === 'remote') {
-      root.append(make('p', 'Recho 将在独立端口监听。只有持有访问令牌的客户端可以连接。'),
-        toolbar(action('取消', () => { view.confirm = null; render(); }),
-          action('启用远程访问', () => saveRemote(true))));
+      root.append(make('p', t('Recho 将在独立端口监听。只有持有访问令牌的客户端可以连接。')),
+        toolbar(action(t('取消'), () => { view.confirm = null; render(); }),
+          action(t('启用远程访问'), () => saveRemote(true))));
     }
   }
   function renderClient(root) {
@@ -783,50 +786,50 @@ function initializeMcp() {
     const transport = toolbar(stdio, http);
     transport.classList.add('mcp-transport');
     transport.setAttribute('role', 'group');
-    transport.setAttribute('aria-label', '传输方式');
+    transport.setAttribute('aria-label', t('传输方式'));
     root.append(transport);
     if (data?.instructions) root.append(make('p', data.instructions, 'muted'));
     const codexHttp = view.client === 'codex' && view.http;
     if (codexHttp && data) root.append(toolbar(make('code', data.codex_path || '~/.codex/config.toml'),
-      action('打开配置文件夹', () => request('open_folder'), !data.codex_path || view.pending || view.confirm)));
+      action(t('打开配置文件夹'), () => request('open_folder'), !data.codex_path || view.pending || view.confirm)));
     if (access) {
       const tokens = access.tokens.map(item => [item.id, item.name]);
-      const addresses = [['', '本机 127.0.0.1']];
+      const addresses = [['', t('本机 127.0.0.1')]];
       if (access.remote_enabled) {
         for (const address of access.addresses) if (address !== '127.0.0.1') addresses.push([address, address]);
       }
       const options = make('fieldset', '', 'mcp-options');
       options.disabled = Boolean(view.confirm);
       options.append(toolbar(
-        choice('访问令牌', tokens.length ? tokens : [['', '未选择']], token, value => { token = value; preview(); }),
-        action('管理访问令牌', manageTokens)),
-        toolbar(choice('工具范围', [['minimal', 'minimal · 常用工具'], ['all', 'all · 全部工具']], allTools ? 'all' : 'minimal',
+        choice(t('访问令牌'), tokens.length ? tokens : [['', t('未选择')]], token, value => { token = value; preview(); }),
+        action(t('管理访问令牌'), manageTokens)),
+        toolbar(choice(t('工具范围'), [['minimal', t('minimal · 常用工具')], ['all', t('all · 全部工具')]], allTools ? 'all' : 'minimal',
           value => { allTools = value === 'all'; preview(); })),
-        toolbar(choice('连接地址', addresses, host, value => { host = value; preview(); })));
+        toolbar(choice(t('连接地址'), addresses, host, value => { host = value; preview(); })));
       root.append(options);
     }
     if (data) {
       const snippets = make('div', '', 'mcp-snippets');
-      if (data.command) snippets.append(code('终端命令', data.command, '复制命令', () => request('copy_command'), blocked));
-      snippets.append(code('手动配置', data.config, '复制配置', () => request('copy_config'), blocked),
-        code(view.http ? '服务器 URL' : '辅助程序路径', data.address, '复制地址或路径', () => copyText(data.address), view.http && blocked));
+      if (data.command) snippets.append(code(t('终端命令'), data.command, t('复制命令'), () => request('copy_command'), blocked));
+      snippets.append(code(t('手动配置'), data.config, t('复制配置'), () => request('copy_config'), blocked),
+        code(view.http ? t('服务器 URL') : t('辅助程序路径'), data.address, t('复制地址或路径'), () => copyText(data.address), view.http && blocked));
       root.append(snippets);
     }
-    if (access && !token) root.append(make('p', '新建访问令牌后即可复制命令或配置。', 'muted'));
+    if (access && !token) root.append(make('p', t('新建访问令牌后即可复制命令或配置。'), 'muted'));
     if (view.http && access && !access.remote_enabled) {
-      root.append(make('p', '其他设备连接时，可在服务设置中启用远程访问并选择连接地址。', 'muted'));
+      root.append(make('p', t('其他设备连接时，可在服务设置中启用远程访问并选择连接地址。'), 'muted'));
     }
-    const actions = toolbar(action('返回', () => go('clients')), action('服务设置', () => go('service')));
+    const actions = toolbar(action(t('返回'), () => go('clients')), action(t('服务设置'), () => go('service')));
     if (codexHttp) {
-      root.append(make('p', '令牌会以明文保存在配置中。保存后请完全退出并重新打开 Codex，再用 /mcp 查看连接。', 'muted'));
-      actions.append(action('写入本机 Codex 配置…', () => { view.confirm = 'codex'; render(); }, blocked || !data?.codex_path));
+      root.append(make('p', t('令牌会以明文保存在配置中。保存后请完全退出并重新打开 Codex，再用 /mcp 查看连接。'), 'muted'));
+      actions.append(action(t('写入本机 Codex 配置…'), () => { view.confirm = 'codex'; render(); }, blocked || !data?.codex_path));
       if (view.confirm === 'codex') {
-        root.append(make('p', data.codex_path + ' 将添加或替换 [mcp_servers.recho] 段。访问令牌会以明文保存在此文件中。'),
-          toolbar(action('取消', () => { view.confirm = null; render(); }),
-            action('同意并写入', () => request('write_codex'))));
+        root.append(make('p', data.codex_path + t(' 将添加或替换 [mcp_servers.recho] 段。访问令牌会以明文保存在此文件中。')),
+          toolbar(action(t('取消'), () => { view.confirm = null; render(); }),
+            action(t('同意并写入'), () => request('write_codex'))));
       }
     }
-    if (data?.installable) actions.append(action('在客户端安装', () => request('install'), blocked));
+    if (data?.installable) actions.append(action(t('在客户端安装'), () => request('install'), blocked));
     root.append(actions);
   }
   function render() {
@@ -834,21 +837,21 @@ function initializeMcp() {
     const {root} = view;
     root.replaceChildren();
     if (view.page === 'clients') {
-      root.append(make('p', '选择要连接 Recho 的客户端', 'muted'));
+      root.append(make('p', t('选择要连接 Recho 的客户端'), 'muted'));
       const grid = make('div', '', 'mcp-client-grid');
       for (const [id, name] of Object.entries(clients)) {
         grid.append(action(name, () => { view.http = id === 'codex'; go('client', id); }));
       }
-      root.append(grid, toolbar(action('服务设置', () => go('service'))));
+      root.append(grid, toolbar(action(t('服务设置'), () => go('service'))));
     } else if (view.page === 'service') renderService(root);
     else renderClient(root);
-    if (view.loading || view.saving || view.pending) root.append(make('p', '正在处理…', 'muted'));
-    else if (!port) root.append(make('p', '正在等待 Recho 引擎就绪…', 'muted'));
+    if (view.loading || view.saving || view.pending) root.append(make('p', t('正在处理…'), 'muted'));
+    else if (!port) root.append(make('p', t('正在等待 Recho 引擎就绪…'), 'muted'));
     if (view.feedback) root.append(make('p', view.feedback.text, view.feedback.error ? 'workspace-error' : 'muted'));
     if (!view.access && port && !view.loading) {
-      root.append(action('重新读取访问配置', loadAccess));
+      root.append(action(t('重新读取访问配置'), loadAccess));
     } else if (view.access && view.page === 'client' && !view.data && !view.pending) {
-      root.append(action('重新读取客户端配置', preview));
+      root.append(action(t('重新读取客户端配置'), preview));
     }
   }
   function receive(message) {

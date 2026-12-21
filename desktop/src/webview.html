@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="{locale}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -138,7 +138,7 @@
       <button id="status-ca" aria-haspopup="menu"><i aria-hidden="true">&#xe8e8;</i> 证书</button>
       <button id="status-mcp" aria-haspopup="menu" disabled>MCP</button>
     </div>
-    <span class="muted">{version} · 本地</span>
+    <span class="muted">{version} · <span>本地</span></span>
     <button id="window-resize" class="resize-grip" type="button" aria-label="调整主窗口大小" title="拖动或用方向键调整主窗口大小"></button>
   </footer>
   {settings_html}
@@ -178,6 +178,8 @@
     </form>
   </dialog>
   <script>"use strict";
+const translations = {translations};
+{i18n_js}
 const savedTheme = {theme};
 const settingsDataDirectory = {data_directory};
 const savedCaptureColumns = {capture_columns};

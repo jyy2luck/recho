@@ -292,6 +292,17 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>, directory: &Path) -> Str
     format!(
         include_str!("webview.html"),
         fonts = fonts,
+        locale = if theme.language.english() {
+            "en-US"
+        } else {
+            "zh-CN"
+        },
+        translations = if theme.language.english() {
+            include_str!("webview/en-US.json")
+        } else {
+            "{}"
+        },
+        i18n_js = include_str!("webview/i18n.js"),
         version = env!("CARGO_PKG_VERSION"),
         architecture = std::env::consts::ARCH,
         data_directory = serde_json::to_string(&directory.to_string_lossy())
@@ -577,7 +588,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     #[cfg(target_os = "macos")]
     {
         let menu_replies = replies.clone();
-        crate::native_menu::install_webview(move |action| {
+        crate::native_menu::install_webview(theme.language.english(), move |action| {
             let _ = menu_replies.send_event(UiEvent::Menu(action));
         });
     }
