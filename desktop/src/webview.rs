@@ -404,7 +404,8 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     let window = WindowBuilder::new()
         .with_title("recho")
         .with_inner_size(LogicalSize::new(1450.0, 900.0))
-        .with_min_inner_size(MIN_WINDOW_SIZE);
+        .with_min_inner_size(MIN_WINDOW_SIZE)
+        .with_visible(false);
     #[cfg(windows)]
     let window = {
         use tao::{platform::windows::IconExtWindows, window::Icon};
@@ -615,6 +616,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
         match event {
             Event::UserEvent(UiEvent::PageReady) => {
                 page_ready = true;
+                window.set_visible(true);
                 if let Some(message) = reset_error.take() {
                     deliver(&webview, &Message::Error { message, request: None });
                 }
