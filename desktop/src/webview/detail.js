@@ -122,6 +122,8 @@ function initializeDetailDock({getElement = id => document.getElementById(id), r
 }
 
 let detailRequestNumber = 0;
+const expandedBodies = new Map();
+
 function initializeDetail({getElement = id => document.getElementById(id), send, getRow, copyText, onRuleSource}) {
   const detail = getElement("detail");
   const placeholder = getElement("detail-placeholder");
@@ -676,6 +678,8 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       appendTools(toolbar) {
         if (result.limited && !panel.expanded) toolbar.append(action('加载更多正文', () => {
           panel.expanded = true;
+          if (!expandedBodies.has(selected)) expandedBodies.set(selected, new Set());
+          expandedBodies.get(selected).add(panel.phase);
           load(panel);
         }));
         if (panel.offsets.length > 1) toolbar.append(action('上一段正文', () => {
@@ -1126,7 +1130,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
         panel.pending = null;
         panel.result = null;
         panel.scroll = null;
-        panel.expanded = false;
+        panel.expanded = expandedBodies.get(id)?.has(panel.phase) ?? false;
         panel.offsets = [0];
         panel.searchOpen = false;
         panel.query = '';

@@ -885,6 +885,7 @@ function closeWorkbenchTab(key) {
     if (kind === 'history') history.tabs.delete(id || null);
     discardTab(key);
     if (kind === 'capture') {
+      for (const row of groups.get(id)?.rows.keys() ?? []) expandedBodies.delete(row);
       groups.delete(id);
       persistGroups();
       if (id === engineGroup) {
@@ -1503,9 +1504,14 @@ function receiveRows(message) {
     const old = group.rows.get(row.id);
     return !old || old.client_ip !== row.client_ip || old.application !== row.application || old.host !== row.host || old.url !== row.url;
   });
+  const previous = message.replace ? [...expandedBodies.keys()].filter(key => group.rows.has(key)) : [];
   if (message.replace) group.rows.clear();
   for (const row of message.rows) group.rows.set(row.id, row);
-  for (const removed of message.removed ?? []) group.rows.delete(removed);
+  for (const removed of message.removed ?? []) {
+    group.rows.delete(removed);
+    expandedBodies.delete(removed);
+  }
+  for (const key of previous) if (!group.rows.has(key)) expandedBodies.delete(key);
   if (page === 'capture' && id === activeGroup) {
     captures.receive(message);
     if (dirtyFacets) renderFacets();
