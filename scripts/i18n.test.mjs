@@ -78,3 +78,20 @@ test('MCP instructions and feedback have English translations for every client',
   }
   assert.equal(translate('无法读取 Codex 配置：路径 $&'), 'Cannot read the Codex configuration: 路径 $&');
 });
+
+test('built-in scripts follow language changes without rewriting previous copies', () => {
+  const {templates, starter, changeLanguage} = runInNewContext(
+    read('i18n.js') + '\n' + read('script_templates.js') +
+    '\n({templates: builtInScriptTemplates, starter: pythonScriptStarter, changeLanguage})', {
+      englishLabels: english, startupRuleWorkspace: {},
+      document: {documentElement: {lang: 'zh-CN'}, querySelectorAll: () => []},
+    });
+  const original = templates.map(entry => entry.content);
+  assert.match(starter.request, /打印请求/);
+  changeLanguage('en-US');
+  assert.doesNotMatch(JSON.stringify(templates), /\p{Script=Han}/u);
+  assert.match(starter.request, /Print the request URL/);
+  assert.match(original[0].text, /打印请求/);
+  changeLanguage('zh-CN');
+  assert.deepEqual(templates.map(entry => entry.content), original);
+});

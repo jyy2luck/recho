@@ -1,19 +1,19 @@
-const pythonScriptStarter = {
+const pythonScriptStarter = t.table(() => ({
   request: `from recho import *
 
 def onRequest(context, request):
-    # 打印请求 URL
+    # ${t('打印请求 URL')}
     # print(context.url)
 
-    # 设置查询参数和请求头
+    # ${t('设置查询参数和请求头')}
     # request.queries["preview"] = "1"
     # request.headers["X-Debug"] = "1"
 
-    # 替换正文，或从本地文件读取正文
+    # ${t('替换正文，或从本地文件读取正文')}
     # request.body = "Hello, Recho"
     # request.body.textFromFile("~/Desktop/body.json")
 
-    # 解析并修改 JSON 正文
+    # ${t('解析并修改 JSON 正文')}
     # request.body.jsonify()
     # request.body["preview"] = True
 
@@ -22,22 +22,22 @@ def onRequest(context, request):
   response: `from recho import *
 
 def onResponse(context, response):
-    # 打印状态码和原请求 URL
+    # ${t('打印状态码和原请求 URL')}
     # print(response.code, response.request.url)
 
-    # 设置响应状态码和响应头
+    # ${t('设置响应状态码和响应头')}
     # response.code = 201
     # response.headers["X-Debug"] = "1"
 
-    # 解析并修改 JSON 正文
+    # ${t('解析并修改 JSON 正文')}
     # response.body.jsonify()
     # response.body["preview"] = True
 
     return response
 `,
-};
+}));
 
-const aesDecrypt = `// 按目标接口的约定替换示例密钥、IV 和解密后的正文类型。
+const aesDecrypt = () => `// ${t('按目标接口的约定替换示例密钥、IV 和解密后的正文类型。')}
 const key = "1234567812345678";
 const iv = "1234567812345678";
 const contentType = "application/octet-stream";
@@ -56,7 +56,7 @@ const builtInScriptTemplates = t.table(() => ([
   ['response', t('Python 响应示例'), 'resScript', pythonScriptStarter.response],
   ['after-request', t('Python 请求后示例'), 'afterReqScript', pythonScriptStarter.request.replace('def onRequest', 'def afterRequest')],
   ['after-response', t('Python 响应后示例'), 'afterResScript', pythonScriptStarter.response.replace('def onResponse', 'def afterResponse')],
-  ['aes-encrypt', t('AES 加密'), 'reqScript', `// 示例采用 AES-CBC 和 PKCS#7。按目标接口的约定替换示例密钥和 IV。
+  ['aes-encrypt', t('AES 加密'), 'reqScript', `// ${t('示例采用 AES-CBC 和 PKCS#7。按目标接口的约定替换示例密钥和 IV。')}
 const key = "1234567812345678";
 const iv = "1234567812345678";
 
@@ -68,9 +68,9 @@ if (body) {
     delete request.headers["content-encoding"];
 }
 `, {kind: 'javascript'}],
-  ['aes-decrypt', t('AES 解密'), 'resScript', aesDecrypt, {kind: 'javascript'}],
-  ['after-decrypt-request', t('AES 请求解密（仅展示）'), 'afterReqScript', aesDecrypt.replaceAll('response.', 'request.'), {kind: 'javascript'}],
-  ['after-decrypt-response', t('AES 响应解密（仅展示）'), 'afterResScript', aesDecrypt, {kind: 'javascript'}],
+  ['aes-decrypt', t('AES 解密'), 'resScript', aesDecrypt(), {kind: 'javascript'}],
+  ['after-decrypt-request', t('AES 请求解密（仅展示）'), 'afterReqScript', aesDecrypt().replaceAll('response.', 'request.'), {kind: 'javascript'}],
+  ['after-decrypt-response', t('AES 响应解密（仅展示）'), 'afterResScript', aesDecrypt(), {kind: 'javascript'}],
   ['oss-sign', t('阿里云 OSS 签名'), 'reqScript', String.raw`import base64
 import hmac
 from email.utils import formatdate
@@ -81,7 +81,7 @@ ACCESS_KEY_SECRET = "YOUR_ACCESS_KEY_SECRET"
 
 
 def onRequest(context, request):
-    # shortcut: 使用 OSS V1 签名读取对象。签名子资源或 x-oss-* 头时补充规范化字段。
+    # shortcut: ${t('使用 OSS V1 签名读取对象。签名子资源或 x-oss-* 头时补充规范化字段。')}
     bucket = context.host.split(".", 1)[0]
     date = formatdate(usegmt=True)
     resource = f"/{bucket}{unquote(request.path)}"
@@ -98,7 +98,7 @@ import hmac
 from datetime import datetime, timezone
 from urllib.parse import quote_from_bytes, unquote_to_bytes, urlsplit
 
-# 示例使用 AWS Signature V4 签名 S3 请求。
+# ${t('示例使用 AWS Signature V4 签名 S3 请求。')}
 ACCESS_KEY = "YOUR_ACCESS_KEY"
 SECRET_KEY = "YOUR_SECRET_KEY"
 REGION = "us-east-1"
@@ -110,7 +110,7 @@ def encode(component):
 
 def onRequest(context, request):
     if request.body.isMultipart:
-        raise ValueError("请先提供要签名的原始 multipart 字节")
+        raise ValueError("${t('请先提供要签名的原始 multipart 字节')}")
     body = request.body.payload if request.body.isBinary else str(request.body).encode("utf-8")
     payload_hash = hashlib.sha256(body).hexdigest()
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -156,7 +156,7 @@ from recho import HttpQueries
 
 
 def onRequest(context, request):
-    # 对参数键和值排序后做 URL 编码。按服务端的签名约定调整拼接方式。
+    # ${t('对参数键和值排序后做 URL 编码。按服务端的签名约定调整拼接方式。')}
     query = HttpQueries(sorted(request.queries)).concat(encode=True)
     request.headers["signature"] = hashlib.md5(query.encode("utf-8")).hexdigest()
     return request
@@ -362,7 +362,7 @@ function drawScriptTemplates(view) {
     if (view.navigation) return openRuleNavigationItem(view, 'new:' + ruleId(), t('新建模板'), false);
     if (!view.templateDraft) {
       view.templateDraft = {name: '', group: '', kind: 'python',
-        line: 'api.example.com/path reqScript://{脚本}', text: templateStarter.python};
+        line: `api.example.com/path reqScript://{${t('脚本')}}`, text: templateStarter.python};
     }
     drawScriptTemplates(view);
     editor.querySelector('input')?.focus();
@@ -432,7 +432,7 @@ function drawScriptTemplates(view) {
   if (!hasMatches) items.append(make('p', t('没有匹配的模板'), 'script-template-heading muted'));
   items.scrollTop = scroll;
   if (view.entryDocument && view.selected?.startsWith('new:') && !view.templateDraft) {
-    view.templateDraft = {name: '', group: '', kind: 'python', line: 'api.example.com/path reqScript://{脚本}', text: templateStarter.python};
+    view.templateDraft = {name: '', group: '', kind: 'python', line: `api.example.com/path reqScript://{${t('脚本')}}`, text: templateStarter.python};
   }
   if (view.templateDraft) return editNewScriptTemplate(view);
   if (view.navigation) {

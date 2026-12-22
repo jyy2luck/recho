@@ -449,6 +449,14 @@ function refreshLanguage() {
   for (const option of saveInterval.options) option.text = option.value + t(' 秒');
   groups.get('default').name = t('调试');
   records.refreshLanguage();
+  for (const entry of builtInScriptTemplates) {
+    const tab = navigationDocuments.get('templates:' + entry.id);
+    if (tab) tab.title = entry.name;
+  }
+  for (const view of ruleViews) {
+    if (view.part === 'templates' && !view.templateDraft && !view.dirty &&
+        (view.navigation || view.selected?.startsWith('builtin-'))) drawScriptTemplates(view);
+  }
   currentTabsSignature = null;
   drawWorkbenchTabs();
   renderMenus();

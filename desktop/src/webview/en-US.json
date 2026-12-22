@@ -1617,5 +1617,17 @@
   "Codex 配置中的 mcp_servers 不是表。请手动合并配置。": "mcp_servers is not a table in the Codex configuration. Merge the configuration manually.",
   "Codex 配置刚被修改，请重新确认后再试。": "The Codex configuration has changed. Review it and try again.",
   "无法创建 Codex 配置目录：{0}": "Cannot create the Codex configuration directory: {0}",
-  "无法写入 Codex 配置：{0}": "Cannot write the Codex configuration: {0}"
+  "无法写入 Codex 配置：{0}": "Cannot write the Codex configuration: {0}",
+  "打印请求 URL": "Print the request URL",
+  "设置查询参数和请求头": "Set query parameters and request headers",
+  "替换正文，或从本地文件读取正文": "Replace the body or read it from a local file",
+  "解析并修改 JSON 正文": "Parse and edit the JSON body",
+  "打印状态码和原请求 URL": "Print the status code and original request URL",
+  "设置响应状态码和响应头": "Set the response status code and headers",
+  "按目标接口的约定替换示例密钥、IV 和解密后的正文类型。": "Set the key, IV and decrypted content type to match your API.",
+  "示例采用 AES-CBC 和 PKCS#7。按目标接口的约定替换示例密钥和 IV。": "This example uses AES-CBC and PKCS#7. Set the key and IV to match your API.",
+  "使用 OSS V1 签名读取对象。签名子资源或 x-oss-* 头时补充规范化字段。": "This example uses OSS V1 to read objects. Add canonical fields when signing subresources or x-oss-* headers.",
+  "示例使用 AWS Signature V4 签名 S3 请求。": "This example signs S3 requests with AWS Signature Version 4.",
+  "对参数键和值排序后做 URL 编码。按服务端的签名约定调整拼接方式。": "Sort query keys and values before URL encoding. Adjust the concatenation to match the server's signing rules.",
+  "请先提供要签名的原始 multipart 字节": "Provide the original multipart bytes to sign first."
 }
