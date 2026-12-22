@@ -633,6 +633,7 @@ async fn run(
     let mut file_picker = JoinSet::<(HarAction, Result<Option<PathBuf>, String>)>::new();
     let mut body_save: Option<response::SaveHandle> = None;
     let mut history_delete: Option<(String, HistoryDeletePlan)> = None;
+    let mut temporary = json!({"requests":[]});
     let mut pending_requests = FuturesUnordered::new();
     let mut details = FuturesUnordered::new();
     let mut response_downloads = BTreeMap::<String, records::ResponseDownload>::new();
@@ -658,7 +659,7 @@ async fn run(
                 Ok(())
             }
             _ = tick.tick() => {
-                Box::pin(records::poll_workspace_operations(&engine, |name, value| {
+                Box::pin(records::poll_workspace_operations(&engine, &mut temporary, |name, value| {
                     publish(Message::ComposerChanged {
                         draft: name.starts_with("rest_http_").then(|| value.clone()),
                     });

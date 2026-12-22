@@ -290,6 +290,7 @@ async fn update_archive<T>(
 
 pub(super) async fn poll_workspace_operations(
     engine: &DesktopEngine,
+    temporary: &mut Value,
     mut on_change: impl FnMut(&str, &Value),
 ) {
     let pending = engine.pending_workspace_operations();
@@ -298,25 +299,40 @@ pub(super) async fn poll_workspace_operations(
             continue;
         };
         let args = &operation["arguments"];
-        let result = if matches!(
-            name,
-            "rest_http_create_from_capture" | "capture_generate_curl"
-        ) {
-            match captured_workspace_arguments(engine, name, args) {
-                Ok(command) if name == "capture_generate_curl" => Ok((command, false)),
-                Ok(request) => {
-                    update_archive(engine, |document| {
-                        composer::operations::apply_once(
-                            document,
-                            id,
-                            name,
-                            &json!({"request":request}),
-                        )
-                    })
-                    .await
+        let result = if name == "capture_generate_curl" {
+            captured_workspace_arguments(engine, name, args).map(|command| (command, false))
+        } else if name == "rest_http_open" {
+            let draft = temporary["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|draft| draft["id"] == args["id"])
+                .cloned();
+            if let Some(draft) = draft {
+                let result = update_archive(engine, |document| {
+                    composer::operations::apply_once(document, id, name, &draft)
+                })
+                .await;
+                if result.is_ok() {
+                    temporary["requests"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|item| item["id"] != args["id"]);
                 }
-                Err(error) => Err(error),
+                result
+            } else {
+                Err("找不到临时请求草稿".into())
             }
+        } else if name.starts_with("rest_http_") {
+            let input = if name == "rest_http_create_from_capture" {
+                captured_workspace_arguments(engine, name, args)
+                    .map(|request| json!({"request":request}))
+            } else {
+                Ok(args.clone())
+            };
+            input
+                .and_then(|input| composer::operations::mutate(temporary, name, &input))
+                .map(|(value, _)| (value, false))
         } else {
             update_archive(engine, |document| {
                 composer::operations::apply_once(document, id, name, args)
@@ -1098,21 +1114,99 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn mcp_batch_keeps_background_requests_out_of_tabs() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let data = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start(data.path().join("profile"), Some(0))
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = tokio::spawn(async move {
+            for _ in 0..50 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    bytes.push(socket.read_u8().await.unwrap());
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+        });
+        let batch = async {
+            let call = |name: &str, arguments: Value| {
+                engine.request(
+                    "POST",
+                    "/workspace",
+                    json!({"name":name,"arguments":arguments}),
+                )
+            };
+            call("collection_create", json!({"name":"Batch"}))
+                .await
+                .unwrap();
+            for i in 0..50 {
+                let url = format!("http://{address}/{i}");
+                let draft = call("rest_http_create_from_url", json!({"url":url}))
+                    .await
+                    .unwrap();
+                let response = engine
+                    .request(
+                        "POST",
+                        "/request",
+                        json!({"url":draft["url"], "method":"GET"}),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response["status"], 200);
+                call(
+                    "collection_api_add",
+                    json!({"collectionId":"Batch","request":draft}),
+                )
+                .await
+                .unwrap();
+            }
+        };
+        let mut temporary = json!({"requests":[]});
+        tokio::select! {
+            () = batch => {},
+            () = async { loop {
+                poll_workspace_operations(&engine, &mut temporary, |name, _| assert!(!name.starts_with("rest_http_"))).await;
+                tokio::task::yield_now().await;
+            }} => unreachable!(),
+        }
+        origin.await.unwrap();
+        let archive = composer_archive(&engine).await.unwrap();
+        assert_eq!(archive["collections"].as_array().unwrap().len(), 50);
+        assert!(archive["requests"].as_array().unwrap().is_empty());
+        assert!(archive["activeRequestID"].is_null());
+        engine.stop().await;
+    }
+
+    #[tokio::test]
     async fn mcp_workspace_operation_acknowledges_a_persisted_draft() {
         let data = tempfile::tempdir().unwrap();
         let engine = DesktopEngine::start(data.path().join("profile"), Some(0))
             .await
             .unwrap();
+        let mut temporary = json!({"requests":[]});
+        let (created, _) = composer::operations::mutate(
+            &mut temporary,
+            "rest_http_create_from_url",
+            &json!({"url":"https://example.test"}),
+        )
+        .unwrap();
         let request = engine.request(
             "POST",
             "/workspace",
-            json!({"name":"rest_http_create_from_url","arguments":{"url":"https://example.test"}}),
+            json!({"name":"rest_http_open","arguments":{"id":created["id"]}}),
         );
         let process = async {
             let mut changed = None;
             while changed.is_none() {
-                poll_workspace_operations(&engine, |name, draft| {
-                    assert_eq!(name, "rest_http_create_from_url");
+                poll_workspace_operations(&engine, &mut temporary, |name, draft| {
+                    assert_eq!(name, "rest_http_open");
                     changed = Some(draft.clone());
                 })
                 .await;
@@ -1600,8 +1694,12 @@ mod tests {
                         .is_some_and(|list| !list.is_empty())
                     {
                         let mut draft = None;
-                        poll_workspace_operations(&engine, |_, value| draft = Some(value.clone()))
-                            .await;
+                        poll_workspace_operations(
+                            &engine,
+                            &mut json!({"requests":[]}),
+                            |_, value| draft = Some(value.clone()),
+                        )
+                        .await;
                         return draft;
                     }
                     tokio::task::yield_now().await;
@@ -1617,7 +1715,7 @@ mod tests {
                 assert!(command.contains(&url) && command.contains("existing body"));
                 assert!(changed.is_none());
             } else {
-                assert_eq!(changed.unwrap(), value);
+                assert!(changed.is_none());
                 assert_eq!(value["url"], url);
                 assert_eq!(value["body"], "existing body");
                 assert!(
@@ -1627,8 +1725,7 @@ mod tests {
                         .contains("X-Capture: sample")
                 );
                 let archive = composer_archive(&engine).await.unwrap();
-                assert_eq!(archive["activeRequestID"], value["id"]);
-                assert_eq!(archive["requests"].as_array().unwrap().len(), 1);
+                assert!(archive["requests"].as_array().unwrap().is_empty());
             }
         }
         assert!(

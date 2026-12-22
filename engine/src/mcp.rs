@@ -731,7 +731,7 @@ fn tools() -> Value {
         ),
         (
             "rest_http_create_from_url",
-            "Open an HTTP request tab in the running application",
+            "Create an in-memory HTTP draft until Recho exits. No tab or network traffic. Prefer http_request for sending.",
             schema(
                 json!({"url":string,"name":string,"method":string}),
                 &["url"],
@@ -741,21 +741,28 @@ fn tools() -> Value {
         ),
         (
             "rest_http_create_from_curl",
-            "Import a cURL command into a request tab without executing a shell",
+            "Import cURL into a temporary background draft without opening a tab or sending",
             schema(json!({"command":string}), &["command"]),
             false,
             false,
         ),
         (
             "rest_http_create_from_capture",
-            "Open an editable HTTP draft from a capture ID or session UUID in the running desktop app. Sending requires a separate action",
+            "Create a temporary background HTTP draft from a capture ID or session UUID without opening or sending",
             schema(json!({"id":{"type":["integer","string"]}}), &["id"]),
             false,
             false,
         ),
         (
+            "rest_http_open",
+            "Move a temporary draft into a visible editor tab only when the user explicitly requests it",
+            schema(json!({"id":string}), &["id"]),
+            false,
+            false,
+        ),
+        (
             "rest_http_update",
-            "Update an existing HTTP request tab",
+            "Edit a temporary background draft by ID without opening a tab",
             schema(json!({"id":string,"request":object}), &["id", "request"]),
             false,
             false,

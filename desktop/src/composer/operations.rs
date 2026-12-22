@@ -406,6 +406,11 @@ pub(crate) fn mutate(
             rows_mut(document, "collections").push(value.clone());
             Ok((value, true))
         }
+        "rest_http_open" => {
+            rows_mut(document, "requests").push(args.clone());
+            document["activeRequestID"] = args["id"].clone();
+            Ok((args.clone(), true))
+        }
         "rest_http_create_from_url"
         | "rest_http_create_from_curl"
         | "rest_http_create_from_capture"
