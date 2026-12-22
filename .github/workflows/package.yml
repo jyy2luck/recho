@@ -42,7 +42,7 @@ jobs:
           cd app/build/release
           binary=recho.app/Contents/MacOS/recho
           lipo -create recho ../x86_64-apple-darwin/release/recho -output "$binary"
-          lipo -verify_arch arm64 x86_64 "$binary"
+          lipo "$binary" -verify_arch arm64 x86_64
           codesign --force --sign - recho.app
           codesign --verify --strict recho.app
           mkdir -p ../../../dist dmg
