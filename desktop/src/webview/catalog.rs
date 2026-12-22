@@ -13,6 +13,9 @@ const WORKSPACE: &str = "/workspace/archive";
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum CollectionAction {
     List,
+    CopyCurl {
+        id: String,
+    },
     Open {
         id: String,
     },
@@ -133,6 +136,7 @@ pub(super) async fn collection_action(
                 json!({"folders":folders,"environments":environments,"active":document["activeEnvironmentID"]}),
             );
         }
+        CollectionAction::CopyCurl { id } => ("collection_api_generate_curl", json!({"id":id})),
         CollectionAction::Open { id } => ("collection_api_get", json!({"id":id})),
         CollectionAction::Detail { id } => {
             return workspace_entry(&mut document, CatalogKind::Collections, &id);
