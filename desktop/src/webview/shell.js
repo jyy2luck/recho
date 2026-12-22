@@ -627,7 +627,9 @@ function openWorkbenchTab(kind, id = '', preview = false) {
 }
 
 function openComposerTab(id) {
-  openWorkbenchTab('composer', id, records.entries().some(entry => entry.id === id && entry.preview));
+  const entry = records.entries().find(item => item.id === id);
+  if (!entry?.collectionId && byId('navigation-sidebar').dataset.kind === 'collections') showNavigation();
+  openWorkbenchTab('composer', id, Boolean(entry?.preview));
 }
 
 function pinWorkbenchTab(key) {
@@ -848,7 +850,8 @@ function mountWorkspacePage(key, host, ruleOptions) {
 
 function updateCollectionSidebar(host, key, pane) {
   const [kind, id] = readTab(key ?? '');
-  const visible = kind === 'composer' || kind === 'collection' || kind === 'page' && id === 'collections';
+  const request = kind === 'composer' ? records.entries().find(entry => entry.id === id)?.collectionId : '';
+  const visible = Boolean(request) || kind === 'collection' || kind === 'page' && id === 'collections';
   host.toggleAttribute('data-collection', visible);
   let sidebar = collectionSidebars[pane];
   if (!visible) {
@@ -865,7 +868,6 @@ function updateCollectionSidebar(host, key, pane) {
     collections.refresh();
   }
   sidebar.hidden = false;
-  const request = kind === 'composer' ? records.entries().find(entry => entry.id === id)?.collectionId : '';
   collections.selectDirectory(sidebar, kind === 'collection' ? id : '', request ?? '');
 }
 
