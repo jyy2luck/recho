@@ -495,6 +495,8 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
         return Err("请输入以 curl 开头的命令".into());
     }
     let mut request = draft("http");
+    request["proxyMode"] = json!("inherit");
+    request["httpProxy"] = json!("");
     request["followRedirects"] = json!(false);
     request["protocolVersion"] = json!("AUTO");
     let mut method = None;
@@ -519,6 +521,16 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
                 .ok_or_else(|| format!("缺少 {option} 的参数"))
         };
         match option {
+            "-x" | "--proxy" => {
+                let address = next()?;
+                if address.is_empty() {
+                    request["proxyMode"] = json!("direct");
+                } else {
+                    recho_core::native::http_proxy_address(&address)?;
+                    request["proxyMode"] = json!("custom");
+                    request["httpProxy"] = json!(address);
+                }
+            }
             "-X" | "--request" => method = Some(next()?),
             "-I" | "--head" => method = Some("HEAD".into()),
             "-H" | "--header" => {
@@ -660,6 +672,15 @@ fn curl_command(
         quote(text(&request, "method")),
         quote(text(&request, "url"))
     );
+    match text(draft, "proxyMode") {
+        "custom" => {
+            let address = text(draft, "httpProxy");
+            recho_core::native::http_proxy_address(address)?;
+            result.push_str(&format!(" --proxy {}", quote(address)));
+        }
+        "direct" => result.push_str(" --proxy ''"),
+        _ => {}
+    }
     for line in text(&request, "headers")
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -814,6 +835,25 @@ pub(crate) fn redirect_limit(draft: &Value) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curl_proxy_round_trip() {
+        let imported = request_from_curl(
+            "curl https://example.test/ \\\r\n-H 'X-Test: yes' \\\r\n--proxy http://localhost:9090",
+        )
+        .unwrap();
+        assert_eq!(imported["proxyMode"], "custom");
+        let exported = curl(&imported, &Map::new()).unwrap();
+        assert_eq!(
+            request_from_curl(&exported).unwrap()["httpProxy"],
+            "http://localhost:9090"
+        );
+        assert_eq!(
+            request_from_curl("curl -x '' https://example.test/").unwrap()["proxyMode"],
+            "direct"
+        );
+        assert!(request_from_curl("curl -x socks5://example.test https://example.test/").is_err());
+    }
 
     #[test]
     fn raw_import_resolves_origin_and_preserves_request_bytes() {

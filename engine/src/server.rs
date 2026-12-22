@@ -825,6 +825,7 @@ struct ApiExecution {
     tests: Vec<Value>,
     use_cookies: bool,
     direct: bool,
+    proxy: Option<crate::settings::Upstream>,
     save_history: bool,
     verify_tls: bool,
     observer: Option<native::ComposerObserver>,
@@ -2280,6 +2281,18 @@ impl Engine {
                         tests: vec![],
                         use_cookies: input["useCookies"] == true,
                         direct: input["direct"] == true,
+                        proxy: if let Some(address) = input.get("httpProxy") {
+                            let (host, port) = native::http_proxy_address(address.as_str().ok_or_else(|| Error::bad("Invalid HTTP proxy"))?).map_err(Error::bad)?;
+                            // The composer already runs inside Recho. Avoid proxying back into our listener.
+                            if port == self.proxy.lock().await.port && matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
+                                None
+                            } else {
+                                Some(crate::settings::Upstream {
+                                    host, port, username: None, password: None,
+                                    id: String::new(), name: String::new(), mode: "bypass".into(), patterns: vec![],
+                                })
+                            }
+                        } else { None },
                         save_history: observer.is_none() || input["autoSaveHistory"] != false,
                         verify_tls: observer.is_none() || input["verifyTLS"] != false,
                         observer,
@@ -3580,9 +3593,11 @@ impl Engine {
             .flatten();
         simulate_network(preset, &record).await?;
         let destination = Destination::for_url(&settings, &url, route.as_ref())?;
-        let upstream = (!options.is_some_and(|options| options.direct))
-            .then(|| settings.upstream(host.trim_matches(['[', ']']), port))
-            .flatten();
+        let upstream = match options {
+            Some(options) if options.direct => None,
+            Some(options) if options.proxy.is_some() => options.proxy.clone(),
+            _ => settings.upstream(host.trim_matches(['[', ']']), port),
+        };
         if version == "HTTP/3" && (upstream.is_some() || destination.mirror.is_some()) {
             return Err(Error::bad(
                 "HTTP/3 API requests require direct QUIC routing",

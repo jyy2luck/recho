@@ -16,6 +16,7 @@ pub use crate::rules::{
     template_rule_line,
 };
 pub use crate::settings::ToolKind;
+
 pub use crate::storage::desktop_history::{
     CaptureBatch, HistoryDay, HistoryDeletePlan, HistoryDeletion, HistoryPage,
 };
@@ -30,6 +31,29 @@ pub(crate) use har::har_bytes;
 pub use live_details::LiveDetails;
 
 pub(crate) const DESKTOP_BODY_LIMIT: usize = 32 * 1024 * 1024;
+
+pub fn http_proxy_address(value: &str) -> std::result::Result<(String, u16), String> {
+    let invalid = "请指定不含凭据的 HTTP 代理地址";
+    let address = value
+        .strip_prefix("http://")
+        .unwrap_or(value)
+        .trim_end_matches('/');
+    let authority = address
+        .parse::<hyper::http::uri::Authority>()
+        .map_err(|_| invalid)?;
+    if address.contains('@')
+        || authority.host().is_empty()
+        || authority.port_u16() == Some(0)
+        || (address.rsplit(']').next().unwrap().contains(':') && authority.port_u16().is_none())
+    {
+        return Err(invalid.into());
+    }
+    // cURL defaults to port 1080 when the proxy has no explicit port.
+    Ok((
+        authority.host().to_owned(),
+        authority.port_u16().unwrap_or(1080),
+    ))
+}
 
 pub fn write_local_file(path: &std::path::Path, bytes: &[u8]) -> std::result::Result<(), String> {
     crate::storage::atomic_write(path, bytes).map_err(|error| error.to_string())

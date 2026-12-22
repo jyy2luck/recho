@@ -1991,6 +1991,9 @@ pub(super) async fn send(
     let keep_download = progress.is_some();
     body["useCookies"] = json!(draft["useCookies"] == true);
     body["direct"] = json!(draft["proxyMode"] == "direct");
+    if draft["proxyMode"] == "custom" {
+        body["httpProxy"] = draft["httpProxy"].clone();
+    }
     let raw = draft["kind"] == "rawHTTP";
     if raw {
         body["requestID"] = json!(document_id(&draft["id"])?);

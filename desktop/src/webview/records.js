@@ -1088,7 +1088,11 @@ function initializeRecords({send, dialog, openTab}) {
       });
     }
     urlbar.append(sendButton, cancel);
-    root.append(urlbar);
+    const importError = state.controls.importError = make('div', '', 'workspace-error');
+    importError.setAttribute('role', 'alert');
+    importError.hidden = true;
+    url.addEventListener('input', () => importError.hidden = true);
+    root.append(urlbar, importError);
     root.classList.add('composer-http');
     const request = appendComposerSplit(state, root, results, `composer-request-${state.draft.id}`);
     const choice = workspaceTabList(() => t('请求编辑器'));
@@ -1188,7 +1192,14 @@ function initializeRecords({send, dialog, openTab}) {
       if (!drafts.has(state.draft.id) || state.curlImport !== pending) return;
       state.curlImport = null;
       refreshComposerStatus(state);
-      if (error) { report(error, true); return; }
+      if (error) {
+        const alert = state.controls?.importError;
+        if (alert) {
+          alert.textContent = error;
+          alert.hidden = false;
+        } else report(error, true);
+        return;
+      }
       const previousUrl = state.draft.url;
       Object.assign(state.draft, fields);
       delete state.draft.queryFields;
@@ -1649,8 +1660,13 @@ function initializeRecords({send, dialog, openTab}) {
         return button;
       });
       settings.append(redirects);
-      const proxy = bound(state, settings, () => t('上游代理'), 'proxyMode', {inherit: () => t('跟随 Recho'), direct: () => t('直连')});
+      const proxy = bound(state, settings, () => t('上游代理'), 'proxyMode', {inherit: () => t('跟随 Recho'), direct: () => t('直连'), custom: () => t('自定义')});
       if (!proxy.value) proxy.value = 'inherit';
+      const address = bound(state, settings, () => t('代理地址'), 'httpProxy');
+      address.placeholder = 'http://localhost:9090';
+      const updateProxy = () => address.parentElement.hidden = proxy.value !== 'custom';
+      proxy.addEventListener('input', updateProxy);
+      updateProxy();
       const timeout = bound(state, settings, () => t('总超时（秒）'), 'requestTimeout', 'number');
       timeout.min = 0;
       timeout.max = 3600;
