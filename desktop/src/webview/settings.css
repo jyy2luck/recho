@@ -24,6 +24,7 @@
 .settings-heading h2 { margin: 0; font-size: 16px; }
 .settings-heading button { min-width: 30px; font-size: 16px; }
 .settings-row { flex-wrap: wrap; }
+.settings-row > i { font-size: 16px; }
 :is(.settings-dialog, #settings-page) fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 :is(.settings-dialog, #settings-page) legend { padding: 0; margin-bottom: 4px; color: var(--muted); }
 #settings-page label, .settings-dialog label { display: inline-flex; align-items: center; gap: 4px; }
