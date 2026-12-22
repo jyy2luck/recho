@@ -1,91 +1,33 @@
 name: Package desktop
-
-on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
-  workflow_dispatch:
-
-permissions:
-  contents: read
+on: workflow_dispatch
 
 jobs:
-  package:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, windows-2025]
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ". -> app/build"
-      - name: Check version
-        shell: bash
-        run: |
-          version=$(cargo pkgid --locked -p recho | sed 's/.*[#@]//')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Expected v$version from desktop/Cargo.toml"
-            exit 1
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Package universal macOS app
-        if: runner.os == 'macOS'
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '12.0'
-        run: |
-          rustup target add x86_64-apple-darwin
-          ./scripts/build.sh
-          cargo build --release --locked -p recho --target x86_64-apple-darwin
-          cd app/build/release
-          binary=recho.app/Contents/MacOS/recho
-          lipo -create recho ../x86_64-apple-darwin/release/recho -output "$binary"
-          lipo "$binary" -verify_arch arm64 x86_64
-          codesign --force --sign - recho.app
-          codesign --verify --strict recho.app
-          mkdir -p ../../../dist dmg
-          base="../../../dist/recho-macos-$VERSION"
-          ditto -c -k --sequesterRsrc --keepParent recho.app "$base.zip"
-          ditto recho.app dmg/recho.app
-          ln -s /Applications dmg/Applications
-          hdiutil create -volname Recho -srcfolder dmg -format UDZO "$base.dmg"
-          hdiutil verify "$base.dmg"
-      - name: Package Windows x64
-        if: runner.os == 'Windows'
-        run: |
-          ./scripts/build.ps1
-          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup -y --no-progress
-          }
-          ./scripts/package-windows.ps1 -Version $env:VERSION
-          python scripts/smoke-windows.py "dist/recho-windows-$env:VERSION.zip"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ runner.os }}
-          path: dist/*
-          compression-level: 0
-          if-no-files-found: error
-
   release:
-    if: github.ref_type == 'tag'
-    needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     env:
-      TAG: ${{ github.ref_name }}
-      GH_REPO: ${{ github.repository }}
+      TAG: v0.1.1
+      GH_REPO: jyy2luck/recho
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          ref: refs/tags/v0.1.1
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
+          name: Windows
+          run-id: 51072296777
           path: dist
-          merge-multiple: true
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: macOS
+          run-id: 51074559184
+          path: dist
+          github-token: ${{ github.token }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -110,14 +52,3 @@ jobs:
             gh release download "$TAG" --dir dist --clobber -p "recho-*-$v.*"
           fi
           gh release view "$TAG" --json name,body,assets > release.json
-      - name: Mirror to Gitee
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-        run: |
-          if [[ -n "$GITEE_TOKEN" ]]; then
-            export GIT_ASKPASS="$RUNNER_TEMP/gitee-askpass"
-            printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$GITEE_TOKEN"' > "$GIT_ASKPASS"
-            chmod 700 "$GIT_ASKPASS"
-            git push https://inuyashajyy@gitee.com/inuyashajyy/recho.git "refs/tags/$TAG:refs/tags/$TAG"
-          fi
-          node scripts/gitee-release.mjs
