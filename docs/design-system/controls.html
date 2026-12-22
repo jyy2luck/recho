@@ -121,7 +121,7 @@ p { margin: 0; }
 .example-group .example-group .example-group { margin-inline-start: 0; padding-inline-start: 4px; }
 .condition-header, .condition-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .condition-actions { justify-content: flex-end; }
-.condition-row { display: grid; align-items: center; gap: 5px; grid-template-columns: auto minmax(0, 112px) minmax(0, 132px) minmax(70px, 1fr) auto; }
+.condition-row { display: grid; align-items: center; gap: 5px; grid-template-columns: auto max-content max-content minmax(70px, 1fr) auto; }
 .condition-row select, .condition-row input[type="search"] { min-width: 0; }
 .condition-row input[type="search"] { min-height: var(--control); padding: 4px 8px; border: 1px solid var(--edge); border-radius: 6px; background: var(--surface); }
 .condition-row input[type="search"]:enabled:hover:not(:focus-visible) { outline: 1px solid var(--focus); outline-offset: -1px; }
@@ -151,9 +151,12 @@ p { margin: 0; }
 }
 #condition-resize:is(:hover, :active) { background-color: var(--hover); }
 #condition-resize:focus-visible { outline-offset: -2px; }
-@container (max-width: 600px) {
+@container (max-width: 760px) {
   .condition-row { grid-template-columns: auto repeat(2, minmax(0, 1fr)); }
   .condition-row input[type="search"], .condition-actions { grid-column: 2 / -1; }
+}
+@container (max-width: 440px) {
+  .condition-row select { grid-column: 2 / -1; }
 }
 .model { display: grid; min-width: 0; grid-template-columns: minmax(0,1fr) 234px; }
 .table-wrap { min-width: 0; overflow: auto; }

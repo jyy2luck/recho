@@ -573,7 +573,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .condition-group-header { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding-inline-start: var(--condition-indent); }
 .condition {
   display: grid;
-  grid-template-columns: min(var(--condition-gutter, 12px), 20cqi) 18px 20px min(112px, 16%) min(132px, 20%) minmax(80px, 1fr) max-content;
+  grid-template-columns: min(var(--condition-gutter, 12px), 20cqi) 18px 20px max-content max-content minmax(80px, 1fr) max-content;
   align-items: center;
   gap: 5px;
 }
@@ -583,7 +583,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .condition-group > [data-insert="before"] { box-shadow: 0 -2px var(--focus); }
 .condition-group > [data-insert="after"] { box-shadow: 0 2px var(--focus); }
 .condition-group-header[data-insert="inside"] { outline: 2px solid var(--focus); border-radius: 6px; }
-.condition select { min-width: 0; }
+.condition select { min-width: 0; max-width: 100%; }
 .condition label { display: flex; gap: 2px; align-items: center; white-space: nowrap; }
 .condition label:has(input:disabled), .workspace-highlight-row label:has(input:disabled) { color: var(--muted); }
 .condition-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 5px; }
@@ -602,9 +602,12 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .condition-add-group i { font-size: 12px; transform: translate(6px, -4px); }
 .condition-group-next::before { inset-inline-end: 4px; }
 .condition-group-next i { font: 17px/1 Geist, sans-serif; transform: translateX(-4px); }
-@container (max-width: 600px) {
+@container (max-width: 760px) {
   .condition { grid-template-columns: min(var(--condition-gutter, 12px), 20cqi) 18px 20px repeat(2, minmax(0, 1fr)); }
   .condition > input[name="value"], .condition-actions { grid-column: 4 / -1; }
+}
+@container (max-width: 440px) {
+  .condition > select { grid-column: 4 / -1; }
 }
 :is(#capture-split, #capture-split-secondary) { display: grid; grid-template-columns: minmax(0, 1fr) var(--pane-divider-width); flex: 1; min-height: 0; }
 :is(#capture-split, #capture-split-secondary).with-detail { grid-template-columns: minmax(0, 1fr) var(--pane-divider-width) var(--detail-width); }
