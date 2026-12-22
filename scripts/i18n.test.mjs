@@ -64,3 +64,17 @@ test('switch languages in place without translating user data or stale labels', 
     assert.equal(title.nodeValue, '设置');
   }
 });
+
+test('MCP instructions and feedback have English translations for every client', () => {
+  const translate = runInNewContext(read('i18n.js') + '\n' + read('settings.js') + '\nmcpMessage', {
+    englishLabels: english, document: {documentElement: {lang: 'en-US'}},
+  });
+  const source = read('../mcp_ui.rs').split('#[cfg(test)]')[0];
+  const messages = [...source.matchAll(/"([^"\n]*\p{Script=Han}[^"\n]*)"/gu)];
+  assert.ok(messages.length);
+  for (const [, message] of messages) {
+    const example = message.replace('{}', 'Cursor').replace('{error}', 'disk full');
+    assert.doesNotMatch(translate(example), /\p{Script=Han}/u, message);
+  }
+  assert.equal(translate('无法读取 Codex 配置：路径 $&'), 'Cannot read the Codex configuration: 路径 $&');
+});

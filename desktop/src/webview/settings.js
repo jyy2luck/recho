@@ -664,12 +664,23 @@ function initializeCertificates({send, copyText}) {
   };
 }
 
+function mcpMessage(message) {
+  const client = /^无法打开 (.+)。可复制配置后手动安装。$/.exec(message);
+  if (client) return t`无法打开 ${client[1]}。可复制配置后手动安装。`;
+  const split = message.indexOf('：');
+  if (split >= 0) {
+    const key = message.slice(0, split + 1) + '{0}';
+    if (Object.hasOwn(englishLabels, key)) return t(key).replace('{0}', () => t(message.slice(split + 1)));
+  }
+  return t(message);
+}
+
 function initializeMcp() {
-  const clients = {
+  const clients = t.table(() => ({
     claude: 'Claude Code', cursor: 'Cursor', codex: 'Codex', vs_code: 'VS Code',
     windsurf: 'Windsurf', copilot: 'Copilot', kiro: 'Kiro', gemini: 'Gemini CLI',
     trae: 'TRAE', qoder: 'Qoder', code_buddy: 'CodeBuddy', other: t('更多客户端'),
-  };
+  }));
   let view, serial = 0;
   let port = 0;
   let token = '', host = '', allTools = false;
@@ -789,7 +800,7 @@ function initializeMcp() {
     transport.setAttribute('role', 'group');
     transport.setAttribute('aria-label', t('传输方式'));
     root.append(transport);
-    if (data?.instructions) root.append(make('p', data.instructions, 'muted'));
+    if (data?.instructions) root.append(make('p', () => t(data.instructions), 'muted'));
     const codexHttp = view.client === 'codex' && view.http;
     if (codexHttp && data) root.append(toolbar(make('code', data.codex_path || '~/.codex/config.toml'),
       action(t('打开配置文件夹'), () => request('open_folder'), !data.codex_path || view.pending || view.confirm)));
@@ -848,7 +859,7 @@ function initializeMcp() {
     else renderClient(root);
     if (view.loading || view.saving || view.pending) root.append(make('p', t('正在处理…'), 'muted'));
     else if (!port) root.append(make('p', t('正在等待 Recho 引擎就绪…'), 'muted'));
-    if (view.feedback) root.append(make('p', view.feedback.text, view.feedback.error ? 'workspace-error' : 'muted'));
+    if (view.feedback) root.append(make('p', mcpMessage(view.feedback.text), view.feedback.error ? 'workspace-error' : 'muted'));
     if (!view.access && port && !view.loading) {
       root.append(action(t('重新读取访问配置'), loadAccess));
     } else if (view.access && view.page === 'client' && !view.data && !view.pending) {
