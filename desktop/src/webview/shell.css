@@ -203,8 +203,14 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
   border-color: transparent;
 }
 .navigation-environments .sidebar-workspace-row:has([aria-current="page"]) { background: var(--selected); }
-.navigation-panel .history-date-list { display: grid; gap: 4px; }
-.history-date-list button[data-action="history-date"] { text-align: start; }
+.navigation-panel .history-date-list { display: grid; grid-template-columns: minmax(0, 1fr); border: 0; margin: 0; padding: 0; }
+.history-date-list :is(.history-date, button[data-action="history-date"]) { border-radius: 6px; min-width: 0; }
+.history-date-list button[data-action="history-date"] { flex: 1; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-date-list :is(.history-date button, button[data-action="history-date"]) { background: transparent; border-color: transparent; }
+.history-date-list .history-date:hover, .history-date-list > button[data-action="history-date"]:hover { background: var(--hover); }
+.history-date-list .history-date:has([aria-pressed="true"]), .history-date-list > button[aria-pressed="true"] { background: var(--selected); }
+#sidebar .history-date-list .history-date > button:last-child { width: auto; }
+.history-date-list .history-date:not(:hover, :focus-within) button:last-child { opacity: 0; pointer-events: none; }
 #rail [data-nav][aria-expanded="true"] { background-color: var(--selected); }
 .navigation-icon {
   display: inline-block;

@@ -1702,7 +1702,7 @@ function renderSidebar() {
     }
     renderFacets();
   } else if (page === 'history') {
-    const dates = make('div', '', 'side-items');
+    const dates = make('div', '', 'side-items history-date-list');
     dates.id = 'history-dates';
     dates.tabIndex = 0;
     dates.append(button(t('删除所选'), 'history-delete-dates'), button(t('全部日期'), 'history-date'));
