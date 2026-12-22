@@ -1,0 +1,60 @@
+name: Smoke macOS online update
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Expected version on GitHub Releases
+        required: true
+        default: "0.1.1"
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: b6fef654ed3ed699fbc37e006dd3c1b251002abb
+          path: previous
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "previous -> app/build"
+      - name: Build the previous version
+        working-directory: previous
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          for name, source in (
+              ("desktop/Cargo.toml", '[package]\nname = "recho"\nversion = "0.1.0"'),
+              ("Cargo.lock", '[[package]]\nname = "recho"\nversion = "0.1.0"'),
+          ):
+              path = Path(name)
+              original = path.read_text()
+              assert original.count(source) == 1, name
+              path.write_text(original.replace(source, source.replace("0.1.0", "0.0.99")))
+          PY
+          ./scripts/build.sh
+      - name: Receive and install the public update
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+        run: |
+          python3 scripts/smoke-macos-update.py \
+            --app previous/app/build/release/recho.app \
+            --version "$EXPECTED_VERSION"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: online-update-${{ matrix.runner }}
+          path: research/evidence/online-update-macos/

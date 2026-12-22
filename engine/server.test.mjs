@@ -1261,7 +1261,10 @@ test('SQLite retains older pages and restores history after a restart', async ()
   assert.equal((await api('/state')).value.sessions.length, 0);
   const detail = await mcp('tools/call', { name: 'capture_live_get_by_id', arguments: { id: saved.id } });
   assert.equal(detail.isError, false);
-  assert.deepEqual(JSON.parse(detail.content[0].text), saved);
+  const { requestBodyReturnedComplete, responseBodyReturnedComplete, ...record } = JSON.parse(detail.content[0].text);
+  assert.equal(requestBodyReturnedComplete, true);
+  assert.equal(responseBodyReturnedComplete, true);
+  assert.deepEqual(record, saved);
   assert.equal((await api('/history/missing-id')).status, 404);
   await api(`/history/${saved.id}`, 'DELETE');
   assert.equal((await api(`/history/${saved.id}`)).status, 404);
