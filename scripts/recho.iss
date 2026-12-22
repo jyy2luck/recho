@@ -11,6 +11,12 @@ SetupIconFile=..\desktop\assets\icons\recho.ico
 UninstallDisplayIcon={app}\recho.exe
 OutputDir=..\dist
 OutputBaseFilename=recho-windows-{#Version}
+ShowLanguageDialog=yes
+LanguageDetectionMethod=uilanguage
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
 [Files]
 Source: "..\app\build\release\recho.exe"; DestDir: "{app}"; Flags: ignoreversion
