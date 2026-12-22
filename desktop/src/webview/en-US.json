@@ -843,6 +843,8 @@
   "已保存版本已变更，当前草稿已保留。 ": "Saved version changed. Draft retained. ",
   "查看差异": "View changes",
   "已保存版本": "Saved version",
+  "新建草稿": "New draft",
+  "已修改": "Modified",
   "当前草稿": "Current draft",
   "差异行数": "Differing lines",
   "变更范围行数": "Lines in changed range",

@@ -2381,15 +2381,40 @@ async function closeWindow(confirmed = false) {
       return closeWorkbenchTab(key);
     }
   }
-  if (confirmed !== true && ruleDrafts.size) {
-    const content = make('div', '', 'workspace-toolbar');
+  const changes = confirmed === true ? [] : changedRuleDrafts();
+  if (changes.length) {
+    const content = make('div', '', 'tab-picker');
+    for (const [key, draft] of changes) {
+      const {part, entry, previous} = draft;
+      const navigation = part === 'values' ? 'values' : 'rules';
+      const row = make('div', '', 'workspace-toolbar');
+      const label = [navigationEntries[navigation][0], entry.group, entry.name].filter(Boolean).join(' / ');
+      const open = workspaceButton(label, () => {
+        byId('shell-dialog').close();
+        showNavigation(navigation, true);
+        openRuleNavigationItem({navigation, part}, key, entry.name, false);
+      });
+      open.title = label;
+      row.append(open, make('span', previous ? t('已修改') : t('新建草稿')), workspaceButton(t('放弃'), () => {
+        dialog(t('放弃当前草稿？'), make('p', label), () => {
+          byId('shell-dialog').close();
+          const tab = 'item:' + navigation + ':' + key;
+          if (!previous && tabs.groupOf(tab) >= 0) discardTab(tab);
+          discardRuleDraft({part}, key);
+          refreshWorkbench();
+          if (changedRuleDrafts().length) closeWindow();
+          return false;
+        }, t('放弃'), {danger: true});
+      }));
+      content.append(row);
+    }
     content.append(make('p', t('下次打开时可继续编辑保留的草稿。')), workspaceButton(t('放弃全部修改并退出'), () => {
       dialog(t('确认放弃全部草稿？'), make('p', t('此操作无法撤销。')), () => {
-        for (const key of ruleDrafts.keys()) cacheRuleDraft(key, null);
+        for (const [key] of changes) cacheRuleDraft(key, null);
         closeWindow(true);
       }, t('放弃并退出'), {danger: true});
     }));
-    return dialog(t('有 ') + ruleDrafts.size + t(' 项未保存的修改'), content, () => closeWindow(true), t('保留草稿并退出'));
+    return dialog(t('有 ') + changes.length + t(' 项未保存的修改'), content, () => closeWindow(true), t('保留草稿并退出'));
   }
   closePending = true;
   try {

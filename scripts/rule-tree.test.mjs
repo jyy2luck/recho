@@ -5,6 +5,21 @@ import {runInNewContext} from './webview-context.mjs';
 
 const source = readFileSync(new URL('../desktop/src/webview/rule_tree.js', import.meta.url), 'utf8');
 
+test('quit only prompts for added or edited drafts in this session', () => {
+  const saved = {part: 'files', entry: {name: 'sample', text: 'old'}};
+  const {changedRuleDrafts, cacheRuleDraft} = runInNewContext(
+    source + '\n({changedRuleDrafts, cacheRuleDraft})',
+    {startupRuleWorkspace: {drafts: {old: saved}}, ruleViews: [], send() {}});
+  assert.equal(changedRuleDrafts().length, 0);
+  cacheRuleDraft('new', saved);
+  cacheRuleDraft('old', {...saved, entry: {...saved.entry, text: 'edit'}});
+  assert.equal(changedRuleDrafts().length, 2);
+  cacheRuleDraft('old', saved);
+  assert.equal(changedRuleDrafts()[0][0], 'new');
+  cacheRuleDraft('new', null);
+  assert.equal(changedRuleDrafts().length, 0);
+});
+
 test('discarding a rule draft removes persisted edits and restores the saved entry', () => {
   const sent = [];
   const {ruleTextKey, cacheRuleDraft, discardRuleDraft, ruleTreeEntries} = runInNewContext(

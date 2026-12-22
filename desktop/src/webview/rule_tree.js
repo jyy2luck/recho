@@ -38,9 +38,25 @@ function ruleTextKey(part, entry) {
   return JSON.stringify([part, ruleTextIdentity(part, entry)]);
 }
 
+function changedRuleDrafts() {
+  return [...ruleDrafts].filter(([key, draft]) =>
+    JSON.stringify(draft) !== JSON.stringify(startupRuleWorkspace.drafts?.[key]));
+}
+
+function ruleDraftCount(part) {
+  return [...ruleDrafts.values()].filter(draft => draft.part === part).length;
+}
+
 function cacheRuleDraft(key, draft) {
+  const part = draft?.part ?? ruleDrafts.get(key)?.part;
+  const before = ruleDrafts.has(key);
   if (draft) ruleDrafts.set(key, draft);
   else if (!ruleDrafts.delete(key)) return;
+  if (before !== Boolean(draft)) {
+    for (const view of ruleViews) {
+      if (view.part === part && view.draftCount) view.draftCount.textContent = ruleDraftCount(part) || '';
+    }
+  }
   send({type: 'rule_draft', key, draft});
 }
 

@@ -216,7 +216,11 @@ function drawRules(view) {
   toolbar.replaceChildren();
   const switchTab = (nextPart, nextCategory) => switchRuleTab(view, nextPart, nextCategory);
   if (view.navigation) {
-    toolbar.append(make('h2', navigationEntries[view.navigation][0]));
+    const heading = make('h2', navigationEntries[view.navigation][0]);
+    view.draftCount = make('span', ruleDraftCount(part) || '', 'rule-draft-count');
+    view.draftCount.title = t('当前草稿');
+    heading.append(view.draftCount);
+    toolbar.append(heading);
   } else if (category !== 'breakpoint' && !view.entryDocument) {
     const parts = workspaceTabList(() => t('规则工作区'));
     for (const [key, label] of [['files', t('规则')], ['values', t('规则资源')], ['templates', t('模板管理')]]) {

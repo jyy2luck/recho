@@ -508,6 +508,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 .workbench-pane:not([data-focused]) > .workbench-tab-row { --tab-bar: var(--side); }
 .workbench-tabs::-webkit-scrollbar { display: none; }
 .tab-scroll { display: flex; align-items: center; }
+.rule-draft-count:not(:empty) { margin-inline-start: 6px; padding-inline: 4px; background: var(--selected); border-radius: 4px; color: var(--muted); }
 .tab-picker { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
 .tab-picker .workspace-toolbar { flex-wrap: nowrap; }
 .tab-picker .workspace-toolbar > button:first-child { flex: 1; min-width: 0; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
