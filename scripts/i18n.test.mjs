@@ -28,11 +28,39 @@ test('English covers static labels and keeps substitution parameters', () => {
 test('format messages without translating or reinterpreting user values', () => {
   for (const translations of [{}, english]) {
     const t = runInNewContext(read('i18n.js') + '\nt', {
-      translations, document: {documentElement: {lang: 'zh-CN'}},
+      englishLabels: english, document: {documentElement: {lang: translations === english ? 'en-US' : 'zh-CN'}},
     });
     const value = '请求{1}$&';
     assert.equal(t`删除「${value}」？`, translations === english ? 'Delete “请求{1}$&”?' : '删除「请求{1}$&」？');
     assert.equal(t('missing'), 'missing');
     assert.equal(t('constructor'), 'constructor');
+  }
+});
+
+test('switch languages in place without translating user data or stale labels', () => {
+  const element = {toggleAttribute() {}, value: '设置'};
+  const document = {documentElement: {lang: 'zh-CN'}, querySelectorAll: () => [element]};
+  const {bindMarkup, bindLabel, changeLanguage, t} = runInNewContext(
+    read('i18n.js') + '\n({bindMarkup, bindLabel, changeLanguage, t})',
+    {document, englishLabels: english, systemLocale: 'en-US'},
+  );
+  const label = {nodeValue: ' 设置 '};
+  const dynamic = {};
+  const title = {nodeValue: '请求头'};
+  const names = t.table(() => ({settings: t('设置')}));
+  bindMarkup(element, label);
+  bindMarkup(element, title);
+  bindLabel(element, dynamic, () => t('请求头'));
+  title.nodeValue = '设置';
+  for (const [preference, locale] of [['system', 'en-US'], ['zh-CN', 'zh-CN'], ['en-US', 'en-US']]) {
+    assert.equal(changeLanguage(preference), true);
+    assert.equal(document.documentElement.lang, locale);
+    assert.equal(changeLanguage(locale), false);
+    const expected = locale === 'en-US' ? english : {};
+    assert.equal(names.settings, expected['设置'] ?? '设置');
+    assert.equal(label.nodeValue, ' ' + names.settings + ' ');
+    assert.equal(dynamic.nodeValue, expected['请求头'] ?? '请求头');
+    assert.equal(element.value, '设置');
+    assert.equal(title.nodeValue, '设置');
   }
 });

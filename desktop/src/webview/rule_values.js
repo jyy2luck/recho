@@ -1,7 +1,7 @@
 function valueCreateButtons(view, group) {
   return [
-    workspaceButton(t('新建普通内容'), () => addRuleText(view, {group})),
-    workspaceButton(t('新建脚本'), () => addRuleText(view, {group, kind: 'python'})),
+    workspaceButton(() => t('新建普通内容'), () => addRuleText(view, {group})),
+    workspaceButton(() => t('新建脚本'), () => addRuleText(view, {group, kind: 'python'})),
   ];
 }
 
@@ -23,7 +23,7 @@ function valueKindIcon(entry) {
   return icon;
 }
 
-const valueJsonReasons = {
+const valueJsonReasons = t.table(() => ({
   'expected value': t('此处需要一个 JSON 值'),
   'key must be a string': t('属性名必须用双引号括起来'),
   'trailing comma': t('末尾多了一个逗号'),
@@ -33,7 +33,7 @@ const valueJsonReasons = {
   'expected `,` or `]`': t('此处应为逗号或右方括号'),
   'invalid escape': t('无效的转义字符'),
   'invalid number': t('无效的数字'),
-};
+}));
 
 function decorateValueSource(view, form, source, entry) {
   if (Object.hasOwn(scriptFileKinds, entry.kind)) {
@@ -41,8 +41,8 @@ function decorateValueSource(view, form, source, entry) {
     const field = source.closest('label');
     const split = make('div', '', 'rule-value-script-split');
     const consolePanel = make('section', '', 'rule-script-console rule-value-script-console');
-    consolePanel.setAttribute('aria-label', t('脚本控制台'));
-    consolePanel.append(make('strong', t('脚本控制台')));
+    bindAttribute(consolePanel, 'aria-label', () => t('脚本控制台'));
+    consolePanel.append(make('strong', () => t('脚本控制台')));
     appendScriptLogs(consolePanel, {value_id: entry.id});
     field.replaceWith(split);
     split.append(field, consolePanel);
@@ -53,11 +53,11 @@ function decorateValueSource(view, form, source, entry) {
 
   const toolbar = make('div', '', 'workspace-toolbar rule-value-toolbar');
   const language = selectOptions([['text', 'TXT'], ['json', 'JSON']], entry.kind || 'text');
-  language.setAttribute('aria-label', t('普通内容语言'));
+  bindAttribute(language, 'aria-label', () => t('普通内容语言'));
   const diagnostic = make('div', '', 'rule-value-diagnostic');
   diagnostic.setAttribute('role', 'alert');
   let formatRequest = 0;
-  const format = workspaceButton(t('格式化'), () => {
+  const format = workspaceButton(() => t('格式化'), () => {
     if (view.busy) return;
     const text = source.value;
     const request = ++formatRequest;

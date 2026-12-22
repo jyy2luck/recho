@@ -1,16 +1,18 @@
 const isMac = /^Mac/.test(navigator.platform);
 const shortcutLabel = key => (isMac ? '⌘' : 'Ctrl+') + key;
-document.querySelector('.capture-toolbar [data-action="clear"]').title =
-  t('清空捕获 (') + (isMac ? '⇧⌘R' : 'Ctrl+Shift+R') + ')';
+function updateClearTitle() {
+  document.querySelector('.capture-toolbar [data-action="clear"]').title =
+    t('清空捕获 (') + (isMac ? '⇧⌘R' : 'Ctrl+Shift+R') + ')';
+}
 let currentDocument;
 const byId = id => (id === 'workspace-page' && currentDocument) || document.getElementById(id);
-const pageNames = { capture: t('工作区'), collections: t('集合'), environments: t('环境变量'), history: t('全部历史'), rules: t('规则'), settings: t('设置') };
-const quickGroups = [
+const pageNames = t.table(() => ({ capture: t('工作区'), collections: t('集合'), environments: t('环境变量'), history: t('全部历史'), rules: t('规则'), settings: t('设置') }));
+const quickGroups = t.table(() => ([
   ['protocol', ['HTTP', 'HTTPS', 'WebSocket', 'SSE']],
   ['version', ['HTTP1', 'HTTP2', 'HTTP3']],
   ['content', [['json', 'JSON'], ['xml', 'XML'], ['text/plain', t('文本')], ['html', 'HTML'], ['javascript', 'JS'], ['image/', t('图片')], ['video/', t('媒体')], ['binary', t('二进制')]]],
   ['status', ['1xx', '2xx', '3xx', '4xx', '5xx']],
-];
+]));
 const saveModeButton = byId('save-mode');
 const liveLimit = byId('live-limit');
 const saveInterval = byId('save-interval');
@@ -25,7 +27,7 @@ let status;
 let activeGroup = 'default';
 let selectedCount = 0;
 let protectedCaptures = new Set();
-const captureFacets = [['devices', t('设备')], ['apps', t('应用程序')], ['hosts', t('域名')]];
+const captureFacets = t.table(() => ([['devices', t('设备')], ['apps', t('应用程序')], ['hosts', t('域名')]]));
 const facetFilters = {devices: new Set(), apps: new Set(), hosts: new Set()};
 let sidebarVisible = true;
 let inspectorVisible = false;
@@ -45,7 +47,11 @@ function send(message) {
 }
 function make(tag, text, className) {
   const element = document.createElement(tag);
-  if (text) element.textContent = text;
+  if (typeof text === 'function') {
+    const node = document.createTextNode('');
+    element.append(node);
+    bindLabel(element, node, text);
+  } else if (text) element.textContent = text;
   if (className) element.className = className;
   return element;
 }
@@ -59,7 +65,7 @@ function button(label, action, value) {
 const captureTabMenu = make('div', '', 'menu-items capture-tab-menu');
 captureTabMenu.hidden = true;
 captureTabMenu.setAttribute('role', 'menu');
-captureTabMenu.setAttribute('aria-label', t('标签操作'));
+bindAttribute(captureTabMenu, 'aria-label', () => t('标签操作'));
 document.body.append(captureTabMenu);
 let captureTabMenuAnchor;
 
@@ -290,8 +296,8 @@ for (const modal of document.querySelectorAll('dialog')) {
   const heading = modal.querySelector('header');
   const resizeHandle = make('button', '', 'resize-grip');
   resizeHandle.type = 'button';
-  resizeHandle.setAttribute('aria-label', t('调整弹窗大小'));
-  resizeHandle.title = t('拖动或用方向键调整弹窗大小');
+  bindAttribute(resizeHandle, 'aria-label', () => t('调整弹窗大小'));
+  bindAttribute(resizeHandle, 'title', () => t('拖动或用方向键调整弹窗大小'));
   modal.append(resizeHandle);
   let x = 0, y = 0, drag, resizeDrag, backdropPress;
   function positionModal(left, top) {
@@ -432,7 +438,45 @@ function setThemePreference(key, value) {
   theme[key] = value;
   applyTheme();
   send({ type: 'theme', theme });
+  if (key === 'language' && changeLanguage(value)) refreshLanguage();
   syncNativeMenu();
+}
+
+function refreshLanguage() {
+  settings.renderStatus();
+  updateClearTitle();
+  for (const option of liveLimit.options) option.text = option.value + t(' 条');
+  for (const option of saveInterval.options) option.text = option.value + t(' 秒');
+  groups.get('default').name = t('调试');
+  records.refreshLanguage();
+  currentTabsSignature = null;
+  drawWorkbenchTabs();
+  renderMenus();
+  renderQuickFilters();
+  updateSidebarVisibility();
+  updatePaneToggle('detail-toggle', t('详情面板'), inspectorVisible);
+  const navigation = byId('navigation-sidebar');
+  if (navigation.dataset.kind) updatePaneToggle('navigation-toggle', navigationEntries[navigation.dataset.kind][0], !navigation.hidden);
+  const sidebar = byId('sidebar');
+  const search = byId('capture-sidebar-search')?.value;
+  const expanded = [...sidebar.querySelectorAll('details')].map(section => section.open);
+  const scroll = sidebar.scrollTop;
+  renderSidebar();
+  sidebar.querySelectorAll('details').forEach((section, i) => section.open = expanded[i]);
+  if (search) {
+    byId('capture-sidebar-search').value = search;
+    filterCaptureSidebar();
+  }
+  sidebar.scrollTop = scroll;
+  restoreConditions(captureConditions());
+  presets.refreshSelection();
+  if (page === 'history') byId('history-page').textContent = history.loading
+    ? t('正在读取历史记录…') : t`第 ${Math.floor(history.offset / 100) + 1} 页`;
+  detail.refreshLanguage();
+  captures.refreshLanguage();
+  secondaryTraffic?.refreshLanguage();
+  if (status) renderProxy();
+  else updateActions();
 }
 
 function updatePaneToggle(id, label, expanded) {
@@ -515,12 +559,12 @@ function updateSidebarVisibility() {
   syncNativeMenu();
 }
 
-const newTabItems = [
+const newTabItems = t.table(() => ([
   ['new-request', t('新建 HTTP')], ['new-raw', t('新建 HTTP 报文')],
   ['new-websocket', t('新建 WebSocket')], ['new-grpc', t('新建 gRPC')],
   ['protobuf', t('Protobuf 规范')], ['new-group', t('新建临时捕获')],
   ['import-clipboard', t('从剪贴板导入')],
-];
+]));
 const tabs = createTabLayout();
 const tabPanels = new Map();
 const collectionPreviews = new Set();
@@ -742,7 +786,7 @@ function updateCollectionSidebar(host, key, pane) {
   if (!sidebar) {
     sidebar = make('aside', '', 'document-sidebar collection-sidebar');
     sidebar.dataset.kind = 'collections';
-    sidebar.setAttribute('aria-label', t('集合目录'));
+    bindAttribute(sidebar, 'aria-label', () => t('集合目录'));
     host.prepend(sidebar);
     collectionSidebars[pane] = sidebar;
     collections.render(sidebar, 'collections');
@@ -994,13 +1038,12 @@ function renderMenus() {
     [t('帮助'), [['about', t('关于 recho')]]],
   ];
   for (const additions of document.querySelectorAll('#workbench-new .menu-items, #workbench-new-right .menu-items')) {
+    additions.replaceChildren();
     for (const [id, label] of newTabItems) additions.append(button(label, id));
   }
   const region = byId('menus');
+  region.replaceChildren();
   let hoverTimer;
-  function fitSubmenu(menu) {
-    menu.lastElementChild.style.maxHeight = `${Math.max(0, menu.getBoundingClientRect().bottom - 4)}px`;
-  }
   for (const [title, items] of menus) {
     const menu = make('details');
     const list = make('div', '', 'menu-items');
@@ -1046,11 +1089,14 @@ function renderMenus() {
     });
     region.append(menu);
   }
-  window.addEventListener('resize', () => {
-    const submenu = region.querySelector('details[open]');
-    if (byId('app-menu').open && submenu) fitSubmenu(submenu);
-  });
 }
+function fitSubmenu(menu) {
+  menu.lastElementChild.style.maxHeight = `${Math.max(0, menu.getBoundingClientRect().bottom - 4)}px`;
+}
+window.addEventListener('resize', () => {
+  const submenu = byId('menus').querySelector('details[open]');
+  if (byId('app-menu').open && submenu) fitSubmenu(submenu);
+});
 const openDetailsMenus = 'details[open]:has(> .menu-items)';
 function closeMenus(target = null) {
   for (const menu of document.querySelectorAll(openDetailsMenus)) {
@@ -1075,19 +1121,19 @@ function renderQuickFilters() {
   }
   if (page === 'capture' && status?.enabled_list_filters?.length) root.append(make('span', t`MCP 筛选 (${status.enabled_list_filters.length})`, 'muted'));
 }
-const conditionFields = [
+const conditionFields = t.table(() => ([
   ['All', t('全部')], ['Url', 'URL'], ['Method', t('方法')], ['RequestType', t('请求类型')],
   ['RequestHeaders', t('请求头')], ['RequestBody', t('请求体')], ['ResponseType', t('响应类型')],
   ['ResponseHeaders', t('响应头')], ['ResponseBody', t('响应体')], ['Status', t('状态码')],
   ['Server', t('服务器地址')], ['Client', t('客户端地址')], ['Highlight', t('高亮')],
   ['Interceptor', t('拦截器')], ['Notes', t('备注')], ['Console', t('控制台')], ['Host', t('域名')],
   ['Path', t('路径')], ['Application', t('应用程序')],
-];
-const conditionOperators = [
+]));
+const conditionOperators = t.table(() => ([
   ['Contains', t('包含')], ['NotContains', t('不包含')], ['Equal', t('等于')], ['NotEqual', t('不等于')],
   ['Starts', t('开始于')], ['Ends', t('结束于')], ['Wildcard', t('匹配通配符')], ['NotWildcard', t('不匹配通配符')],
   ['Regex', t('匹配正则')], ['NotRegex', t('不匹配正则')],
-];
+]));
 function conditionToggle(name, label, checked = false) {
   const container = make('label', label);
   const input = make('input');
@@ -2599,10 +2645,11 @@ window.rechoReceive = message => {
     default: receiveWorkspace(message);
   }
 };
+updateClearTitle();
 renderMenus();
 for (const control of document.querySelectorAll('button[title]:not([aria-label])')) {
   if (!control.textContent.trim() || control.firstElementChild?.tagName === 'I' && control.children.length === 1)
-    control.setAttribute('aria-label', control.title);
+    bindAttribute(control, 'aria-label', () => control.title);
 }
 renderSidebar();
 renderWorkbenchTabs();

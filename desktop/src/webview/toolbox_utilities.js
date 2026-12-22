@@ -1,5 +1,5 @@
 const toolboxCryptoWaiters = new Map();
-const toolboxByteFormats = {text: t('UTF-8 文本'), hex: 'Hex', base64: 'Base64'};
+const toolboxByteFormats = t.table(() => ({text: t('UTF-8 文本'), hex: 'Hex', base64: 'Base64'}));
 const toolboxDigestFormats = {hex: 'Hex', base64: 'Base64'};
 const toolboxDigestAlgorithms = {
   Md5: 'MD5', Sha1: 'SHA-1', Sha224: 'SHA-224',

@@ -96,35 +96,35 @@ function initializeCaptures({
   const rowHeight = Number.parseFloat(getComputedStyle(table).getPropertyValue("--capture-row-height"));
   const columns = [
     {title: "ID", field: "live_id", width: 60, min: 44, align: 'center'},
-    {title: t("图标"), field: "icon", width: 60, min: 48, align: 'center', value: record => captureIcon(record).label},
-    {title: t("方法"), field: "method", width: 80, min: 52},
+    {get title() { return t("图标"); }, field: "icon", width: 60, min: 48, align: 'center', value: record => captureIcon(record).label},
+    {get title() { return t("方法"); }, field: "method", width: 80, min: 52},
     {title: "URL", field: "url", width: 64, min: 64},
-    {title: t("应用程序"), field: "application", width: 108, min: 74},
-    {title: t("状态码"), field: "status", width: 65, min: 64, align: 'center'},
-    {title: t("服务器 IP"), field: "server_ip", width: 112, min: 78},
-    {title: t("时长"), field: "duration_ms", width: 75, min: 54, align: 'right'},
-    {title: t("大小"), field: "total_bytes", width: 75, min: 54, align: 'right'},
-    {title: t("名称"), field: "name", width: 140, value: record => decodeCaptureUrl(capturePath(record.url).split('/').at(-1))},
-    {title: t("路径"), field: "path", width: 220, value: record => decodeCaptureUrl(capturePath(record.url))},
-    {title: t("协议"), field: "protocol", width: 86},
-    {title: t("域名"), field: "host", width: 150},
-    {title: t("流 ID"), field: "stream_id", width: 72, align: 'right'},
-    {title: t("连接 ID"), field: "connection_id", width: 84, align: 'right'},
-    {title: t("来源"), field: "source", width: 98},
-    {title: t("代理"), field: "proxy", width: 78},
-    {title: t("拦截器"), field: "interceptors", width: 120, value: record => record.interceptors?.join('、')},
-    {title: t("设备"), field: "device", width: 110, value: record => record.device || record.client_ip},
-    {title: t("应用 ID"), field: "application_id", width: 152},
-    {title: t("备注"), field: "notes", width: 170},
-    {title: t("服务器端口"), field: "server_port", width: 92, align: 'right', group: t('地址')},
-    {title: t("本机 IP"), field: "client_ip", width: 112, group: t('地址')},
-    {title: t("本机端口"), field: "client_port", width: 92, align: 'right', group: t('地址')},
-    {title: t("请求开始"), field: "started_at", width: 190, group: t('时间')},
-    {title: t("请求结束"), field: "request_finished_at", width: 190, group: t('时间')},
-    {title: t("响应开始"), field: "response_started_at", width: 190, group: t('时间')},
-    {title: t("响应结束"), field: "response_finished_at", width: 190, group: t('时间')},
-    {title: t("请求体大小"), field: "request_bytes", width: 92, align: 'right', group: t('大小')},
-    {title: t("响应体大小"), field: "response_wire_bytes", width: 92, align: 'right', group: t('大小')},
+    {get title() { return t("应用程序"); }, field: "application", width: 108, min: 74},
+    {get title() { return t("状态码"); }, field: "status", width: 65, min: 64, align: 'center'},
+    {get title() { return t("服务器 IP"); }, field: "server_ip", width: 112, min: 78},
+    {get title() { return t("时长"); }, field: "duration_ms", width: 75, min: 54, align: 'right'},
+    {get title() { return t("大小"); }, field: "total_bytes", width: 75, min: 54, align: 'right'},
+    {get title() { return t("名称"); }, field: "name", width: 140, value: record => decodeCaptureUrl(capturePath(record.url).split('/').at(-1))},
+    {get title() { return t("路径"); }, field: "path", width: 220, value: record => decodeCaptureUrl(capturePath(record.url))},
+    {get title() { return t("协议"); }, field: "protocol", width: 86},
+    {get title() { return t("域名"); }, field: "host", width: 150},
+    {get title() { return t("流 ID"); }, field: "stream_id", width: 72, align: 'right'},
+    {get title() { return t("连接 ID"); }, field: "connection_id", width: 84, align: 'right'},
+    {get title() { return t("来源"); }, field: "source", width: 98},
+    {get title() { return t("代理"); }, field: "proxy", width: 78},
+    {get title() { return t("拦截器"); }, field: "interceptors", width: 120, value: record => record.interceptors?.join('、')},
+    {get title() { return t("设备"); }, field: "device", width: 110, value: record => record.device || record.client_ip},
+    {get title() { return t("应用 ID"); }, field: "application_id", width: 152},
+    {get title() { return t("备注"); }, field: "notes", width: 170},
+    {get title() { return t("服务器端口"); }, field: "server_port", width: 92, align: 'right', get group() { return t('地址'); }},
+    {get title() { return t("本机 IP"); }, field: "client_ip", width: 112, get group() { return t('地址'); }},
+    {get title() { return t("本机端口"); }, field: "client_port", width: 92, align: 'right', get group() { return t('地址'); }},
+    {get title() { return t("请求开始"); }, field: "started_at", width: 190, get group() { return t('时间'); }},
+    {get title() { return t("请求结束"); }, field: "request_finished_at", width: 190, get group() { return t('时间'); }},
+    {get title() { return t("响应开始"); }, field: "response_started_at", width: 190, get group() { return t('时间'); }},
+    {get title() { return t("响应结束"); }, field: "response_finished_at", width: 190, get group() { return t('时间'); }},
+    {get title() { return t("请求体大小"); }, field: "request_bytes", width: 92, align: 'right', get group() { return t('大小'); }},
+    {get title() { return t("响应体大小"); }, field: "response_wire_bytes", width: 92, align: 'right', get group() { return t('大小'); }},
   ];
   const defaultColumns = columns.slice(0, 9);
   const idColumn = columns[0];
@@ -165,10 +165,9 @@ function initializeCaptures({
   let columnMenuTop;
 
   function makeHeaderColumn(side, name) {
-    const label = side === 'request' ? t('请求头') : t('响应头');
     const lowerName = name.toLowerCase();
     return {
-      field: `${side}:${lowerName}`, title: `${label} · ${name}`, side, name, width: 160,
+      field: `${side}:${lowerName}`, get title() { return (side === 'request' ? t('请求头') : t('响应头')) + ' · ' + name; }, side, name, width: 160,
       value: record => headerValues(record, side).get(lowerName),
     };
   }
@@ -991,6 +990,12 @@ function initializeCaptures({
         refreshColumns();
       }
       updateResults();
+    },
+    refreshLanguage() {
+      refreshColumns();
+      renderColumnChoices();
+      renderEmpty();
+      onCount(ids.length, rows.size, selection.size, predicate ? ids : [], selection);
     },
     setRunning(next) { running = next; renderEmpty(); },
     fitColumns() {

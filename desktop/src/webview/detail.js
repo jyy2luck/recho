@@ -860,7 +860,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
       return;
     }
     if (!result || (['raw', 'raw2', 'body'].includes(tab) && (tab === 'raw2') !== panel.resultEncoded)) {
-      target.append(text("p", t("正在读取详情…")));
+      target.append(make("p", () => t("正在读取详情…")));
       return;
     }
     if (result.type === "error") {
@@ -931,7 +931,7 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
         }
         const names = [...new Set(changes.filter(change => change.parts.some(part => tabParts[kind].includes(part))).map(change => change.name))];
         tab.title = names.join('\n') || (available[kind] ? t('规则处理后的报文') : '');
-        tab.textContent = tab.dataset.label + (tab.title ? '*' : '');
+        tab.textContent = t(tab.dataset.label) + (tab.title ? '*' : '');
       }
     }
     if (panel.active.hidden) panel.active = panel.tabs.find(tab => !tab.hidden && tab.dataset.tab === panel.active.dataset.tab)
@@ -970,7 +970,6 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
 
   for (const panel of panels) {
     for (const tab of panel.tabs.slice()) {
-      tab.dataset.label = tab.textContent;
       if (['trailers', 'messages'].includes(tab.dataset.tab)) continue;
       if (['body', 'headers'].includes(tab.dataset.tab)) {
         const sent = tab.cloneNode(true);
@@ -1094,6 +1093,21 @@ function initializeDetail({getElement = id => document.getElementById(id), send,
   });
 
   return {
+    refreshLanguage() {
+      for (const panel of panels) {
+        for (const tab of panel.tabs) {
+          if (!tab.dataset.transmitted && !tab.dataset.original) continue;
+          tab.textContent = t(tab.dataset.label) + (tab.dataset.transmitted ? t('（传输）') : '');
+          tab.title = tab.dataset.transmitted ? t('实际传输的报文，展示脚本处理前') : t('规则处理前的原始报文');
+        }
+        updateTabs(panel);
+        if (selected && panel.active.dataset.tab === 'overview') {
+          const scroll = panel.content.scrollTop;
+          render(panel);
+          panel.content.scrollTop = scroll;
+        }
+      }
+    },
     renderBodyView,
     setVisible(next) {
       if (visible === next) return;

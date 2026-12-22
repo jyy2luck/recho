@@ -12,7 +12,7 @@ function exportCollectionFile(folderId, format) {
     if (data) report(t('已导出「') + data.name + '」');
   });
   if (format === 'postman') {
-    dialog(t('导出 Postman 集合'), make('p', t('将导出 HTTP 请求及其授权和变量值。其他协议、脚本和二进制正文请用 Recho 格式保留。')), save, t('选择保存位置'));
+    dialog(t('导出 Postman 集合'), make('p', () => t('将导出 HTTP 请求及其授权和变量值。其他协议、脚本和二进制正文请用 Recho 格式保留。')), save, t('选择保存位置'));
   } else save();
 }
 
@@ -21,13 +21,13 @@ function mountCollectionDetail(panel, id) {
   const header = make('header', '', 'collection-document-header');
   const heading = make('h2', id.split('/').at(-1));
   heading.title = id.split('/').join(' / ');
-  const save = workspaceButton(t('保存集合设置'), saveSettings);
+  const save = workspaceButton(() => t('保存集合设置'), saveSettings);
   save.classList.add('button-primary');
   save.disabled = true;
   header.append(heading, save);
-  const status = make('p', t('正在读取集合…'), 'collection-document-status muted');
+  const status = make('p', () => t('正在读取集合…'), 'collection-document-status muted');
   status.setAttribute('role', 'status');
-  const tabs = workspaceTabList(t('集合设置'));
+  const tabs = workspaceTabList(() => t('集合设置'));
   root.append(header, tabs, status);
   panel.replaceChildren(root);
   let disposed = false;
@@ -56,14 +56,14 @@ function mountCollectionDetail(panel, id) {
   }
 
   const protocols = [
-    ['http', 'HTTP', '\ue163'], ['rawHTTP', t('HTTP 报文'), '\ue86f'], ['websocket', 'WebSocket', '\ue157'],
+    ['http', 'HTTP', '\ue163'], ['rawHTTP', 'HTTP 报文', '\ue86f'], ['websocket', 'WebSocket', '\ue157'],
   ];
   const counts = new Map();
   function refreshCounts() {
     const folders = collections.folders().filter(folder => folder.id === id || folder.id.startsWith(id + '/'));
     const requests = folders.flatMap(folder => folder.requests);
     for (const [kind, output] of counts) {
-      output.textContent = requests.filter(request => (request.kind || 'http') === kind).length + t(' 个请求');
+      output.firstChild.data = String(requests.filter(request => (request.kind || 'http') === kind).length);
     }
   }
 
@@ -75,8 +75,8 @@ function mountCollectionDetail(panel, id) {
     const actions = make('div', '', 'collection-actions');
     const apis = make('section');
     const downloads = make('section');
-    apis.append(make('h3', t('API 请求')));
-    downloads.append(make('h3', t('生成与导出')));
+    apis.append(make('h3', () => t('API 请求')));
+    downloads.append(make('h3', () => t('生成与导出')));
     function actionRow(name, icon, description, action, plus = false) {
       const button = workspaceButton('', action);
       button.className = 'collection-action';
@@ -89,26 +89,27 @@ function mountCollectionDetail(panel, id) {
       return button;
     }
     for (const [kind, name, icon] of protocols) {
-      const count = make('small', '', 'muted');
+      const count = make('small', '0', 'muted');
+      count.append(make('span', () => t(' 个请求')));
       counts.set(kind, count);
-      apis.append(actionRow(t('新建 ') + name, icon, count, () => openCollectionRequest(kind, id), true));
+      apis.append(actionRow(() => t('新建 ') + t(name), icon, count, () => openCollectionRequest(kind, id), true));
     }
     for (const [format, title, note, icon] of [
-      ['markdown', t('生成 Markdown 文档'), t('集合说明与请求目录'), '\ue873'],
-      ['recho', t('导出 Recho 集合'), t('保留集合的请求与设置'), '\ue2c4'],
-      ['postman', t('导出 Postman 集合'), t('Postman v2.1 格式'), '\ue2c4'],
+      ['markdown', () => t('生成 Markdown 文档'), () => t('集合说明与请求目录'), '\ue873'],
+      ['recho', () => t('导出 Recho 集合'), () => t('保留集合的请求与设置'), '\ue2c4'],
+      ['postman', () => t('导出 Postman 集合'), () => t('Postman v2.1 格式'), '\ue2c4'],
     ]) {
       downloads.append(actionRow(title, icon, make('small', note, 'muted'), () => exportCollectionFile(id, format)));
     }
     actions.append(apis, downloads);
     const docs = make('section', '', 'collection-description');
     const toolbar = make('header', '', 'workspace-toolbar');
-    const docHeading = make('h3', t('集合说明'));
+    const docHeading = make('h3', () => t('集合说明'));
     const preview = make('article', '', 'rule-help collection-description-preview');
-    const description = ruleArea(docs, t('集合说明'), settings.description ?? '', 8);
+    const description = ruleArea(docs, () => t('集合说明'), settings.description ?? '', 8);
     description.parentElement.firstChild.remove();
-    description.setAttribute('aria-label', t('集合说明'));
-    description.placeholder = t('使用 Markdown 编写集合说明');
+    bindAttribute(description, 'aria-label', () => t('集合说明'));
+    bindAttribute(description, 'placeholder', () => t('使用 Markdown 编写集合说明'));
     let editing = !description.value;
     const toggle = workspaceButton('', () => { editing = !editing; showDescription(); });
     toolbar.append(docHeading, toggle);
@@ -130,14 +131,14 @@ function mountCollectionDetail(panel, id) {
     showDescription();
     overview.append(actions, docs);
     const parameters = make('section', '', 'collection-document-pane');
-    const params = ruleArea(parameters, t('公共 HTTP 查询参数（每行 名称=值）'), settings.parameters ?? '', 8);
+    const params = ruleArea(parameters, () => t('公共 HTTP 查询参数（每行 名称=值）'), settings.parameters ?? '', 8);
     const headers = make('section', '', 'collection-document-pane');
-    const fields = ruleArea(headers, t('公共 HTTP 请求头（每行 名称: 值）'), settings.headers ?? '', 8);
+    const fields = ruleArea(headers, () => t('公共 HTTP 请求头（每行 名称: 值）'), settings.headers ?? '', 8);
     const scripts = make('section', '', 'collection-document-pane');
-    const enabled = networkInput(scripts, t('启用集合 JavaScript'), settings.scriptEnabled === true, 'checkbox');
-    scripts.append(make('p', t('普通 HTTP 请求默认使用最近一级启用的集合脚本。启用请求自己的脚本时，以请求脚本为准。'), 'muted'));
-    const before = ruleArea(scripts, t('请求前'), settings.beforeScript ?? '', 5);
-    const after = ruleArea(scripts, t('响应后'), settings.afterScript ?? '', 5);
+    const enabled = networkInput(scripts, () => t('启用集合 JavaScript'), settings.scriptEnabled === true, 'checkbox');
+    scripts.append(make('p', () => t('普通 HTTP 请求默认使用最近一级启用的集合脚本。启用请求自己的脚本时，以请求脚本为准。'), 'muted'));
+    const before = ruleArea(scripts, () => t('请求前'), settings.beforeScript ?? '', 5);
+    const after = ruleArea(scripts, () => t('响应后'), settings.afterScript ?? '', 5);
     for (const editor of [before, after]) decorateRuleSource(editor, 'javascript');
     const auth = make('section', '', 'collection-document-pane');
     const readAuth = collectionAuthorizationFields(auth, settings);
@@ -154,7 +155,7 @@ function mountCollectionDetail(panel, id) {
         selectWorkspaceTab(tab, section, tab === selected);
       }
     }
-    for (const [label, section] of [[t('概览'), overview], [t('参数'), parameters], [t('请求头'), headers], [t('脚本'), scripts], [t('授权'), auth]]) {
+    for (const [label, section] of [[() => t('概览'), overview], [() => t('参数'), parameters], [() => t('请求头'), headers], [() => t('脚本'), scripts], [() => t('授权'), auth]]) {
       const tab = workspaceTab(label, section, () => select(tab));
       views.push({tab, section});
       tabs.append(tab);

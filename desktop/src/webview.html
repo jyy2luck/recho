@@ -178,7 +178,11 @@
     </form>
   </dialog>
   <script>"use strict";
-const translations = {translations};
+const systemLocale = "{system_locale}";
+const englishLabels = {translations};
+// Keep pristine markup for the second pane, before captures and detail tabs are added.
+const trafficMarkup = ['detail-position', 'capture-column-toggle', 'capture-split']
+  .map(id => document.getElementById(id).cloneNode(true));
 {i18n_js}
 const savedTheme = {theme};
 const settingsDataDirectory = {data_directory};

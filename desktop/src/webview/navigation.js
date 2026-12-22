@@ -1,4 +1,4 @@
-const navigationEntries = {
+const navigationEntries = t.table(() => ({
   collections: [t('集合'), '\ue53b'],
   environments: [t('环境变量'), '\ue24a'],
   history: [t('全部历史'), '\ue889'],
@@ -6,7 +6,7 @@ const navigationEntries = {
   values: [t('规则资源'), 'values'],
   templates: [t('模板管理'), 'templates'],
   tools: [t('工具箱'), '\ue869'],
-};
+}));
 const ruleNavigationParts = {rules: 'files', values: 'values', templates: 'templates'};
 const navigationDocuments = new Map();
 
@@ -219,12 +219,12 @@ function updateEnvironmentDocuments(active) {
 }
 
 function renderHistoryDates(panel) {
-  panel.replaceChildren(make('header', t('全部历史'), 'navigation-heading'));
+  panel.replaceChildren(make('header', () => t('全部历史'), 'navigation-heading'));
   const dates = make('div', '', 'side-items history-date-list');
   dates.tabIndex = 0;
-  const all = button(t('全部日期'), 'history-date');
+  const all = button(() => t('全部日期'), 'history-date');
   all.addEventListener('dblclick', () => openHistoryTab(null));
-  dates.append(button(t('删除所选'), 'history-delete-dates'), all);
+  dates.append(button(() => t('删除所选'), 'history-delete-dates'), all);
   for (const day of history.days) {
     const row = make('div', '', 'history-date');
     const entry = button(`${day.date}  (${day.total})`, 'history-date', day.date);

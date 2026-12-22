@@ -6,7 +6,7 @@ use super::{
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSImage, NSMenu, NSMenuItem};
 use objc2_foundation::{MainThreadMarker, NSObject, NSString};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NetworkSection {
@@ -119,25 +119,30 @@ define_class!(
 thread_local! {
     // NSMenuItem target is weak; retain the target for the lifetime of the AppKit application.
     static TARGET: RefCell<Option<Retained<RechoMenuTarget>>> = const { RefCell::new(None) };
+    static ENGLISH: Cell<bool> = const { Cell::new(false) };
+    static LABELS: RefCell<Vec<(Retained<NSMenuItem>, &'static str)>> = const { RefCell::new(Vec::new()) };
 }
 
-static ENGLISH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn remember_title(item: &Retained<NSMenuItem>, title: &'static str) {
+    LABELS.with_borrow_mut(|labels| labels.push((item.clone(), title)));
+}
 
 fn localized(title: &str) -> &str {
     static LABELS: std::sync::LazyLock<std::collections::HashMap<String, String>> =
         std::sync::LazyLock::new(|| {
             serde_json::from_str(include_str!("webview/en-US.json")).expect("English labels")
         });
-    if ENGLISH.get() == Some(&true) {
+    if ENGLISH.get() {
         LABELS.get(title).map(String::as_str).unwrap_or(title)
     } else {
         title
     }
 }
 
-fn top(mtm: MainThreadMarker, menu: &NSMenu, title: &str) -> Retained<NSMenu> {
-    let title = NSString::from_str(localized(title));
+fn top(mtm: MainThreadMarker, menu: &NSMenu, title: &'static str) -> Retained<NSMenu> {
     let item = NSMenuItem::new(mtm);
+    remember_title(&item, title);
+    let title = NSString::from_str(localized(title));
     item.setTitle(&title);
     let submenu = NSMenu::new(mtm);
     submenu.setTitle(&title);
@@ -164,7 +169,7 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
     let checkbox_images = ["square", "checkmark.square"].map(|name| {
         NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
     });
-    let add = |menu: &NSMenu, title: &str, key: &str, action| {
+    let add = |menu: &NSMenu, title: &'static str, key: &str, action| {
         let mut items = target.ivars().items.borrow_mut();
         // The target owns this selector and uses the provided menu item argument.
         let item = unsafe {
@@ -207,6 +212,7 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
         item.setTag(items.len() as isize);
         unsafe { item.setTarget(Some(&target)) };
         menu.addItem(&item);
+        remember_title(&item, title);
         items.push((action, item));
     };
     let sep = |menu: &NSMenu| menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -256,6 +262,7 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
         };
         item.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         item.setEnabled(true);
+        remember_title(&item, title);
         edit.addItem(&item);
     }
     sep(&edit);
@@ -344,7 +351,7 @@ fn install(mtm: MainThreadMarker, dispatch: Box<dyn Fn(Action)>) -> Retained<Rec
 }
 
 pub(super) fn install_webview(english: bool, dispatch: impl Fn(Action) + 'static) {
-    ENGLISH.get_or_init(|| english);
+    ENGLISH.set(english);
     if let Some(mtm) = MainThreadMarker::new() {
         TARGET.with_borrow_mut(|target| {
             target.get_or_insert_with(|| install(mtm, Box::new(dispatch)));
@@ -368,6 +375,18 @@ pub(super) struct WebState {
 }
 
 pub(super) fn update_webview(state: WebState) {
+    let english = state.theme.language.english();
+    if ENGLISH.replace(english) != english {
+        LABELS.with_borrow(|labels| {
+            for (item, key) in labels {
+                let title = NSString::from_str(localized(key));
+                item.setTitle(&title);
+                if let Some(menu) = item.submenu() {
+                    menu.setTitle(&title);
+                }
+            }
+        });
+    }
     TARGET.with_borrow(|target| {
         let Some(target) = target.as_ref() else {
             return;

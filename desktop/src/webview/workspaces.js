@@ -1,22 +1,22 @@
-const workspaceCatalogNames = {
+const workspaceCatalogNames = t.table(() => ({
   collections: t('集合'), environments: t('环境变量'), rules: t('规则'), library: t('流量库'),
-};
-const workspaceToolNames = {
+}));
+const workspaceToolNames = t.table(() => ({
   ssl: t('SSL 配置'), upstream_tls: t('上游 TLS 证书'), access: t('访问控制'), upstream: t('二级代理'), gateway: t('网关'),
   mirror: t('镜像'), reverse: t('反向代理'), mcp: 'MCP', tokens: t('访问令牌'),
   network_condition: t('网络环境'), report_server: t('报告服务器'),
   certificate: t('安装 CA 证书'), 'export-ca': t('导出 CA 证书'), highlights: t('自动高亮'),
   rewrite: t('重写'), breakpoint: t('断点'), script: t('脚本'), 'new-request': t('新建 API 请求'),
   'new-raw': t('新建原始请求'), bookmark: t('加入书签'), 'import-har': t('导入 HAR'), 'export-har': t('导出 HAR'),
-};
-const networkModes = { intercept: t('拦截'), bypass: t('绕行'), allow: t('允许'), deny: t('禁止'), blockRequest: t('屏蔽请求'), blockResponse: t('屏蔽响应'), suspendRequest: t('暂停请求'), suspendResponse: t('暂停响应') };
-const mirrorPolicies = { preserve: t('保留原值'), original: t('使用原始连接地址'), target: t('使用镜像地址') };
-const gatewayModes = {
+}));
+const networkModes = t.table(() => ({ intercept: t('拦截'), bypass: t('绕行'), allow: t('允许'), deny: t('禁止'), blockRequest: t('屏蔽请求'), blockResponse: t('屏蔽响应'), suspendRequest: t('暂停请求'), suspendResponse: t('暂停响应') }));
+const mirrorPolicies = t.table(() => ({ preserve: t('保留原值'), original: t('使用原始连接地址'), target: t('使用镜像地址') }));
+const gatewayModes = t.table(() => ({
   allow: t('仅允许'), bypass: t('绕行'), blockRequest: t('屏蔽出站请求'), blockResponse: t('屏蔽入站响应'),
   suspendRequest: t('挂起出站请求'), suspendResponse: t('挂起入站响应'),
-};
-const gatewayTypes = {domain: t('域名'), ip: 'IP / CIDR', http: 'HTTP', websocket: 'WebSocket'};
-const networkSections = {
+}));
+const gatewayTypes = t.table(() => ({domain: t('域名'), ip: 'IP / CIDR', http: 'HTTP', websocket: 'WebSocket'}));
+const networkSections = t.table(() => ({
   ssl: {
     list: 'sslProfiles', active: 'activeSSLProfile', defaults: {mode: 'intercept', patterns: ['*'], hideBypassed: false},
     fields: [['mode', t('模式'), {intercept: t('拦截匹配流量'), bypass: t('绕行匹配流量')}], ['hideBypassed', t('不显示绕行流量'), 'checkbox'], ['patterns', t('域名或域名:端口（每行一项）'), 'lines']],
@@ -45,7 +45,7 @@ const networkSections = {
     list: 'reverseProxies', enabled: 'reverseEnabled', defaults: {enabled: true, listenHost: '127.0.0.1', port: 8081, target: 'http://127.0.0.1:8080', preserveHost: false},
     fields: [['enabled', t('启用此反向代理'), 'checkbox'], ['listenHost', t('监听 IP')], ['port', t('端口'), 'number'], ['target', t('目标 HTTP / HTTPS URL')], ['preserveHost', t('保留原 Host'), 'checkbox']],
   },
-};
+}));
 const workspaceCatalogs = new Map();
 const workspaceDocumentRequests = new Map();
 let workspaceDocumentRequest = 0;
@@ -141,8 +141,8 @@ function workspaceButton(name, action) {
 function workspaceIconButton(label, icon, action) {
   const button = workspaceButton('', action);
   button.className = 'icon-button';
-  button.title = label;
-  button.setAttribute('aria-label', label);
+  bindAttribute(button, 'title', label);
+  bindAttribute(button, 'aria-label', label);
   const glyph = make('i', icon);
   glyph.setAttribute('aria-hidden', 'true');
   button.append(glyph);
@@ -153,7 +153,7 @@ let workspaceTabId = 0;
 function workspaceTabList(label) {
   const list = make('div', '', 'view-tabs');
   list.setAttribute('role', 'tablist');
-  list.setAttribute('aria-label', label);
+  bindAttribute(list, 'aria-label', label);
   list.addEventListener('keydown', handleViewTabKey);
   return list;
 }
@@ -411,16 +411,16 @@ function collectionSettingsFields(form, settings) {
 }
 
 function collectionAuthorizationFields(form, settings) {
-  const auth = networkInput(form, t('公共 HTTP 授权'), settings.authorizationType ?? 'Inherit',
-    {Inherit: t('继承父集合'), '无': t('无'), Basic: 'Basic', Bearer: 'Bearer', Digest: 'Digest', 'API Key': 'API Key'});
-  const user = networkInput(form, t('用户名'), settings.authorizationUser);
-  const secret = networkInput(form, t('密码或令牌'), settings.authorizationSecret, 'password');
-  const location = networkInput(form, t('添加到'), settings.authorizationLocation ?? 'header', {header: t('请求头'), query: t('查询参数')});
+  const auth = networkInput(form, () => t('公共 HTTP 授权'), settings.authorizationType ?? 'Inherit',
+    {Inherit: () => t('继承父集合'), '无': () => t('无'), Basic: 'Basic', Bearer: 'Bearer', Digest: 'Digest', 'API Key': 'API Key'});
+  const user = networkInput(form, () => t('用户名'), settings.authorizationUser);
+  const secret = networkInput(form, () => t('密码或令牌'), settings.authorizationSecret, 'password');
+  const location = networkInput(form, () => t('添加到'), settings.authorizationLocation ?? 'header', {header: () => t('请求头'), query: () => t('查询参数')});
   function updateAuth() {
     const apiKey = auth.value === 'API Key';
     user.parentElement.hidden = !apiKey && !['Basic', 'Digest'].includes(auth.value);
     user.parentElement.firstChild.textContent = apiKey ? t('API Key 名称') : t('用户名');
-    secret.parentElement.hidden = [t('无'), 'Inherit'].includes(auth.value);
+    secret.parentElement.hidden = ['无', 'Inherit'].includes(auth.value);
     location.parentElement.hidden = !apiKey;
   }
   auth.addEventListener('change', updateAuth);

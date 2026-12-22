@@ -194,9 +194,9 @@ function initializeCollections() {
     drop.autofocus = true;
     const glyph = make('i', '\ue2c8');
     glyph.setAttribute('aria-hidden', 'true');
-    const instruction = make('strong', t('拖拽集合文件到此处'));
-    drop.append(glyph, instruction, make('span', t('或选择文件'), 'muted'));
-    const formats = make('p', t('支持 Recho、Postman、Insomnia、Swagger / OpenAPI 和 HAR。单个文件最大 16 MiB。'), 'muted');
+    const instruction = make('strong', () => t('拖拽集合文件到此处'));
+    drop.append(glyph, instruction, make('span', () => t('或选择文件'), 'muted'));
+    const formats = make('p', () => t('支持 Recho、Postman、Insomnia、Swagger / OpenAPI 和 HAR。单个文件最大 16 MiB。'), 'muted');
     formats.id = 'collection-import-formats';
     const error = make('p', '', 'workspace-error');
     error.id = 'collection-import-error';
@@ -305,7 +305,7 @@ function initializeCollections() {
   function nameFolder(parent = '', folder) {
     const title = folder ? t('重命名集合') : parent ? t('新建文件夹') : t('新建集合');
     const panel = make('fieldset', '', 'workspace-editor');
-    const name = networkInput(panel, t('名称'), folder?.name ?? '');
+    const name = networkInput(panel, () => t('名称'), folder?.name ?? '');
     name.required = true;
     name.maxLength = 512;
     name.autofocus = true;
@@ -406,7 +406,7 @@ function initializeCollections() {
     const text = ruleArea(panel, raw ? t('HTTP/1.x 请求报文') : curl ? t('cURL 命令') : t('请求 JSON、cURL 或原始报文'), initial, 8);
     text.required = true;
     text.autofocus = true;
-    const url = curl ? null : networkInput(panel, t('服务器 URL（可选）'), '');
+    const url = curl ? null : networkInput(panel, () => t('服务器 URL（可选）'), '');
     if (url) url.placeholder = 'https://example.com';
     submitDialog(t`${title}到「${folder.name}」`, t('导入'), panel, () => {
       if (!text.value.trim()) return;
@@ -433,7 +433,7 @@ function initializeCollections() {
     const input = make('input');
     input.value = item.name ?? '';
     input.required = true;
-    input.setAttribute('aria-label', t('请求名称'));
+    bindAttribute(input, 'aria-label', () => t('请求名称'));
     dialog(t('重命名请求'), input, () => {
       if (!input.value.trim()) return false;
       request({ type: 'rename', id: item.id, name: input.value }, data => {
@@ -452,10 +452,10 @@ function initializeCollections() {
     name.title = item.name || item.url;
     const menu = make('details', '', 'library-item-menu');
     const toggle = make('summary', '⋯');
-    toggle.setAttribute('aria-label', t('请求操作'));
+    bindAttribute(toggle, 'aria-label', () => t('请求操作'));
     const actions = make('div', '', 'menu-items');
-    actions.append(workspaceButton(t('固定标签'), () => open(item.id)), workspaceButton(t('重命名'), () => rename(item)),
-      workspaceButton(t('删除 API'), () => remove(item.name || item.url, 'remove_request', item.id)));
+    actions.append(workspaceButton(() => t('固定标签'), () => open(item.id)), workspaceButton(() => t('重命名'), () => rename(item)),
+      workspaceButton(() => t('删除 API'), () => remove(item.name || item.url, 'remove_request', item.id)));
     menu.append(toggle, actions);
     row.append(name, menu);
     return row;
@@ -706,12 +706,12 @@ function initializeCollections() {
     const scroll = items.scrollTop;
     if (search.value !== searchText) search.value = searchText;
     items.replaceChildren();
-    if (!index) return items.append(make('p', t('正在读取…'), 'muted'));
+    if (!index) return items.append(make('p', () => t('正在读取…'), 'muted'));
     const branches = collectionTree(index.folders, searchText.trim().toLowerCase());
     for (const branch of branches) items.append(renderBranch(view, branch));
     if (!branches.length) {
       items.append(make('p', searchText ? t('没有匹配的集合或请求') : t('暂无集合'), 'muted'));
-      if (searchText) items.append(workspaceButton(t('清除搜索'), () => {
+      if (searchText) items.append(workspaceButton(() => t('清除搜索'), () => {
         searchText = '';
         drawDirectories();
         search.focus();
@@ -741,18 +741,18 @@ function initializeCollections() {
       const header = make('header', '', 'collection-sidebar-header');
       const search = make('input');
       search.type = 'search';
-      search.placeholder = t('搜索集合、文件夹和请求');
-      search.setAttribute('aria-label', search.placeholder);
+      bindAttribute(search, 'placeholder', () => t('搜索集合、文件夹和请求'));
+      bindAttribute(search, 'aria-label', () => search.placeholder);
       search.addEventListener('input', () => {
         searchText = search.value;
         drawDirectories();
       });
       const items = make('div', '', 'collection-tree');
       items.setAttribute('role', 'group');
-      items.setAttribute('aria-label', t('集合目录'));
+      bindAttribute(items, 'aria-label', () => t('集合目录'));
       view = {target: sidebar, items, search};
       attachCollectionDrag(view);
-      const more = workspaceIconButton(t('更多集合操作'), '\ue5d3', event => ruleTreeMenu(view, event, [
+      const more = workspaceIconButton(() => t('更多集合操作'), '\ue5d3', event => ruleTreeMenu(view, event, [
         [t('集合总览'), () => openWorkbenchTab('page', 'collections')],
         [t('从剪贴板导入'), () => action('import-clipboard')],
         [t('导入工作区…'), () => transferWorkspace(true)],
@@ -760,8 +760,8 @@ function initializeCollections() {
       ]));
       more.setAttribute('aria-haspopup', 'menu');
       more.setAttribute('aria-expanded', 'false');
-      header.append(make('strong', t('集合')), workspaceIconButton(t('新建集合'), '\ue2cc', () => nameFolder()),
-        workspaceIconButton(t('导入集合'), '\ue890', openCollectionImport), more);
+      header.append(make('strong', () => t('集合')), workspaceIconButton(() => t('新建集合'), '\ue2cc', () => nameFolder()),
+        workspaceIconButton(() => t('导入集合'), '\ue890', openCollectionImport), more);
       sidebar.replaceChildren(header, search, items);
       directoryViews.set(sidebar, view);
     }
@@ -773,11 +773,11 @@ function initializeCollections() {
     if (kind === 'environments') {
       const focused = sidebar.contains(document.activeElement) ? document.activeElement : null;
       const header = make('header', '', 'collection-sidebar-header');
-      const create = workspaceIconButton(t('新建环境'), '\ue145', () => openEnvironment());
-      header.append(make('strong', t('环境变量')), create);
+      const create = workspaceIconButton(() => t('新建环境'), '\ue145', () => openEnvironment());
+      header.append(make('strong', () => t('环境变量')), create);
       const list = make('div', '', 'navigation-environments');
       if (!index?.environments.length) {
-        list.append(make('p', index ? t('暂无环境变量') : t('正在读取…'), 'muted'));
+        list.append(make('p', () => index ? t('暂无环境变量') : t('正在读取…'), 'muted'));
       }
       for (const environment of index?.environments ?? []) {
         const row = make('div', '', 'sidebar-workspace-row');
@@ -815,7 +815,7 @@ function initializeCollections() {
         }
         const rename = () => {
           const form = make('div', '', 'workspace-editor');
-          const input = networkInput(form, t('名称'), environment.name);
+          const input = networkInput(form, () => t('名称'), environment.name);
           dialog(t('重命名环境'), form, () => request({type: 'rename_environment', id, name: input.value}, () => {
             const panel = tabPanels.get('item:environments:' + id);
             if (panel) {

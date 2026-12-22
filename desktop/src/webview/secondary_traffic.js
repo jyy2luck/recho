@@ -3,20 +3,20 @@ function createSecondaryTraffic() {
   root.id = 'traffic-secondary';
   root.style.cssText = 'display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0';
   root.hidden = true;
-  root.setAttribute('aria-label', t('分屏捕获记录'));
+  bindAttribute(root, 'aria-label', () => t('分屏捕获记录'));
 
   const toolbar = make('div', '', 'filter-toolbar');
   const search = make('input');
   search.type = 'search';
-  search.placeholder = t('搜索请求、方法、状态');
-  search.setAttribute('aria-label', search.placeholder);
+  bindAttribute(search, 'placeholder', () => t('搜索请求、方法、状态'));
+  bindAttribute(search, 'aria-label', () => search.placeholder);
   search.style.flex = '1';
   const actions = make('div', '', 'filter-actions');
-  const position = byId('detail-position').cloneNode(true);
-  actions.append(position, byId('capture-column-toggle').cloneNode(true));
+  const [position, columns, splitPane] = trafficMarkup;
+  actions.append(position, columns);
   toolbar.append(search, actions);
   const paging = make('div', '', 'capture-toolbar');
-  const remove = workspaceButton(t('删除所选'), () => {
+  const remove = workspaceButton(() => t('删除所选'), () => {
     if (kind !== 'history' || history.deleting) return;
     const rows = traffic.getSelected();
     if (!rows.length) return;
@@ -24,13 +24,13 @@ function createSecondaryTraffic() {
     refreshActions();
   });
   remove.disabled = true;
-  const previous = workspaceButton(t('上一页'), () => loadHistory(state.offset - 100));
-  const next = workspaceButton(t('下一页'), () => loadHistory(state.offset + 100));
+  const previous = workspaceButton(() => t('上一页'), () => loadHistory(state.offset - 100));
+  const next = workspaceButton(() => t('下一页'), () => loadHistory(state.offset + 100));
   const summary = make('span');
   summary.setAttribute('role', 'status');
   paging.append(remove, previous, next, summary);
-  const splitPane = byId('capture-split').cloneNode(true);
   root.append(toolbar, paging, splitPane);
+  translateMarkup(root);
   const elements = new Map();
   for (const element of root.querySelectorAll('[id]')) {
     elements.set(element.id, element);
@@ -228,6 +228,12 @@ function createSecondaryTraffic() {
         grid.scrollTop = state.scroll ?? 0;
         setInspector(Boolean(state.detailVisible));
       }
+    },
+    refreshLanguage() {
+      traffic.refreshLanguage();
+      inspector.refreshLanguage();
+      if (kind === 'history' && state) updatePaging(Boolean(pendingHistory));
+      updatePaneToggle(detailToggle.id, t('详情面板'), detailVisible);
     },
     setRunning(running) { traffic.setRunning(running); },
   };

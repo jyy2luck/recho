@@ -86,7 +86,7 @@ function formatToolboxHex(source) {
   return rows.join('\n');
 }
 
-const toolboxCodecs = {
+const toolboxCodecs = t.table(() => ({
   base64: ['Base64', {
     '编码': encodeToolboxBase64,
     '解码': decodeToolboxBase64,
@@ -113,7 +113,7 @@ const toolboxCodecs = {
     '文本转 Hex': value => Array.from(toolboxUtf8Encoder.encode(value), byte => byte.toString(16).padStart(2, '0')).join(' '),
     'Hex 转文本': value => toolboxUtf8Decoder.decode(parseToolboxHex(value)),
   }],
-};
+}));
 
 function openToolboxCodec(key) {
   openToolboxTextTool(...toolboxCodecs[key]);

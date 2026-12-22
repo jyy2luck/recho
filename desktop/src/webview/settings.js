@@ -151,7 +151,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
 
   systemMode.addEventListener("change", updateMode);
   updateMode();
-  element("settings-about").append(element("about-content").content.cloneNode(true));
+  element("settings-about").append(translateMarkup(element("about-content").content.cloneNode(true)));
   element("settings-data-path").textContent = settingsDataDirectory;
   const choices = page.querySelectorAll("[data-appearance], [data-color]");
   for (const button of choices) {
@@ -164,7 +164,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
     button.addEventListener("click", () => send({type: "settings_location", location: button.dataset.location}));
   }
   element("open-user-guide").onclick = () => {
-    const guide = element("user-guide").content.cloneNode(true);
+    const guide = translateMarkup(element("user-guide").content.cloneNode(true));
     for (const key of guide.querySelectorAll("kbd")) key.textContent = shortcutLabel(key.dataset.key);
     dialog(t("使用文档"), guide);
   };
@@ -239,6 +239,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
     },
     openPort,
     togglePreference,
+    renderStatus,
     setTheme(theme) {
       language.value = theme.language;
       appearance = theme.appearance;

@@ -2,15 +2,15 @@ const ruleDrafts = new Map(Object.entries(startupRuleWorkspace.drafts ?? {}));
 const ruleFolders = {files: [], values: [], script_rules: [], scripts: [], ...startupRuleWorkspace.folders};
 const ruleTreeOrders = startupRuleWorkspace.tree_order ?? {};
 const ruleTreeSortUndo = {};
-const ruleTreeSortOptions = [
+const ruleTreeSortOptions = t.table(() => ([
   ['name-asc', t('名称升序')], ['name-desc', t('名称降序')],
   ['modified-asc', t('修改时间升序')], ['modified-desc', t('修改时间降序')],
-];
+]));
 const scriptFileKinds = {python: 'Python', javascript: 'JavaScript'};
-const ruleTreeNames = {
+const ruleTreeNames = t.table(() => ({
   files: [t('规则'), t('新建规则')],
   values: [t('规则资源'), t('新建规则资源')],
-};
+}));
 let ruleTreeWidth;
 
 function ruleTreeDivider(area, sidebar) {
@@ -18,7 +18,7 @@ function ruleTreeDivider(area, sidebar) {
   divider.tabIndex = 0;
   divider.setAttribute('role', 'separator');
   divider.setAttribute('aria-orientation', 'vertical');
-  divider.setAttribute('aria-label', t('调整文件树宽度'));
+  bindAttribute(divider, 'aria-label', () => t('调整文件树宽度'));
   function setWidth(width) {
     area.style.setProperty('--rule-tree-width', width + 'px');
   }
@@ -131,7 +131,7 @@ function showRuleDraftConflict(view) {
     view.conflict.textContent = t('已保存的条目已删除，当前草稿已保留。');
   } else if (state === 'changed') {
     view.conflict.append(t('已保存版本已变更，当前草稿已保留。 '),
-      workspaceButton(t('查看差异'), () => openRuleComparison(view, view.selected)));
+      workspaceButton(() => t('查看差异'), () => openRuleComparison(view, view.selected)));
   }
 }
 
@@ -227,15 +227,15 @@ function openRuleComparison(view, key) {
     updateButtons();
   }
 
-  const adopt = workspaceButton(t('采用已保存版本'), () => {
+  const adopt = workspaceButton(() => t('采用已保存版本'), () => {
     adopt.hidden = true;
     confirmation.hidden = false;
     updateButtons();
     cancel.focus();
   });
   const confirmation = make('span', '', 'workspace-toolbar');
-  const cancel = workspaceButton(t('取消'), () => { cancelAdoption(); adopt.focus(); });
-  confirmation.append(t('放弃当前草稿？'), workspaceButton(t('确认采用'), finish), cancel);
+  const cancel = workspaceButton(() => t('取消'), () => { cancelAdoption(); adopt.focus(); });
+  confirmation.append(t('放弃当前草稿？'), workspaceButton(() => t('确认采用'), finish), cancel);
   confirmation.hidden = true;
   tools.append(adopt, confirmation);
 
@@ -488,9 +488,9 @@ function saveRuleText(view, key, onSaved) {
   let storedKey = ruleTextKey(part, entry);
   if (item.script) {
     const form = make('div', '', 'workspace-editor');
-    const name = networkInput(form, t('规则名称'), entry.name);
+    const name = networkInput(form, () => t('规则名称'), entry.name);
     name.required = true;
-    const folder = networkInput(form, t('存放路径'), entry.group || '',
+    const folder = networkInput(form, () => t('存放路径'), entry.group || '',
       Object.fromEntries([...ruleFolderPaths(view)].map(path => [path, path || t('根目录')])));
     dialog(t('保存规则'), form, () => {
       if (!name.value.trim() || view.busy) return false;
@@ -997,7 +997,7 @@ function createRuleTreeRow(view, group, label, apply, languages) {
   row.append(input);
   const language = languages && selectOptions(Object.entries(languages), 'python');
   if (language) {
-    language.setAttribute('aria-label', t('语言'));
+    bindAttribute(language, 'aria-label', () => t('语言'));
     row.append(language);
   }
   const submit = make('button');
@@ -1069,7 +1069,7 @@ function ruleTreePrompt(view, label, value, apply, choices, submitLabel = t('确
   const buttons = make('div', '', 'workspace-toolbar');
   const submit = make('button', submitLabel);
   submit.type = 'submit';
-  const cancel = workspaceButton(t('取消'), () => form.remove());
+  const cancel = workspaceButton(() => t('取消'), () => form.remove());
   buttons.append(submit, cancel);
   form.append(buttons);
   form.addEventListener('submit', event => {
@@ -1417,7 +1417,7 @@ function insertRuleSnippet(source, snippet) {
 function ruleSnippetToolbar(view, source) {
   const toolbar = make('div', '', 'workspace-toolbar rule-snippets');
   toolbar.setAttribute('role', 'group');
-  toolbar.setAttribute('aria-label', t('插入规则语法'));
+  bindAttribute(toolbar, 'aria-label', () => t('插入规则语法'));
   const insert = text => {
     if (!view.busy) insertRuleSnippet(source, text);
   };
@@ -1438,7 +1438,7 @@ function ruleSnippetToolbar(view, source) {
     [label, items.map(([name, operand]) => [name, () => insert(prefix + 'Filter://' + operand)])])];
   const after = (label, text) => {
     const item = button(label, text);
-    item.title = t('仅修改抓包展示内容，不影响实际通信');
+    bindAttribute(item, 'title', () => t('仅修改抓包展示内容，不影响实际通信'));
     return item;
   };
   toolbar.append(
@@ -1553,7 +1553,7 @@ function attachRuleCompletion(source, form, operations, values) {
   menu.hidden = true;
   menu.id = 'rule-completion-' + ruleId();
   menu.setAttribute('role', 'listbox');
-  menu.setAttribute('aria-label', t('规则补全'));
+  bindAttribute(menu, 'aria-label', () => t('规则补全'));
   source.setAttribute('aria-controls', menu.id);
   source.setAttribute('aria-autocomplete', 'list');
   const measure = make('span', '', 'rule-completion-measure');
@@ -1876,20 +1876,20 @@ function drawRuleTree(view) {
   view.ruleRows = new Map();
   const newFolder = () => nameRuleFolder(view, '');
   if (part === 'values') {
-    actions.replaceChildren(...valueCreateButtons(view, activeGroup), workspaceButton(t('新建文件夹'), newFolder));
+    actions.replaceChildren(...valueCreateButtons(view, activeGroup), workspaceButton(() => t('新建文件夹'), newFolder));
   } else {
     actions.replaceChildren(ruleMenuButton(view, t('新建'), [
       [ruleTreeNames[part][1], () => addRuleText(view, {group: activeGroup})],
       [t('新建文件夹'), newFolder],
     ]));
   }
-  const sort = workspaceButton(t('排序 ▾'), () => ruleTreePrompt(view, t('排序方式'), 'name-asc',
+  const sort = workspaceButton(() => t('排序 ▾'), () => ruleTreePrompt(view, t('排序方式'), 'name-asc',
     mode => applyRuleTreeSort(view, mode), ruleTreeSortOptions, t('应用排序')));
   sort.dataset.ruleSort = '';
   sort.disabled = !view.data || Boolean(view.data.error);
   actions.prepend(sort);
   if (ruleTreeSortUndo[part]) {
-    actions.append(workspaceButton(t('撤销排序'), () => {
+    actions.append(workspaceButton(() => t('撤销排序'), () => {
       saveRuleTreeOrder(view, ruleTreeSortUndo[part]);
       drawRuleTree(view);
       view.actions.querySelector('[data-rule-sort]')?.focus({preventScroll: true});
@@ -1989,9 +1989,9 @@ function drawRuleTree(view) {
     const row = make('div', '', 'rule-workspace-row');
     row.dataset.treeNode = key;
     const marker = make('span', '*', 'rule-row-draft');
-    marker.title = t('未保存');
+    bindAttribute(marker, 'title', () => t('未保存'));
     marker.setAttribute('role', 'img');
-    marker.setAttribute('aria-label', t('未保存'));
+    bindAttribute(marker, 'aria-label', () => t('未保存'));
     let checkbox;
     if (isRule) {
       checkbox = make('input');

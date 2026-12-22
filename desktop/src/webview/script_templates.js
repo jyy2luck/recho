@@ -51,7 +51,7 @@ if (body) {
 }
 `;
 
-const builtInScriptTemplates = [
+const builtInScriptTemplates = t.table(() => ([
   ['request', t('Python 请求示例'), 'reqScript', pythonScriptStarter.request],
   ['response', t('Python 响应示例'), 'resScript', pythonScriptStarter.response],
   ['after-request', t('Python 请求后示例'), 'afterReqScript', pythonScriptStarter.request.replace('def onRequest', 'def afterRequest')],
@@ -167,7 +167,7 @@ def onRequest(context, request):
     line: `${pattern} ${operation}://{${name}}${filter}`,
     script_name: name, kind, text,
   },
-}));
+}))));
 let scriptTemplates = startupRuleWorkspace.templates ?? {groups: [], entries: []};
 
 function useScriptTemplate(view, {name, content}) {

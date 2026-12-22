@@ -297,11 +297,12 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>, directory: &Path) -> Str
         } else {
             "zh-CN"
         },
-        translations = if theme.language.english() {
-            include_str!("webview/en-US.json")
+        system_locale = if crate::theme::Language::System.english() {
+            "en-US"
         } else {
-            "{}"
+            "zh-CN"
         },
+        translations = include_str!("webview/en-US.json"),
         i18n_js = include_str!("webview/i18n.js"),
         version = env!("CARGO_PKG_VERSION"),
         architecture = std::env::consts::ARCH,
