@@ -86,9 +86,13 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Publish complete release
         env:
           GH_TOKEN: ${{ github.token }}
+          RECHO_UPDATE_SIGNING_KEY: ${{ secrets.RECHO_UPDATE_SIGNING_KEY }}
         run: |
           v=${TAG#v}
           assets=(dist/recho-macos-"$v".{zip,dmg} dist/recho-windows-"$v".{zip,exe})
@@ -97,16 +101,15 @@ jobs:
             gh release create "$TAG" --verify-tag --draft --generate-notes --title "$TAG"
           fi
           if [[ $(gh release view "$TAG" --json isDraft -q .isDraft) == true ]]; then
-            gh release upload "$TAG" "${assets[@]}" --clobber
-            gh release edit "$TAG" --draft=false
+            gh release view "$TAG" --json body -q .body > release-notes.txt
+            node scripts/sign-update.mjs
+            gh release upload "$TAG" "${assets[@]}" dist/recho-update.json{,.sig} --clobber
+            gh release edit "$TAG" --draft=false --latest
           else
             # A mirror retry must use the original published binaries.
             gh release download "$TAG" --dir dist --clobber -p "recho-*-$v.*"
           fi
           gh release view "$TAG" --json name,body,assets > release.json
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - name: Mirror to Gitee
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}

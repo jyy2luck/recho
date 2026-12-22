@@ -68,6 +68,7 @@
 .settings-data-action p { margin: 4px 0 0; }
 .settings-destructive { color: var(--danger); }
 #settings-data-path { overflow-wrap: anywhere; user-select: text; }
+#settings-update-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings-swatch { width: 30px; height: 30px; padding: 0; }
 .settings-swatch::before {
   content: "";

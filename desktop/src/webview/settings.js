@@ -13,7 +13,72 @@ function qrCodeCanvas(code, label) {
   return qr;
 }
 
-function initializeSettings({send, openCertificates, openPage, saveTheme}) {
+function initializeUpdateSettings({element, send, open, installUpdate}) {
+  const action = element("settings-update-action");
+  const status = element("settings-update-status");
+  const notes = element("settings-update-notes");
+  const summary = notes.querySelector("p");
+  const indicator = make("button");
+  indicator.type = "button";
+  indicator.onclick = open;
+  element("status-tools").prepend(indicator);
+  let update = {state: "idle"};
+
+  function render() {
+    const {state, version, received, total, message} = update;
+    const available = state === "available";
+    const ready = state === "ready";
+    const busy = ["checking", "downloading", "installing"].includes(state);
+    action.disabled = busy;
+    action.classList.toggle("button-primary", available || ready);
+    action.textContent = ready ? t("重启并更新") : available || state === "downloading" ? t("下载更新") : t("检查更新");
+    status.classList.toggle("settings-error", state === "error");
+    switch (state) {
+      case "checking": status.textContent = t("正在检查更新…"); break;
+      case "current": status.textContent = t("已是最新版本"); break;
+      case "available": status.textContent = t`发现新版本 ${version}`; break;
+      case "downloading":
+        status.textContent = total > 0
+          ? t`正在下载更新… ${Math.min(100, Math.floor((received ?? 0) * 100 / total))}%`
+          : t("正在下载更新…");
+        break;
+      case "ready": status.textContent = t`版本 ${version} 已下载，可以重启更新`; break;
+      case "installing": status.textContent = t("正在准备重启…"); break;
+      case "error": status.textContent = [t("更新失败"), message && t(message)].filter(Boolean).join(" · "); break;
+      default: status.textContent = "";
+    }
+    const hasNotes = Boolean(update.notes) && (available || ready || state === "downloading");
+    notes.hidden = !hasNotes;
+    if (hasNotes && summary.textContent !== update.notes) summary.textContent = update.notes;
+    indicator.hidden = !available && !ready;
+    indicator.textContent = ready ? t("更新已就绪") : t("有新版本");
+  }
+
+  function receive(message) {
+    const {version, notes} = update;
+    const sameRelease = !message.version || message.version === version;
+    update = ["downloading", "ready", "installing"].includes(message.state) && sameRelease
+      ? {version, notes, ...message}
+      : message;
+    render();
+  }
+
+  action.onclick = () => {
+    if (update.state === "ready") return installUpdate();
+    if (action.disabled) return;
+    if (update.state === "available") {
+      receive({state: "downloading"});
+      send({type: "download_update"});
+    } else {
+      receive({state: "checking"});
+      send({type: "check_update", background: false});
+    }
+  };
+  render();
+  return {receive, render};
+}
+
+function initializeSettings({send, openCertificates, openPage, saveTheme, installUpdate}) {
   const page = document.getElementById("settings-page");
   const element = (id) => document.getElementById(id) ?? page.querySelector("#" + id);
   const address = element("settings-address");
@@ -50,6 +115,11 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
 
   const compact = element("history-compact");
   const result = element("history-result");
+  function open(section) {
+    openPage();
+    if (section) element(`settings-${section}-title`).focus();
+  }
+  const update = initializeUpdateSettings({element, send, installUpdate, open: () => open("update")});
   compact.onclick = () => {
     compact.disabled = true;
     result.hidden = false;
@@ -233,13 +303,11 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
       page.hidden = false;
       target.append(page);
     },
-    open(section) {
-      openPage();
-      if (section) element(`settings-${section}-title`).focus();
-    },
+    open,
     openPort,
     togglePreference,
     renderStatus,
+    renderUpdate: update.render,
     setTheme(theme) {
       language.value = theme.language;
       appearance = theme.appearance;
@@ -254,6 +322,9 @@ function initializeSettings({send, openCertificates, openPage, saveTheme}) {
     },
     receive(message) {
       switch (message.type) {
+        case "update_status":
+          update.receive(message);
+          break;
         case "history_storage":
           compact.disabled = false;
           result.classList.toggle("settings-error", Boolean(message.error));

@@ -235,6 +235,8 @@ pub(super) enum Command {
     },
     #[serde(skip)]
     Close,
+    #[serde(skip)]
+    InstallUpdate(super::update_install::PreparedUpdate),
 }
 
 #[derive(Default, Deserialize)]
@@ -585,8 +587,14 @@ async fn run(
                 request: None,
             });
             while let Some(command) = commands.recv().await {
-                if matches!(command, Command::Close) {
-                    break;
+                match command {
+                    Command::Close => break,
+                    Command::InstallUpdate(_) => {
+                        publish(Message::CloseFailed {
+                            message: "The engine must be running to install an update.".into(),
+                        });
+                    }
+                    _ => {}
                 }
             }
             publish(Message::Closed);
@@ -1319,10 +1327,19 @@ async fn run(
                     }
                     Ok(())
                 })(),
-                Some(Command::Close) => {
+                Some(command @ (Command::Close | Command::InstallUpdate(_))) => {
                     let message = match system_proxy.restore(&engine).await {
                         Ok(()) => match engine.prepare_close().await {
-                            Ok(()) => break,
+                            Ok(()) => {
+                                if let Command::InstallUpdate(update) = command {
+                                    match update.launch() {
+                                        Ok(()) => break,
+                                        Err(error) => format!("Could not start update installer: {error}"),
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
                             Err(error) => format!("退出前保存抓包失败。再次关闭窗口可重试。{error}"),
                         },
                         Err(error) => format!("退出前恢复系统代理失败。请在连接设置中恢复后重试。{error}"),

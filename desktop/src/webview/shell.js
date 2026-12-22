@@ -397,7 +397,7 @@ const certificates = initializeCertificates({ send, copyText });
 const mcp = initializeMcp();
 const settings = initializeSettings({
   send, openCertificates: () => certificates.open(), openPage: () => navigate('settings'),
-  saveTheme: setThemePreference,
+  saveTheme: setThemePreference, installUpdate: () => closeWindow(false, true),
 });
 const records = initializeRecords({ send, dialog, openTab: openComposerTab });
 const library = initializeLibrary();
@@ -444,6 +444,7 @@ function setThemePreference(key, value) {
 
 function refreshLanguage() {
   settings.renderStatus();
+  settings.renderUpdate();
   updateClearTitle();
   for (const option of liveLimit.options) option.text = option.value + t(' 条');
   for (const option of saveInterval.options) option.text = option.value + t(' 秒');
@@ -993,7 +994,7 @@ function selectTab(key) {
   focusTab(key);
 }
 
-function closeWorkbenchTab(key) {
+function closeWorkbenchTab(key, afterClose) {
   if (!key || key === defaultTab) return;
   const [kind, id] = readTab(key);
   if (kind === 'composer') return records.close(id);
@@ -1014,6 +1015,7 @@ function closeWorkbenchTab(key) {
     }
     refreshWorkbench();
     focusTab(selectedTab());
+    afterClose?.();
   };
   const rule = [...ruleViews].find(view => view.target === tabPanels.get(key));
   if (tabPanels.get(key)?.environmentEditor && tabTitle(key)[2]) {
@@ -2373,14 +2375,14 @@ function action(name, value, target, event) {
   }
 }
 
-async function closeWindow(confirmed = false) {
+async function closeWindow(confirmed = false, installUpdate = false) {
   if (closePending) return;
   const template = [...ruleViews].find(view => view.part === 'templates' && view.dirty);
   if (confirmed !== true && template) {
     const key = [...tabPanels].find(([, panel]) => panel === template.target)?.[0];
     if (key) {
       selectTab(key);
-      return closeWorkbenchTab(key);
+      return closeWorkbenchTab(key, installUpdate ? () => closeWindow(false, true) : undefined);
     }
   }
   const changes = confirmed === true ? [] : changedRuleDrafts();
@@ -2404,26 +2406,29 @@ async function closeWindow(confirmed = false) {
           if (!previous && tabs.groupOf(tab) >= 0) discardTab(tab);
           discardRuleDraft({part}, key);
           refreshWorkbench();
-          if (changedRuleDrafts().length) closeWindow();
+          if (changedRuleDrafts().length) closeWindow(false, installUpdate);
           return false;
         }, t('放弃'), {danger: true});
       }));
       content.append(row);
     }
-    content.append(make('p', t('下次打开时可继续编辑保留的草稿。')), workspaceButton(t('放弃全部修改并退出'), () => {
+    const discardAll = installUpdate ? t('放弃全部修改并更新') : t('放弃全部修改并退出');
+    const discard = installUpdate ? t('放弃并更新') : t('放弃并退出');
+    const keep = installUpdate ? t('保留草稿并更新') : t('保留草稿并退出');
+    content.append(make('p', t('下次打开时可继续编辑保留的草稿。')), workspaceButton(discardAll, () => {
       dialog(t('确认放弃全部草稿？'), make('p', t('此操作无法撤销。')), () => {
         for (const [key] of changes) cacheRuleDraft(key, null);
-        closeWindow(true);
-      }, t('放弃并退出'), {danger: true});
+        closeWindow(true, installUpdate);
+      }, discard, {danger: true});
     }));
-    return dialog(t('有 ') + changes.length + t(' 项未保存的修改'), content, () => closeWindow(true), t('保留草稿并退出'));
+    return dialog(t('有 ') + changes.length + t(' 项未保存的修改'), content, () => closeWindow(true, installUpdate), keep);
   }
-  closePending = true;
+  closePending = installUpdate ? 'update' : true;
   try {
     await records.flushPending?.();
     rememberGroup();
     persistGroups(true);
-    send({ type: 'window_close' });
+    send({ type: 'window_close', install_update: installUpdate });
   } catch (error) {
     closePending = false;
     report(error.message || String(error), true);
@@ -2613,6 +2618,9 @@ window.rechoReceive = message => {
   certificates.receive(message);
   mcp.receive(message);
   switch (message.type) {
+    case 'update_status':
+      if (message.state === 'error' && closePending === 'update') closePending = false;
+      return;
     case 'menu_action': return action(message.name, message.value ?? undefined);
     case 'window_close_requested': return closeWindow();
     case 'close_failed': closePending = false; return report(message.message, true);
@@ -2758,5 +2766,6 @@ setInspector(false);
 applyTheme();
 updateActions();
 send({ type: 'ready' });
+send({ type: 'check_update', background: true });
 records.prepare();
 library.refresh();

@@ -82,6 +82,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(any(windows, target_os = "macos"))]
     {
+        if webview::apply_pending_update()? {
+            return Ok(());
+        }
         let (directory, port) = options()?;
         webview::run(directory, port)
     }

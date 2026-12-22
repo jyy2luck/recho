@@ -6,6 +6,11 @@ mod records;
 mod rule_workspace;
 mod toolbox_crypto;
 mod toolbox_media;
+mod update;
+mod update_install;
+mod updates;
+
+pub(crate) use update_install::apply_pending_update;
 
 use crate::{
     capture_spaces::{CAPTURE_ARCHIVE_INTERVALS, LIVE_CAPTURE_LIMITS, Space, Spaces},
@@ -35,7 +40,15 @@ const MIN_WINDOW_SIZE: LogicalSize<u32> = LogicalSize::new(1050, 600);
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum HostCommand {
-    WindowClose,
+    WindowClose {
+        #[serde(default)]
+        install_update: bool,
+    },
+    CheckUpdate {
+        #[serde(default)]
+        background: bool,
+    },
+    DownloadUpdate,
     #[cfg(windows)]
     WindowMinimize,
     #[cfg(windows)]
@@ -274,6 +287,7 @@ enum UiEvent {
     Engine(Message),
     Certificate(serde_json::Value),
     ToolboxMedia(serde_json::Value),
+    Update(updates::Event),
 }
 
 fn page(theme: Theme, columns: Option<&CaptureColumns>, directory: &Path) -> String {
@@ -597,6 +611,9 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
         let _ = replies.send_event(UiEvent::Engine(message));
     })?;
     let mut closing = false;
+    let mut update_closing = false;
+    let mut updates = updates::Updates::new(event_loop.create_proxy());
+    let mut update_error = std::env::var("RECHO_UPDATE_ERROR").ok();
     let mut resetting = false;
     let mut reset_error = std::env::var("RECHO_RESET_ERROR").ok();
     let mut page_ready = false;
@@ -628,6 +645,10 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                 page_ready = true;
                 window.set_visible(true);
                 if let Some(message) = reset_error.take() {
+                    deliver(&webview, &Message::Error { message, request: None });
+                }
+                if let Some(message) = update_error.take() {
+                    updates::status(&webview, "error", serde_json::json!({ "message": message }));
                     deliver(&webview, &Message::Error { message, request: None });
                 }
                 if let Some(error) = &rule_workspace_error {
@@ -706,12 +727,34 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                 event: WindowEvent::CloseRequested,
                 ..
             }
-            | Event::UserEvent(UiEvent::Host(HostCommand::WindowClose))
+            | Event::UserEvent(UiEvent::Host(HostCommand::WindowClose { install_update: false }))
                 if !closing =>
             {
                 match commands.try_send(Command::Close) {
                     Ok(()) => closing = true,
                     Err(_) => *control_flow = ControlFlow::Exit,
+                }
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::CheckUpdate { background })) if !closing => {
+                updates.check(&webview, background);
+            }
+            Event::UserEvent(UiEvent::Host(HostCommand::DownloadUpdate)) if !closing => {
+                updates.download(&webview);
+            }
+            Event::UserEvent(UiEvent::Update(event)) => updates.receive(&webview, event),
+            Event::UserEvent(UiEvent::Host(HostCommand::WindowClose { install_update: true })) => {
+                let result = if closing || certificate_pending {
+                    Err("Please wait for the current operation to finish.")
+                } else {
+                    updates.install(&commands)
+                };
+                match result {
+                    Ok(()) => {
+                        closing = true;
+                        update_closing = true;
+                        updates::status(&webview, "installing", serde_json::json!({}));
+                    }
+                    Err(message) => updates::status(&webview, "error", serde_json::json!({ "message": message })),
                 }
             }
             Event::UserEvent(UiEvent::Engine(Message::Closed)) => *control_flow = ControlFlow::Exit,
@@ -783,6 +826,9 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
             Event::UserEvent(UiEvent::Engine(Message::CloseFailed { message })) => {
                 closing = false;
                 resetting = false;
+                if std::mem::take(&mut update_closing) {
+                    updates::status(&webview, "error", serde_json::json!({ "message": message }));
+                }
                 deliver(&webview, &Message::CloseFailed { message });
             }
             Event::UserEvent(UiEvent::Host(HostCommand::SettingsLocation { location })) => {
