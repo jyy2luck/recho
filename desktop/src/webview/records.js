@@ -121,7 +121,7 @@ function initializeRecords({send, dialog, openTab}) {
   function entries() {
     return Array.from(drafts.values(), ({draft, dirty, preview}) => ({
       id: draft.id, title: draft.name || t('未命名'), kind: draft.kind,
-      collectionId: draft.collectionEntryID, preview,
+      collectionId: draft.collectionEntryID, preview, method: draft.method, url: draft.url,
       unsaved: dirty || (draft.kind === 'protobuf' ? !draft.specificationID : !draft.collectionEntryID),
     }));
   }

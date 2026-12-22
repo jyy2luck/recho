@@ -670,6 +670,68 @@ function setCaptureTabCount(tab, count) {
   tab.setAttribute('aria-label', `${tab.dataset.title} (${full})`);
 }
 
+function showTabList() {
+  const content = make('div', '', 'tab-picker');
+  const filter = make('input');
+  filter.type = 'search';
+  filter.placeholder = t('搜索标签');
+  filter.setAttribute('aria-label', filter.placeholder);
+  content.append(filter);
+  const requests = new Map(records.entries().map(item => [item.id, item]));
+  for (const group of tabs.groups) for (const key of group.tabs) {
+    const [kind, id] = readTab(key);
+    const request = kind === 'composer' && requests.get(id);
+    const [title, , dirty] = tabTitle(key);
+    const row = make('div', '', 'workspace-toolbar');
+    const label = request?.url ? [title, request.method, request.url.split(/[?#]/)[0]].join('  ') : title;
+    const open = workspaceButton(label + (dirty ? ' *' : ''), () => {
+      byId('shell-dialog').close();
+      selectTab(key);
+    });
+    open.title = label;
+    open.setAttribute('aria-pressed', String(group.active === key));
+    row.append(open);
+    if (key !== defaultTab) row.append(workspaceIconButton(t`关闭 ${title}`, '\ue5cd', () => {
+      byId('shell-dialog').close();
+      closeWorkbenchTab(key);
+    }));
+    content.append(row);
+  }
+  filter.addEventListener('input', () => {
+    for (const row of content.querySelectorAll('.workspace-toolbar')) {
+      row.hidden = !row.textContent.toLowerCase().includes(filter.value.trim().toLowerCase());
+    }
+  });
+  dialog(t('所有标签'), content);
+  filter.focus();
+}
+
+function setupTabOverflow(bar) {
+  const controls = make('div', '', 'tab-scroll');
+  const step = direction => bar.scrollBy({left: direction * Math.max(120, bar.clientWidth * .7)});
+  const back = workspaceIconButton(() => t('向左滚动'), '\ue5cb', () => step(-1));
+  const next = workspaceIconButton(() => t('向右滚动'), '\ue5cc', () => step(1));
+  controls.append(back, next, workspaceIconButton(() => t('所有标签'), '\ue5cf', showTabList));
+  bar.after(controls);
+  function update() {
+    back.disabled = bar.scrollLeft <= 0;
+    next.disabled = bar.scrollLeft + bar.clientWidth >= bar.scrollWidth - 1;
+  }
+  bar.addEventListener('scroll', update);
+  bar.addEventListener('wheel', event => {
+    if (controls.hidden || event.ctrlKey || event.deltaX || !event.deltaY) return;
+    event.preventDefault();
+    bar.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+  }, {passive: false});
+  bar.refreshOverflow = () => {
+    controls.hidden = true;
+    controls.hidden = bar.scrollWidth <= bar.clientWidth + 1;
+    if (!controls.hidden) bar.querySelector('.active')?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    update();
+  };
+  new ResizeObserver(bar.refreshOverflow).observe(bar.parentElement);
+}
+
 function drawWorkbenchTabs() {
   const signature = JSON.stringify(tabs.groups.map(({tabs: keys, active}) =>
     [active, keys.map(key => {
@@ -728,7 +790,9 @@ function drawWorkbenchTabs() {
       }
       bar.append(row);
     }
+    if (!bar.refreshOverflow) setupTabOverflow(bar);
     bar.scrollLeft = scroll;
+    bar.refreshOverflow();
     if (focused && index === tabs.focused) {
       [...bar.querySelectorAll('[role="tab"]')].find(tab => tab.dataset.value === focused)?.focus({preventScroll: true});
     }
