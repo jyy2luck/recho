@@ -136,7 +136,19 @@ pub(super) async fn collection_action(
                 json!({"folders":folders,"environments":environments,"active":document["activeEnvironmentID"]}),
             );
         }
-        CollectionAction::CopyCurl { id } => ("collection_api_generate_curl", json!({"id":id})),
+        CollectionAction::CopyCurl { id } => {
+            let (mut entry, _) = mutate(&mut document, "collection_api_get", &json!({"id":id}))?;
+            let mut draft = entry["request"].take();
+            crate::composer::collection_settings::apply(
+                &document,
+                &mut draft,
+                entry["folder"].as_str(),
+            );
+            return crate::composer::payload::clipboard_curl(
+                &draft,
+                crate::composer::environments(&document),
+            );
+        }
         CollectionAction::Open { id } => ("collection_api_get", json!({"id":id})),
         CollectionAction::Detail { id } => {
             return workspace_entry(&mut document, CatalogKind::Collections, &id);

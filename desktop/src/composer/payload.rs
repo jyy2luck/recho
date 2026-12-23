@@ -682,6 +682,22 @@ pub(crate) fn request_from_curl(command: &str) -> Result<Value, String> {
     Ok(request)
 }
 
+pub(crate) fn clipboard_curl(
+    draft: &Value,
+    mut variables: Map<String, Value>,
+) -> Result<Value, String> {
+    let mut missing = Vec::new();
+    if !matches!(text(draft, "bodyMode"), "文件" | "Multipart") {
+        for key in references(draft) {
+            if !variables.contains_key(key) && !key.starts_with('$') {
+                missing.push(key);
+                variables.insert(key.to_owned(), json!(format!("{{{{{key}}}}}")));
+            }
+        }
+    }
+    Ok(json!({"command":curl(draft,&variables)?,"missing":missing}))
+}
+
 pub(crate) fn curl(draft: &Value, variables: &Map<String, Value>) -> Result<String, String> {
     curl_command(draft, variables, false)
 }

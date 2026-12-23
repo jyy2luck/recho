@@ -684,6 +684,16 @@ mod tests {
             document["collections"][0]["request"]["url"],
             args["request"]["url"]
         );
+        let template =
+            super::super::payload::clipboard_curl(&saved["request"], environments(&document))
+                .unwrap();
+        assert!(
+            template["command"]
+                .as_str()
+                .unwrap()
+                .contains("{{session_id}}")
+        );
+        assert_eq!(template["missing"], saved["variables"]["missing"]);
         let cmd = json!({"id":saved["id"]});
         assert!(
             mutate(&mut document, "collection_api_generate_curl", &cmd)

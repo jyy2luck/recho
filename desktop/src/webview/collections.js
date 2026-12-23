@@ -541,7 +541,11 @@ function initializeCollections() {
     attachMenu(view, row, name, label + t('的请求操作'), () => [
       [t('固定标签'), () => open(item.id)],
       [t('复制请求'), () => read(item.id, data => copyText(JSON.stringify(data.request, null, 2)))],
-      [t('复制 cURL'), () => request({type: 'copy_curl', id: item.id}, data => copyText(data.command))],
+      [t('复制 cURL'), () => request({type: 'copy_curl', id: item.id}, data => {
+        if (!data.missing.length) return copyText(data.command);
+        const message = t`缺少环境变量 ${data.missing.join(', ')}。复制后请先替换占位符再执行。`;
+        dialog(t('复制 cURL'), make('p', message), () => copyText(data.command), t('复制模板'));
+      })],
       null,
       ...moveCommands(view, row.collectionNode),
       null,

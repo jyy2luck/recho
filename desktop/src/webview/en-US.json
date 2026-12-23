@@ -1085,6 +1085,8 @@
   "{0}{1}二维码": "{0} {1} QR code",
   "隐藏": "Hide",
   "显示": "Show",
+  "复制模板": "Copy template",
+  "缺少环境变量 {0}。复制后请先替换占位符再执行。": "Missing variables {0}. Replace the placeholders before running the copied command.",
   "请求变量": "Request variables",
   "缺少环境变量": "Missing environment variables",
   "未知动态变量": "Unknown dynamic variables",
