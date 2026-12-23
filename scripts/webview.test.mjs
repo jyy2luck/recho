@@ -47,7 +47,7 @@ test('updates report the actual source, progress and install only after a separa
   assert.equal(action.disabled, true);
   assert.equal(select.disabled, true);
   update.receive({state: 'checking', source: 'gitee'});
-  assert.match(status.textContent, /已切换至 Gitee/);
+  assert.equal(status.textContent, '已切换至国内镜像\n正在检查更新…');
   update.receive({state: 'available', source: 'gitee', version: '0.1.0', notes: 'Release notes'});
   assert.equal(indicator.hidden, false);
   assert.equal(select.disabled, false);
@@ -59,7 +59,7 @@ test('updates report the actual source, progress and install only after a separa
   update.receive({state: 'downloading', source: 'gitee', received: 50, total: 100});
   assert.match(status.textContent, /50%/);
   update.receive({state: 'downloading', source: 'github', received: 0, total: 0});
-  assert.match(status.textContent, /^GitHub/);
+  assert.equal(status.textContent, '正在下载更新…');
   update.receive({state: 'ready'});
   assert.match(status.textContent, /0\.1\.0/);
   assert.equal(sent[1].type, 'download_update');
@@ -72,4 +72,10 @@ test('updates report the actual source, progress and install only after a separa
   assert.equal(sent[3].source, 'gitee');
   assert.equal(indicator.hidden, true);
   assert.equal(select.disabled, true);
+  update.receive({state: 'current', source: 'gitee'});
+  assert.equal(status.textContent, '已是最新版本');
+  update.receive({state: 'current', source: 'github'});
+  assert.equal(status.textContent, '已切换至官方源\n已是最新版本');
+  update.receive({state: 'error', message: 'Gitee: timeout · GitHub: offline'});
+  assert.equal(status.textContent, '更新失败 · 国内镜像: timeout · 官方源: offline');
 });

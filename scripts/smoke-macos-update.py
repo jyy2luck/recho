@@ -81,7 +81,6 @@ def smoke(name, expected, source, evidence):
             preferences["update_source"] = source
         theme = data / "desktop-theme.json"
         theme.write_text(json.dumps(preferences))
-        source_name = {"github": "GitHub", "gitee": "Gitee"}[source]
         helper = scratch / "macos-ui"
         subprocess.run(["swiftc", str(Path(__file__).with_name("macos-ui.swift")), "-o", helper], check=True)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -116,6 +115,11 @@ def smoke(name, expected, source, evidence):
 
             return wait_for(" / ".join(labels), contains, timeout)
 
+        def wait_update(pid, *labels, timeout=30):
+            tree = wait_ui(pid, *labels, timeout=timeout)
+            assert "已切换至" not in tree, "Update used the alternate source"
+            return tree
+
         with (evidence / "app.log").open("w") as log:
             env = dict(os.environ, RECHO_DATA_DIR=str(data), RECHO_PROXY_PORT="0")
             app = subprocess.Popen([executable], env=env, stdout=log, stderr=log)
@@ -132,12 +136,12 @@ def smoke(name, expected, source, evidence):
                 wait_ui(app.pid, "有新版本", timeout=75)
                 ui(app.pid, "press", "有新版本")
                 (evidence / "offered.json").write_text(
-                    wait_ui(app.pid, f"{source_name} · 发现新版本 {expected}", "下载更新"),
+                    wait_update(app.pid, f"发现新版本 {expected}", "下载更新"),
                     encoding="utf-8",
                 )
                 ui(app.pid, "press", "下载更新")
                 (evidence / "ready.json").write_text(
-                    wait_ui(app.pid, f"{source_name} · 版本 {expected} 已下载", "重启并更新", timeout=180),
+                    wait_update(app.pid, f"版本 {expected} 已下载", "重启并更新", timeout=180),
                     encoding="utf-8",
                 )
                 assert app.poll() is None and version() == previous
@@ -160,7 +164,7 @@ def smoke(name, expected, source, evidence):
                 wait_ui(running_pid, expected)
                 ui(running_pid, "press", "设置")
                 (evidence / "updated.json").write_text(
-                    wait_ui(running_pid, expected, f"{source_name} · 已是最新版本", timeout=75),
+                    wait_update(running_pid, expected, "已是最新版本", timeout=75),
                     encoding="utf-8",
                 )
                 ui(running_pid, "close")

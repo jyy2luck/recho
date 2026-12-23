@@ -25,6 +25,10 @@ function initializeUpdateSettings({element, send, open, installUpdate, saveTheme
   element("status-tools").prepend(indicator);
   let update = {state: "idle"};
 
+  function sourceName(value) {
+    return value === "gitee" ? t("国内镜像") : t("官方源");
+  }
+
   function render() {
     const {state, version, received, total, message} = update;
     const available = state === "available";
@@ -46,13 +50,16 @@ function initializeUpdateSettings({element, send, open, installUpdate, saveTheme
         break;
       case "ready": status.textContent = t`版本 ${version} 已下载，可以重启更新`; break;
       case "installing": status.textContent = t("正在准备重启…"); break;
-      case "error": status.textContent = [t("更新失败"), message && t(message)].filter(Boolean).join(" · "); break;
+      case "error": {
+        const details = message && t(message).replace(/(^| · )(GitHub|Gitee): /g,
+          (_, prefix, name) => `${prefix}${sourceName(name.toLowerCase())}: `);
+        status.textContent = [t("更新失败"), details].filter(Boolean).join(" · ");
+        break;
+      }
       default: status.textContent = "";
     }
-    if (update.source && status.textContent) {
-      const name = update.source === "gitee" ? "Gitee" : "GitHub";
-      const label = update.source !== source.value ? t`已切换至 ${name}` : name;
-      status.textContent = `${label} · ${status.textContent}`;
+    if (update.source && update.source !== source.value && status.textContent) {
+      status.textContent = `${t`已切换至${sourceName(update.source)}`}\n${status.textContent}`;
     }
     const hasNotes = Boolean(update.notes) && (available || ready || state === "downloading");
     notes.hidden = !hasNotes;
