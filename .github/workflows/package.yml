@@ -120,4 +120,8 @@ jobs:
             chmod 700 "$GIT_ASKPASS"
             git push https://inuyashajyy@gitee.com/inuyashajyy/recho.git "refs/tags/$TAG:refs/tags/$TAG"
           fi
-          node scripts/gitee-release.mjs
+          for attempt in 1 2 3; do
+            if node scripts/gitee-release.mjs; then exit 0; fi
+            if [[ $attempt == 3 ]]; then exit 1; fi
+            sleep 15
+          done

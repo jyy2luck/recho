@@ -1045,10 +1045,13 @@ test('proxy listening ports change atomically without losing history or in-fligh
   await request({ host: '127.0.0.1', port: originalPort, path: `${base}/port-before` });
   const historyID = (await localAPI('/state')).value.sessions[0].id;
   const heldURL = `${base}/port-breakpoint`;
-  await localAPI('/rule-files', 'PUT', {enabled:true, expected:{enabled:true,files:[]}, files:[{name:'pause',enabled:true,text:heldURL + ' breakpoint://request'}]});
+  assert.equal((await localAPI('/rule-files', 'PUT', {enabled:true, expected:{enabled:true,files:[]}, files:[{name:'pause',enabled:true,text:heldURL + ' breakpoint://request'}]})).status, 200);
   const held = request({ host: '127.0.0.1', port: originalPort, path: heldURL, signal: AbortSignal.timeout(10_000) }).then(value => ({ value }), error => ({ error }));
   let pending = [];
-  for (let attempt = 0; attempt < 100 && !pending.length; attempt++) pending = (await localAPI('/breakpoints')).value.pending;
+  for (const deadline = Date.now() + 5000; Date.now() < deadline && !pending.length;) {
+    pending = (await localAPI('/breakpoints')).value.pending;
+    if (!pending.length) await new Promise(resolve => setTimeout(resolve, 10));
+  }
   assert.equal(pending.length, 1);
   const newPort = await freePort();
   const changed = await localAPI('/proxy', 'POST', { port: newPort, interceptTLS: true });

@@ -15,7 +15,9 @@ async function request(path, method = 'GET', data) {
     headers['Content-Type'] = 'application/json'
     body = JSON.stringify(data)
   }
-  const res = await fetch(api + path, { method, headers, body, redirect: 'error' })
+  const res = await fetch(api + path, {
+    method, headers, body, redirect: 'error', signal: AbortSignal.timeout(180_000),
+  })
   if (res.status === 404 && path.startsWith('/releases/tags/')) return null
   if (!res.ok) throw Error(`${method} ${path}: HTTP ${res.status}`)
   return res.json()
