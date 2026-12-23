@@ -12,16 +12,18 @@ test('workbench scripts parse together in WebView load order', () => {
   new Script('"use strict";\n' + source.join('\n'));
 });
 
-test('updates report progress and only install after a separate click', () => {
+test('updates report the actual source, progress and install only after a separate click', () => {
   const source = readFileSync(new URL('../desktop/src/webview/settings.js', import.meta.url), 'utf8');
   const make = () => ({classList: {toggle() {}}});
   const status = make();
   const summary = make();
   const notes = {querySelector: () => summary};
   const action = make();
+  const select = {value: 'github'};
   let indicator;
   const elements = {
     'settings-update-action': action,
+    'settings-update-source': select,
     'settings-update-status': status,
     'settings-update-notes': notes,
     'status-tools': {prepend(button) { indicator = button; }},
@@ -31,25 +33,43 @@ test('updates report progress and only install after a separate click', () => {
     t: (key, value) => typeof key === 'string' ? key : key[0] + value + key[1],
   });
   const sent = [];
+  const preferences = [];
   const update = initialize({
     element: id => elements[id],
-    send: message => sent.push(message.type),
+    send: message => sent.push(message),
     installUpdate: () => sent.push('install'),
+    saveTheme: (key, value) => preferences.push([key, value]),
   });
   assert.equal(indicator.hidden, true);
   action.onclick();
-  assert.deepEqual(sent, ['check_update']);
+  assert.equal(sent[0].type, 'check_update');
+  assert.equal(sent[0].source, 'github');
   assert.equal(action.disabled, true);
-  update.receive({state: 'available', version: '0.1.0', notes: 'Release notes'});
+  assert.equal(select.disabled, true);
+  update.receive({state: 'checking', source: 'gitee'});
+  assert.match(status.textContent, /已切换至 Gitee/);
+  update.receive({state: 'available', source: 'gitee', version: '0.1.0', notes: 'Release notes'});
   assert.equal(indicator.hidden, false);
+  assert.equal(select.disabled, false);
+  assert.equal(select.value, 'github');
   assert.equal(summary.textContent, 'Release notes');
   assert.equal(action.textContent, '下载更新');
   action.onclick();
-  update.receive({state: 'downloading', received: 50, total: 100});
+  assert.equal(select.disabled, true);
+  update.receive({state: 'downloading', source: 'gitee', received: 50, total: 100});
   assert.match(status.textContent, /50%/);
+  update.receive({state: 'downloading', source: 'github', received: 0, total: 0});
+  assert.match(status.textContent, /^GitHub/);
   update.receive({state: 'ready'});
   assert.match(status.textContent, /0\.1\.0/);
-  assert.deepEqual(sent, ['check_update', 'download_update']);
+  assert.equal(sent[1].type, 'download_update');
   action.onclick();
-  assert.deepEqual(sent, ['check_update', 'download_update', 'install']);
+  assert.equal(sent[2], 'install');
+  select.value = 'gitee';
+  select.onchange();
+  assert.deepEqual(preferences, [['update_source', 'gitee']]);
+  assert.equal(sent[3].type, 'check_update');
+  assert.equal(sent[3].source, 'gitee');
+  assert.equal(indicator.hidden, true);
+  assert.equal(select.disabled, true);
 });

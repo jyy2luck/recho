@@ -4,19 +4,49 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use reqwest::{Client, Response, StatusCode, Url, redirect::Policy};
+use reqwest::{Client, Response, Url, header::LOCATION, redirect::Policy};
 use ring::signature::{ED25519, UnparsedPublicKey};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tempfile::{Builder, TempPath};
 use tokio::io::AsyncWriteExt as _;
 
-const RELEASES: &str = "https://github.com/jyy2luck/recho/releases";
 const PUBLIC_KEY: &str = include_str!("../../../scripts/update-public-key.txt");
 const MANIFEST: &str = "recho-update.json";
 const SIGNATURE: &str = "recho-update.json.sig";
 const MAX_MANIFEST_BYTES: usize = 512 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Source {
+    #[default]
+    Github,
+    Gitee,
+}
+
+impl Source {
+    pub(super) fn other(self) -> Self {
+        match self {
+            Self::Github => Self::Gitee,
+            Self::Gitee => Self::Github,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Github => "GitHub",
+            Self::Gitee => "Gitee",
+        }
+    }
+
+    fn releases(self) -> &'static str {
+        match self {
+            Self::Github => "https://github.com/jyy2luck/recho/releases",
+            Self::Gitee => "https://gitee.com/inuyashajyy/recho/releases",
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -36,6 +66,7 @@ struct Asset {
 pub(super) struct Update {
     pub version: String,
     pub notes: String,
+    pub source: Source,
     asset: Asset,
 }
 
@@ -54,40 +85,81 @@ fn parse_version(value: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(version)
 }
 
-fn allowed_url(url: &Url) -> bool {
+fn allowed_url(source: Source, url: &Url) -> bool {
     url.scheme() == "https"
         && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
-        && matches!(
-            url.host_str(),
-            Some(
-                "github.com"
-                    | "release-assets.githubusercontent.com"
-                    | "objects.githubusercontent.com"
-            )
-        )
+        && match source {
+            Source::Github => matches!(
+                url.host_str(),
+                Some(
+                    "github.com"
+                        | "release-assets.githubusercontent.com"
+                        | "objects.githubusercontent.com"
+                )
+            ),
+            Source::Gitee => matches!(url.host_str(), Some("gitee.com" | "foruda.gitee.com")),
+        }
 }
 
 fn network_error(error: reqwest::Error) -> String {
-    // GitHub's asset redirects contain short-lived credentials.
+    // Asset redirects contain short-lived credentials.
     error.without_url().to_string()
 }
 
-fn client() -> Result<Client, String> {
+fn client(source: Source) -> Result<Client, String> {
+    let latest = format!("{}/latest", source.releases());
     Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(25))
         .user_agent(concat!("Recho/", env!("CARGO_PKG_VERSION")))
-        .redirect(Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 || !allowed_url(attempt.url()) {
+        .redirect(Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 || !allowed_url(source, attempt.url()) {
                 return attempt.error("Disallowed update download redirect");
+            }
+            if attempt.previous().len() == 1 && attempt.previous()[0].as_str() == latest {
+                return attempt.stop();
             }
             attempt.follow()
         }))
         .build()
         .map_err(network_error)
+}
+
+fn release_version(source: Source, url: &Url) -> Result<&str, String> {
+    let prefix = format!("{}/tag/v", source.releases());
+    url.as_str()
+        .strip_prefix(&prefix)
+        .filter(|version| parse_version(version).is_some())
+        .ok_or_else(|| "Invalid latest release tag".into())
+}
+
+async fn latest_version(client: &Client, source: Source) -> Result<String, String> {
+    // Both hosts redirect /latest to a versioned release without needing their rate-limited APIs.
+    let response = client
+        .head(format!("{}/latest", source.releases()))
+        .send()
+        .await
+        .and_then(Response::error_for_status)
+        .map_err(network_error)?;
+    let location = response
+        .headers()
+        .get(LOCATION)
+        .filter(|_| response.status().is_redirection())
+        .ok_or("Missing latest release tag")?
+        .to_str()
+        .map_err(|_| "Invalid latest release tag")?;
+    let url = response
+        .url()
+        .join(location)
+        .map_err(|_| "Invalid latest release tag")?;
+    Ok(release_version(source, &url)?.to_owned())
+}
+
+fn download_url(source: Source, version: &str, asset: &str) -> String {
+    format!("{}/download/v{version}/{asset}", source.releases())
 }
 
 async fn checked_response(response: Response, limit: usize) -> Result<Vec<u8>, String> {
@@ -118,6 +190,7 @@ fn select_update(
     mut manifest: Manifest,
     current: &str,
     kind: &str,
+    source: Source,
 ) -> Result<Option<Update>, String> {
     let version = parse_version(&manifest.version).ok_or("Invalid update version")?;
     let current = parse_version(current).ok_or("Invalid current version")?;
@@ -148,33 +221,32 @@ fn select_update(
     Ok(Some(Update {
         version: manifest.version,
         notes: manifest.notes,
+        source,
         asset,
     }))
 }
 
-pub(super) async fn check(kind: &str) -> Result<Option<Update>, String> {
-    let client = client()?;
+pub(super) async fn check(kind: &str, source: Source) -> Result<Option<Update>, String> {
+    let client = client(source)?;
     tokio::time::timeout(Duration::from_secs(30), async {
+        let version = latest_version(&client, source).await?;
         let response = client
-            .get(format!("{RELEASES}/latest/download/{MANIFEST}"))
+            .get(download_url(source, &version, MANIFEST))
             .send()
             .await
             .map_err(network_error)?;
-        if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
         let bytes = checked_response(response, MAX_MANIFEST_BYTES).await?;
         let signature = client
-            .get(format!("{RELEASES}/latest/download/{SIGNATURE}"))
+            .get(download_url(source, &version, SIGNATURE))
             .send()
             .await
             .map_err(network_error)?;
         let signature = checked_response(signature, 1024).await?;
-        select_update(
-            verified_manifest(&bytes, &signature, PUBLIC_KEY)?,
-            env!("CARGO_PKG_VERSION"),
-            kind,
-        )
+        let manifest = verified_manifest(&bytes, &signature, PUBLIC_KEY)?;
+        if manifest.version != version {
+            return Err("Update manifest version does not match the release tag".into());
+        }
+        select_update(manifest, env!("CARGO_PKG_VERSION"), kind, source)
     })
     .await
     .map_err(|_| "Checking for updates timed out".to_string())?
@@ -182,15 +254,13 @@ pub(super) async fn check(kind: &str) -> Result<Option<Update>, String> {
 
 pub(super) async fn download(
     update: &Update,
+    source: Source,
     progress: impl Fn(u64, u64),
 ) -> Result<TempPath, String> {
-    let client = client()?;
+    let client = client(source)?;
     let asset = &update.asset;
     let mut response = client
-        .get(format!(
-            "{RELEASES}/download/v{}/{}",
-            update.version, asset.name
-        ))
+        .get(download_url(source, &update.version, &asset.name))
         .timeout(Duration::from_secs(20 * 60))
         .send()
         .await
@@ -250,6 +320,7 @@ mod tests {
 
     #[test]
     fn trusts_only_a_signed_newer_release_with_the_expected_asset() {
+        let source = Source::Gitee;
         let document = br#"{
             "version": "1.10.0", "notes": "Release notes",
             "assets": {"windows-installed": {
@@ -264,41 +335,70 @@ mod tests {
         let manifest = || verified_manifest(document, signature.as_bytes(), &public_key).unwrap();
         assert!(verified_manifest(b"{}", signature.as_bytes(), &public_key).is_err());
         assert!(
-            select_update(manifest(), "1.9.9", "windows-installed")
+            select_update(manifest(), "1.9.9", "windows-installed", source)
                 .unwrap()
-                .is_some()
+                .unwrap()
+                .source
+                == source
         );
         assert!(
-            select_update(manifest(), "1.10.0", "windows-installed")
+            select_update(manifest(), "1.10.0", "windows-installed", source)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            select_update(manifest(), "2.0.0", "windows-installed")
+            select_update(manifest(), "2.0.0", "windows-installed", source)
                 .unwrap()
                 .is_none()
         );
-        assert!(select_update(manifest(), "1.9.9", "macos").is_err());
+        assert!(select_update(manifest(), "1.9.9", "macos", source).is_err());
         let mut wrong = manifest();
         wrong.assets.get_mut("windows-installed").unwrap().name = "../setup.exe".into();
-        assert!(select_update(wrong, "1.9.9", "windows-installed").is_err());
+        assert!(select_update(wrong, "1.9.9", "windows-installed", source).is_err());
     }
 
     #[test]
-    fn redirects_stay_on_https_github_hosts() {
-        for url in [
-            "https://github.com/jyy2luck/recho",
-            "https://release-assets.githubusercontent.com/download",
+    fn redirects_stay_on_https_hosts_of_the_selected_source() {
+        for (source, host) in [
+            (Source::Github, "github.com"),
+            (Source::Github, "release-assets.githubusercontent.com"),
+            (Source::Github, "objects.githubusercontent.com"),
+            (Source::Gitee, "gitee.com"),
+            (Source::Gitee, "foruda.gitee.com"),
         ] {
-            assert!(allowed_url(&Url::parse(url).unwrap()));
+            let url = Url::parse(&format!("https://{host}/download")).unwrap();
+            assert!(allowed_url(source, &url));
+            assert!(!allowed_url(source.other(), &url));
+            for url in [
+                format!("http://{host}/download"),
+                format!("https://{host}:444/download"),
+                format!("https://{host}.example.org"),
+                format!("https://name@{host}/download"),
+            ] {
+                assert!(!allowed_url(source, &Url::parse(&url).unwrap()));
+            }
         }
-        for url in [
-            "http://github.com/jyy2luck/recho",
-            "https://github.com:444/jyy2luck/recho",
-            "https://github.com.example.org",
-            "https://name@github.com/jyy2luck/recho",
-        ] {
-            assert!(!allowed_url(&Url::parse(url).unwrap()));
+    }
+
+    #[test]
+    fn latest_release_must_be_a_versioned_tag_in_the_selected_repository() {
+        for source in [Source::Github, Source::Gitee] {
+            let tag = format!("{}/tag/v1.2.3", source.releases());
+            let url = Url::parse(&tag).unwrap();
+            assert_eq!(release_version(source, &url).unwrap(), "1.2.3");
+            assert!(release_version(source.other(), &url).is_err());
+            for tag in [
+                format!("{}/tag/v01.2.3", source.releases()),
+                format!("{}/tag/v1.2.3-beta", source.releases()),
+                format!("{}/tag/v1.2.3?x=y", source.releases()),
+                format!("{}/download/v1.2.3", source.releases()),
+            ] {
+                assert!(release_version(source, &Url::parse(&tag).unwrap()).is_err());
+            }
+            assert_eq!(
+                download_url(source, "1.2.3", MANIFEST),
+                format!("{}/download/v1.2.3/recho-update.json", source.releases())
+            );
         }
     }
 }

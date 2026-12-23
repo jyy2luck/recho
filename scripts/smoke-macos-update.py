@@ -1,4 +1,4 @@
-"""Upgrade an isolated macOS app from the public GitHub Release through its UI."""
+"""Upgrade an isolated macOS app from a public release through its UI."""
 import argparse
 import hashlib
 import http.client
@@ -55,7 +55,7 @@ def verify_capture(state, port, marker):
             origin.shutdown()
 
 
-def smoke(name, expected, evidence):
+def smoke(name, expected, source, evidence):
     with tempfile.TemporaryDirectory(prefix="recho-update-smoke-") as scratch:
         scratch = Path(scratch).resolve()
         bundle = scratch / "recho.app"
@@ -76,9 +76,12 @@ def smoke(name, expected, evidence):
         old_digest = executable_digest()
         data = scratch / "data"
         data.mkdir()
-        (data / "desktop-theme.json").write_text(
-            json.dumps({"language": "zh-CN", "appearance": "system", "color": "monochrome"})
-        )
+        preferences = {"language": "zh-CN", "appearance": "system", "color": "monochrome"}
+        if source == "gitee":
+            preferences["update_source"] = source
+        theme = data / "desktop-theme.json"
+        theme.write_text(json.dumps(preferences))
+        source_name = {"github": "GitHub", "gitee": "Gitee"}[source]
         helper = scratch / "macos-ui"
         subprocess.run(["swiftc", str(Path(__file__).with_name("macos-ui.swift")), "-o", helper], check=True)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -124,14 +127,17 @@ def smoke(name, expected, evidence):
                 wait_ui(app.pid, "稍后安装")
                 ui(app.pid, "press", "稍后安装")
                 wait_for("first-run certificate choice", lambda: api("/settings")["interceptTLSConfigured"])
-                api("/settings", {"liveCaptureLimit": 501})
-                assert api("/settings")["liveCaptureLimit"] == 501
-                (evidence / "offered.json").write_text(wait_ui(app.pid, "有新版本", timeout=75), encoding="utf-8")
+                api("/settings", {"liveCaptureLimit": 1000})
+                assert api("/settings")["liveCaptureLimit"] == 1000
+                wait_ui(app.pid, "有新版本", timeout=75)
                 ui(app.pid, "press", "有新版本")
-                wait_ui(app.pid, f"发现新版本 {expected}", "下载更新")
+                (evidence / "offered.json").write_text(
+                    wait_ui(app.pid, f"{source_name} · 发现新版本 {expected}", "下载更新"),
+                    encoding="utf-8",
+                )
                 ui(app.pid, "press", "下载更新")
                 (evidence / "ready.json").write_text(
-                    wait_ui(app.pid, f"版本 {expected} 已下载", "重启并更新", timeout=180),
+                    wait_ui(app.pid, f"{source_name} · 版本 {expected} 已下载", "重启并更新", timeout=180),
                     encoding="utf-8",
                 )
                 assert app.poll() is None and version() == previous
@@ -146,15 +152,21 @@ def smoke(name, expected, evidence):
                 assert digest != old_digest
                 subprocess.run(["codesign", "--verify", "--strict", bundle], check=True)
                 wait_for("restarted capture engine", (data / "control.json").exists)
-                assert api("/settings")["liveCaptureLimit"] == 501
+                assert api("/settings")["liveCaptureLimit"] == 1000
+                assert json.loads(theme.read_text()).get("update_source", "github") == source
                 state = api("/state")
                 assert state["running"] and state["proxyPort"] > 0
                 verify_capture(lambda: api("/state"), state["proxyPort"], "online-update")
-                (evidence / "updated.json").write_text(wait_ui(running_pid, expected), encoding="utf-8")
+                wait_ui(running_pid, expected)
+                ui(running_pid, "press", "设置")
+                (evidence / "updated.json").write_text(
+                    wait_ui(running_pid, expected, f"{source_name} · 已是最新版本", timeout=75),
+                    encoding="utf-8",
+                )
                 ui(running_pid, "close")
                 wait_for("clean shutdown", lambda: not (data / "control.json").exists())
                 return {
-                    "platform": platform.platform(), "from": previous, "to": expected,
+                    "platform": platform.platform(), "from": previous, "to": expected, "source": source,
                     "old_pid": app.pid, "new_pid": running_pid, "new_executable_sha256": digest,
                     "settings_preserved": True, "capture_after_update": True,
                 }
@@ -176,9 +188,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--source", choices=("github", "gitee"), default="github")
     parser.add_argument("--evidence-dir", type=Path, default=Path("research/evidence/online-update-macos"))
     args = parser.parse_args()
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
-    report = json.dumps(smoke(args.app.resolve(), args.version, args.evidence_dir), indent=2)
+    report = json.dumps(smoke(args.app.resolve(), args.version, args.source, args.evidence_dir), indent=2)
     (args.evidence_dir / "result.json").write_text(report + "\n", encoding="utf-8")
     print(report)

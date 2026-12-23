@@ -2766,6 +2766,6 @@ setInspector(false);
 applyTheme();
 updateActions();
 send({ type: 'ready' });
-send({ type: 'check_update', background: true });
+settings.checkUpdate(true);
 records.prepare();
 library.refresh();

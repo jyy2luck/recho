@@ -4,57 +4,62 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Expected version on GitHub Releases
+        description: Expected version on the public release
         required: true
-        default: "0.1.1"
+        default: "0.1.2"
+      source:
+        description: Preferred download source to test
+        type: choice
+        options: [both, github, gitee]
+        default: both
 
 permissions:
   contents: read
 
 jobs:
   update:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          ref: b6fef654ed3ed699fbc37e006dd3c1b251002abb
-          path: previous
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "previous -> app/build"
+          workspaces: ". -> app/build"
       - name: Build the previous version
-        working-directory: previous
         env:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          for name, source in (
-              ("desktop/Cargo.toml", '[package]\nname = "recho"\nversion = "0.1.0"'),
-              ("Cargo.lock", '[[package]]\nname = "recho"\nversion = "0.1.0"'),
+          import re
+          for name, section in (
+              ("desktop/Cargo.toml", "[package]"),
+              ("Cargo.lock", "[[package]]"),
           ):
               path = Path(name)
-              original = path.read_text()
-              assert original.count(source) == 1, name
-              path.write_text(original.replace(source, source.replace("0.1.0", "0.0.99")))
+              prefix = section + '\nname = "recho"\nversion = "'
+              modified, count = re.subn(re.escape(prefix) + r'\d+\.\d+\.\d+"',
+                                        lambda _: prefix + '0.0.99"', path.read_text())
+              assert count == 1, name
+              path.write_text(modified)
           PY
           ./scripts/build.sh
       - name: Receive and install the public update
         env:
           EXPECTED_VERSION: ${{ inputs.version }}
+          UPDATE_SOURCE: ${{ inputs.source }}
         run: |
-          python3 scripts/smoke-macos-update.py \
-            --app previous/app/build/release/recho.app \
-            --version "$EXPECTED_VERSION"
+          sources=("$UPDATE_SOURCE")
+          if [[ "$UPDATE_SOURCE" == both ]]; then sources=(github gitee); fi
+          for source in "${sources[@]}"; do
+            python3 scripts/smoke-macos-update.py \
+              --app app/build/release/recho.app \
+              --version "$EXPECTED_VERSION" --source "$source" \
+              --evidence-dir "research/evidence/online-update-macos/$source"
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: online-update-${{ matrix.runner }}
+          name: online-update-macos-15-intel
           path: research/evidence/online-update-macos/

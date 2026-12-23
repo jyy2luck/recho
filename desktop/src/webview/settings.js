@@ -13,8 +13,9 @@ function qrCodeCanvas(code, label) {
   return qr;
 }
 
-function initializeUpdateSettings({element, send, open, installUpdate}) {
+function initializeUpdateSettings({element, send, open, installUpdate, saveTheme}) {
   const action = element("settings-update-action");
+  const source = element("settings-update-source");
   const status = element("settings-update-status");
   const notes = element("settings-update-notes");
   const summary = notes.querySelector("p");
@@ -30,6 +31,7 @@ function initializeUpdateSettings({element, send, open, installUpdate}) {
     const ready = state === "ready";
     const busy = ["checking", "downloading", "installing"].includes(state);
     action.disabled = busy;
+    source.disabled = busy;
     action.classList.toggle("button-primary", available || ready);
     action.textContent = ready ? t("重启并更新") : available || state === "downloading" ? t("下载更新") : t("检查更新");
     status.classList.toggle("settings-error", state === "error");
@@ -47,6 +49,11 @@ function initializeUpdateSettings({element, send, open, installUpdate}) {
       case "error": status.textContent = [t("更新失败"), message && t(message)].filter(Boolean).join(" · "); break;
       default: status.textContent = "";
     }
+    if (update.source && status.textContent) {
+      const name = update.source === "gitee" ? "Gitee" : "GitHub";
+      const label = update.source !== source.value ? t`已切换至 ${name}` : name;
+      status.textContent = `${label} · ${status.textContent}`;
+    }
     const hasNotes = Boolean(update.notes) && (available || ready || state === "downloading");
     notes.hidden = !hasNotes;
     if (hasNotes && summary.textContent !== update.notes) summary.textContent = update.notes;
@@ -55,13 +62,23 @@ function initializeUpdateSettings({element, send, open, installUpdate}) {
   }
 
   function receive(message) {
-    const {version, notes} = update;
+    const {version, notes, source} = update;
     const sameRelease = !message.version || message.version === version;
     update = ["downloading", "ready", "installing"].includes(message.state) && sameRelease
-      ? {version, notes, ...message}
+      ? {version, notes, source, ...message}
       : message;
     render();
   }
+
+  function check(background = false) {
+    receive({state: "checking", source: source.value});
+    send({type: "check_update", background, source: source.value});
+  }
+
+  source.onchange = () => {
+    saveTheme("update_source", source.value);
+    check();
+  };
 
   action.onclick = () => {
     if (update.state === "ready") return installUpdate();
@@ -70,12 +87,11 @@ function initializeUpdateSettings({element, send, open, installUpdate}) {
       receive({state: "downloading"});
       send({type: "download_update"});
     } else {
-      receive({state: "checking"});
-      send({type: "check_update", background: false});
+      check();
     }
   };
   render();
-  return {receive, render};
+  return {receive, render, check, setSource: value => { source.value = value; }};
 }
 
 function initializeSettings({send, openCertificates, openPage, saveTheme, installUpdate}) {
@@ -119,7 +135,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme, instal
     openPage();
     if (section) element(`settings-${section}-title`).focus();
   }
-  const update = initializeUpdateSettings({element, send, installUpdate, open: () => open("update")});
+  const update = initializeUpdateSettings({element, send, installUpdate, saveTheme, open: () => open("update")});
   compact.onclick = () => {
     compact.disabled = true;
     result.hidden = false;
@@ -308,6 +324,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme, instal
     togglePreference,
     renderStatus,
     renderUpdate: update.render,
+    checkUpdate: update.check,
     setTheme(theme) {
       language.value = theme.language;
       appearance = theme.appearance;
@@ -315,6 +332,7 @@ function initializeSettings({send, openCertificates, openPage, saveTheme, instal
       root.dataset.appearance = appearance;
       root.dataset.theme = theme.color;
       root.dataset.requestLayout = requestLayout.value = theme.request_layout;
+      update.setSource(theme.update_source);
       for (const button of choices) {
         const [key, value] = Object.entries(button.dataset)[0];
         button.setAttribute("aria-pressed", theme[key] === value);

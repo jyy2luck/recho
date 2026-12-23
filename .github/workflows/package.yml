@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, windows-2025]
+        runner: [macos-15-intel, windows-2025]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -36,12 +36,12 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: '12.0'
         run: |
-          rustup target add x86_64-apple-darwin
+          rustup target add aarch64-apple-darwin
           ./scripts/build.sh
-          cargo build --release --locked -p recho --target x86_64-apple-darwin
+          cargo build --release --locked -p recho --target aarch64-apple-darwin
           cd app/build/release
           binary=recho.app/Contents/MacOS/recho
-          lipo -create recho ../x86_64-apple-darwin/release/recho -output "$binary"
+          lipo -create recho ../aarch64-apple-darwin/release/recho -output "$binary"
           lipo "$binary" -verify_arch arm64 x86_64
           codesign --force --sign - recho.app
           codesign --verify --strict recho.app
@@ -106,8 +106,8 @@ jobs:
             gh release upload "$TAG" "${assets[@]}" dist/recho-update.json{,.sig} --clobber
             gh release edit "$TAG" --draft=false --latest
           else
-            # A mirror retry must use the original published binaries.
-            gh release download "$TAG" --dir dist --clobber -p "recho-*-$v.*"
+            # A mirror retry must use the original published binaries and signature.
+            gh release download "$TAG" --dir dist --clobber -p "recho-*-$v.*" -p "recho-update.json*"
           fi
           gh release view "$TAG" --json name,body,assets > release.json
       - name: Mirror to Gitee

@@ -1,3 +1,4 @@
+use crate::webview::Source;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -76,6 +77,8 @@ pub(super) struct Theme {
     pub(super) appearance: Appearance,
     #[serde(default)]
     pub(super) request_layout: RequestLayout,
+    #[serde(default)]
+    pub(super) update_source: Source,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +161,7 @@ mod tests {
             appearance: System,
             request_layout: RequestLayout::SideBySide,
             language: Language::System,
+            update_source: Source::Github,
         };
         assert_eq!(Theme::load(&path).unwrap(), default);
 
@@ -187,6 +191,7 @@ mod tests {
                     appearance,
                     request_layout: RequestLayout::Stacked,
                     language: Language::English,
+                    update_source: Source::Gitee,
                 };
                 expected.save(&path).unwrap();
                 assert_eq!(Theme::load(&path).unwrap(), expected);

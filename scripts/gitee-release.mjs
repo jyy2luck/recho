@@ -25,6 +25,7 @@ const { name, body, assets } = JSON.parse(readFileSync('release.json'))
 const version = TAG.slice(1)
 const files = ['macos-@.zip', 'macos-@.dmg', 'windows-@.zip', 'windows-@.exe']
   .map(file => 'recho-' + file.replace('@', version))
+files.push('recho-update.json.sig', 'recho-update.json')
 for (const file of files) assert(assets.some(asset => asset.name === file && asset.size > 0), file)
 
 // Verify the mirrored revision before publishing attachments.
@@ -32,9 +33,9 @@ const commit = await request('/commits/' + GITHUB_SHA)
 assert.equal(commit.sha, GITHUB_SHA)
 const existing = await request('/releases/tags/' + TAG)
 const metadata = { tag_name: TAG, name: name || TAG, body: body || TAG, prerelease: false }
-const release = existing
-  ? await request('/releases/' + existing.id, 'PATCH', metadata)
-  : await request('/releases', 'POST', { ...metadata, target_commitish: GITHUB_SHA })
+const release = existing ?? await request('/releases', 'POST', {
+  ...metadata, prerelease: true, target_commitish: GITHUB_SHA,
+})
 const path = '/releases/' + release.id + '/attach_files'
 const uploaded = await request(path)
 for (const file of files) {
@@ -43,10 +44,17 @@ for (const file of files) {
   const previous = uploaded.find(asset => asset.name === file)
   if (previous) {
     assert.equal(Number(previous.size), data.length, file + ' size mismatch')
-    continue
+  } else {
+    const form = new FormData()
+    form.set('file', new Blob([data]), file)
+    await request(path, 'POST', form)
+    console.log('Uploaded', file)
   }
-  const form = new FormData()
-  form.set('file', new Blob([data]), file)
-  await request(path, 'POST', form)
-  console.log('Uploaded', file)
+  const response = await fetch(`https://gitee.com/inuyashajyy/recho/releases/download/${TAG}/${file}`, {
+    signal: AbortSignal.timeout(120_000),
+  })
+  assert(response.ok, `Anonymous download of ${file}: HTTP ${response.status}`)
+  assert(Buffer.from(await response.arrayBuffer()).equals(data), file + ' content mismatch')
+  console.log('Verified', file)
 }
+await request('/releases/' + release.id, 'PATCH', metadata)

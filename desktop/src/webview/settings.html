@@ -119,8 +119,14 @@
       <h2 id="settings-update-title" tabindex="-1">更新</h2>
       <div class="settings-group-content">
         <div class="settings-data-action">
+          <label for="settings-update-source">更新下载源</label>
+          <select id="settings-update-source">
+            <option value="github">GitHub（国外）</option>
+            <option value="gitee">Gitee（国内）</option>
+          </select>
+        </div>
+        <div class="settings-data-action">
           <div>
-            <strong>更新下载源 · GitHub</strong>
             <p id="settings-update-status" class="settings-note" role="status"></p>
           </div>
           <button type="button" id="settings-update-action">检查更新</button>

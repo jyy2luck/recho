@@ -10,6 +10,7 @@ mod update;
 mod update_install;
 mod updates;
 
+pub(crate) use update::Source;
 pub(crate) use update_install::apply_pending_update;
 
 use crate::{
@@ -47,6 +48,8 @@ enum HostCommand {
     CheckUpdate {
         #[serde(default)]
         background: bool,
+        #[serde(default)]
+        source: Source,
     },
     DownloadUpdate,
     #[cfg(windows)]
@@ -612,7 +615,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     })?;
     let mut closing = false;
     let mut update_closing = false;
-    let mut updates = updates::Updates::new(event_loop.create_proxy());
+    let mut updates = updates::Updates::new(event_loop.create_proxy(), theme.update_source);
     let mut update_error = std::env::var("RECHO_UPDATE_ERROR").ok();
     let mut resetting = false;
     let mut reset_error = std::env::var("RECHO_RESET_ERROR").ok();
@@ -735,8 +738,8 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
                     Err(_) => *control_flow = ControlFlow::Exit,
                 }
             }
-            Event::UserEvent(UiEvent::Host(HostCommand::CheckUpdate { background })) if !closing => {
-                updates.check(&webview, background);
+            Event::UserEvent(UiEvent::Host(HostCommand::CheckUpdate { background, source })) if !closing => {
+                updates.check(&webview, background, source);
             }
             Event::UserEvent(UiEvent::Host(HostCommand::DownloadUpdate)) if !closing => {
                 updates.download(&webview);
