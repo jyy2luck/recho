@@ -20,6 +20,7 @@ mod storage;
 mod system_proxy;
 mod text_rules;
 mod ui_bridge;
+pub mod variables;
 mod websocket;
 mod wire;
 

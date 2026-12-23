@@ -1001,6 +1001,27 @@ function initializeRecords({send, dialog, openTab}) {
       }
       drawEnvironments();
     }));
+    if (isHttp) toolbar.append(workspaceButton(() => t('请求变量'), () => {
+      requestWorkspace(null, {type: 'inspect_variables', draft}, (data, error) => {
+        if (error) return report(error, true);
+        const panel = make('div');
+        function group(label, items, warning = false) {
+          if (!items.length) return;
+          panel.append(make('strong', label), make('p', items.join(', '), warning ? 'workspace-error' : ''));
+        }
+        group(t('缺少环境变量'), data.missing, true);
+        group(t('未知动态变量'), data.unknown, true);
+        group(t('环境变量'), data.resolved.map(key => key + ' · ' + data.sources[key]));
+        group(t('发送时生成'), data.dynamic);
+        group(t('可用动态变量（每次引用独立生成）'), data.builtins.map(key => '{{' + key + '}}'));
+        group(t('最近一次外部调用的临时变量（仅该次有效）'), data.temporary);
+        if (data.missing.length) panel.append(workspaceButton(() => t('管理环境'), () => {
+          byId('shell-dialog').close();
+          showNavigation('environments', true);
+        }));
+        dialog(t('请求变量'), panel);
+      });
+    }));
     controls.saveApi = workspaceButton(() => t('保存'), () => saveApi(state));
     controls.actions = workspaceButton(() => t('请求操作'), event => openRequestActions(state, event));
     controls.actions.setAttribute('aria-haspopup', 'menu');

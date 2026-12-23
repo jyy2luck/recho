@@ -6,37 +6,7 @@ use url::{Url, form_urlencoded};
 
 pub(super) const LIMIT: usize = 16 * 1024 * 1024;
 
-pub(crate) fn render(source: &str, variables: &Map<String, Value>) -> Result<String, String> {
-    let mut remaining = source;
-    let mut output = String::new();
-    while let Some((literal, start)) = remaining.split_once("{{") {
-        let Some((key, rest)) = start.split_once("}}") else {
-            break;
-        };
-        let key = key.trim();
-        if key.is_empty() || key.contains(['{', '}']) {
-            output.push_str(literal);
-            output.push_str("{{");
-            remaining = start;
-            continue;
-        }
-        output.push_str(literal);
-        let value = variables
-            .get(key)
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("未定义环境变量 {key}"))?;
-        if output.len().saturating_add(value.len()) > LIMIT {
-            return Err("变量展开超过 16 MiB".into());
-        }
-        output.push_str(value);
-        remaining = rest;
-    }
-    output.push_str(remaining);
-    if output.len() > LIMIT {
-        return Err("字段超过 16 MiB".into());
-    }
-    Ok(output)
-}
+pub(crate) use recho_core::variables::render;
 fn header(headers: &mut String, name: &str, value: &str) -> Result<(), String> {
     if value.contains(['\r', '\n']) {
         return Err("请求头值不能含换行".into());
@@ -154,9 +124,84 @@ fn request_url(request: &Value, variables: &Map<String, Value>) -> Result<String
     Ok(url)
 }
 
+fn references(request: &Value) -> std::collections::BTreeSet<&str> {
+    let mut fields = vec![text(request, "url")];
+    if text(request, "kind") == "rawHTTP" {
+        fields.push(text(request, "body"));
+    } else {
+        fields.extend([
+            text(request, "headers"),
+            text(request, "collectionParameters"),
+            text(request, "bodyMIME"),
+        ]);
+        match text(request, "authorizationType") {
+            "Basic" | "Digest" | "API Key" => fields.extend([
+                text(request, "authorizationUser"),
+                text(request, "authorizationSecret"),
+            ]),
+            "Bearer" => fields.push(text(request, "authorizationSecret")),
+            _ => {}
+        }
+        match text(request, "bodyMode") {
+            "Multipart" | "表单 URL 编码" => {
+                for row in rows(request, "bodyFields")
+                    .iter()
+                    .filter(|row| row["enabled"] != false)
+                {
+                    fields.extend([text(row, "name"), text(row, "value")]);
+                }
+            }
+            "文件" => fields.push(text(request, "bodyFile")),
+            _ => fields.push(text(request, "body")),
+        }
+    }
+    fields
+        .into_iter()
+        .flat_map(recho_core::variables::keys)
+        .collect()
+}
+
+pub(crate) fn dependencies(document: &Value, mut request: Value, folder: Option<&str>) -> Value {
+    super::collection_settings::apply(document, &mut request, folder);
+    let variables = super::environments(document);
+    let mut report = json!({"resolved":[],"dynamic":[],"missing":[],"unknown":[],"sources":{}});
+    for key in references(&request) {
+        let category = if recho_core::variables::BUILTINS.contains(&key) {
+            "dynamic"
+        } else if variables.contains_key(key) {
+            let active = rows(document, "environments").iter().find(|env| {
+                env["id"] == document["activeEnvironmentID"]
+                    && rows(env, "variables")
+                        .iter()
+                        .any(|v| v["enabled"] != false && v["name"] == key)
+            });
+            report["sources"][key] = active.map_or(json!("global"), |env| env["name"].clone());
+            "resolved"
+        } else if key.starts_with('$') {
+            "unknown"
+        } else {
+            "missing"
+        };
+        report[category].as_array_mut().unwrap().push(json!(key));
+    }
+    report
+}
+
 pub(crate) fn payload(request: &Value, variables: &Map<String, Value>) -> Result<Value, String> {
     if request["bodyIncomplete"] == true {
         return Err("请补全捕获的请求正文".into());
+    }
+    let missing: Vec<_> = references(request)
+        .into_iter()
+        .filter(|key| {
+            !variables.contains_key(*key) && !recho_core::variables::BUILTINS.contains(key)
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "无法解析请求变量 {}，请检查环境变量或内置动态变量名称",
+            missing.join(", ")
+        ));
     }
     let field = |key| render(text(request, key), variables);
     let url = super::collection_settings::apply_parameters(

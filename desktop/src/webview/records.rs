@@ -65,6 +65,9 @@ pub(super) enum WorkspaceAction {
     ParseCurl {
         text: String,
     },
+    InspectVariables {
+        draft: Value,
+    },
     CopyCurl {
         draft: Value,
     },
@@ -545,6 +548,13 @@ pub(super) async fn workspace(
             let mut fields = json!({});
             composer::apply_curl(&mut fields, request_from_curl(text.trim())?);
             Ok(fields)
+        }
+        WorkspaceAction::InspectVariables { draft } => {
+            let document = composer_archive(engine).await?;
+            let mut report = composer::payload::dependencies(&document, draft, None);
+            report["temporary"] = json!(engine.last_request_variables());
+            report["builtins"] = json!(recho_core::variables::BUILTINS);
+            Ok(report)
         }
         WorkspaceAction::CopyCurl { mut draft } => {
             let document = composer_archive(engine).await?;

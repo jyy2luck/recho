@@ -831,6 +831,7 @@ struct ApiExecution {
 pub(crate) struct Engine {
     config: Config,
     mcp_enabled: AtomicBool,
+    last_request_variables: Mutex<Vec<String>>,
     mcp_tokens: Mutex<crate::mcp::AccessTokens>,
     authority: Authority,
     client_tls: Arc<rustls::ClientConfig>,
@@ -2126,6 +2127,9 @@ impl Engine {
                 ("POST", "/request") => {
                     let observer = request.extensions_mut().remove::<native::ComposerObserver>();
                     let input = self.read_json(&mut request).await?;
+                    if observer.is_none() && let Some(vars) = input["variables"].as_object() {
+                        *self.last_request_variables.lock().unwrap() = vars.keys().take(128).map(|name| name.chars().take(128).collect()).collect();
+                    }
                     let body = input
                         .get("body")
                         .map(|v| {
@@ -4262,6 +4266,7 @@ async fn start(config: Config) -> Result<Running> {
         settings,
         ui: crate::ui_bridge::UIBridge::new(),
         settings_change: tokio::sync::Mutex::new(()),
+        last_request_variables: Mutex::default(),
         reverse_listeners: tokio::sync::Mutex::new(BTreeMap::new()),
         requests: Arc::new(Semaphore::new(100)),
         tunnels: Arc::new(Semaphore::new(100)),

@@ -532,6 +532,15 @@ pub(super) struct ComposerObserver(
 );
 
 impl DesktopEngine {
+    pub fn last_request_variables(&self) -> Vec<String> {
+        self.running
+            .engine
+            .last_request_variables
+            .lock()
+            .unwrap()
+            .clone()
+    }
+
     pub fn composer_cookie_jar(
         &self,
         url: &str,

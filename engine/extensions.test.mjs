@@ -648,7 +648,8 @@ test('MCP HTTP shares tools, remains local and uncaptured, and works while captu
   assert.equal((await call('settings_get')).isError, false);
   const file = {name:'HTTP MCP',enabled:true,text:'http://http-mcp.test file://(http-mcp-response)'};
   assert.equal((await call('rule_workspace_create',{file})).isError,false);
-  const response = await call('http_request', { url: 'http://http-mcp.test/ok' });
+  const response = await call('http_request', { url: 'http://http-mcp.test/{{path}}', variables: {path: 'ok'}, headers: 'X-Request-ID: {{$uuid}}' });
+  assert.equal((await call('http_request', {url: 'http://http-mcp.test/{{path}}'})).isError, true);
   assert.equal(response.isError, false); assert.equal(JSON.parse(response.content[0].text).responseBody, 'http-mcp-response');
   assert.equal((await call('rule_workspace_create',{file:{...file,text:'* statusCode://204'}})).isError,true);
   assert.equal((await send({ jsonrpc: '2.0', id: 1, method: 'ping' }, { headers: { authorization: 'Bearer extensions-isolated-test' } })).status, 401);

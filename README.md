@@ -44,6 +44,14 @@ open app/build/release/recho.app
 
 默认数据目录在 Windows 上是 `%LOCALAPPDATA%\recho`，在 macOS 上是 `~/Library/Application Support/recho`。可用 `RECHO_DATA_DIR` 指定其他绝对路径，例如此前的 `recho-webview` 工作区。`RECHO_PROXY_PORT` 可指定端口，设置为 `0` 时由系统分配。
 
+## API 请求变量
+
+在请求编辑器点「请求变量」查看来源、缺失项和内置变量。集合请求中的 `{{name}}` 优先读取当前环境，再读取全局环境。设备标识可配置为固定值，登录凭证应由认证流程提供。
+
+URL、请求头和正文可使用 `{{$uuid}}` 或 `{{$guid}}` 生成 UUID v4。每次引用独立生成，包括生成 cURL 时。同一请求内需要复用同一值时，请使用普通变量。时间变量使用 UTC，`{{$timestamp}}` 为毫秒，`{{$timestampInSeconds}}` 为秒，另有 `{{$timestampISO}}`、`{{$date}}` 和 `{{$datetime}}`。测试数据可用 `{{$randomInt}}`（0–999）、`{{$randomBoolean}}` 和 `{{$randomEmail}}`。
+
+MCP 的 `http_request` 通过 `variables` 传入单次调用的字符串变量，不会写入环境。请求变量面板仅显示最近一次传入的变量名。MCP 创建或更新集合请求后，检查 `variablesReady`、`variables.missing` 和 `variables.unknown`。变量齐全仅表示引用可解析，凭证是否有效仍取决于服务端。
+
 ## 验证
 
 macOS 运行 `./scripts/check.sh`，Windows 运行 `./scripts/check.ps1`。完整检查还需要 Node.js、Python 3 和 OpenSSL。

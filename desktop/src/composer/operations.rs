@@ -20,7 +20,23 @@ pub(crate) fn apply_once(
             .map_err(|error| error.to_string());
     }
 
-    let (value, changed) = mutate(document, operation, args)?;
+    let (mut value, changed) = mutate(document, operation, args)?;
+    if matches!(
+        operation,
+        "collection_api_create"
+            | "collection_api_add"
+            | "collection_api_update"
+            | "collection_store_request"
+    ) {
+        let report = super::payload::dependencies(
+            document,
+            value["request"].clone(),
+            value["folder"].as_str(),
+        );
+        value["variablesReady"] =
+            json!(report["missing"] == json!([]) && report["unknown"] == json!([]));
+        value["variables"] = report;
+    }
     if changed {
         let result = serde_json::to_string(&value).map_err(|error| error.to_string())?;
         let completed = rows_mut(document, "completedUIOperations");
@@ -653,6 +669,38 @@ mod tests {
         assert_eq!(document["collections"][0]["folder"], "Another/我的集合");
         mutate(&mut document, "collection_delete", &json!({"id":"Another"})).unwrap();
         assert!(folders(&document).is_empty());
+    }
+
+    #[test]
+    fn mcp_reports_unresolved_names_without_materializing_variables() {
+        let mut document = json!({"collectionFolders":["API"],"collections":[],"environments":[{"id":"global","variables":[{"name":"host","value":"example.com"}]}]});
+        let args = json!({"collectionId":"API","request":{"url":"https://{{host}}/{{$uuid}}","headers":"guid: {{guid}}\nsession: {{session_id}}"}});
+        let (saved, _) = apply_once(&mut document, "one", "collection_api_add", &args).unwrap();
+        assert_eq!(saved["variables"]["missing"], json!(["guid", "session_id"]));
+        assert_eq!(saved["variables"]["dynamic"], json!(["$uuid"]));
+        assert_eq!(saved["variables"]["resolved"], json!(["host"]));
+        assert_eq!(saved["variablesReady"], false);
+        assert_eq!(
+            document["collections"][0]["request"]["url"],
+            args["request"]["url"]
+        );
+        let cmd = json!({"id":saved["id"]});
+        assert!(
+            mutate(&mut document, "collection_api_generate_curl", &cmd)
+                .unwrap_err()
+                .contains("guid, session_id")
+        );
+        let (updated, _) = apply_once(
+            &mut document,
+            "two",
+            "collection_api_update",
+            &json!({"id":saved["id"],"request":{"headers":"X-Request-ID: {{$uuid}}"}}),
+        )
+        .unwrap();
+        assert_eq!(updated["variablesReady"], true);
+        let (curl, _) = mutate(&mut document, "collection_api_generate_curl", &cmd).unwrap();
+        assert!(curl["command"].as_str().unwrap().contains("example.com/"));
+        assert!(!curl["command"].as_str().unwrap().contains("{{"));
     }
 
     #[test]

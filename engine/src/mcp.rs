@@ -787,6 +787,22 @@ fn tools() -> Value {
     let mut result:Vec<Value> = specs.into_iter().map(|(name, description, input, read, destructive)| json!({"name":name,"description":description,"inputSchema":input,"annotations":{"readOnlyHint":read,"destructiveHint":destructive,"idempotentHint":read,"openWorldHint":name == "http_request"}})).collect();
     result.extend(dynamic);
     let defaults = serde_json::to_value(crate::settings::Settings::default()).unwrap();
+    for tool in &mut result {
+        let usage = match tool["name"].as_str() {
+            Some("collection_api_add" | "collection_api_create" | "collection_api_update") => {
+                "Use {{name}} for persistent global/active environment variables. Check variables.missing and variables.unknown after saving. Reuse existing environment keys or report unresolved dependencies. Never persist secrets without permission."
+            }
+            Some("http_request") => {
+                "Use {{name}} with variables (string values scoped to this call and its scripts, never saved or inherited by collections)."
+            }
+            _ => continue,
+        };
+        tool["description"] = json!(format!(
+            "{}. {usage} URL, headers and body support dynamic values like {{{{$uuid}}}} for fresh request IDs. Built-ins: {}. $timestamp is milliseconds, dates UTC. Keep device IDs stable and obtain tokens/session IDs from authentication. Never invent credentials.",
+            tool["description"].as_str().unwrap(),
+            crate::variables::BUILTINS.join(", ")
+        ));
+    }
     for (prefix, description, kind) in SCOPED_SETTINGS {
         let properties = kind
             .fields()
@@ -1040,7 +1056,19 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             )
             .await
         }
-        "http_request" => api(directory, "POST", "/request", Some(args.clone())).await,
+        "http_request" => {
+            let mut request = args.clone();
+            let empty = serde_json::Map::new();
+            let variables = args["variables"].as_object().unwrap_or(&empty);
+            for field in ["url", "headers", "body"] {
+                if let Some(value) = args[field].as_str() {
+                    request[field] = Value::String(
+                        crate::variables::render(value, variables).map_err(Error::bad)?,
+                    );
+                }
+            }
+            api(directory, "POST", "/request", Some(request)).await
+        }
         "rules_list" => {
             let mut files = api(directory, "GET", "/rule-workspace", None).await?;
             files["values"] = api(directory, "GET", "/rules/values", None).await?["values"].clone();
