@@ -187,7 +187,8 @@ function initializeSettings({send, openCertificates, openPage, saveTheme, instal
     if (!status) return;
     const ready = status.port > 0;
     address.textContent = ready ? t`代理地址  ${status.host}:${status.port}` : t("正在启动引擎…");
-    portButton.disabled = copyAddress.disabled = copyHttpsAddress.disabled = !ready;
+    portButton.disabled = !ready;
+    copyAddress.disabled = copyHttpsAddress.disabled = !ready || status.port_conflict;
     systemProxy.textContent = status.system_proxy || status.system_proxy_pending ? t("恢复系统代理") : t("启用系统代理");
     systemProxy.disabled = proxyPending || !ready || !(status.running || status.system_proxy_pending || status.system_proxy);
     proxyState.textContent = status.system_proxy ? t("已启用") : status.system_proxy_pending ? t("等待恢复") : "";

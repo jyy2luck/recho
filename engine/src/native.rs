@@ -352,6 +352,7 @@ pub struct Snapshot {
     pub revision: u64,
     pub rows: Option<Vec<Row>>,
     pub running: bool,
+    pub port_conflict: bool,
     pub port: u16,
     pub intercept_tls: bool,
     pub intercept_tls_configured: bool,
@@ -725,6 +726,7 @@ impl DesktopEngine {
                     .collect()
             }),
             running: proxy.running,
+            port_conflict: proxy.listener.is_none(),
             port: proxy.port,
             intercept_tls: settings.ssl_enabled(),
             intercept_tls_configured: settings.intercept_tls_configured,
@@ -1428,6 +1430,42 @@ mod tests {
         engine.stop().await;
     }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn desktop_recovers_from_port_conflict_without_restart() {
+        for retry in [true, false] {
+            let profile = tempfile::tempdir().unwrap();
+            let occupied = Engine::bind_proxy(0, std::net::Ipv4Addr::UNSPECIFIED)
+                .await
+                .unwrap();
+            let port = occupied.local_addr().unwrap().port();
+            let engine = DesktopEngine::start(profile.path().into(), port)
+                .await
+                .unwrap();
+            let status = engine.status().await;
+            assert_eq!(status.port, port);
+            assert!(status.port_conflict && !status.running);
+            assert!(engine.configure(true, None).await.is_err());
+            assert!(engine.status().await.port_conflict);
+            if retry {
+                drop(occupied);
+                engine.configure(true, None).await.unwrap();
+            } else {
+                engine.set_port(0).await.unwrap();
+                assert_ne!(engine.status().await.port, port);
+                assert!(engine.set_port(port).await.is_err());
+            }
+            let status = engine.status().await;
+            assert!(status.running && !status.port_conflict);
+            tokio::net::TcpStream::connect(("127.0.0.1", status.port))
+                .await
+                .unwrap();
+            engine.configure(false, None).await.unwrap();
+            engine.set_port(0).await.unwrap();
+            assert!(!engine.status().await.running);
+            engine.stop().await;
+        }
+    }
 
     #[tokio::test]
     async fn desktop_uses_an_available_port_if_the_first_run_default_is_occupied() {

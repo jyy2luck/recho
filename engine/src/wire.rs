@@ -40,6 +40,7 @@ fn deserialize_binary<'de, D: serde::Deserializer<'de>>(
 pub struct Error {
     pub status: u16,
     pub message: String,
+    pub(crate) port_in_use: bool,
     pub(crate) missing_value: bool,
     pub(crate) script_failure: bool,
 }
@@ -49,6 +50,7 @@ impl Error {
         Self {
             status,
             message: message.to_string(),
+            port_in_use: false,
             missing_value: false,
             script_failure: false,
         }

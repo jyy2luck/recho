@@ -1981,7 +1981,7 @@ function updateActions() {
     'export-har': hasSelection && selected.every(row => !row.incognito),
     capture: status,
     port: status,
-    'copy-proxy': status,
+    'copy-proxy': status && !status.port_conflict,
     'system-proxy': status && (status.running || status.system_proxy_pending || status.system_proxy),
     'restore-proxy': status?.system_proxy_pending || status?.system_proxy,
     'history-delete': page === 'history' && hasSelection && !history.deleting,
@@ -2020,7 +2020,7 @@ statusProxy.onclick = event => {
       preferredHost = host;
       renderProxy();
     }, false, proxyAddress() === host + ':' + status.port ? '\ue5ca' : '']),
-    null, [t('复制代理地址'), () => copyText(proxyAddress())],
+    null, [t('复制代理地址'), () => copyText(proxyAddress()), status.port_conflict],
     [t('修改端口'), () => settings.openPort()], [t('代理设置'), () => settings.open('connection')],
   ]);
 };
@@ -2048,16 +2048,26 @@ statusMcp.onclick = event => {
   ]);
 };
 
+function portConflictText(port) {
+  return t`端口 ${port} 已被占用，请修改端口或关闭占用该端口的程序。`;
+}
+
 function renderProxy() {
   captures.setRunning(status.running);
   secondaryTraffic?.setRunning(status.running);
   const address = byId('address');
   address.textContent = t('代理地址  ') + proxyAddress();
   address.title = proxyAddress();
-  statusProxy.disabled = statusMcp.disabled = !status.port;
+  statusProxy.disabled = !status.port;
+  statusMcp.disabled = !status.port || status.port_conflict;
+  for (const id of ['port-conflict', 'change-conflict-port', 'retry-port']) byId(id).hidden = !status.port_conflict;
+  const conflict = byId('port-conflict');
+  conflict.textContent = status.port_conflict ? t`端口 ${status.port} 已被占用` : '';
+  conflict.title = status.port_conflict ? portConflictText(status.port) : '';
+  statusProxy.toggleAttribute('data-conflict', status.port_conflict);
   statusProxy.textContent = proxyAddress();
   statusProxy.dataset.running = status.running;
-  statusProxy.title = (status.running ? t('抓包运行中') : t('抓包已停止')) + (status.system_proxy ? t(' · 系统代理已开启') : t(' · 系统代理已关闭'));
+  statusProxy.title = conflict.title || (status.running ? t('抓包运行中') : t('抓包已停止')) + (status.system_proxy ? t(' · 系统代理已开启') : t(' · 系统代理已关闭'));
   statusMcp.dataset.running = status.mcp_enabled;
   statusMcp.title = status.mcp_enabled ? t('MCP 服务运行中') : t('MCP 服务已暂停');
   address.dataset.running = status.running;
@@ -2296,7 +2306,8 @@ function action(name, value, target, event) {
     case 'inspector': return setInspector(!inspectorVisible);
     case 'connection': return settings.open('connection');
     case 'port': return settings.openPort();
-    case 'copy-proxy': return copyText(status && proxyAddress());
+    case 'retry-port': if (status?.port_conflict) send({type: 'capture', running: true}); return;
+    case 'copy-proxy': if (status && !status.port_conflict) copyText(proxyAddress()); return;
     case 'capture': if (status) send({ type: 'capture', running: !status.running }); return;
     case 'cancel-repeat': return send({type: 'cancel_repeat'});
     case 'system-proxy': if (status) send({ type: 'system_proxy', enabled: !status.system_proxy && !status.system_proxy_pending }); return;
@@ -2611,6 +2622,12 @@ historyRetention.addEventListener('change', event => {
 window.rechoReceive = message => {
   if (typeof message.error === 'string') message.error = t(message.error);
   if (typeof message.notice === 'string') message.notice = t(message.notice);
+  const conflict = message.type === 'error' && message.request == null &&
+    /^Proxy port ([0-9]+) is already in use$/.exec(message.message);
+  if (conflict) {
+    // The port dialog owns failed edits. The status bar follows the active listener.
+    return settings.receive({...message, message: portConflictText(conflict[1])});
+  }
   if (typeof message.message === 'string' && ['notice', 'error', 'close_failed', 'reset_failed'].includes(message.type)) {
     message.message = t(message.message);
   }

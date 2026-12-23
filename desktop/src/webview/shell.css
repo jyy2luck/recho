@@ -632,7 +632,11 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 #workspace-page h2 { font-size: 15px; margin: 0 0 8px; }
 #status-bar { position: relative; display: flex; align-items: center; gap: 6px; min-height: 33px; padding: 3px 26px 3px 8px; background: var(--chrome); border-top: 1px solid var(--line); }
 .breakpoint-status { color: var(--focus); }
-#status-bar button { padding: 1px 5px; }
+#status-bar button { padding: 1px 5px; white-space: nowrap; }
+#change-conflict-port, #retry-port { flex: none; }
+#status-tools #status-proxy[data-conflict]::before { background: var(--danger); }
+#status-bar:has(#port-conflict:not([hidden])) #status-tools { flex-shrink: 1; min-width: 0; }
+#status-proxy[data-conflict] { overflow: hidden; text-overflow: ellipsis; min-width: 24px; }
 #status-tools { display: flex; align-items: center; flex: none; }
 #status-tools button:not(:hover, :active, [aria-expanded="true"]) { background: transparent; border-color: transparent; }
 #status-tools button[aria-expanded="true"] { background: var(--selected); }
@@ -641,7 +645,7 @@ i { font: normal 19px Material Icons; line-height: 1; display: inline-block; ver
 #status-tools [data-running="true"]::before { background: var(--success); }
 #status-ca[data-untrusted] i { color: var(--danger); }
 #status-bar > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#error { color: var(--danger); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#port-conflict, #error { color: var(--danger); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 dialog { max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); overflow: hidden; }
 .resize-grip {
   position: absolute; bottom: 2px; right: 2px; z-index: 1;

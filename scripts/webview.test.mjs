@@ -2,6 +2,26 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {Script} from 'node:vm';
+import {runInNewContext} from './webview-context.mjs';
+
+test('failed port edits stay in settings and never leave a dismissible error', () => {
+  const source = readFileSync(new URL('../desktop/src/webview/shell.js', import.meta.url), 'utf8');
+  const receive = source.slice(source.indexOf('window.rechoReceive ='), source.indexOf('\nupdateClearTitle();', source.indexOf('window.rechoReceive =')));
+  const messages = [];
+  const errors = [];
+  const window = {};
+  const ignored = {receive() {}};
+  runInNewContext(source.slice(source.indexOf('function portConflictText'), source.indexOf('function renderProxy()')) + receive, {
+    window, settings: {receive: event => messages.push(event.message)}, certificates: ignored, mcp: ignored,
+    history: {}, status: {}, updateActions() {}, report: message => errors.push(message),
+  });
+  for (const port of [9090, 8989]) {
+    window.rechoReceive({type: 'error', message: 'Proxy port ' + port + ' is already in use'});
+    assert.ok(messages.at(-1).includes('端口 ' + port + ' 已被占用'));
+  }
+  window.rechoReceive({type: 'error', message: 'disk full'});
+  assert.deepEqual(errors, ['disk full']);
+});
 
 test('workbench scripts parse together in WebView load order', () => {
   const root = new URL('../desktop/src/', import.meta.url);

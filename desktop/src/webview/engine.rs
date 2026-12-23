@@ -325,6 +325,7 @@ fn deserialize_phase<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Phase
 #[derive(Clone, PartialEq, Serialize)]
 pub(super) struct Status {
     running: bool,
+    port_conflict: bool,
     port: u16,
     host: Ipv4Addr,
     hosts: Vec<Ipv4Addr>,
@@ -1379,6 +1380,7 @@ async fn run(
         }
         let current_status = Status {
             running: status.running,
+            port_conflict: status.port_conflict,
             port: status.port,
             host: addresses.0,
             hosts: addresses.1.clone(),
@@ -1480,16 +1482,21 @@ async fn set_port(
     port: u16,
 ) -> Result<u16, String> {
     let status = engine.status().await;
-    if status.port == port {
+    if status.port == port && !status.port_conflict {
         return Ok(port);
     }
+    let recovering = status.port_conflict;
     let enabled = system_proxy.active();
     if system_proxy.pending() {
         system_proxy.restore(engine).await?;
     }
     let result = engine.set_port(port).await;
     let status = engine.status().await;
-    if enabled && status.running {
+    if recovering && status.running {
+        system_proxy
+            .enable_automatically(engine, status.port)
+            .await?;
+    } else if enabled && status.running {
         let restored = system_proxy.set(engine, true, status.port).await;
         if let (Err(change), Err(restore)) = (&result, &restored) {
             return Err(format!("{change}。重新启用系统代理失败：{restore}"));

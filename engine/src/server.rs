@@ -861,13 +861,18 @@ impl Engine {
             let mut proxy = self.proxy.lock().await;
             let port = input["port"].as_u64().map(|port| port as u16);
             let selected_port = port.unwrap_or(proxy.port);
-            let running = input["running"].as_bool().unwrap_or(proxy.running);
+            // A paused proxy retains its listener. Only a failed startup needs to rebind.
+            let unbound = proxy.listener.is_none();
+            let running = input["running"]
+                .as_bool()
+                .unwrap_or(proxy.running || (unbound && port.is_some()));
             let intercept = input["interceptTLS"].as_bool();
-            let prepared = if selected_port != proxy.port {
-                Some(Self::bind_proxy(selected_port, self.config.proxy_host).await?)
-            } else {
-                None
-            };
+            let prepared =
+                if selected_port != proxy.port || (unbound && (running || port.is_some())) {
+                    Some(Self::bind_proxy(selected_port, self.config.proxy_host).await?)
+                } else {
+                    None
+                };
             let actual_port = prepared
                 .as_ref()
                 .map(|listener| listener.local_addr())
@@ -1106,6 +1111,13 @@ impl Engine {
     }
     async fn bind_proxy(port: u16, host: std::net::Ipv4Addr) -> Result<TcpListener> {
         let failure = |error: std::io::Error| {
+            if error.kind() == std::io::ErrorKind::AddrInUse {
+                eprintln!("Cannot listen on proxy address {host}:{port}: {error}");
+                return Error {
+                    port_in_use: true,
+                    ..Error::new(503, format!("Proxy port {port} is already in use"))
+                };
+            }
             Error::new(
                 503,
                 format!("Cannot listen on proxy address {host}:{port}: {error}"),
@@ -1180,10 +1192,7 @@ impl Engine {
                     .await
                     .is_ok_and(|result| result.is_ok())
                     {
-                        return Err(Error::new(
-                            503,
-                            format!("Proxy port {port} is already in use on {host}"),
-                        ));
+                        return Err(failure(std::io::ErrorKind::AddrInUse.into()));
                     }
                 }
             } else {
@@ -4219,11 +4228,15 @@ async fn start(config: Config) -> Result<Running> {
     });
     let listener = match Engine::bind_proxy(port, config.proxy_host).await {
         Err(_) if fresh_desktop && configured_port.is_none() => {
-            Engine::bind_proxy(0, config.proxy_host).await?
+            Some(Engine::bind_proxy(0, config.proxy_host).await?)
         }
-        result => result?,
+        Err(error) if config.desktop_captures && port != 0 && error.port_in_use => None,
+        result => Some(result?),
     };
-    let proxy_port = listener.local_addr()?.port();
+    let proxy_port = match &listener {
+        Some(listener) => listener.local_addr()?.port(),
+        None => port,
+    };
     if fresh_desktop {
         settings.initialize_desktop_defaults(if configured_port.is_none() {
             proxy_port
@@ -4297,8 +4310,10 @@ async fn start(config: Config) -> Result<Running> {
         &json!({"url":format!("http://127.0.0.1:{control_port}"),"token":engine.config.token}),
     )?;
     crate::storage::atomic_write(&descriptor, &owned_descriptor)?;
-    engine.activate_proxy(&mut proxy, listener, proxy_port);
-    proxy.running = true;
+    if let Some(listener) = listener {
+        engine.activate_proxy(&mut proxy, listener, proxy_port);
+        proxy.running = true;
+    }
     proxy.cancel = engine.shutdown.child_token();
     drop(proxy);
     engine.activate_reverse(&initial_settings, prepared).await;
