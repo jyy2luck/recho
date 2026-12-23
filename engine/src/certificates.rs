@@ -18,7 +18,6 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -37,8 +36,6 @@ pub struct Authority {
     pub ca_path: PathBuf,
     issuer: Certificate,
     key: KeyPair,
-    local_trust: Mutex<Option<(Instant, bool)>>,
-    root: CertificateDer<'static>,
     cache: Mutex<BTreeMap<String, Arc<ServerConfig>>>,
 }
 
@@ -95,10 +92,6 @@ impl PublicCertificate {
 }
 
 impl Authority {
-    pub(crate) fn root_der(&self) -> &[u8] {
-        self.root.as_ref()
-    }
-
     pub fn info(&self) -> Result<serde_json::Value> {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         let certificate = PublicCertificate::read(&self.ca_path)?;
@@ -159,30 +152,10 @@ impl Authority {
             ca_path,
             issuer,
             key,
-            local_trust: Mutex::new(None),
-            root: ca_der,
             cache: Mutex::new(BTreeMap::new()),
         })
     }
 
-    pub async fn locally_trusted(&self) -> bool {
-        let mut trust = self.local_trust.lock().await;
-        if let Some((checked, trusted)) = *trust {
-            if checked.elapsed() < Duration::from_secs(3) {
-                return trusted;
-            }
-        }
-        let root = self.root.clone();
-        let trusted = tokio::task::spawn_blocking(move || {
-            rustls_native_certs::load_native_certs()
-                .certs
-                .contains(&root)
-        })
-        .await
-        .unwrap_or(false);
-        *trust = Some((Instant::now(), trusted));
-        trusted
-    }
     pub async fn certificate(&self, host: &str) -> Result<Arc<ServerConfig>> {
         let host = host.trim_matches(['[', ']']);
         let is_ip = host.parse::<IpAddr>().is_ok();

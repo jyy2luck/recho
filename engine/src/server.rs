@@ -7,7 +7,7 @@ use std::{
     env,
     future::Future,
     hash::{DefaultHasher, Hash, Hasher},
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     path::PathBuf,
     pin::Pin,
     sync::{
@@ -812,9 +812,6 @@ struct Proxy {
     listener: Option<JoinHandle<()>>,
 }
 
-#[derive(Clone, Copy)]
-struct LocalTlsClient;
-
 struct ApiExecution {
     python_script: String,
     shared: Value,
@@ -831,53 +828,11 @@ struct ApiExecution {
     observer: Option<native::ComposerObserver>,
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-struct VerifiedTlsPeers {
-    #[serde(skip)]
-    path: PathBuf,
-    ca: String,
-    peers: BTreeMap<IpAddr, String>,
-}
-
-impl VerifiedTlsPeers {
-    const LIMIT: usize = 256;
-
-    fn open(authority: &Authority) -> Self {
-        let path = authority.ca_path.with_file_name("verified-tls-peers.json");
-        let ca = base64::engine::general_purpose::STANDARD.encode(authority.root_der());
-        let stored = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<Self>(&bytes).map_err(Error::from),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Self {
-                    path,
-                    ca,
-                    peers: BTreeMap::new(),
-                };
-            }
-            Err(error) => Err(error.into()),
-        };
-        let peers = match stored {
-            Ok(stored) if stored.ca == ca && stored.peers.len() <= Self::LIMIT => stored.peers,
-            Ok(_) => BTreeMap::new(),
-            Err(error) => {
-                eprintln!("Could not load verified TLS clients: {error}");
-                BTreeMap::new()
-            }
-        };
-        Self { path, ca, peers }
-    }
-
-    fn save(&self) -> Result<()> {
-        crate::storage::atomic_write(&self.path, &serde_json::to_vec(self)?)
-    }
-}
-
 pub(crate) struct Engine {
     config: Config,
     mcp_enabled: AtomicBool,
     mcp_tokens: Mutex<crate::mcp::AccessTokens>,
     authority: Authority,
-    verified_tls_peers: Mutex<VerifiedTlsPeers>,
     client_tls: Arc<rustls::ClientConfig>,
     client_roots: rustls::RootCertStore,
     composer_cookies: Mutex<std::collections::HashMap<url::Origin, cookie_store::CookieStore>>,
@@ -1456,9 +1411,8 @@ impl Engine {
                                 Some(local) if !control => crate::application::identify(peer, local).await,
                                 _ => None,
                             };
-                            let local_peer = peer.ip().is_loopback() || local.is_some_and(|local| peer.ip() == local.ip()) || application.is_some();
                             let protocol = if secure_proxy { "HTTPS" } else { "HTTP" };
-                            engine.serve(socket, control, (!control).then_some((peer.ip(), local_peer)), (!control).then(|| CaptureConnection::new(peer, protocol)), None, None, cancel, application).await;
+                            engine.serve(socket, control, (!control).then_some(peer.ip()), (!control).then(|| CaptureConnection::new(peer, protocol)), None, None, cancel, application).await;
                         });
                     }
                     Err(error) => { eprintln!("Local listener failed: {error}"); break; }
@@ -1508,7 +1462,7 @@ impl Engine {
         self: Arc<Self>,
         socket: BoxIo,
         control: bool,
-        proxy_peer: Option<(std::net::IpAddr, bool)>,
+        proxy_peer: Option<std::net::IpAddr>,
         connection: Option<CaptureConnection>,
         target: Option<url::Url>,
         reverse: Option<bool>,
@@ -1537,9 +1491,6 @@ impl Engine {
                         client_version,
                     });
                 }
-                if proxy_peer.is_some_and(|(_, local)| local) {
-                    request.extensions_mut().insert(LocalTlsClient);
-                }
                 let engine = self.clone();
                 let target = target.clone();
                 let cancel = service_cancel.clone();
@@ -1548,7 +1499,7 @@ impl Engine {
                 async move {
                     let response = if control {
                         engine.control(request).await
-                    } else if let Some((peer, _)) = proxy_peer {
+                    } else if let Some(peer) = proxy_peer {
                         let local_uri =
                             request.uri().scheme().is_none()
                                 || (request.uri().host().is_some_and(|host| {
@@ -2398,14 +2349,6 @@ impl Engine {
         cancel: CancellationToken,
         application: Option<crate::application::Application>,
     ) -> Reply {
-        if target.as_ref().is_some_and(|target| {
-            target.scheme() == "https"
-                && target.host_str().is_some_and(crate::identity::is_ca_host)
-                && target.port_or_known_default() == Some(443)
-        }) && reverse.is_none()
-        {
-            return self.verify_ca(&request).unwrap_or_else(error_reply);
-        }
         if target.is_none()
             && reverse.is_none()
             && request.method() != hyper::Method::CONNECT
@@ -2517,38 +2460,6 @@ impl Engine {
             } else {
                 Bytes::from(certificate.der)
             }))
-            .unwrap())
-    }
-    fn verify_ca(&self, request: &Request<Incoming>) -> Result<Reply> {
-        if request.method() != hyper::Method::GET
-            || request.uri().path_and_query().map(|value| value.as_str())
-                != Some(crate::identity::CA_VERIFY_PATH)
-        {
-            return Err(Error::new(404, "Certificate verification page not found"));
-        }
-        let peer = request
-            .extensions()
-            .get::<std::net::IpAddr>()
-            .copied()
-            .ok_or_else(|| Error::new(400, "Cannot identify certificate verification client"))?;
-        let mut verified = self.verified_tls_peers.lock().unwrap();
-        // shortcut: trust follows the source IP, use device identity once pairing is available.
-        if verified.peers.len() >= VerifiedTlsPeers::LIMIT && !verified.peers.contains_key(&peer) {
-            return Err(Error::new(503, "Too many verified TLS clients"));
-        }
-        let mut next = verified.clone();
-        next.peers.insert(peer, uuid::Uuid::new_v4().to_string());
-        next.save()?;
-        *verified = next;
-        let message = if self.settings.snapshot().ssl_enabled() {
-            "CA 验证成功。Recho 已保存此设备的验证状态，重启后仍会按 SSL 配置解密流量。"
-        } else {
-            "CA 验证成功。请在 Recho 的 SSL 配置中开启 SSL 代理。"
-        };
-        Ok(Response::builder()
-            .header("content-type", "text/plain; charset=utf-8")
-            .header("cache-control", "no-store")
-            .body(full(Bytes::from_static(message.as_bytes())))
             .unwrap())
     }
     async fn websocket_proxy(
@@ -4015,68 +3926,18 @@ impl Engine {
             first_stream_id: stream.id.map_or(1, |id| id + 1),
             ..stream.connection
         });
-        let client_ip = connection.map(|connection| connection.client.ip());
-        let local_client = request.extensions().get::<LocalTlsClient>().is_some();
-        if crate::identity::is_ca_host(host) && port == 443 {
-            let certificate = self.authority.certificate(host).await?;
-            let upgraded = hyper::upgrade::on(&mut request);
-            let engine = self.clone();
-            self.tasks.spawn(async move {
-                let _permit = permit;
-                let operation = async {
-                    let socket = TokioIo::new(upgraded.await.map_err(Error::upstream)?);
-                    let secure = tokio::time::timeout(
-                        engine.config.timeout,
-                        TlsAcceptor::from(certificate).accept(socket),
-                    )
-                    .await
-                    .map_err(|_| Error::new(504, "Client TLS handshake timed out"))??;
-                    engine
-                        .serve(
-                            Box::new(secure),
-                            false,
-                            None,
-                            connection,
-                            Some(target),
-                            None,
-                            cancel.clone(),
-                            application,
-                        )
-                        .await;
-                    Ok::<_, Error>(())
-                };
-                tokio::select! { _ = cancel.cancelled() => {}, _ = operation => {} }
-            });
-            return Ok(Response::new(full(Bytes::new())));
-        }
         let policy = self
             .gateway_policy(&settings, &target, true, "CONNECT", false)
             .await;
         let tls_enabled = settings.ssl_enabled();
         let ssl_matches = settings.intercept(host, port);
-        let mut verification = None;
-        let mut intercept = false;
-        if tls_enabled && ssl_matches && !policy.bypass && !policy.block_request {
-            if let Some(peer) = client_ip {
-                verification = self
-                    .verified_tls_peers
-                    .lock()
-                    .unwrap()
-                    .peers
-                    .get(&peer)
-                    .cloned();
-                intercept = verification.is_some()
-                    || (local_client && self.authority.locally_trusted().await);
-            }
-        }
+        let intercept = tls_enabled && ssl_matches && !policy.bypass && !policy.block_request;
         let tunnel_notice = if !tls_enabled {
             "[Encrypted tunnel; HTTPS decryption is disabled. Enable SSL proxying in Debug > SSL Configuration. CONNECT 200 only confirms tunnel establishment.]"
         } else if policy.bypass {
             "[Encrypted tunnel; bypassed by gateway policy. CONNECT 200 only confirms tunnel establishment.]"
-        } else if !ssl_matches {
-            "[Encrypted tunnel; bypassed by the active SSL policy. Review Debug > SSL Proxy. CONNECT 200 only confirms tunnel establishment.]"
         } else {
-            "[Encrypted tunnel; this device has not verified trust in the Recho CA. Open the certificate setup to verify trust. CONNECT 200 only confirms tunnel establishment.]"
+            "[Encrypted tunnel; bypassed by the active SSL policy. CONNECT 200 only confirms tunnel establishment.]"
         };
         let mut recording = Recording::new_hidden_for_application(
             self.history.clone(),
@@ -4171,17 +4032,6 @@ impl Engine {
                 let socket = TokioIo::new(upgraded);
                 if let Some(certificate) = certificate {
                     let handshake = tokio::time::timeout(engine.config.timeout, TlsAcceptor::from(certificate).accept(socket)).await.map_err(|_| Error::new(504, "Client TLS handshake timed out"))?;
-                    if let (Err(error), Some(peer), Some(verification)) = (&handshake, client_ip, verification) {
-                        if matches!(error.get_ref().and_then(|source| source.downcast_ref::<rustls::Error>()), Some(rustls::Error::AlertReceived(rustls::AlertDescription::UnknownCA))) {
-                            let mut verified = engine.verified_tls_peers.lock().unwrap();
-                            if verified.peers.get(&peer) == Some(&verification) {
-                                verified.peers.remove(&peer);
-                                if let Err(error) = verified.save() {
-                                    eprintln!("Could not save removal of verified TLS client: {error}");
-                                }
-                            }
-                        }
-                    }
                     let secure = handshake?;
                     recording.session.status = 200;
                     recording.session.tls_decrypted = Some(true);
@@ -4378,7 +4228,6 @@ async fn start(config: Config) -> Result<Running> {
         })?;
     }
     let authority = Authority::open(&config.directory).await?;
-    let verified_tls_peers = Mutex::new(VerifiedTlsPeers::open(&authority));
     let history = Arc::new(Mutex::new(History::open(
         &config.directory,
         config.sessions,
@@ -4405,7 +4254,6 @@ async fn start(config: Config) -> Result<Running> {
         }),
         config,
         authority,
-        verified_tls_peers,
         client_tls,
         client_roots,
         composer_cookies: Mutex::new(Default::default()),

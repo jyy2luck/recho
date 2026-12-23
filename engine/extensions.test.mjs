@@ -60,6 +60,8 @@ test('network conditions apply to matching proxy connections and persist', async
   const denied = await send(engine, target);
   assert.equal(denied.status, 502);
   assert.match((await denied.json()).error, /模拟离线/);
+  // Exercise the encrypted tunnel path, where offline simulation rejects CONNECT itself.
+  assert.equal((await api('/proxy', 'POST', {interceptTLS: false})).status, 200);
   const tunnelStatus = await new Promise((resolve, reject) => {
     const request = http.request('http://127.0.0.1:' + engine.proxyPort, {
       method: 'CONNECT', path: target, headers: { host: target }, agent: false,

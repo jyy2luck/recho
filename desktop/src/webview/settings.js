@@ -568,7 +568,7 @@ function initializeCertificates({send, copyText}) {
       : t('将 iOS 设备与电脑连到同一网络，在 Wi-Fi 详情中选择「配置代理 → 手动」。'));
     if (network?.lan && status?.port) section.append(value(android ? t('主机') : t('服务器'), network.lan), value(t('端口'), String(status.port)));
     const hasDownload = Boolean(network?.lan && network.download);
-    const install = step(t('第 1 步 · 安装 CA 证书'), !hasDownload
+    const install = step(t('安装 CA 证书'), !hasDownload
       ? t('将手机与电脑连接到同一局域网后，即可扫码下载 CA 证书。')
       : status?.running ? t('保存代理设置后，用手机扫描安装二维码下载 CA 证书。')
       : t('启动调试并保存代理设置后，用手机扫描二维码下载 CA 证书。'));
@@ -600,18 +600,6 @@ function initializeCertificates({send, copyText}) {
     update();
     address.append(toggle);
     section.append(address, qr);
-  }
-  function verify(mobile = true) {
-    if (!network?.verify || !status?.running || (mobile && !network.lan)) return;
-    if (!mobile) {
-      step(t('验证 CA 信任'), t('安装并信任 CA 后，从使用该信任库的应用通过 Recho 代理访问此地址。验证状态在重启后保留。'), value(t('验证地址'), network.verify.url));
-      return;
-    }
-    const activation = status.intercept_tls === false
-      ? t('验证状态在重启后保留。当前 SSL 代理已关闭，请在 SSL 配置中开启。')
-      : t('验证成功后，Recho 会按 SSL 配置解密此设备的流量，重启后仍然有效。');
-    const section = step(t('第 2 步 · 验证 CA 证书'), t`安装并信任 CA 后，用手机扫描验证二维码。${activation}`);
-    appendQr(section, 'verify', t('验证'), t('验证地址'));
   }
   function androidUsb() {
     const section = step(t('通过 USB 发送证书'), t('用 USB 连接手机，开启 USB 调试，并在手机上批准调试授权。'),
@@ -678,9 +666,8 @@ function initializeCertificates({send, copyText}) {
           const guide = t('在 Android 设置中打开「安全 → 加密与凭据 → 安装证书 → CA 证书」，选择下载或发送到手机的证书。');
           if (usb) {
             androidUsb();
-            step(t('第 1 步 · 安装 CA 证书'), guide);
+            step(t('安装 CA 证书'), guide);
           } else wifi(true).append(make('p', guide));
-          verify();
           installationTabs(t('Android 证书安装方式'), Number(usb), [
             [t('Wi-Fi 下载'), () => { usb = false; visibleQr = 'download'; request('network'); }],
             ['USB / ADB', () => { usb = true; request('android_devices'); }],
@@ -693,14 +680,12 @@ function initializeCertificates({send, copyText}) {
             make('p', t('打开「设置 → 通用 → 关于本机 → 证书信任设置」，为 Recho CA 启用完全信任。')),
             controls(formats[0]),
           );
-          verify();
           break;
         case 'firefox':
           step(t('导出 CA 证书'), t('将 Recho CA 导入 Firefox 的证书颁发机构列表。'), controls(formats[0]));
           step(t('在 Firefox 中导入'), t('打开「设置 → 隐私与安全 → 证书 → 查看证书 → 证书颁发机构 → 导入」，选择导出的 .crt。'),
             value(t('设置地址'), 'about:preferences#privacy'));
           step(t('信任网站证书'), t('勾选「信任此 CA 来标识网站」，然后保存。'));
-          verify(false);
           break;
         case 'magisk':
           step(t('下载模块'), t('模块包含此 Recho 实例的公开 CA，适用于 Android 7–13 Magisk 设备。'),
@@ -708,7 +693,7 @@ function initializeCertificates({send, copyText}) {
           if (certificate?.android_name) content.append(value(t('证书文件'), certificate.android_name));
           step(t('在 Magisk 中安装'), t('在设备上打开「模块 → 从本地安装」，选择导出的 ZIP，安装完成后重启设备。'));
           break;
-        case 'java': java(); verify(false); break;
+        case 'java': java(); break;
       }
       const trusted = certificate?.trusted === true;
       footer.append(controls([previous ? t('返回') : setup && !trusted ? t('稍后安装') : t('完成'), () => finish()]));

@@ -85,11 +85,6 @@ function httpsThroughProxy(proxy = engine, trustedCA = ca, localAddress) {
   return tlsGet(`127.0.0.1:${secureOrigin.address().port}`, '/secure', { host: '127.0.0.1', ca: trustedCA }, proxy, localAddress);
 }
 
-async function verifyCA(proxy = engine, trustedCA = ca, localAddress) {
-  const response = await tlsGet('cert.recho:443', '/verify', { servername: 'cert.recho', ca: trustedCA }, proxy, localAddress);
-  assert.match(response, /^HTTP\/1\.1 200[\s\S]*CA 验证成功/);
-}
-
 before(async () => {
   directory = await mkdtemp(path.join(os.tmpdir(), 'recho-engine-test-'));
   const authority = await createCertificateAuthority(directory);
@@ -508,7 +503,6 @@ test('SSL interception reports ignored certificate errors and can reject them', 
     return JSON.parse(result.body);
   };
   const trustedCA = await readFile(proxy.caPath);
-  await verifyCA(proxy, trustedCA);
   assert.match(await httpsThroughProxy(proxy, trustedCA), /local TLS payload/);
   const latest = async () => (await control('/state')).sessions.find(item => item.url.endsWith('/secure'));
   const allowed = await latest();
@@ -549,7 +543,6 @@ test('request breakpoints may wait longer than network idle timeouts in composer
   await localAPI('/rule-files', 'PUT', {enabled:true, expected:{enabled:true,files:[]}, files:[{name:'pause',enabled:true,text:url + ' breakpoint://request'}]});
   await localAPI('/proxy', 'POST', { interceptTLS: true });
   const trustedCA = await readFile(paused.caPath);
-  await verifyCA(paused, trustedCA);
   for (const source of ['composer', 'tls']) {
     const reply = source === 'composer' ? localAPI('/request', 'POST', { url }) : httpsThroughProxy(paused, trustedCA);
     reply.catch(() => {});
@@ -646,7 +639,8 @@ test('previews disclose truncation and binary bodies while forwarding the full r
   assert.match((await api('/state')).value.sessions[0].responseBody, /Binary body: 4 bytes/);
 });
 
-test('CONNECT transports actual TLS without decrypting its payload by default', async () => {
+test('CONNECT transports actual TLS without decrypting when disabled', async () => {
+  await api('/proxy', 'POST', { interceptTLS: false });
   assert.match(await httpsThroughProxy(), /local TLS payload/);
   const session = (await api('/state')).value.sessions.find(item => item.method === 'CONNECT');
   assert.equal(session.status, 200);
@@ -695,11 +689,11 @@ test('the shared proxy port accepts TLS for HTTP forwarding and CONNECT', async 
   assert.match(Buffer.concat(chunks).toString(), /^HTTP\/1\.1 200[\s\S]*local TLS payload/);
 });
 
-test('a verified peer is decrypted automatically while another peer stays tunneled', async () => {
+test('SSL proxy decrypts across client addresses without pairing', async () => {
   const invalid = await request({ host: '127.0.0.1', port: engine.proxyPort, path: 'http://cert.recho/verify' });
   assert.equal(invalid.status, 404);
-  await assert.rejects(verifyCA(engine, null));
-  await verifyCA();
+  await api('/proxy', 'POST', { interceptTLS: true });
+  await assert.rejects(httpsThroughProxy(engine, null));
   assert.match(await httpsThroughProxy(), /local TLS payload/);
   const lan = Object.values(os.networkInterfaces()).flat().find(item => item.family === 'IPv4' && !item.internal);
   const otherPeer = process.platform === 'darwin' ? lan?.address : '127.0.0.2';
@@ -708,14 +702,14 @@ test('a verified peer is decrypted automatically while another peer stays tunnel
     assert.match(await httpsThroughProxy(otherProxy, ca, otherPeer), /local TLS payload/);
   }
   const sessions = (await api('/state')).value.sessions;
-  const decrypted = sessions.find(item => item.url === `https://127.0.0.1:${secureOrigin.address().port}/secure`);
+  const decrypted = sessions.find(item => item.clientIP === '127.0.0.1' && item.url === `https://127.0.0.1:${secureOrigin.address().port}/secure`);
   assert.ok(decrypted);
   assert.equal(decrypted.tls, true);
   assert.equal(decrypted.clientIP, '127.0.0.1');
   assert.equal(decrypted.status, 200);
   assert.equal(decrypted.responseBody, 'local TLS payload');
   assert.ok(sessions.some(item => item.method === 'CONNECT' && item.clientIP === '127.0.0.1' && item.tlsDecrypted === true));
-  if (otherPeer) assert.ok(sessions.some(item => item.method === 'CONNECT' && item.clientIP === otherPeer && item.tlsDecrypted === false));
+  if (otherPeer) assert.ok(sessions.some(item => item.method === 'CONNECT' && item.clientIP === otherPeer && item.tlsDecrypted === true));
   if (process.platform === 'darwin') assert.equal(decrypted.application.pid, process.pid);
   await api('/proxy', 'POST', { interceptTLS: false });
 });
@@ -867,7 +861,6 @@ test('hosts file routes CONNECT and decrypted HTTPS while verifying the original
   const lines = [hostname, wrong].map(name => name + ' host://127.0.0.1:' + port);
   await hostsFile(t, lines);
   const original = (await api('/state')).value.interceptTLS;
-  await verifyCA();
   t.after(() => api('/proxy', 'POST', { interceptTLS: original }));
   async function get(host) {
     const raw = await tunnel(host + ':9443');
@@ -1155,7 +1148,7 @@ test('selected proxy ports persist while explicit environment ports take precede
   assert.equal(local.proxyPort, selectedPort);
 });
 
-test('SSL settings and CA verification survive engine restarts', async t => {
+test('SSL settings survive engine restarts', async t => {
   const isolated = await mkdtemp(path.join(directory, 'tls-preference-'));
   const authority = await createCertificateAuthority(isolated);
   const localCA = await readFile(authority.caPath);
@@ -1171,7 +1164,6 @@ test('SSL settings and CA verification survive engine restarts', async t => {
   assert.equal((await localAPI('/proxy', 'POST', { interceptTLS: 'yes' })).status, 400);
   assert.equal((await localAPI('/state')).value.interceptTLS, true);
   assert.equal(JSON.parse(await readFile(path.join(isolated, 'settings.json'))).interceptTLS, true);
-  await verifyCA(local, localCA);
   assert.equal((await localAPI('/proxy', 'POST', { running: false })).value.running, false);
   assert.equal((await localAPI('/proxy', 'POST', { running: true })).value.running, true);
   assert.match(await httpsThroughProxy(local, localCA), /local TLS payload/);
@@ -1181,16 +1173,7 @@ test('SSL settings and CA verification survive engine restarts', async t => {
   let sessions = (await localAPI('/state')).value.sessions;
   assert.ok(sessions.some(s => s.method === 'GET' && s.tls && s.status === 200));
 
-  const verifiedFile = path.join(isolated, 'certificates', 'verified-tls-peers.json');
-  const verified = JSON.parse(await readFile(verifiedFile));
-  await assertPrivateFile(verifiedFile);
   await local.close();
-  await writeFile(verifiedFile, JSON.stringify({ ...verified, ca: 'different CA' }));
-  local = await startEngine({ token, dataDir: isolated, proxyPort: 0, upstreamCA: ca });
-  assert.match(await httpsThroughProxy(local, ca), /local TLS payload/);
-  assert.ok((await localAPI('/state')).value.sessions.every(s => s.method === 'CONNECT'));
-  await local.close();
-
   local = await startEngine({ token, dataDir: isolated, proxyPort: 0, upstreamCA: ca, nativeCA: authority.caPath });
   assert.equal((await localAPI('/state')).value.interceptTLS, true);
   assert.match(await httpsThroughProxy(local, localCA), /local TLS payload/);
@@ -1456,7 +1439,6 @@ test('reverse proxies forward requests and fail configuration atomically on occu
 test('SSL profiles selectively bypass interception and can hide bypassed tunnels', async t => {
   t.after(async()=>{await api('/settings','PATCH',{activeSSLProfile:null,sslProfiles:[]});await api('/proxy','POST',{interceptTLS:false});});
   await api('/proxy','POST',{interceptTLS:true});
-  await verifyCA();
   assert.equal((await api('/settings','PATCH',{sslProfiles:[{id:'bypass',name:'bypass',mode:'bypass',patterns:['127.0.0.1'],hideBypassed:true}],activeSSLProfile:'bypass'})).status,200);
   const before=(await api('/history?limit=200')).value.map(item=>item.id);
   assert.match(await httpsThroughProxy(),/local TLS payload/);
@@ -1572,7 +1554,6 @@ test('upstream TLS uses a local identity and CA only for the configured HTTPS or
   assert.equal(raw.value.responseBody, 'loopback-client.test');
   assert.equal((await control('/proxy', 'POST', {interceptTLS: true})).status, 200);
   const rechoCA = await readFile(instance.caPath);
-  await verifyCA(instance, rechoCA);
   const proxied = await tlsGet(`127.0.0.1:${port}`, '/', {host: '127.0.0.1', ca: rechoCA}, instance);
   assert.match(proxied, /^HTTP\/1\.1 200[\s\S]*loopback-client\.test/);
 });
@@ -1610,7 +1591,6 @@ test('MITM negotiates HTTP2 end to end and preserves gRPC payloads and trailers'
   server.on('stream',(stream,headers)=>{assert.equal(headers[':path'],'/service/Method');const input=[];stream.on('data',chunk=>input.push(chunk));stream.on('end',()=>{assert.deepEqual(Buffer.concat(input),payload);stream.respond({'content-type':'application/grpc'},{waitForTrailers:true});stream.on('wantTrailers',()=>stream.sendTrailers({'grpc-status':'0'}));stream.end(payload);});});
   const port=await listen(server);t.after(async()=>{await api('/proxy','POST',{interceptTLS:false});for(const session of connections)session.destroy();await new Promise(resolve=>server.close(resolve));});
   await api('/proxy','POST',{interceptTLS:true});
-  await verifyCA();
   const raw=await tunnel(`127.0.0.1:${port}`);const secure=tls.connect({socket:raw,host:'127.0.0.1',ca,ALPNProtocols:['h2']});await once(secure,'secureConnect');assert.equal(secure.alpnProtocol,'h2');
   const client=http2.connect(`https://127.0.0.1:${port}`,{createConnection:()=>secure});const outgoing=client.request({':method':'POST',':path':'/service/Method','content-type':'application/grpc','te':'trailers'});let trailers;outgoing.on('trailers',value=>{trailers=value;});const received=[];outgoing.on('data',chunk=>received.push(chunk));const ended=once(outgoing,'end');outgoing.end(payload);await ended;
   assert.deepEqual(Buffer.concat(received),payload);assert.equal(trailers['grpc-status'],'0');
@@ -1641,7 +1621,6 @@ test('captures complete length-delimited HTTP2 responses through an HTTP1 client
     await api('/proxy', 'POST', { interceptTLS: false });
   });
   await api('/proxy', 'POST', { interceptTLS: true });
-  await verifyCA();
   const raw = await tunnel(`127.0.0.1:${port}`);
   const secure = tls.connect({ socket: raw, host: '127.0.0.1', ca, ALPNProtocols: ['http/1.1'] });
   t.after(() => secure.destroy());

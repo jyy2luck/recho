@@ -9,7 +9,7 @@ mod har;
 #[path = "live_details.rs"]
 mod live_details;
 pub use crate::certificates::PublicCertificate;
-pub use crate::identity::{CERTIFICATE_DOWNLOAD_URL, CERTIFICATE_VERIFY_URL};
+pub use crate::identity::CERTIFICATE_DOWNLOAD_URL;
 pub use crate::local_network::proxy_addresses;
 pub use crate::rules::{
     MAX_RULE_TRANSFER_BYTES, RuleChange, RulePart, ScriptTemplateContent, capture_script_template,

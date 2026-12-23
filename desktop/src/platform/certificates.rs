@@ -13,7 +13,7 @@ use std::{
 
 use devices::AndroidDevice;
 pub(crate) use exports::CertificateFormat;
-use recho_core::native::{CERTIFICATE_DOWNLOAD_URL, CERTIFICATE_VERIFY_URL};
+use recho_core::native::CERTIFICATE_DOWNLOAD_URL;
 
 enum CertificateAction {
     Check,
@@ -87,7 +87,6 @@ impl WebState {
                     return Ok(json!({
                         "lan": (!lan.is_loopback()).then(|| lan.to_string()),
                         "download": qr(CERTIFICATE_DOWNLOAD_URL)?,
-                        "verify": qr(CERTIFICATE_VERIFY_URL)?,
                     }));
                 }
                 WebAction::Check => CertificateAction::Check,
