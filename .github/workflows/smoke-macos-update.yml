@@ -59,7 +59,8 @@ jobs:
               --evidence-dir "research/evidence/online-update-macos/$source"
           done
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: failure()
         with:
           name: online-update-macos-15-intel
+          retention-days: 3
           path: research/evidence/online-update-macos/
