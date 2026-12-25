@@ -12,6 +12,63 @@ pub(super) fn style_dialog(dialog: Dialog, w: &Window, cx: &mut App, settings: b
         .rounded(px(8.))
 }
 
+pub(super) fn workspace_dialog(
+    dialog: Dialog,
+    title: &'static str,
+    w: &Window,
+    cx: &mut App,
+) -> Dialog {
+    use gpui_kit::component::WindowExt;
+    let c = Colors::new(w);
+    style_dialog(dialog, w, cx, false)
+        .p_0()
+        .gap_0()
+        .bg(c.chrome)
+        .on_ok(|_, _, _| false)
+        .close_button(false)
+        .centered()
+        .entrance(gpui_kit::component::dialog::DialogEntrance::None)
+        .overlay(true)
+        .title(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(36.))
+                .px(px(12.))
+                .pt(px(8.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr(title)),
+                )
+                .child(
+                    Button::new("dialog-close")
+                        .small()
+                        .w(px(34.))
+                        .h(px(28.))
+                        .child(glyph("\u{e5cd}"))
+                        .tooltip(tr("关闭"))
+                        .accessibility_label(tr("关闭"))
+                        .on_click(|_, w, cx| w.close_dialog(cx)),
+                ),
+        )
+        .footer(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .py(px(8.))
+                .pr(px(22.))
+                .child(
+                    crate::settings::btn("关闭")
+                        .h(px(26.))
+                        .on_click(|_, w, cx| w.close_dialog(cx)),
+                ),
+        )
+}
+
 pub(super) fn form_row(label: &'static str, field: impl IntoElement) -> Div {
     div()
         .flex()

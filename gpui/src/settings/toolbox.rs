@@ -164,52 +164,13 @@ impl Settings {
         self.tool = Some(tool.downgrade());
         let focus = tool.clone();
         window.open_dialog(cx, move |dialog, w, cx| {
-            let c = Colors::new(w);
-            crate::chrome::style_dialog(dialog, w, cx, false)
-                .p_0()
-                .gap_0()
-                .bg(c.chrome)
-                .on_ok(|_, _, _| false)
-                .close_button(false)
+            crate::chrome::workspace_dialog(dialog, title, w, cx)
                 .width(px(if matches!(kind, "ip" | "color" | "image" | "qr") {
                     600.
                 } else {
                     640.
                 }))
-                .centered()
-                .entrance(gpui_kit::component::dialog::DialogEntrance::None)
-                .overlay(true)
-                .title(
-                    row()
-                        .justify_between()
-                        .h(px(36.))
-                        .px(px(12.))
-                        .pt(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(tr(title)),
-                        )
-                        .child(
-                            Button::new("tool-close")
-                                .small()
-                                .w(px(34.))
-                                .h(px(28.))
-                                .child(glyph("\u{e5cd}"))
-                                .tooltip(tr("关闭"))
-                                .accessibility_label(tr("关闭"))
-                                .on_click(|_, w, cx| w.close_dialog(cx)),
-                        ),
-                )
                 .child(tool.clone())
-                .footer(
-                    row().justify_end().py(px(8.)).pr(px(22.)).child(
-                        btn("关闭")
-                            .h(px(26.))
-                            .on_click(|_, w, cx| w.close_dialog(cx)),
-                    ),
-                )
         });
         let tool = focus.read(cx);
         let field = match kind {

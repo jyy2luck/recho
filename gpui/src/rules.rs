@@ -507,7 +507,7 @@ impl Render for Rules {
         }
         let c = Colors::new(w);
         let root = column()
-            .bg(c.surface)
+            .bg(if self.is_network() { c.side } else { c.surface })
             .text_color(c.text)
             .on_key_down(cx.listener(Self::key_down));
         let page = if let Some(help) = &self.help {

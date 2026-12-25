@@ -206,6 +206,18 @@ async function extras(){
 
   for(const tool of ['ssl','access','upstream','upstream_tls','gateway','mirror','reverse','network_condition','report_server','library','proxy_terminal','highlights']){
     await snap(tool,"action('"+tool+"')");
+    if(tool==='network_condition'){
+      const pattern="document.querySelector('dialog[open] .workspace-editor input[type=text]')";
+      assert.equal(await run(pattern+'.value'),'*');
+      await run(pattern+'.select()');
+      await command('Input.insertText',{text:'example.test:443'});
+      await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+      await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+      await sleep(250);
+      await snap('network_applied',"document.querySelector('dialog[open] .workspace-tool-section header button').click()");
+      assert.equal(await run(pattern+'.value'),'example.test:443');
+      assert.equal(await run("document.querySelector('dialog[open] .workspace-editor input[type=checkbox]').checked"),false);
+    }
     await dismiss();
   }
   await run("navigate('tools')");

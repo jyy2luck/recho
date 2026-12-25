@@ -25,7 +25,7 @@ const groups=[
     rule_editor:'规则正文',resource_editor:'规则资源正文',script_editor:'脚本编辑',template_editor:'脚本模板',highlights:'自动高亮'
   }],
   ['调试与代理','检查配置分组、开关、校验提示及保存入口。没有在本机变更系统代理、证书信任或执行更新。',{
-    'first-https':'首次 HTTPS 调试',connection:'连接',certificate:'证书',ssl:'SSL 代理',upstream_tls:'上游 TLS',access:'访问控制',upstream:'上游代理',gateway:'网关',mirror:'镜像',reverse:'反向代理',network_condition:'网络调节',report_server:'报告服务器',proxy_terminal:'代理终端'
+    'first-https':'首次 HTTPS 调试',connection:'连接',certificate:'证书',ssl:'SSL 代理',upstream_tls:'上游 TLS',access:'访问控制',upstream:'上游代理',gateway:'网关',mirror:'镜像',reverse:'反向代理',network_condition:'网络调节',network_applied:'回车应用网络条件',report_server:'报告服务器',proxy_terminal:'代理终端'
   }],
   ['应用设置','核对首屏、弹窗和状态。自动更新未接入 GPUI 发布渠道。',{
     settings:'设置',mcp:'MCP',tokens:'访问令牌',about:'关于'
@@ -35,7 +35,7 @@ const groups=[
   }],
 ];
 const rows=groups.flatMap(([section,notes,items])=>Object.entries(items).map(([key,label])=>({section,notes,key,label})));
-assert.equal(new Set(rows.map(r=>r.key)).size,105);
+assert.equal(new Set(rows.map(r=>r.key)).size,106);
 const review=JSON.parse(await readFile(new URL('./review.json',import.meta.url),'utf8'));
 assert.deepEqual(Object.keys(review).sort(),rows.map(r=>r.key).sort());
 for (const row of rows) {

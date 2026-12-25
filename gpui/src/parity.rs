@@ -399,6 +399,44 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 );
             }
             cx.update(|w, cx| snapshot(page, w, cx)).unwrap();
+            if page == "network_condition" {
+                let sample = "example.test:443";
+                cx.update(|w, cx| {
+                    view.upgrade()
+                        .unwrap()
+                        .read(cx)
+                        .network
+                        .read(cx)
+                        .check_condition("*");
+                    click(w, cx, 820., 331., MouseButton::Left);
+                    w.dispatch_keystroke(Keystroke::parse("ctrl-a").unwrap(), cx);
+                    for c in sample.chars() {
+                        assert!(w.dispatch_keystroke(
+                            Keystroke {
+                                key: c.to_string(),
+                                key_char: Some(c.to_string()),
+                                ..Default::default()
+                            },
+                            cx
+                        ));
+                    }
+                    w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+                })
+                .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_millis(520))
+                    .await;
+                cx.update(|w, cx| {
+                    snapshot("network_applied", w, cx);
+                    view.upgrade()
+                        .unwrap()
+                        .read(cx)
+                        .network
+                        .read(cx)
+                        .check_condition(sample);
+                })
+                .unwrap();
+            }
             if page == "request_rejoined" {
                 let last = *order.last().unwrap();
                 for (name, side, target, cancel) in [

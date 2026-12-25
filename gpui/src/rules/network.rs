@@ -186,9 +186,24 @@ impl Form {
                     let state = cx.new(|cx| {
                         InputState::new(w, cx)
                             .masked(key == "password")
+                            .placeholder(match key {
+                                "pattern" => "*.example.com:443",
+                                "endpoint" => "https://reports.example.com/har",
+                                "hostPattern" => "*.example.com",
+                                _ => "",
+                            })
                             .default_value(initial)
                     });
                     observe(&state, cx);
+                    if kind == 7 && key == "pattern" {
+                        cx.subscribe(&state, |r, _, event: &InputEvent, cx| {
+                            if matches!(event, InputEvent::PressEnter { .. }) && !r.network.busy {
+                                r.save_network(cx);
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                    }
                     Control::Input(state)
                 }
             };
@@ -337,6 +352,17 @@ impl Rules {
     pub(super) fn is_network(&self) -> bool {
         TOOLS.iter().any(|tool| tool.0 == self.page)
     }
+    #[cfg(feature = "parity")]
+    pub(crate) fn check_condition(&self, pattern: &str) {
+        assert!(
+            !self.network.busy && !self.network.dirty(),
+            "{}",
+            self.error
+        );
+        let condition = &self.network.settings["networkCondition"];
+        assert_eq!(condition["enabled"], false);
+        assert_eq!(condition["pattern"], pattern);
+    }
     pub(super) fn open_network(
         &mut self,
         page: &str,
@@ -349,7 +375,7 @@ impl Rules {
         };
         if self.network.busy || self.network.dirty() {
             self.page = TOOLS[self.network.kind].0.into();
-            if self.network.dirty() && self.network.kind != kind {
+            if self.network.dirty() && (self.network.kind != kind || kind >= 7) {
                 self.network.discard = true;
             }
             return;
@@ -522,7 +548,7 @@ impl Rules {
         let (page, title, key, enable, active) = TOOLS[kind];
         let busy = network.busy || network.transferring;
         let mut nav = column()
-            .w(px(124.))
+            .w(px(125.))
             .flex_none()
             .gap(px(4.))
             .pr(px(8.))
@@ -530,7 +556,12 @@ impl Rules {
             .border_color(c.line);
         for (name, label, _, _, _) in TOOLS {
             nav = nav.child(
-                button(cx, label, move |r, w, cx| r.open(name, Value::Null, w, cx))
+                Button::new(name)
+                    .small()
+                    .h(px(26.))
+                    .accessibility_label(tr(label))
+                    .child(div().flex_1().min_w_0().truncate().child(tr(label)))
+                    .on_click(cx.listener(move |r, _, w, cx| r.open(name, Value::Null, w, cx)))
                     .w_full()
                     .justify_start()
                     .when(page == name, |b| b.bg(c.selected))
@@ -539,6 +570,7 @@ impl Rules {
         }
         let layout = div()
             .size_full()
+            .text_size(px(13.))
             .flex()
             .gap(px(10.))
             .min_w_0()
@@ -568,6 +600,13 @@ impl Rules {
                         r.network.editor = None;
                         r.open(page, Value::Null, w, cx);
                     }));
+            } else if kind >= 7 {
+                bar = bar.child(
+                    button(cx, "刷新配置", move |r, w, cx| {
+                        r.open(page, Value::Null, w, cx)
+                    })
+                    .disabled(busy),
+                );
             } else {
                 bar = bar
                     .child(button(cx, "保存配置", |r, _, cx| r.save_network(cx)).disabled(busy))
@@ -638,45 +677,51 @@ impl Rules {
                             .unwrap_or("—");
                         let l4 = name == "mode" && form.value["layer"] == "l4";
                         row.child(
-                            Button::new(name)
-                                .small()
-                                .dropdown_caret(true)
-                                .label(title)
-                                .disabled(busy)
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    for &(v, label) in options {
-                                        let weak = weak.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(tr(label))
-                                                .disabled(
-                                                    l4 && !matches!(
-                                                        v,
-                                                        "allow" | "bypass" | "blockRequest"
-                                                    ),
-                                                )
-                                                .on_click(move |_, _, cx| {
-                                                    let _ = weak.update(cx, |r, cx| {
-                                                        if let Some(f) = &mut r.network.editor {
-                                                            f.value[name] = json!(v);
-                                                            f.dirty = true;
-                                                            if v == "l4"
-                                                                && !matches!(
-                                                                    text(&f.value["mode"]),
-                                                                    "allow"
-                                                                        | "bypass"
-                                                                        | "blockRequest"
-                                                                )
-                                                            {
-                                                                f.value["mode"] = json!("allow");
+                            div().flex_1().child(
+                                Button::new(name)
+                                    .small()
+                                    .w_full()
+                                    .h(px(26.))
+                                    .accessibility_label(label)
+                                    .dropdown_caret(true)
+                                    .label(title)
+                                    .disabled(busy)
+                                    .dropdown_menu(move |mut menu, _, _| {
+                                        for &(v, label) in options {
+                                            let weak = weak.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new(tr(label))
+                                                    .disabled(
+                                                        l4 && !matches!(
+                                                            v,
+                                                            "allow" | "bypass" | "blockRequest"
+                                                        ),
+                                                    )
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = weak.update(cx, |r, cx| {
+                                                            if let Some(f) = &mut r.network.editor {
+                                                                f.value[name] = json!(v);
+                                                                f.dirty = true;
+                                                                if v == "l4"
+                                                                    && !matches!(
+                                                                        text(&f.value["mode"]),
+                                                                        "allow"
+                                                                            | "bypass"
+                                                                            | "blockRequest"
+                                                                    )
+                                                                {
+                                                                    f.value["mode"] =
+                                                                        json!("allow");
+                                                                }
+                                                                cx.notify();
                                                             }
-                                                            cx.notify();
-                                                        }
-                                                    });
-                                                }),
-                                        );
-                                    }
-                                    menu
-                                }),
+                                                        });
+                                                    }),
+                                            );
+                                        }
+                                        menu
+                                    }),
+                            ),
                         )
                     }
                 };
@@ -757,6 +802,18 @@ impl Rules {
                 _ => "",
             };
             list = list.child(div().mt(px(12.)).text_color(c.muted).child(tr(hint)));
+            if kind == 7 {
+                list = list.child(div().mt(px(32.)).text_color(c.muted).child(tr("对经过代理的新请求或新建隧道生效。带宽采用预设范围的中值，丢包以 TCP 重传延迟模拟。")));
+            }
+            if kind >= 7 {
+                list = list.child(
+                    flow().mt(px(22.)).child(
+                        button(cx, "应用", |r, _, cx| r.save_network(cx))
+                            .when(kind == 8, |el| el.w_full())
+                            .disabled(busy || network.discard),
+                    ),
+                );
+            }
             return layout.child(root.child(bar).child(list));
         }
         bar = bar.child(
@@ -824,21 +881,22 @@ impl Rules {
                     .map(|entry| (text(&entry["id"]).into(), text(&entry["name"]).into())),
             );
             let current = text(&network.settings[active]);
-            bar = bar.child(flow().gap(px(6.)).child(tr("当前配置")).child(
-                div().w(px(if ENGLISH.get() { 150. } else { 110. })).child(
-                    crate::settings::choice(
-                        "当前配置",
-                        current,
-                        options,
-                        None,
-                        busy,
-                        cx,
-                        move |r, id, _, _| {
-                            r.patch_network(json!({(active):(!id.is_empty()).then_some(id)}))
-                        },
+            bar =
+                bar.child(flow().gap(px(6.)).child(tr("当前配置")).child(
+                    div().w(px(if ENGLISH.get() { 150. } else { 94. })).child(
+                        crate::settings::choice(
+                            "当前配置",
+                            current,
+                            options,
+                            None,
+                            busy,
+                            cx,
+                            move |r, id, _, _| {
+                                r.patch_network(json!({(active):(!id.is_empty()).then_some(id)}))
+                            },
+                        ),
                     ),
-                ),
-            ));
+                ));
         }
         let rule = matches!(kind, 4 | 5);
         if rule {
@@ -909,9 +967,17 @@ impl Rules {
                 .when(width == 0., |el| el.flex_1())
         };
         let narrow = if rule { 0.145 } else { 0.18 };
+        let last_width = if rule {
+            0.33
+        } else if kind == 1 {
+            0.30
+        } else {
+            0.18
+        };
         list = list.child(
             table_row()
                 .bg(c.chrome)
+                .text_color(c.muted)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(cell(narrow).child(tr(if active.is_empty() {
                     "启用"
@@ -921,7 +987,7 @@ impl Rules {
                 .child(cell(narrow).child(tr("名称")))
                 .when(rule, |row| row.child(cell(narrow).child(tr("分组"))))
                 .child(cell(0.).child(tr(headings[0])))
-                .child(cell(0.).child(tr(headings[1]))),
+                .child(cell(last_width).child(tr(headings[1]))),
         );
         let labels = [
             if rule { "新建规则" } else { "新建配置" },
@@ -1032,7 +1098,7 @@ impl Rules {
                     } else {
                         summary
                     }))
-                    .child(cell(0.).child(profile_mode(kind, entry)))
+                    .child(cell(last_width).child(profile_mode(kind, entry)))
                     .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
                         r.network.selected = Some(i);
                         if e.click_count() > 1 {

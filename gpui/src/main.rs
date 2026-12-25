@@ -602,19 +602,13 @@ impl Workbench {
             let network = self.network.clone();
             network.update(cx, |v, cx| v.open(action, payload, w, cx));
             w.open_dialog(cx, move |dialog, w, cx| {
-                crate::chrome::style_dialog(dialog, w, cx, false)
+                crate::chrome::workspace_dialog(dialog, "网络配置", w, cx)
                     .width(px(600.))
-                    .centered()
-                    .overlay(true)
-                    .entrance(gpui_kit::component::dialog::DialogEntrance::None)
-                    .title(tr("网络配置"))
-                    .child(div().h(px(430.)).child(network.clone()))
-                    .footer(
-                        div().flex().justify_end().child(
-                            Button::new("network-close")
-                                .small()
-                                .label(tr("关闭"))
-                                .on_click(|_, w, cx| w.close_dialog(cx)),
+                    .child(
+                        div().p(px(13.)).bg(Colors::new(w).side).child(
+                            div()
+                                .h(px(410.).min(w.viewport_size().height * 0.59))
+                                .child(network.clone()),
                         ),
                     )
             });
