@@ -30,8 +30,8 @@ impl Api {
             editor
         });
         self.proto = Some(editor.downgrade());
-        w.open_dialog(cx, move |dialog, _, _| {
-            dialog
+        w.open_dialog(cx, move |dialog, w, cx| {
+            crate::chrome::style_dialog(dialog, w, cx, false)
                 .centered()
                 .width(px(600.))
                 .entrance(DialogEntrance::None)

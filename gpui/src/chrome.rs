@@ -1,5 +1,16 @@
 use super::*;
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{Theme, ThemeMode, dialog::Dialog};
+
+pub(super) fn style_dialog(dialog: Dialog, w: &Window, cx: &mut App, settings: bool) -> Dialog {
+    let c = Colors::new(w);
+    let overlay = black().opacity(if settings { 1. / 3. } else { 0.4 });
+    if Theme::global(cx).overlay != overlay {
+        Theme::global_mut(cx).colors.overlay = overlay;
+    }
+    dialog
+        .bg(if settings { c.surface } else { c.side })
+        .rounded(px(8.))
+}
 
 pub(super) fn form_row(label: &'static str, field: impl IntoElement) -> Div {
     div()
@@ -71,7 +82,7 @@ impl Colors {
         colors.button_foreground = c.text;
         colors.list_hover = c.hover;
         colors.popover = c.side;
-        colors.overlay = black().opacity(0.35);
+        colors.overlay = black().opacity(0.4);
         theme.tokens = theme.colors.into();
         Theme::sync_base(cx);
     }

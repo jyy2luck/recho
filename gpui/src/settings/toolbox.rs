@@ -163,8 +163,8 @@ impl Settings {
         let tool = cx.new(|cx| Tool::new(kind, self.client.clone(), window, cx));
         self.tool = Some(tool.downgrade());
         let focus = tool.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
+        window.open_dialog(cx, move |dialog, w, cx| {
+            crate::chrome::style_dialog(dialog, w, cx, false)
                 .width(px(if matches!(kind, "ip" | "color" | "image" | "qr") {
                     600.
                 } else {

@@ -382,37 +382,38 @@ impl Capture {
                 .ok();
             let closing = view.clone();
             let cancel = view.clone();
-            d.on_close(move |_, _, cx| {
-                let _ = closing.update(cx, |v, cx| v.cancel_highlights(cx));
-            })
-            .width(px(600.))
-            .centered()
-            .title(tr("自动高亮"))
-            .child(div().children(body))
-            .footer(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(6.))
-                    .child(Button::new("cancel").small().label(tr("取消")).on_click(
-                        move |_, w, cx| {
-                            let _ = cancel.update(cx, |v, cx| v.cancel_highlights(cx));
-                            w.close_dialog(cx)
-                        },
-                    ))
-                    .child(Button::new("save").small().label(tr("保存")).on_click(
-                        move |_, w, cx| {
-                            let _ = weak.update(cx, |v, cx| {
-                                v.highlight = false;
-                                v.filters.highlights = v.pending_highlights.clone();
-                                v.editor_inputs.clear();
-                                v.refresh(cx);
-                                v.persist()
-                            });
-                            w.close_dialog(cx)
-                        },
-                    )),
-            )
+            crate::chrome::style_dialog(d, w, cx, false)
+                .on_close(move |_, _, cx| {
+                    let _ = closing.update(cx, |v, cx| v.cancel_highlights(cx));
+                })
+                .width(px(600.))
+                .centered()
+                .title(tr("自动高亮"))
+                .child(div().children(body))
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(Button::new("cancel").small().label(tr("取消")).on_click(
+                            move |_, w, cx| {
+                                let _ = cancel.update(cx, |v, cx| v.cancel_highlights(cx));
+                                w.close_dialog(cx)
+                            },
+                        ))
+                        .child(Button::new("save").small().label(tr("保存")).on_click(
+                            move |_, w, cx| {
+                                let _ = weak.update(cx, |v, cx| {
+                                    v.highlight = false;
+                                    v.filters.highlights = v.pending_highlights.clone();
+                                    v.editor_inputs.clear();
+                                    v.refresh(cx);
+                                    v.persist()
+                                });
+                                w.close_dialog(cx)
+                            },
+                        )),
+                )
         });
     }
     pub fn counts(&self) -> String {

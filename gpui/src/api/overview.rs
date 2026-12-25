@@ -49,9 +49,10 @@ impl Api {
             )
         };
         let view = cx.weak_entity();
-        w.open_dialog(cx, move |d, _, _| {
+        w.open_dialog(cx, move |d, w, cx| {
             let view = view.clone();
-            d.centered()
+            crate::chrome::style_dialog(d, w, cx, false)
+                .centered()
                 .width(px(600.))
                 .title(tr(title))
                 .child(div().text_size(px(13.)).child(tr(description)))
@@ -103,10 +104,11 @@ impl Api {
                 .placeholder(tr("粘贴 cURL、请求 JSON 或集合 JSON"))
         });
         let view = cx.weak_entity();
-        w.open_dialog(cx, move |d, _, _| {
+        w.open_dialog(cx, move |d, w, cx| {
             let view = view.clone();
             let input = input.clone();
-            d.centered()
+            crate::chrome::style_dialog(d, w, cx, false)
+                .centered()
                 .width(px(600.))
                 .title(tr("从剪贴板导入"))
                 .child(Textarea::new(&input).w_full().h(px(150.)))

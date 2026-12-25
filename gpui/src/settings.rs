@@ -283,7 +283,8 @@ impl Settings {
                 };
                 (title, body, locked, s.page == "port")
             });
-            let mut modal = dialog
+            let settings = matches!(view.read(cx).page.as_str(), "certificate" | "port");
+            let mut modal = crate::chrome::style_dialog(dialog, w, cx, settings)
                 .centered()
                 .entrance(gpui_kit::component::dialog::DialogEntrance::None)
                 .overlay(true)
@@ -893,7 +894,7 @@ impl Settings {
                     ))
                     .child(
                         btn("使用文档").on_click(cx.listener(|_,_,window,cx|{
-                            window.open_dialog(cx,|dialog,_,_|{
+                            window.open_dialog(cx,|dialog,w,cx|{
                                 let shortcuts=if cfg!(target_os="macos"){"⌘"}else{"Ctrl+"};
                                 let guide=stack()
                                    .child(label("开始抓包"))
@@ -905,14 +906,14 @@ impl Settings {
                                    .child(label("创建 API 请求")).child(format!("{}{shortcuts}N{}",tr("按"),tr("新建 HTTP 请求。选择方法，填写 URL，按需添加参数、请求头和请求体，再点击「发送」。")))
                                    .child(label("保存与清理"))
                                    .child(tr("开启无痕模式后，新抓包仅保留在内存中。关闭后，后续抓包会自动保存到历史记录。在「设置 → 抓包与存储」调整保留时间。「释放空闲空间」会保留现有历史记录。"));
-                                dialog.title(tr("使用文档")).width(px(640.)).child(div().id("settings-guide").max_h(px(380.)).overflow_y_scroll().child(guide))
+                                crate::chrome::style_dialog(dialog,w,cx,false).title(tr("使用文档")).width(px(640.)).child(div().id("settings-guide").max_h(px(380.)).overflow_y_scroll().child(guide))
                             });
                         }))
                     )
                     .child(
                         btn("Geist 字体许可证").on_click(cx.listener(|_, _, window, cx| {
-                            window.open_dialog(cx, |dialog, _, _| {
-                                dialog.title("Geist").width(px(680.)).child(
+                            window.open_dialog(cx, |dialog, w, cx| {
+                                crate::chrome::style_dialog(dialog,w,cx,false).title("Geist").width(px(680.)).child(
                                     div()
                                         .id("geist-license")
                                         .max_h(px(380.))

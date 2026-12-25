@@ -601,8 +601,8 @@ impl Workbench {
             use gpui_kit::component::WindowExt;
             let network = self.network.clone();
             network.update(cx, |v, cx| v.open(action, payload, w, cx));
-            w.open_dialog(cx, move |dialog, _, _| {
-                dialog
+            w.open_dialog(cx, move |dialog, w, cx| {
+                crate::chrome::style_dialog(dialog, w, cx, false)
                     .width(px(600.))
                     .centered()
                     .overlay(true)
@@ -683,8 +683,8 @@ impl Workbench {
                     client,
                     powershell: false,
                 });
-                w.open_dialog(cx, move |dialog, _, _| {
-                    dialog
+                w.open_dialog(cx, move |dialog, w, cx| {
+                    crate::chrome::style_dialog(dialog, w, cx, false)
                         .centered()
                         .width(px(600.))
                         .title(tr("代理终端"))
@@ -974,7 +974,7 @@ impl Workbench {
                     );
                 }
             }
-            dialog
+            crate::chrome::style_dialog(dialog, w, cx, false)
                 .centered()
                 .width(px(480.))
                 .title(tr("所有标签"))
@@ -1637,7 +1637,7 @@ impl Render for Workbench {
                 .child(div().absolute().inset_0().flex().items_center().justify_center().child("recho")))
             .child(div().flex().flex_1().min_h_0().child(self.rail(c,cx)).child(div().flex_1().min_w_0().child(body)))
             .child(footer)
-            .when_some(self.confirm,|e,text|e.child(div().absolute().inset_0().bg(black().opacity(0.35)).occlude().flex().items_center().justify_center()
+            .when_some(self.confirm,|e,text|e.child(div().absolute().inset_0().bg(black().opacity(0.4)).occlude().flex().items_center().justify_center()
                 .child(div().w(px(400.)).p(px(24.)).rounded(px(12.)).shadow_lg().bg(c.surface).child(tr(text))
                     .child(div().mt(px(24.)).flex().justify_end().gap(px(8.))
                         .child(Button::new("cancel").label(tr("取消")).on_click(cx.listener(|this,_,_,cx|{this.confirm=None;cx.notify()})))
