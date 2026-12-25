@@ -69,6 +69,18 @@ async function context(name,selector) {
   for (const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,button:'right',clickCount:1,...xy});
   await snap(name);
   console.log(await run("[...document.querySelectorAll('[role=menuitem]')].filter(e=>e.offsetWidth).map(e=>e.innerText).join(' | ')"));
+  if(name==='column_context'){
+    const detail="document.querySelector('#capture-column-picker details')";
+    const port=detail+".querySelector('input')";
+    await run(detail+".querySelector('summary').click()");
+    assert.equal(await run(detail+'.open'),true);
+    assert.equal(await run(port+'.checked'),false);
+    await snap('column_address',port+'.click()');
+    assert.equal(await run(port+'.checked'),true);
+    await run(port+'.click()');
+    assert.equal(await run(port+'.checked'),false);
+    await run(detail+".querySelector('summary').click()");
+  }
   if(name==='rule_context'){
     const point=await run("(()=>{const a=[...document.querySelectorAll('[role=menuitem]')].find(e=>e.offsetWidth&&e.innerText.includes('移动到')); const b=a.getBoundingClientRect();return {x:b.x+30,y:b.y+12}})()");
     for(const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...point});

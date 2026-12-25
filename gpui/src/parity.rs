@@ -614,6 +614,32 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         .unwrap()
                         .save(dest.join(format!("{name}.png")))
                         .unwrap();
+                    if name == "column_context" {
+                        click(w, cx, x + 40., y + 320., MouseButton::Left);
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                        view.upgrade()
+                            .unwrap()
+                            .read(cx)
+                            .live
+                            .read(cx)
+                            .check_address_column(false);
+                        for enabled in [true, false] {
+                            click(w, cx, x + 16., y + 346., MouseButton::Left);
+                            w.refresh();
+                            w.draw(cx).clear(cx);
+                            view.upgrade()
+                                .unwrap()
+                                .read(cx)
+                                .live
+                                .read(cx)
+                                .check_address_column(enabled);
+                            if enabled {
+                                snapshot("column_address", w, cx)
+                            }
+                        }
+                        click(w, cx, x + 40., y + 320., MouseButton::Left);
+                    }
                     if name == "rule_context" {
                         click(w, cx, x + 40., y + 168., MouseButton::Left);
                     } else {

@@ -1,4 +1,24 @@
 use super::*;
+use gpui_kit::component::checkbox::Checkbox;
+
+const COMMON_HEADERS: &[(&str, &str)] = &[
+    ("request", "Content-Type"),
+    ("request", "Accept"),
+    ("request", "User-Agent"),
+    ("request", "Referer"),
+    ("response", "Content-Type"),
+    ("response", "Content-Length"),
+    ("response", "Content-Encoding"),
+    ("response", "Location"),
+];
+
+fn common_header(side: &str, name: &str) -> Option<&'static str> {
+    COMMON_HEADERS
+        .iter()
+        .find(|(s, n)| *s == side && n.eq_ignore_ascii_case(name))
+        .map(|(_, n)| *n)
+}
+
 impl Capture {
     pub(super) fn modal(
         &mut self,
@@ -257,6 +277,7 @@ impl Capture {
                         .is_some_and(|v| v.eq_ignore_ascii_case(name))
             })
             .and_then(|h| h["name"].as_str())
+            .or_else(|| common_header(side, name))
             .unwrap_or(name);
         format!(
             "{} · {}",
@@ -369,20 +390,20 @@ impl Capture {
         c: Colors,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let mut keys = COLS.iter().map(|x| x.0.to_string()).collect::<Vec<_>>();
-        for h in self.columns["headers"].as_array().into_iter().flatten() {
-            if let (Some(side), Some(name)) = (h["side"].as_str(), h["name"].as_str()) {
-                keys.push(format!("{}:{}", side, name.to_ascii_lowercase()))
-            }
-        }
+        let choices = |range: std::ops::Range<usize>| {
+            div()
+                .flex()
+                .flex_wrap()
+                .children(range.map(|i| self.column_choice(COLS[i].0.to_owned(), false, false, cx)))
+        };
         let screen = w.viewport_size();
         let mut menu =
             div()
                 .id("column-picker")
                 .occlude()
-                .absolute()
+                .max_w((screen.width - px(8.)).max(px(1.)))
                 .w(px(360.))
-                .max_h(px(460.).min(screen.height - px(20.)))
+                .max_h((screen.height - px(8.)).max(px(1.)))
                 .overflow_y_scroll()
                 .bg(c.surface)
                 .border_1()
@@ -390,8 +411,14 @@ impl Capture {
                 .rounded(px(8.))
                 .shadow_lg()
                 .p(px(8.))
-                .left(pos.x.min(screen.width - px(366.)).max(px(4.)))
-                .top(pos.y.min(screen.height - px(470.)).max(px(4.)))
+                .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                    if e.keystroke.key == "escape" {
+                        v.picker = None;
+                        w.focus(&v.focus, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
                 .on_mouse_down_out(cx.listener(|v, _, _, cx| {
                     v.picker = None;
                     cx.notify()
@@ -426,50 +453,55 @@ impl Capture {
                             }),
                         )),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .children(keys.into_iter().enumerate().map(|(i, key)| {
-                            let on = self.visible_columns.contains(&key);
-                            div()
-                                .id(("option", i))
-                                .w(relative(0.5))
-                                .h(px(26.))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .gap(px(5.))
-                                .truncate()
-                                .hover(move |s| s.bg(c.hover))
-                                .child(glyph(if on { "\u{e834}" } else { "\u{e835}" }))
-                                .child(self.column_title(&key))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    if !on {
-                                        v.visible_columns.push(key.clone())
-                                    } else if v.visible_columns.len() > 1 {
-                                        v.visible_columns.retain(|k| k != &key)
-                                    }
-                                    v.save_columns();
-                                    cx.notify()
-                                }))
-                        })),
-                )
-                .child(
-                    Button::new("headers")
-                        .small()
-                        .ghost()
-                        .label(format!(
-                            "{} {}",
-                            if self.custom { "▾" } else { "▸" },
-                            tr("头部信息")
-                        ))
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.custom = !v.custom;
-                            cx.notify()
-                        })),
-                );
-        if self.custom {
+                .child(choices(0..21));
+        for (i, (title, range)) in [
+            ("地址", 21..24),
+            ("时间", 24..28),
+            ("大小", 28..30),
+            ("头部信息", 30..30),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let open = self.column_groups[i];
+            menu = menu.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(28.))
+                    .border_t_1()
+                    .border_color(c.line)
+                    .child(
+                        Button::new(("column-group", i))
+                            .small()
+                            .ghost()
+                            .w_full()
+                            .h(px(26.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .gap(px(5.))
+                                    .items_center()
+                                    .child(div().text_size(px(10.)).child(if open {
+                                        "▼"
+                                    } else {
+                                        "▶"
+                                    }))
+                                    .child(tr(title)),
+                            )
+                            .accessibility_label(tr(title))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.column_groups[i] = !open;
+                                cx.notify()
+                            })),
+                    ),
+            );
+            if open && !range.is_empty() {
+                menu = menu.child(choices(range))
+            }
+        }
+        if self.column_groups[3] {
             menu = menu.child(
                 div()
                     .flex()
@@ -477,6 +509,7 @@ impl Capture {
                     .child(
                         Button::new("side")
                             .small()
+                            .dropdown_caret(true)
                             .label(tr(if self.response_header {
                                 "响应头"
                             } else {
@@ -495,17 +528,20 @@ impl Capture {
                             .on_click(cx.listener(|v, _, w, cx| {
                                 let name = v.header_name.read(cx).value().trim().to_owned();
                                 if !valid_name(&name) {
-                                    v.message = tr("头部名称无效").into();
+                                    v.header_error = true;
                                     cx.notify();
                                     return;
                                 }
+                                v.header_error = false;
                                 let side = if v.response_header {
                                     "response"
                                 } else {
                                     "request"
                                 };
                                 let key = format!("{}:{}", side, name.to_ascii_lowercase());
-                                if let Some(headers) = v.columns["headers"].as_array_mut() {
+                                if common_header(side, &name).is_none()
+                                    && let Some(headers) = v.columns["headers"].as_array_mut()
+                                {
                                     if !headers.iter().any(|h| {
                                         h["side"] == side
                                             && h["name"]
@@ -523,9 +559,102 @@ impl Capture {
                                 cx.notify()
                             })),
                     ),
-            )
+            );
+            if self.header_error {
+                menu = menu.child(div().text_color(c.bad).child(tr("头部名称无效")))
+            }
+            for (side, name) in COMMON_HEADERS {
+                menu = menu.child(self.column_choice(
+                    format!("{side}:{}", name.to_ascii_lowercase()),
+                    true,
+                    false,
+                    cx,
+                ));
+            }
+            for header in self.columns["headers"].as_array().into_iter().flatten() {
+                if let (Some(side), Some(name)) = (header["side"].as_str(), header["name"].as_str())
+                    && common_header(side, name).is_none()
+                {
+                    menu = menu.child(self.column_choice(
+                        format!("{side}:{}", name.to_ascii_lowercase()),
+                        true,
+                        true,
+                        cx,
+                    ));
+                }
+            }
         }
-        deferred(menu).with_priority(3).into_any_element()
+        deferred(
+            anchored()
+                .position(pos)
+                .snap_to_window_with_margin(px(4.))
+                .child(menu),
+        )
+        .with_priority(3)
+        .into_any_element()
+    }
+
+    fn column_choice(&self, key: String, header: bool, custom: bool, cx: &Context<Self>) -> Div {
+        let checked = self.visible_columns.contains(&key);
+        let locked = checked && self.visible_columns.len() == 1;
+        let title = self.column_title(&key);
+        let toggle = key.clone();
+        div()
+            .flex()
+            .items_center()
+            .h(px(25.))
+            .min_w_0()
+            .w(relative(if header { 1. } else { 0.5 }))
+            .child(
+                div().flex_1().min_w_0().truncate().child(
+                    Checkbox::new(SharedString::from(key.clone()))
+                        .small()
+                        .checked(checked)
+                        .disabled(locked)
+                        .label(title.clone())
+                        .on_change(cx.listener(move |v, visible: &bool, _, cx| {
+                            if *visible {
+                                v.visible_columns.push(toggle.clone())
+                            } else if v.visible_columns.len() > 1 {
+                                v.visible_columns.retain(|k| k != &toggle);
+                                if COLS.get(v.filters.sort).is_some_and(|col| col.0 == toggle) {
+                                    v.filters.sort = 0;
+                                    v.filters.descending = false;
+                                    v.filter(cx);
+                                }
+                            }
+                            v.save_columns();
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(custom, |row| {
+                row.child(
+                    Button::new(SharedString::from(format!("remove-{key}")))
+                        .small()
+                        .label("×")
+                        .accessibility_label(format!("{} {title}", tr("移除")))
+                        .disabled(locked)
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            if let Some(headers) = v.columns["headers"].as_array_mut() {
+                                headers.retain(|h| {
+                                    format!(
+                                        "{}:{}",
+                                        h["side"].as_str().unwrap_or_default(),
+                                        h["name"].as_str().unwrap_or_default().to_ascii_lowercase()
+                                    ) != key
+                                });
+                            }
+                            if let Some(widths) = v.columns["widths"].as_object_mut() {
+                                widths.remove(&key);
+                            }
+                            v.visible_columns.retain(|k| k != &key);
+                            v.header_name.update(cx, |i, cx| i.focus(w, cx));
+                            v.save_columns();
+                            cx.notify();
+                        })),
+                )
+            })
     }
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
         if self.rows.selection().len() == self.rows.visible.len() {
@@ -543,6 +672,11 @@ impl Capture {
     }
     pub(super) fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if k.key == "escape" && self.picker.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if k.key == "escape" {
             self.modal = "";
             self.rows.current = None;

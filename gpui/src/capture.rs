@@ -270,7 +270,8 @@ pub struct Capture {
     picker: Option<Point<Pixels>>,
     header_name: Entity<InputState>,
     response_header: bool,
-    custom: bool,
+    column_groups: [bool; 4],
+    header_error: bool,
     hex: bool,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -341,7 +342,8 @@ impl Capture {
             picker: None,
             header_name: cx.new(|cx| InputState::new(w, cx).placeholder("Content-Type")),
             response_header: false,
-            custom: false,
+            column_groups: [false; 4],
+            header_error: false,
             hex: false,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -1626,6 +1628,14 @@ impl Render for Capture {
 
 #[cfg(feature = "parity")]
 impl Capture {
+    pub(super) fn check_address_column(&self, enabled: bool) {
+        assert!(self.picker.is_some());
+        assert!(self.column_groups[0]);
+        assert_eq!(
+            self.visible_columns.iter().any(|k| k == "server_port"),
+            enabled
+        );
+    }
     pub(super) fn fixture_row(&self) -> Point<Pixels> {
         assert_eq!(self.rows.visible.len(), 1);
         let bounds = self.scroll.0.borrow().base_handle.bounds();

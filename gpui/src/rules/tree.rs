@@ -1119,7 +1119,7 @@ impl Rules {
             .gap(px(6.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(tr(title))
-            .when(part != "templates", |e| {
+            .when(part != "templates" && count > 0, |e| {
                 e.child(
                     div()
                         .bg(c.selected)
@@ -1131,7 +1131,7 @@ impl Rules {
         let mut tools = flow()
             .when(part != "values", |e| e.justify_end())
             .gap(px(4.))
-            .my(px(4.));
+            .mt(px(3.));
         if part != "values" {
             tools = tools
                 .child(self.templates_menu(cx))
@@ -1179,6 +1179,7 @@ impl Rules {
         let view = cx.weak_entity();
         let sort = Button::new("sort-rules")
             .label(format!("{} ▾", tr("排序")))
+            .px(px(5.))
             .small()
             .dropdown_menu(move |mut menu, _, _| {
                 for (i, label) in [
@@ -1221,25 +1222,27 @@ impl Rules {
                             Input::new(&self.tree.query[part])
                                 .aria_label(tr("搜索"))
                                 .small()
+                                .min_h(px(29.))
                                 .cleanable(true),
                         ),
                 )
                 .map(|row| match part {
                     "templates" => row
-                        .child(button(cx, "新建模板", |r, w, cx| {
-                            r.prompt("python", w, cx)
-                        }))
+                        .child(
+                            button(cx, "新建模板", |r, w, cx| r.prompt("python", w, cx)).px(px(5.)),
+                        )
                         .child(button(cx, "新建分组", |r, w, cx| {
                             r.prompt("folder", w, cx)
                         })),
                     "values" => row
                         .child(sort)
-                        .child(button(cx, "新建普通内容", |r, w, cx| {
-                            r.prompt("text", w, cx)
-                        }))
-                        .child(button(cx, "新建脚本", |r, w, cx| {
-                            r.prompt("python", w, cx)
-                        }))
+                        .child(
+                            button(cx, "新建普通内容", |r, w, cx| r.prompt("text", w, cx))
+                                .px(px(5.)),
+                        )
+                        .child(
+                            button(cx, "新建脚本", |r, w, cx| r.prompt("python", w, cx)).px(px(5.)),
+                        )
                         .child(button(cx, "新建文件夹", |r, w, cx| {
                             r.prompt("folder", w, cx)
                         })),
@@ -1377,7 +1380,7 @@ impl Rules {
                 rows = rows.child(
                     div()
                         .id(("builtin", i))
-                        .h(px(28.))
+                        .h(px(26.))
                         .flex()
                         .items_center()
                         .px(px(8.))
@@ -1443,7 +1446,16 @@ impl Rules {
             }
         }
         if part != "templates" && nodes.is_empty() && !has_legacy {
-            rows = rows.child(div().p(px(8.)).text_color(c.muted).child(tr("暂无条目")));
+            rows = rows.child(
+                div()
+                    .p(px(8.))
+                    .text_color(c.muted)
+                    .child(tr(if part == "values" {
+                        "暂无规则资源"
+                    } else {
+                        "暂无规则"
+                    })),
+            );
         }
         for (i, n) in nodes.into_iter().enumerate() {
             let indent = if n.group.is_empty() {

@@ -16,7 +16,7 @@ const groups=[
     tab_drag_cancel:'拖至边缘后取消',tab_drag_split:'拖至右边缘分屏',tab_drag_return:'拖回左栏空白处合并'
   }],
   ['右键菜单','核对触发对象、项目顺序、禁用态及子菜单。规则菜单额外检查打开移动目录与 Esc 取消，未执行删除。',{
-    capture_context:'抓包行',column_context:'抓包表头',tab_context:'工作台标签',collection_context:'集合',request_context:'集合中的请求',environment_context:'环境',rule_context:'规则',rule_move:'规则移动目录与取消',resource_context:'规则资源',script_context:'脚本'
+    capture_context:'抓包行',column_context:'抓包表头',column_address:'地址分区与服务器端口',tab_context:'工作台标签',collection_context:'集合',request_context:'集合中的请求',environment_context:'环境',rule_context:'规则',rule_move:'规则移动目录与取消',resource_context:'规则资源',script_context:'脚本'
   }],
   ['请求与数据','请求编辑器的布局、请求和响应标签、脚本和操作入口。抓包使用本地 HTTP 服务，随机端口和请求时间不同。',{
     capture_selected:'选中抓包行',capture_detail:'抓包详情',collections_seeded:'集合目录',collection_more:'更多集合操作',collection_overview:'集合总览',workspace_import:'工作区导入与取消',workspace_export:'工作区导出与取消',http:'HTTP',headers_blank:'空请求头表',headers_edited:'重复请求头与禁用行',rawHTTP:'HTTP 报文',websocket:'WebSocket',websocket_proxy:'WebSocket 代理地址显隐',grpc:'gRPC',protobuf:'Protobuf',protobuf_invalid:'规范校验失败',protobuf_saved:'规范保存',protobuf_reopened:'重开规范并读回',grpc_template:'本地规范与消息模板',request_editor:'从抓包打开请求',library:'书签与对比池'
@@ -35,7 +35,7 @@ const groups=[
   }],
 ];
 const rows=groups.flatMap(([section,notes,items])=>Object.entries(items).map(([key,label])=>({section,notes,key,label})));
-assert.equal(new Set(rows.map(r=>r.key)).size,91);
+assert.equal(new Set(rows.map(r=>r.key)).size,92);
 const review=JSON.parse(await readFile(new URL('./review.json',import.meta.url),'utf8'));
 assert.deepEqual(Object.keys(review).sort(),rows.map(r=>r.key).sort());
 for (const row of rows) {

@@ -147,7 +147,7 @@ impl Api {
                         div().my(px(6.)).child(
                             Input::new(&self.catalog_search)
                                 .small()
-                                .h(px(29.))
+                                .min_h(px(29.))
                                 .cleanable(true),
                         ),
                     );
@@ -200,10 +200,10 @@ impl Api {
                     let menu_node = node.clone();
                     let menu_view = view.clone();
                     list=list.child(row().id(("collection-row",index)).group("folder-row").gap_0().pl(px(16.*depth as f32)).rounded(px(5.)).hover(move|s|s.bg(c.hover))
-                        .child(Button::new(("fold",index)).small().ghost().w(px(26.)).child(glyph(if hidden{"\u{e5c5}"}else{"\u{e5c7}"})).tooltip(tr(if hidden{"展开"}else{"收起"}))
+                        .child(Button::new(("fold",index)).small().ghost().w(px(26.)).child(div().text_size(px(10.)).child(if hidden{"▶"}else{"▼"})).tooltip(tr(if hidden{"展开"}else{"收起"}))
                             .on_click(cx.listener({let id=id.clone();move|this,_,_,cx|{if !this.collapsed.remove(&id){this.collapsed.insert(id.clone());}cx.notify()}})))
                         .child(div().id(("folder",index)).flex_1().min_w_0().h(px(28.)).flex().items_center().truncate().cursor_pointer().focusable()
-                            .child(div().w(px(52.)).child(glyph(if hidden{"\u{e2c7}"}else{"\u{e2c8}"}))).child(name)
+                            .child(div().flex_none().w(px(52.)).child(glyph(if hidden{"\u{e2c7}"}else{"\u{e2c8}"}))).child(name)
                             .draggable("folder",folder,text(&folder["parent"]),c,cx)
                             .on_key_down(cx.listener(move|this,e,_,cx|this.folder_key(&shortcut_node,e,cx)))
                             .on_click(cx.listener(move|this,_,_,cx|{
@@ -237,43 +237,49 @@ impl Api {
                         let parent = path.to_owned();
                         let view = cx.weak_entity();
                         list = list.child(
-                            row().gap_0().pl(px(42. + 16. * depth as f32)).child(
-                                div()
-                                    .id(SharedString::from(format!("open-{id}")))
-                                    .flex_1()
-                                    .cursor_pointer()
-                                    .focusable()
-                                    .truncate()
-                                    .h(px(26.))
-                                    .line_height(px(26.))
-                                    .rounded(px(6.))
-                                    .when(selected, |el| el.bg(c.selected))
-                                    .hover(move |s| s.bg(c.chrome))
-                                    .flex()
-                                    .items_center()
-                                    .child(div().w(px(52.)).child(label.to_owned()))
-                                    .child(text(&request["name"]).to_owned())
-                                    .draggable("request", &request, path, c, cx)
-                                    .on_click(cx.listener({
-                                        let id = id.clone();
-                                        move |this, e: &ClickEvent, _, cx| {
-                                            this.collection(
-                                                json!({"type":"open","id":id}),
-                                                if e.click_count() > 1 {
-                                                    Pending::Open
-                                                } else {
-                                                    Pending::Preview
-                                                },
-                                            );
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .context_menu(move |menu, w, cx| {
-                                        Self::catalog_menu(
-                                            menu, w, cx, &view, "request", &parent, &node,
-                                        )
-                                    }),
-                            ),
+                            row()
+                                .gap_0()
+                                .ml(px(15. + 16. * depth as f32))
+                                .border_l_1()
+                                .border_color(c.line)
+                                .pl(px(26.))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("open-{id}")))
+                                        .flex_1()
+                                        .cursor_pointer()
+                                        .focusable()
+                                        .truncate()
+                                        .h(px(26.))
+                                        .line_height(px(26.))
+                                        .rounded(px(6.))
+                                        .when(selected, |el| el.bg(c.selected))
+                                        .hover(move |s| s.bg(c.chrome))
+                                        .flex()
+                                        .items_center()
+                                        .child(div().flex_none().w(px(52.)).child(label.to_owned()))
+                                        .child(text(&request["name"]).to_owned())
+                                        .draggable("request", &request, path, c, cx)
+                                        .on_click(cx.listener({
+                                            let id = id.clone();
+                                            move |this, e: &ClickEvent, _, cx| {
+                                                this.collection(
+                                                    json!({"type":"open","id":id}),
+                                                    if e.click_count() > 1 {
+                                                        Pending::Open
+                                                    } else {
+                                                        Pending::Preview
+                                                    },
+                                                );
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .context_menu(move |menu, w, cx| {
+                                            Self::catalog_menu(
+                                                menu, w, cx, &view, "request", &parent, &node,
+                                            )
+                                        }),
+                                ),
                         );
                     }
                 }

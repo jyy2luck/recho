@@ -438,23 +438,44 @@ impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(window);
         let busy = self.busy();
-        let mut toolbar = strip(c)
+        let mut toolbar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .flex_none()
+            .pt(px(8.))
+            .gap(px(6.))
             .child(
                 btn("返回抓包")
+                    .h(px(26.))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate("live", Value::Null)))),
             )
             .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .mr(px(8.))
+                    .child(tr("书签与对比池")),
+            )
+            .child(
                 btn("刷新书签库")
+                    .h(px(26.))
                     .disabled(busy)
                     .on_click(cx.listener(|s, _, _, cx| s.list(cx))),
             );
         for (export, label) in [(false, "导入书签库"), (true, "导出书签库")] {
-            toolbar = toolbar.child(btn(label).disabled(busy).on_click(
+            toolbar = toolbar.child(btn(label).h(px(26.)).disabled(busy).on_click(
                 cx.listener(move |s, _, _, cx| s.action(Value::Null, Pending::File(export), cx)),
             ));
         }
-        let mut filters =
-            strip(c).children([(false, "书签"), (true, "对比池")].map(|(pool, title)| {
+        let filters = strip(c)
+            .h(px(30.))
+            .pt(px(3.))
+            .px(px(4.))
+            .bg(c.chrome)
+            .gap(px(4.))
+            .border_b_0()
+            .children([(false, "书签"), (true, "对比池")].map(|(pool, title)| {
                 tab(title, pool == self.compare, c).on_click(cx.listener(move |s, _, _, cx| {
                     s.compare = pool;
                     cx.notify();
@@ -468,12 +489,12 @@ impl Render for Library {
             {
                 choices.push((folder.into(), folder.into()));
             }
-            filters = filters
-                .child(choice(
+            toolbar = toolbar
+                .child(div().w(px(100.)).child(choice(
                     "文件夹",
                     &self.folder,
                     choices,
-                    188.,
+                    None,
                     busy,
                     cx,
                     |s, v, _, _| {
@@ -481,14 +502,16 @@ impl Render for Library {
                         s.selected.clear();
                         s.preview = Value::Null;
                     },
-                ))
+                )))
                 .child(
                     btn("新建文件夹")
+                        .h(px(26.))
                         .disabled(busy)
                         .on_click(cx.listener(|s, _, w, cx| s.edit(None, w, cx))),
                 )
                 .child(
                     btn("删除文件夹")
+                        .h(px(26.))
                         .disabled(busy || self.folder.is_empty())
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.remove(
@@ -508,6 +531,7 @@ impl Render for Library {
                 "saved-list"
             })
             .size_full()
+            .p(px(8.))
             .overflow_y_scroll();
         let mut count = 0;
         for (index, item) in entries(&self.data[if self.compare { "pool" } else { "bookmarks" }])
@@ -529,27 +553,28 @@ impl Render for Library {
             } else {
                 "暂无书签"
             };
-            list = list.child(div().p(px(16.)).text_color(c.muted).child(tr(hint)));
+            list = list.child(div().py(px(6.)).text_color(c.muted).child(tr(hint)));
         }
         column()
             .bg(c.surface)
+            .px(px(12.))
             .child(toolbar)
             .child(filters)
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("library-layout")
-                        .child(
-                            resizable_panel()
-                                .size(px(304.))
-                                .size_range(px(200.)..px(640.))
-                                .child(list),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size_range(px(260.)..Pixels::MAX)
-                                .child(self.detail(c, cx)),
-                        ),
-                ),
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().w(relative(0.42)).min_w(px(230.)).child(list))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .border_l_1()
+                            .border_color(c.line)
+                            .p(px(8.))
+                            .when(count > 0, |el| el.child(self.detail(c, cx))),
+                    ),
             )
             .when(!self.error.is_empty() || !self.note.is_empty(), |el| {
                 el.child(
