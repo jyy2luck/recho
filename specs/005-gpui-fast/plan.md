@@ -1,6 +1,6 @@
 # Implementation Plan — recho 原生工作台
 
-**分支** `refactor/gpui-fast` · **基准** `4202605` · **本轮已核对代码** `e3e196d`
+**分支** `refactor/gpui-fast` · **基准** `4202605` · **本轮已核对代码** `4a09241`
 
 [需求与完成条件](spec.md) · [任务清单](tasks.md) · [对照记录](comparison.md) · [构建说明](../../gpui/README.md)
 
