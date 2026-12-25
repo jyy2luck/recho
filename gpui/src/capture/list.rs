@@ -144,28 +144,42 @@ impl Capture {
             .when(
                 matches!(
                     key,
-                    "duration_ms" | "total_bytes" | "live_id" | "stream_id" | "connection_id"
+                    "duration_ms" | "total_bytes" | "stream_id" | "connection_id"
                 ),
                 |e| e.text_right(),
             )
     }
-    pub(super) fn list_row(&self, index: usize, c: Colors, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn list_row(
+        &self,
+        index: usize,
+        c: Colors,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let row = &self.rows.entries[self.rows.visible[index]];
         let active = self.rows.current.as_ref() == Some(&row.id);
         let checked = self.rows.selected.contains(&row.id);
         let weak = cx.weak_entity();
         let id = row.id.clone();
         let record = id.clone();
-        let toggle = id.clone();
+        let state = if row.error.is_some() || row.status >= 400 {
+            c.bad
+        } else if row.pending {
+            c.muted
+        } else {
+            c.ok
+        };
         div()
             .id(("row", index))
+            .group("capture-row")
+            .relative()
             .w_full()
             .h(px(26.))
             .flex()
             .items_center()
             .border_b_1()
             .border_color(c.line)
-            .bg(if active {
+            .bg(if checked {
                 c.selected
             } else if self.marked.contains(&row.id) {
                 c.key.opacity(0.16)
@@ -174,7 +188,29 @@ impl Capture {
             } else {
                 c.surface
             })
-            .hover(move |s| s.bg(if active { c.selected } else { c.chrome }))
+            .hover(move |s| s.bg(if checked { c.selected } else { c.chrome }))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(4.))
+                    .bottom(px(3.))
+                    .w(px(3.))
+                    .rounded_r(px(2.))
+                    .bg(state),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(5.))
+                    .border_color(c.focus)
+                    .group_hover("capture-row", |s| s.border_1())
+                    .when(
+                        active && self.focus.is_focused(w) && w.last_input_was_keyboard(),
+                        |e| e.border_2(),
+                    ),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 w.focus(&this.focus, cx);
                 let m = event.modifiers();
@@ -185,26 +221,12 @@ impl Capture {
                 }
             }))
             .children(self.visible_columns.iter().map(|key| {
-                let mut cell = self.cell(key, c);
-                if key == "live_id" {
-                    cell = cell.flex().items_center().gap(px(4.)).child(
-                        div()
-                            .id("check")
-                            .cursor_pointer()
-                            .child(glyph(if checked { "\u{e834}" } else { "\u{e835}" }))
-                            .on_click(cx.listener({
-                                let toggle = toggle.clone();
-                                move |v, _, _, cx| {
-                                    cx.stop_propagation();
-                                    v.select(&toggle, true, false, cx)
-                                }
-                            })),
-                    );
-                }
-                cell.when(key == "status" && row.status >= 400, |e| {
-                    e.text_color(c.bad)
-                })
-                .child(cell_text(row, key))
+                self.cell(key, c)
+                    .when(matches!(key.as_str(), "live_id" | "icon" | "status"), |e| {
+                        e.text_center()
+                    })
+                    .when(key == "status", |e| e.text_color(state))
+                    .child(cell_text(row, key))
             }))
             .context_menu(move |m, _, cx| {
                 weak.update(cx, |v, cx| v.menu(m, &id, cx))
@@ -614,10 +636,13 @@ impl Capture {
                 );
             }
         } else {
-            side = side.child(strip(c).h(px(34.)).child(tr("工作区"))).child(
-                div()
-                    .p(px(8.))
-                    .child(Input::new(&self.tree_query).small().cleanable(true)),
+            side = side.child(strip(c).h(px(32.)).child(tr("工作区"))).child(
+                div().px(px(10.)).pt(px(6.)).pb(px(3.)).child(
+                    Input::new(&self.tree_query)
+                        .small()
+                        .h(px(29.))
+                        .cleanable(true),
+                ),
             );
             let query = self.tree_query.read(cx).value().to_lowercase();
             for (index, (part, label)) in [
@@ -680,22 +705,35 @@ impl Capture {
                 for (i, (key, ids)) in counts.into_iter().enumerate() {
                     let weak = cx.weak_entity();
                     let checked = set.contains(&key);
+                    let display = if part == "device"
+                        && key
+                            .parse::<std::net::IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback())
+                    {
+                        tr("本机").into()
+                    } else if key.is_empty() {
+                        tr("未知").into()
+                    } else {
+                        key.clone()
+                    };
                     let item = div()
                         .id((part, i))
                         .flex()
                         .items_center()
-                        .pl(px(16.))
+                        .ml(px(8.))
+                        .pl(px(8.))
+                        .pr(px(6.))
+                        .border_l_1()
+                        .border_color(c.line)
                         .h(px(26.))
                         .cursor_pointer()
                         .hover(move |s| s.bg(c.chrome))
                         .gap(px(6.))
-                        .child(glyph(if checked { "\u{e834}" } else { "\u{e835}" }))
-                        .child(div().flex_1().truncate().child(if key.is_empty() {
-                            tr("未知").into()
-                        } else {
-                            key.clone()
-                        }))
-                        .child(ids.len().to_string())
+                        .child(div().flex_1().truncate().child(display))
+                        .child(
+                            glyph(if checked { "\u{e834}" } else { "\u{e835}" })
+                                .text_color(c.muted),
+                        )
                         .on_click(cx.listener(move |v, _, _, cx| {
                             let set = match part {
                                 "application" => &mut v.filters.applications,

@@ -1051,8 +1051,8 @@ impl Capture {
                     uniform_list(
                         "captures",
                         len,
-                        cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
-                            range.map(|i| v.list_row(i, c, cx)).collect()
+                        cx.processor(move |v, range: std::ops::Range<usize>, w, cx| {
+                            range.map(|i| v.list_row(i, c, w, cx)).collect()
                         }),
                     )
                     .track_scroll(&self.scroll)

@@ -147,12 +147,67 @@ struct Editor {
     focus: Rc<RefCell<Option<Vec<usize>>>>,
 }
 
+fn group_button(add: bool, c: Colors) -> Button {
+    let title = tr(if add {
+        "添加条件组"
+    } else {
+        "与下一条成组"
+    });
+    let lines = div()
+        .absolute()
+        .top(px(3.))
+        .left(px(if add { 1. } else { 8. }))
+        .w(px(10.))
+        .h(px(12.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(3.))
+        .when(add, |e| e.border_1().rounded(px(2.)).border_color(c.text))
+        .children((0..2).map(|_| div().w(px(6.)).h(px(1.)).bg(c.text)));
+    Button::new(title)
+        .small()
+        .w(px(26.))
+        .h(px(26.))
+        .px_0()
+        .tooltip(title)
+        .accessibility_label(title)
+        .child(
+            div()
+                .relative()
+                .size(px(18.))
+                .flex_none()
+                .child(lines)
+                .when(add, |e| {
+                    e.child(
+                        glyph("\u{e145}")
+                            .absolute()
+                            .text_size(px(12.))
+                            .line_height(px(12.))
+                            .right(px(-3.))
+                            .top_0(),
+                    )
+                })
+                .when(!add, |e| {
+                    e.child(
+                        div()
+                            .absolute()
+                            .left(px(1.))
+                            .text_size(px(17.))
+                            .line_height(px(18.))
+                            .child("{"),
+                    )
+                }),
+        )
+}
+
 fn icon(id: &'static str, g: &'static str) -> Button {
     Button::new(id)
         .small()
-        .ghost()
         .w(px(26.))
         .h(px(26.))
+        .px_0()
         .tooltip(tr(id))
         .accessibility_label(tr(id))
         .child(glyph(g))
@@ -352,7 +407,7 @@ impl Capture {
             .overflow_y_scroll()
             .bg(c.side)
             .px(px(10.))
-            .py(px(6.));
+            .py(px(4.));
         let mut group = self.conditions().clone();
         if group.items.is_empty() {
             group.items.push(Condition::default());
@@ -408,9 +463,7 @@ impl Capture {
             }));
         let p = path.clone();
         let rows_full = editor.rows_full;
-        let add_group = icon("添加条件组", "\u{e145}")
-            .border_1()
-            .border_color(c.line)
+        let add_group = group_button(true, c)
             .disabled(editor.groups_full)
             .on_click(cx.listener(move |v, _, _, cx| {
                 v.change(
@@ -439,7 +492,7 @@ impl Capture {
                 ("And".into(), tr("全部满足 (AND)").into()),
                 ("Or".into(), tr("任一满足 (OR)").into()),
             ],
-            150.,
+            if ENGLISH.get() { 160. } else { 145. },
             false,
             cx,
             move |v, s, _, cx| v.change(&p, |g| g.any = s == "Or", cx),
@@ -516,14 +569,7 @@ impl Capture {
             let p = path.clone();
             let disabled =
                 editor.groups_full || set.items.get(i + 1).is_none_or(|next| next.group.is_some());
-            let combine = Button::new("pair")
-                .small()
-                .ghost()
-                .w(px(26.))
-                .h(px(26.))
-                .label("{")
-                .tooltip(tr("与下一条成组"))
-                .accessibility_label(tr("与下一条成组"))
+            let combine = group_button(false, c)
                 .disabled(disabled)
                 .on_click(cx.listener(move |v, _, _, cx| v.change(&p, |g| pair(g, i), cx)));
             let input = if let Some(s) = self.editor_inputs.get(&key) {
@@ -572,6 +618,9 @@ impl Capture {
             let field = item.field;
             let fields = Button::new("field")
                 .small()
+                .min_w(px(98.))
+                .h(px(26.))
+                .dropdown_caret(true)
                 .label(tr(field.label()))
                 .dropdown_menu(move |mut menu, _, _| {
                     for field in Field::ALL.into_iter().chain(Field::LEGACY) {
@@ -601,6 +650,9 @@ impl Capture {
             let view = cx.weak_entity();
             let operators = Button::new("op")
                 .small()
+                .min_w(px(112.))
+                .h(px(26.))
+                .dropdown_caret(true)
                 .label(tr(item.operator.label()))
                 .dropdown_menu(move |mut menu, _, _| {
                     for op in Operator::ALL
@@ -656,12 +708,12 @@ impl Capture {
                         )
                     }))
             };
-            let mut value = div()
-                .flex()
-                .items_center()
-                .flex_1()
-                .min_w(px(96.))
-                .child(div().flex_1().min_w_0().child(Input::new(&input).small()));
+            let mut value = div().flex().items_center().flex_1().min_w(px(96.)).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&input).small().h(px(29.))),
+            );
             if !field.choices().is_empty() {
                 let current = item
                     .values
@@ -712,7 +764,12 @@ impl Capture {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .h(px(34.))
+                .flex_wrap()
+                .min_h(px(34.))
+                .ml(px(4.))
+                .pl(px(8.))
+                .border_l_1()
+                .border_color(c.line)
                 .flex_none()
                 .child(handle)
                 .child(toggle("启用条件", item.enabled))
