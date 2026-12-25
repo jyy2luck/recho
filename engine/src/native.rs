@@ -593,12 +593,25 @@ impl DesktopEngine {
         directory: PathBuf,
         port: impl Into<Option<u16>>,
     ) -> std::result::Result<Self, String> {
-        let mut config = Config::embedded(
-            directory,
-            port.into(),
-            uuid::Uuid::new_v4().simple().to_string(),
-        )
-        .map_err(|error| error.to_string())?;
+        Self::start_desktop(directory, port.into(), false).await
+    }
+
+    /// Use a private, ephemeral loopback listener for a local preview.
+    pub async fn start_loopback(directory: PathBuf) -> std::result::Result<Self, String> {
+        Self::start_desktop(directory, Some(0), true).await
+    }
+
+    async fn start_desktop(
+        directory: PathBuf,
+        port: Option<u16>,
+        loopback: bool,
+    ) -> std::result::Result<Self, String> {
+        let mut config =
+            Config::embedded(directory, port, uuid::Uuid::new_v4().simple().to_string())
+                .map_err(|error| error.to_string())?;
+        if loopback {
+            config.proxy_host = std::net::Ipv4Addr::LOCALHOST;
+        }
         config.desktop_captures = true;
         config.request = DESKTOP_BODY_LIMIT;
         start(config)
