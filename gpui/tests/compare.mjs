@@ -66,7 +66,7 @@ section.single{grid-template-columns:1fr}section.single figure{max-width:1450px;
 <div class="review"><div><b>本轮改动与核对</b><br><span id="changed"></span></div><div><b>剩余差异与验证范围</b><br><span id="open"></span></div></div><section><figure><figcaption>原版 · WebView2</figcaption><a target="_blank"><img alt="原版截图"></a></figure><figure><figcaption>GPUI Kit + Fast</figcaption><a target="_blank"><img alt="GPUI 截图"></a></figure></section>
 <p>Windows x64　·　1450 × 900　·　点击截图查看原图　·　使用左右方向键切换页面</p>
 <p id="note"></p><details id="all"><summary>逐项验收记录与剩余问题</summary><table><thead><tr><th>场景</th><th>状态</th><th>本轮改动与核对</th><th>剩余差异与验证范围</th></tr></thead><tbody id="body"></tbody></table></details>
-<p>采集于 Windows x64。图像尺寸已核验。交互已验证只涵盖本项注明的操作。已核对请求和规则资源的右键分屏与合并。已实测拖至右边缘、Esc 取消及拖回空白处。溢出列表、键盘焦点和深色模式仍需复测。未更改系统代理或证书信任。截图使用独立临时目录，随机端口、时间、UUID 和后台标签可能不同。</p></main>
+<p>采集于 Windows x64。图像尺寸已核验。40 组弹窗左侧导航栏同一位置的遮罩像素一致，标题栏、间距及控件仍需逐项检查。交互已验证只涵盖本项注明的操作。已核对请求和规则资源的右键分屏与合并。已实测拖至右边缘、Esc 取消及拖回空白处。溢出列表、键盘焦点和深色模式仍需复测。未更改系统代理或证书信任。截图使用独立临时目录，随机端口、时间、UUID 和后台标签可能不同。</p></main>
 <script>
 const data=${JSON.stringify(rows)};
 let rows=data;const get=id=>document.getElementById(id);
