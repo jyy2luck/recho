@@ -5,6 +5,8 @@
 
 ## GPUI Kit + Fast 迁移
 
+[迁移规格](005-gpui-fast/spec.md) · [实施计划](005-gpui-fast/plan.md) · [任务与场景索引](005-gpui-fast/tasks.md)
+
 分支 `refactor/gpui-fast` 的目标是将下列所有工作流迁移到原生界面。历史、统一规则、脚本及 [Recho 设计标准](../docs/design-system/README.md) 的约束继续生效。原版保留为可执行的对照基准。每轮验收按 [对照记录](005-gpui-fast/comparison.md) 更新，缺失或未验证项不能计为通过。
 
 - 桌面程序共享 `recho-engine` 和 `recho_desktop` 的业务实现。一次会话只启动一个引擎，复用命令校验、文件对话框、配置及错误处理，关闭时先恢复系统代理、保存记录，失败时保留窗口供重试。
