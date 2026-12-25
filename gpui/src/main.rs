@@ -3,7 +3,7 @@
 mod api;
 mod capture;
 mod chrome;
-use chrome::{Sidebar, divider, nav_icon};
+use chrome::{Sidebar, divider, menu_item, nav_icon};
 mod inspector;
 mod library;
 #[cfg(feature = "parity")]
@@ -1296,12 +1296,15 @@ impl Workbench {
 
                         menu.min_w(px(180.))
                             .item(
-                                PopupMenuItem::new(tr(if side == 0 {
-                                    "移到右侧"
-                                } else {
-                                    "移到左侧"
-                                }))
-                                .disabled(!can_move)
+                                menu_item(
+                                    tr(if side == 0 {
+                                        "移到右侧"
+                                    } else {
+                                        "移到左侧"
+                                    }),
+                                    !can_move,
+                                    None,
+                                )
                                 .on_click(move |_, _, cx| {
                                     let _ = v.update(cx, |this, cx| {
                                         this.move_tab(p, 1 - side, usize::MAX, cx);

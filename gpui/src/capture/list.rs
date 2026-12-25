@@ -99,6 +99,7 @@ impl Capture {
         let Some(row) = selected.iter().find(|r| r.id == id) else {
             return menu;
         };
+        menu = menu.min_w(px(180.));
         for &(key, label) in MENU {
             if key == "hide" && self.history_mode {
                 continue;
@@ -109,11 +110,11 @@ impl Capture {
             let weak = cx.weak_entity();
             let record = id.to_string();
             menu = menu.item(
-                PopupMenuItem::new(tr(label))
-                    .disabled(!allowed(key, row, &selected))
-                    .on_click(move |_, w, cx| {
+                crate::menu_item(tr(label), !allowed(key, row, &selected), None).on_click(
+                    move |_, w, cx| {
                         let _ = weak.update(cx, |this, cx| this.perform(key, &record, w, cx));
-                    }),
+                    },
+                ),
             );
         }
         menu

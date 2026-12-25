@@ -69,7 +69,14 @@ async function context(name,selector) {
   for (const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,button:'right',clickCount:1,...xy});
   await snap(name);
   console.log(await run("[...document.querySelectorAll('[role=menuitem]')].filter(e=>e.offsetWidth).map(e=>e.innerText).join(' | ')"));
-  for (const type of ['keyDown','keyUp'])await command('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  if(name==='rule_context'){
+    const point=await run("(()=>{const a=[...document.querySelectorAll('[role=menuitem]')].find(e=>e.offsetWidth&&e.innerText.includes('移动到')); const b=a.getBoundingClientRect();return {x:b.x+30,y:b.y+12}})()");
+    for(const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...point});
+    await snap('rule_move');
+    assert.equal(await run("!!document.querySelector('#navigation-sidebar .rule-tree-prompt select')"),true);
+  }
+  for (const type of ['keyDown','keyUp'])await command('Input.dispatchKeyEvent' ,{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  if(name==='rule_context')assert.equal(await run("!!document.querySelector('#navigation-sidebar .rule-tree-prompt')"),false);
 }
 async function splitAndReturn(prefix) {
   const order=await run('tabs.groups[0].tabs.slice()');

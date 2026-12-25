@@ -403,7 +403,11 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         .unwrap()
                         .save(dest.join(format!("{name}.png")))
                         .unwrap();
-                    click(w, cx, 1350., 54., MouseButton::Left);
+                    if name == "rule_context" {
+                        click(w, cx, x + 40., y + 168., MouseButton::Left);
+                    } else {
+                        click(w, cx, 1350., 54., MouseButton::Left);
+                    }
                     w.refresh();
                     w.draw(cx).clear(cx);
                 })
@@ -414,8 +418,23 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 cx.update(|w, cx| {
                     w.refresh();
                     w.draw(cx).clear(cx);
+                    if name == "rule_context" {
+                        assert!(view.upgrade().unwrap().read(cx).rules.read(cx).moving());
+                        w.render_to_image()
+                            .unwrap()
+                            .save(dest.join("rule_move.png"))
+                            .unwrap();
+                        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+                    }
                 })
                 .unwrap();
+                if name == "rule_context" {
+                    view.update_in(cx, |v, _, cx| {
+                        assert!(!v.rules.read(cx).moving());
+                        assert!(v.document(v.tabs.selected[0].unwrap(), cx).unwrap().dirty);
+                    })
+                    .unwrap();
+                }
             }
         }
         view.update_in(cx, |v, _, _| v.close()).unwrap();

@@ -198,15 +198,22 @@ impl Api {
                     let id = path.to_owned();
                     let node = folder.clone();
                     let view = cx.weak_entity();
-                    list=list.child(row().gap_0().pl(px(16.*depth as f32)).rounded(px(5.)).hover(move|s|s.bg(c.hover))
+                    let shortcut_node = node.clone();
+                    let menu_node = node.clone();
+                    let menu_view = view.clone();
+                    list=list.child(row().id(("collection-row",index)).group("folder-row").gap_0().pl(px(16.*depth as f32)).rounded(px(5.)).hover(move|s|s.bg(c.hover))
                         .child(Button::new(("fold",index)).small().ghost().w(px(26.)).child(glyph(if hidden{"\u{e5c5}"}else{"\u{e5c7}"})).tooltip(tr(if hidden{"展开"}else{"收起"}))
                             .on_click(cx.listener({let id=id.clone();move|this,_,_,cx|{if !this.collapsed.remove(&id){this.collapsed.insert(id.clone());}cx.notify()}})))
                         .child(div().id(("folder",index)).flex_1().min_w_0().h(px(28.)).flex().items_center().truncate().cursor_pointer().focusable()
                             .child(div().w(px(52.)).child(glyph(if hidden{"\u{e2c7}"}else{"\u{e2c8}"}))).child(name)
                             .draggable("folder",folder,text(&folder["parent"]),c,cx)
+                            .on_key_down(cx.listener(move|this,e,_,cx|this.folder_key(&shortcut_node,e,cx)))
                             .on_click(cx.listener(move|this,_,_,cx|{
                                 this.folder=id.clone();this.command(json!({"type":"catalog_detail","kind":"collections","id":id}),Pending::Detail("集合设置"));cx.notify();
-                            })).context_menu(move|menu,w,cx|Self::catalog_menu(menu,w,cx,&view,"folder",text(&node["parent"]),&node))));
+                            })).context_menu(move|menu,w,cx|Self::catalog_menu(menu,w,cx,&view,"folder",text(&node["parent"]),&node)))
+                        .child(div().invisible().group_hover("folder-row",|s|s.visible()).child(
+                            Button::new(("folder-more",index)).small().ghost().tooltip(tr("更多")).child(glyph("\u{e5d3}"))
+                                .dropdown_menu(move|menu,w,cx|Self::catalog_menu(menu,w,cx,&menu_view,"folder",text(&menu_node["parent"]),&menu_node)))));
                     if hidden {
                         continue;
                     }

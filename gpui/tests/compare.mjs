@@ -14,8 +14,8 @@ const groups=[
   ['工作台标签','对两个独立请求和两份规则文档分别触发右键移动。两端都检查左右选中项、合并后的顺序和当前标签。',{
     tab_hover:'未选中标签悬浮',request_split:'请求移到右侧',request_rejoined:'请求移回左侧',rule_split:'规则资源移到右侧',rule_rejoined:'规则资源移回左侧'
   }],
-  ['右键菜单','核对触发对象、项目顺序、禁用态及子菜单。此处只记录菜单打开状态，未逐一执行删除等操作。',{
-    capture_context:'抓包行',column_context:'抓包表头',tab_context:'工作台标签',collection_context:'集合',request_context:'集合中的请求',environment_context:'环境',rule_context:'规则',resource_context:'规则资源',script_context:'脚本'
+  ['右键菜单','核对触发对象、项目顺序、禁用态及子菜单。规则菜单额外检查打开移动目录与 Esc 取消，未执行删除。',{
+    capture_context:'抓包行',column_context:'抓包表头',tab_context:'工作台标签',collection_context:'集合',request_context:'集合中的请求',environment_context:'环境',rule_context:'规则',rule_move:'规则移动目录与取消',resource_context:'规则资源',script_context:'脚本'
   }],
   ['请求与数据','请求编辑器的布局、请求和响应标签、脚本和操作入口。抓包使用本地 HTTP 服务，随机端口和请求时间不同。',{
     capture_selected:'选中抓包行',capture_detail:'抓包详情',collections_seeded:'集合目录',http:'HTTP',headers_blank:'空请求头表',headers_edited:'重复请求头与禁用行',rawHTTP:'HTTP 报文',websocket:'WebSocket',grpc:'gRPC',protobuf:'Protobuf',request_editor:'从抓包打开请求',library:'书签与对比池'
@@ -34,7 +34,7 @@ const groups=[
   }],
 ];
 const rows=groups.flatMap(([section,notes,items])=>Object.entries(items).map(([key,label])=>({section,notes,key,label})));
-assert.equal(new Set(rows.map(r=>r.key)).size,77);
+assert.equal(new Set(rows.map(r=>r.key)).size,78);
 const review=JSON.parse(await readFile(new URL('./review.json',import.meta.url),'utf8'));
 assert.deepEqual(Object.keys(review).sort(),rows.map(r=>r.key).sort());
 for (const row of rows) {

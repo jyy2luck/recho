@@ -244,6 +244,10 @@ impl Rules {
     }
 
     #[cfg(feature = "parity")]
+    pub fn moving(&self) -> bool {
+        matches!(self.tree.prompt, Some(("move", _)))
+    }
+    #[cfg(feature = "parity")]
     pub fn fixture(&mut self, name: &str, w: &mut Window, cx: &mut Context<Self>) {
         assert!(
             self.isolated,

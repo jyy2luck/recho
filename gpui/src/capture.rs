@@ -1668,9 +1668,8 @@ impl Capture {
         let clear = self.client.clone();
         let group = self.group.clone();
         menu.item(
-            PopupMenuItem::new(tr("重命名标签"))
-                .disabled(group == "default")
-                .on_click(move |_, w, cx| {
+            crate::menu_item(tr("重命名标签"), group == "default", None).on_click(
+                move |_, w, cx| {
                     let _ = weak.update(cx, |v, cx| {
                         let name = v.spaces[&v.group]["name"]
                             .as_str()
@@ -1678,15 +1677,15 @@ impl Capture {
                             .to_owned();
                         v.modal("重命名标签", &[&name], w, cx)
                     });
-                }),
+                },
+            ),
         )
         .item(
-            PopupMenuItem::new(tr("导出此会话 HAR"))
-                .disabled(ids.is_empty())
+            crate::menu_item(tr("导出此会话 HAR"), ids.is_empty(), None)
                 .on_click(move |_, _, _| client.send(json!({"type":"export_har","ids":ids}))),
         )
         .item(
-            PopupMenuItem::new(tr("清空捕获"))
+            crate::menu_item(tr("清空捕获"), false, None)
                 .on_click(move |_, _, _| clear.send(json!({"type":"clear","group":group}))),
         )
     }

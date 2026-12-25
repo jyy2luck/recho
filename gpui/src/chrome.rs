@@ -1,6 +1,33 @@
 use super::*;
 use gpui_kit::component::{Theme, ThemeMode};
 
+pub(super) fn menu_item(
+    label: impl Into<SharedString>,
+    disabled: bool,
+    shortcut: Option<String>,
+) -> PopupMenuItem {
+    let label = label.into();
+    let name = label.clone();
+    PopupMenuItem::element(move |w, _| {
+        let c = Colors::new(w);
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .h(px(30.))
+            .pl(px(20.))
+            .pr(px(10.))
+            .gap(px(12.))
+            .opacity(if disabled { 0.5 } else { 1. })
+            .child(div().flex_1().child(label.clone()))
+            .when_some(shortcut.clone(), |e, text| {
+                e.child(div().text_color(c.muted).child(text))
+            })
+    })
+    .accessibility_label(name)
+    .disabled(disabled)
+}
+
 impl Colors {
     pub(super) fn apply(w: &mut Window, cx: &mut App) {
         let c = Self::new(w);

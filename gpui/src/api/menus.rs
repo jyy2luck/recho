@@ -8,6 +8,24 @@ fn adjacent<'a>(siblings: &[&'a Value], id: &str, down: bool) -> Option<&'a Valu
         .copied()
 }
 
+const FOLDER_KEYS: [(&str, &str); 5] = [
+    ("新建 HTTP", "N"),
+    ("复制新建", "D"),
+    ("粘贴", "V"),
+    ("重命名", "R"),
+    ("删除", "Delete"),
+];
+fn shortcut(label: &str) -> Option<String> {
+    FOLDER_KEYS
+        .iter()
+        .find(|(name, _)| *name == label)
+        .map(|(_, key)| match *key {
+            "Delete" => key.to_string(),
+            _ if cfg!(target_os = "macos") => format!("⌘{key}"),
+            _ => format!("Ctrl+{key}"),
+        })
+}
+
 impl Api {
     pub(super) fn catalog_menu(
         mut menu: PopupMenu,
@@ -23,7 +41,7 @@ impl Api {
         let env = kind == "environment";
         let global = id == "global";
         menu = menu
-            .min_w(px(178.))
+            .min_w(px(180.))
             .max_h((window.viewport_size().height - px(32.)).min(px(680.)));
         let Some((folders, active, expanded)) = view
             .update(cx, |api, _| {
@@ -156,52 +174,123 @@ impl Api {
             let parent = parent.to_owned();
             let anchor = if label == "下移" { down } else { up }.map(|a| a["id"].clone());
             let node = node.clone();
-            menu=menu.item(PopupMenuItem::new(tr(label)).disabled(disabled).on_click(move|_,_,cx|{
-                let _=view.update(cx,|api,cx|{
-                    match label{
-                        "取消激活"|"激活"=>api.collection(json!({"type":"select_environment","id":if active{None}else{Some(&id)}}),Pending::Refresh),
-                        "复制"=>api.collection(json!({"type":"copy_environment","id":id}),Pending::Refresh),
-                        "导出"=>api.collection(json!({"type":"export_environment","id":id}),Pending::Ack),
-                        "重命名" if env=>api.command(json!({"type":"catalog_detail","kind":"environments","id":id}),Pending::Detail("编辑环境")),
-                        "固定标签"|"重命名" if folder=>api.command(json!({"type":"catalog_detail","kind":"collections","id":id}),Pending::Detail("集合设置")),
-                        "固定标签"=>api.collection(json!({"type":"open","id":id}),Pending::Open),
-                        "重命名"=>api.show("管理请求",node.clone()),
-                        "新建 HTTP"|"新建 WebSocket"=>api.collection(json!({"type":"create_request","id":id,"kind":if label=="新建 HTTP"{"http"}else{"websocket"}}),Pending::Open),
-                        "新建文件夹"=>api.show("新建集合",json!({"entry":{"name":"","parent":id}})),
-                        "从 cURL 导入…"|"从原始报文导入…"=>api.show("导入请求",json!({"folder":id,"format":if label.contains("cURL"){"curl"}else{"raw"}})),
-                        "复制新建"=>api.collection(json!({"type":"duplicate_folder","id":id}),Pending::Refresh),
+            menu = menu.item(
+                crate::menu_item(
+                    tr(label),
+                    disabled,
+                    if folder { shortcut(label) } else { None },
+                )
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |api, cx| {
+                        api.catalog_action(
+                            kind,
+                            label,
+                            &id,
+                            &parent,
+                            &node,
+                            active,
+                            anchor.as_ref().and_then(Value::as_str),
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                }),
+            );
+        }
+        menu
+    }
+    pub(super) fn folder_key(&mut self, folder: &Value, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = &e.keystroke;
+        let m = &key.modifiers;
+        if m.alt || m.shift {
+            return;
+        }
+        let modified = if cfg!(target_os = "macos") {
+            m.platform
+        } else {
+            m.control
+        };
+        if let Some(&(label, _)) = FOLDER_KEYS
+            .iter()
+            .find(|(_, k)| key.key.eq_ignore_ascii_case(k) && modified != (*k == "Delete"))
+        {
+            self.catalog_action(
+                "folder",
+                label,
+                text(&folder["id"]),
+                text(&folder["parent"]),
+                folder,
+                false,
+                None,
+                cx,
+            );
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+    fn catalog_action(
+        &mut self,
+        kind: &str,
+        label: &str,
+        id: &str,
+        parent: &str,
+        node: &Value,
+        active: bool,
+        anchor: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        match label{
+                        "取消激活"|"激活"=>self.collection(json!({"type":"select_environment","id":if active{None}else{Some(id)}}),Pending::Refresh),
+                        "复制"=>self.collection(json!({"type":"copy_environment","id":id}),Pending::Refresh),
+                        "导出"=>self.collection(json!({"type":"export_environment","id":id}),Pending::Ack),
+                        "重命名" if kind=="environment"=>self.command(json!({"type":"catalog_detail","kind":"environments","id":id}),Pending::Detail("编辑环境")),
+                        "固定标签"|"重命名" if kind=="folder"=>self.command(json!({"type":"catalog_detail","kind":"collections","id":id}),Pending::Detail("集合设置")),
+                        "固定标签"=>self.collection(json!({"type":"open","id":id}),Pending::Open),
+                        "重命名"=>self.show("管理请求",node.clone()),
+                        "新建 HTTP"|"新建 WebSocket"=>self.collection(json!({"type":"create_request","id":id,"kind":if label=="新建 HTTP"{"http"}else{"websocket"}}),Pending::Open),
+                        "新建文件夹"=>self.show("新建集合",json!({"entry":{"name":"","parent":id}})),
+                        "从 cURL 导入…"|"从原始报文导入…"=>self.show("导入请求",json!({"folder":id,"format":if label.contains("cURL"){"curl"}else{"raw"}})),
+                        "复制新建"=>self.collection(json!({"type":"duplicate_folder","id":id}),Pending::Refresh),
                         "粘贴"=>if let Some(source)=cx.read_from_clipboard().and_then(|v|v.text()){
-                            api.collection(json!({"type":"import_request","id":id,"format":"auto","text":source}),Pending::Open);
-                        }else{api.status(tr("无法访问剪贴板"),true);},
+                            self.collection(json!({"type":"import_request","id":id,"format":"auto","text":source}),Pending::Open);
+                        }else{self.status(tr("无法访问剪贴板"),true);},
                         "全部展开"|"全部折叠"=>{
-                            for folder in items(&api.catalog["folders"]){
+                            for folder in items(&self.catalog["folders"]){
                                 let path=text(&folder["id"]);
-                                if path==id||path.strip_prefix(&id).is_some_and(|s|s.starts_with('/')){
-                                    if label=="全部折叠"{api.collapsed.insert(path.to_owned());}
-                                    else{api.collapsed.remove(path);}
+                                if path==id||path.strip_prefix(id).is_some_and(|s|s.starts_with('/')){
+                                    if label=="全部折叠"{self.collapsed.insert(path.to_owned());}
+                                    else{self.collapsed.remove(path);}
                                 }
                             }
                         }
-                        "上移"|"下移"=>api.move_item(kind,&id,&parent,anchor.as_ref().and_then(Value::as_str),label=="下移"),
-                        "移动到…"=>api.show("移动",json!({"kind":kind,"id":id,"parent":parent})),
-                        "复制请求"=>api.collection(json!({"type":"open","id":id}),Pending::CopyDraft),
-                        "复制 cURL"=>api.collection(json!({"type":"copy_curl","id":id}),Pending::CopyTemplate),
-                        "清空"=>api.confirm_delete("clear_folder",json!(id)),
-                        "删除" if env=>api.confirm_delete("remove_environment",json!(id)),
-                        "删除"=>api.confirm_delete("remove_folder",json!(id)),
-                        "删除 API"=>api.confirm_delete("remove_request",json!(id)),
+                        "上移"|"下移"=>self.move_item(kind,id,parent,anchor,label=="下移"),
+                        "移动到…"=>self.show("移动",json!({"kind":kind,"id":id,"parent":parent})),
+                        "复制请求"=>self.collection(json!({"type":"open","id":id}),Pending::CopyDraft),
+                        "复制 cURL"=>self.collection(json!({"type":"copy_curl","id":id}),Pending::CopyTemplate),
+                        "清空"=>self.confirm_delete("clear_folder",json!(id)),
+                        "删除" if kind=="environment"=>self.confirm_delete("remove_environment",json!(id)),
+                        "删除"=>self.confirm_delete("remove_folder",json!(id)),
+                        "删除 API"=>self.confirm_delete("remove_request",json!(id)),
                         _=>{}
                     }
-                    cx.notify();
-                });
-            }));
-        }
-        menu
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn folder_shortcuts_match_the_menu() {
+        assert_eq!(super::shortcut("删除").as_deref(), Some("Delete"));
+        assert_eq!(
+            super::shortcut("重命名").as_deref(),
+            Some(if cfg!(target_os = "macos") {
+                "⌘R"
+            } else {
+                "Ctrl+R"
+            })
+        );
+        assert_eq!(super::shortcut("移动到…"), None);
+    }
     #[test]
     fn menu_order_respects_boundaries() {
         let (a, b) = (serde_json::json!({"id":"a"}), serde_json::json!({"id":"b"}));
