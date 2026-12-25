@@ -174,6 +174,13 @@ async function extras(){
   for (const key of tools) {
     assert.match(key,/^[a-z0-9_]+$/);
     await snap("toolbox_"+key,"document.querySelector('#navigation-sidebar [data-toolbox="+key+"]')?.click()");
+    if(key==='base64'){
+      assert.equal(await run("document.activeElement === document.querySelector('dialog[open] .toolbox-dialog textarea')"),true);
+      await command('Input.insertText',{text:'Recho'});
+      await run("document.querySelector('dialog[open] .toolbox-dialog .workspace-toolbar button').click()");
+      await snap('toolbox_base64_result');
+      assert.equal(await run("document.querySelector('dialog[open] .toolbox-dialog textarea[readonly]').value"),'UmVjaG8=');
+    }
     await dismiss();
   }
   await run("navigate('capture')");

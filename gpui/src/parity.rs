@@ -89,12 +89,8 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "gateway",
             "mirror",
             "reverse",
-            "capture_selected",
-            "capture_detail",
-            "request_editor",
-            "highlights",
             "proxy_terminal",
-            "protobuf",
+            "highlights",
             "toolbox_aes",
             "toolbox_base64",
             "toolbox_color",
@@ -113,6 +109,10 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "toolbox_url",
             "toolbox_uuid",
             "toolbox_xml",
+            "capture_selected",
+            "capture_detail",
+            "request_editor",
+            "protobuf",
         ] {
             if cx
                 .update(|w, cx| {
@@ -374,6 +374,44 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             if page.starts_with("headers_") {
                 view.update_in(cx, |v, _, cx| {
                     v.api.read(cx).verify_headers(page == "headers_edited")
+                })
+                .unwrap();
+            }
+            if page == "toolbox_base64" {
+                cx.update(|w, cx| {
+                    for c in "Recho".chars() {
+                        assert!(w.dispatch_keystroke(
+                            Keystroke {
+                                key: c.to_string(),
+                                key_char: Some(c.to_string()),
+                                ..Default::default()
+                            },
+                            cx
+                        ));
+                    }
+                })
+                .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                cx.update(|w, cx| click(w, cx, 444., 445., MouseButton::Left))
+                    .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_millis(270))
+                    .await;
+                cx.update(|w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                    w.render_to_image()
+                        .unwrap()
+                        .save(dest.join("toolbox_base64_result.png"))
+                        .unwrap();
+                    view.upgrade()
+                        .unwrap()
+                        .read(cx)
+                        .settings
+                        .read(cx)
+                        .check_base64(cx);
                 })
                 .unwrap();
             }

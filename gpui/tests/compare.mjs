@@ -30,11 +30,11 @@ const groups=[
     settings:'设置',mcp:'MCP',tokens:'访问令牌',about:'关于'
   }],
   ['工具箱','逐项核对输入框、下拉选项、工具按钮与弹窗布局。',{
-    toolbox_base64:'Base64',toolbox_url:'URL',toolbox_jwt:'JWT',toolbox_json_escape:'JSON 转义',toolbox_unicode:'Unicode',toolbox_hash:'Hash',toolbox_hmac:'HMAC',toolbox_aes:'AES',toolbox_json:'JSON',toolbox_xml:'XML',toolbox_hex:'Hex',toolbox_image:'图片',toolbox_color:'色彩',toolbox_timestamp:'时间戳',toolbox_uuid:'UUID',toolbox_regex:'正则表达式',toolbox_qr:'二维码',toolbox_ip:'IP 查询'
+    toolbox_base64:'Base64',toolbox_base64_result:'Base64 初始焦点与编码',toolbox_url:'URL',toolbox_jwt:'JWT',toolbox_json_escape:'JSON 转义',toolbox_unicode:'Unicode',toolbox_hash:'Hash',toolbox_hmac:'HMAC',toolbox_aes:'AES',toolbox_json:'JSON',toolbox_xml:'XML',toolbox_hex:'Hex',toolbox_image:'图片',toolbox_color:'色彩',toolbox_timestamp:'时间戳',toolbox_uuid:'UUID',toolbox_regex:'正则表达式',toolbox_qr:'二维码',toolbox_ip:'IP 查询'
   }],
 ];
 const rows=groups.flatMap(([section,notes,items])=>Object.entries(items).map(([key,label])=>({section,notes,key,label})));
-assert.equal(new Set(rows.map(r=>r.key)).size,78);
+assert.equal(new Set(rows.map(r=>r.key)).size,79);
 const review=JSON.parse(await readFile(new URL('./review.json',import.meta.url),'utf8'));
 assert.deepEqual(Object.keys(review).sort(),rows.map(r=>r.key).sort());
 for (const row of rows) {

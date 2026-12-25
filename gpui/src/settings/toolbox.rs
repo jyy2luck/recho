@@ -91,19 +91,25 @@ impl Settings {
             if folded {
                 continue;
             }
-            let mut grid = div().grid().grid_cols(3).w_full();
+            let mut grid = div()
+                .grid()
+                .grid_cols(3)
+                .w_full()
+                .gap(px(4.))
+                .pt(px(6.))
+                .pb(px(12.));
             for &(kind, title, icon) in items {
                 let button = Button::new(kind)
                     .ghost()
                     .px(px(2.))
                     .w_full()
-                    .h(px(56.))
+                    .h(px(52.))
                     .tooltip(tr(title))
                     .accessibility_label(tr(title))
                     .child(
                         stack()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(4.))
                             .child(glyph(icon))
                             .child(div().truncate().child(tr(title))),
                     )
@@ -154,6 +160,7 @@ impl Settings {
     ) {
         let tool = cx.new(|cx| Tool::new(kind, self.client.clone(), window, cx));
         self.tool = Some(tool.downgrade());
+        let focus = tool.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .width(px(640.))
@@ -168,6 +175,29 @@ impl Settings {
                         .child(btn("关闭").on_click(|_, w, cx| w.close_dialog(cx))),
                 )
         });
+        let tool = focus.read(cx);
+        let field = match kind {
+            "uuid" => Some("数量"),
+            "regex" => Some("表达式"),
+            "ip" => Some("IP 地址"),
+            _ => None,
+        };
+        if let Some(key) = field {
+            tool.fields[key]
+                .clone()
+                .update(cx, |s, cx| s.focus(window, cx));
+        } else if !matches!(kind, "timestamp" | "image" | "color") {
+            tool.input.clone().update(cx, |s, cx| s.focus(window, cx));
+        }
+    }
+    #[cfg(feature = "parity")]
+    pub fn check_base64(&self, cx: &App) {
+        let tool = self.tool.as_ref().unwrap().upgrade().unwrap();
+        assert_eq!(tool.read(cx).input.read(cx).value().to_string(), "Recho");
+        assert_eq!(
+            tool.read(cx).output.read(cx).value().to_string(),
+            "UmVjaG8="
+        );
     }
     #[cfg(feature = "parity")]
     pub fn fixture(&mut self, name: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -558,7 +588,7 @@ impl Render for Tool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(window);
         let busy = self.pending.is_some();
-        let mut ui = stack().gap(px(6.)).text_size(px(13.));
+        let mut ui = stack().gap(px(8.)).text_size(px(13.)).pb(px(12.));
         if self.kind != "aes" && !methods(self.kind).is_empty() {
             ui = ui.child(self.operation(cx));
         }
@@ -615,7 +645,7 @@ impl Render for Tool {
                 "qr" => "文本或网址",
                 _ => "输入",
             });
-            ui = ui.child(label(title)).child(
+            ui = ui.child(title).child(
                 Textarea::new(&self.input)
                     .aria_label(title)
                     .h(px(if matches!(self.kind, "color" | "timestamp") {
@@ -635,7 +665,7 @@ impl Render for Tool {
         };
         let mut actions = row().child(
             btn(title)
-                .primary()
+                .h(px(26.))
                 .disabled(busy)
                 .loading(busy)
                 .on_click(cx.listener(|s, _, w, cx| s.run(w, cx))),
@@ -660,6 +690,7 @@ impl Render for Tool {
             };
             actions = actions.child(
                 btn(title)
+                    .h(px(26.))
                     .disabled(busy || self.output.read(cx).value().is_empty())
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(
@@ -725,7 +756,7 @@ impl Render for Tool {
                     .child(image),
             );
         } else if !matches!(self.kind, "qr" | "image") {
-            ui = ui.child(label("结果")).child(
+            ui = ui.child(tr("结果")).child(
                 div().font_family(CODE).child(
                     Textarea::new(&self.output)
                         .readonly(true)
