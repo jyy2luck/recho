@@ -1,4 +1,5 @@
 use super::*;
+use crate::chrome::form_row;
 use crate::settings::{btn, choice};
 use gpui_kit::component::{WindowExt, dialog::DialogEntrance};
 
@@ -127,8 +128,8 @@ impl Render for Proto {
         stack()
             .gap(px(6.))
             .text_size(px(13.))
-            .child(protocol_row("规范", select))
-            .child(protocol_row(
+            .child(form_row("规范", select))
+            .child(form_row(
                 "名称",
                 Input::new(&self.name)
                     .small()
@@ -136,7 +137,7 @@ impl Render for Proto {
                     .aria_label(tr("名称"))
                     .disabled(busy),
             ))
-            .child(protocol_row(
+            .child(form_row(
                 "源码",
                 Textarea::new(&self.source)
                     .w_full()

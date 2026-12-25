@@ -1,6 +1,17 @@
 use super::*;
 use gpui_kit::component::{Theme, ThemeMode};
 
+pub(super) fn form_row(label: &'static str, field: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .gap(px(8.))
+        .min_w_0()
+        .child(div().w(relative(0.35)).child(tr(label)))
+        .child(div().flex_1().min_w_0().child(field))
+}
+
 pub(super) fn menu_item(
     label: impl Into<SharedString>,
     disabled: bool,

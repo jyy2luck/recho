@@ -1,4 +1,5 @@
 use super::*;
+use crate::chrome::form_row;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 
 fn readable(value: &Value) -> String {
@@ -259,7 +260,7 @@ impl Api {
             .p(px(12.))
             .pt(px(6.))
             .gap(px(6.))
-            .child(protocol_row(
+            .child(form_row(
                 if grpc {
                     "gRPC 服务 URL"
                 } else {
@@ -267,7 +268,7 @@ impl Api {
                 },
                 self.field("url", "", 1, w, cx),
             ))
-            .child(protocol_row(
+            .child(form_row(
                 if grpc {
                     "元信息（每行一条）"
                 } else {
@@ -275,7 +276,7 @@ impl Api {
                 },
                 self.field("headers", "", 4, w, cx),
             ))
-            .child(protocol_row(
+            .child(form_row(
                 "超时（秒）",
                 self.field("timeout", "30", 1, w, cx),
             ));
@@ -324,19 +325,16 @@ impl Api {
                 actions = actions.child(action("取消调用", cx, |v| v.dispatch("cancel")));
             }
             body = body
-                .child(protocol_row(
+                .child(form_row(
                     "校验 TLS 证书",
                     self.check("verifyTLS", "", true, cx),
                 ))
-                .child(protocol_row(
+                .child(form_row(
                     "入口规范文件名（可选）",
                     self.field("protoRoot", "", 1, w, cx),
                 ))
-                .child(protocol_row("调用方法", methods))
-                .child(protocol_row(
-                    "请求消息 JSON",
-                    self.field("body", "", 8, w, cx),
-                ))
+                .child(form_row("调用方法", methods))
+                .child(form_row("请求消息 JSON", self.field("body", "", 8, w, cx)))
                 .child(
                     button("message-template", "填入消息模板", cx, |v, _, cx| {
                         if let Some(m) = v.current().selected_method() {
@@ -373,26 +371,23 @@ impl Api {
                 |v, key, _, cx| v.set("websocketMode", json!(key), cx),
             );
             body = body
-                .child(protocol_row(
-                    "子协议",
-                    self.field("subprotocols", "", 1, w, cx),
-                ))
-                .child(protocol_row(
+                .child(form_row("子协议", self.field("subprotocols", "", 1, w, cx)))
+                .child(form_row(
                     "通过 HTTP 代理连接",
                     self.check("websocketUseProxy", "", false, cx),
                 ))
                 .when(self.data()["websocketUseProxy"] == true, |el| {
-                    el.child(protocol_row(
+                    el.child(form_row(
                         "HTTP 代理 URL",
                         self.field("websocketProxyURL", "留空时使用当前代理", 1, w, cx),
                     ))
                 })
-                .child(protocol_row(
+                .child(form_row(
                     "Ping 间隔（秒）",
                     self.field("pingInterval", "30", 1, w, cx),
                 ))
-                .child(protocol_row("消息类型", mode))
-                .child(protocol_row("消息内容", self.field("body", "", 5, w, cx)));
+                .child(form_row("消息类型", mode))
+                .child(form_row("消息内容", self.field("body", "", 5, w, cx)));
             actions = actions
                 .child(
                     action(if active { "断开" } else { "连接" }, cx, move |v| {
@@ -465,7 +460,7 @@ impl Api {
                 }))
             }));
         let editor = match selected {
-            "文档" => stack()
+            "文档" => stack().h_full()
                 .child(row().flex_wrap()
                     .child("Markdown")
                     .child(action("预览 Markdown",cx,|this|this.show("预览 Markdown",this.data()["description"].clone())))
@@ -481,7 +476,7 @@ impl Api {
             "脚本" => self.scripts(c, w, cx),
             "设置" => self.options(&kind, c, w, cx),
             "正文" if kind == "rawHTTP" => {
-                stack().child(tr("HTTP/1.1 报文")).child(self.field("body", "HTTP 报文", 10, w, cx))
+                stack().h_full().child(tr("HTTP/1.1 报文")).child(self.field("body", "HTTP 报文", 10, w, cx))
             }
             _ => self.body(c, w, cx),
         };
@@ -883,7 +878,7 @@ impl Api {
         }
         main = main.child(self.top_bar(c, window, cx));
         if self.current().draft["kind"] == "protobuf" {
-            return main.child(protocol_row(
+            return main.child(form_row(
                 "Protobuf 规范",
                 self.field("body", "", 16, window, cx),
             ));
@@ -901,23 +896,33 @@ impl Api {
         let result = self.result_view(c, cx);
         let stacked = crate::THEME.with_borrow(|t| t["request_layout"] == "stacked");
         main.child(
-            div().min_h_0().flex_1().child(
-                (if stacked {
-                    v_resizable("api-editor-v")
-                } else {
-                    h_resizable("api-editor-h")
-                })
+            div()
+                .min_h_0()
+                .flex_1()
+                .mx(px(12.))
+                .mb(px(8.))
+                .mt(px(2.))
+                .border_1()
+                .border_color(c.line)
+                .rounded(px(6.))
+                .overflow_hidden()
                 .child(
-                    resizable_panel()
-                        .size_range(px(125.)..Pixels::MAX)
-                        .child(request),
-                )
-                .child(
-                    resizable_panel()
-                        .size_range(px(100.)..Pixels::MAX)
-                        .child(result),
+                    (if stacked {
+                        v_resizable("api-editor-v")
+                    } else {
+                        h_resizable("api-editor-h")
+                    })
+                    .child(
+                        resizable_panel()
+                            .size_range(px(125.)..Pixels::MAX)
+                            .child(request),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(100.)..Pixels::MAX)
+                            .child(result),
+                    ),
                 ),
-            ),
         )
     }
 }

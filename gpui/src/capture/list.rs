@@ -99,7 +99,7 @@ impl Capture {
         let Some(row) = selected.iter().find(|r| r.id == id) else {
             return menu;
         };
-        menu = menu.min_w(px(180.));
+        menu = menu.min_w(px(150.));
         for &(key, label) in MENU {
             if key == "hide" && self.history_mode {
                 continue;
@@ -636,14 +636,16 @@ impl Capture {
                 );
             }
         } else {
-            side = side.child(strip(c).h(px(32.)).child(tr("工作区"))).child(
-                div().px(px(10.)).pt(px(6.)).pb(px(3.)).child(
-                    Input::new(&self.tree_query)
-                        .small()
-                        .h(px(29.))
-                        .cleanable(true),
-                ),
-            );
+            side = side
+                .child(strip(c).mx(px(10.)).px_0().h(px(31.)).child(tr("工作区")))
+                .child(
+                    div().px(px(10.)).pt(px(6.)).pb(px(3.)).child(
+                        Input::new(&self.tree_query)
+                            .small()
+                            .min_h(px(29.))
+                            .cleanable(true),
+                    ),
+                );
             let query = self.tree_query.read(cx).value().to_lowercase();
             for (index, (part, label)) in [
                 ("device", "设备"),
@@ -665,7 +667,13 @@ impl Capture {
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .hover(move |s| s.bg(c.chrome))
-                        .child(if collapsed { "▸" } else { "▾" })
+                        .child(
+                            div()
+                                .w(px(12.))
+                                .text_center()
+                                .text_size(px(10.))
+                                .child(if collapsed { "▶" } else { "▼" }),
+                        )
                         .child(tr(label))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if !v.collapsed.remove(part) {

@@ -331,7 +331,7 @@ impl Rules {
                 self.help = Some(source(markdown, "markdown", w, cx));
             }
             "breakpoints" => self.sync(),
-            "script_logs" => self.open_logs(None, cx),
+            "script_logs" => self.page = "script_logs".into(),
             "script_runtime" => self.load_runtime(),
             _ => self.open_network(page, payload, w, cx),
         }
@@ -502,7 +502,6 @@ impl Rules {
 
 impl Render for Rules {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.watch_active_script(cx);
         if self.compare.is_none() && !self.diff_colors.is_empty() {
             self.clear_diff_colors(cx);
         }

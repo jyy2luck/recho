@@ -1131,6 +1131,18 @@ impl Workbench {
         } else {
             content
         };
+        let scroll = &self.tab_scroll[side];
+        let focuses = self.tabs.sides[side]
+            .iter()
+            .enumerate()
+            .map(|(slot, _)| {
+                w.use_keyed_state(("tab-focus", slot * 2 + side), cx, |_, cx| {
+                    cx.focus_handle().tab_stop(true)
+                })
+                .read(cx)
+                .clone()
+            })
+            .collect::<std::rc::Rc<[_]>>();
         let mut active_slot = 0;
         let tabs = self.tabs.sides[side]
             .iter()
@@ -1138,9 +1150,7 @@ impl Workbench {
             .map(|(slot, &p)| {
                 let doc = self.document(p, cx).unwrap_or_default();
                 let weak = cx.weak_entity();
-                let after = std::rc::Rc::new(Cell::new(false));
-                let zone = after.clone();
-                let paint = after.clone();
+                let keyboard = focuses.clone();
                 let selected = p == active;
                 if selected {
                     active_slot = slot
@@ -1165,7 +1175,7 @@ impl Workbench {
                     .border_color(transparent_black())
                     .rounded_t(px(8.))
                     .cursor_pointer()
-                    .focusable()
+                    .track_focus(&focuses[slot])
                     .when(selected, |el| {
                         el.bg(c.surface)
                             .border_t_1()
@@ -1198,19 +1208,22 @@ impl Workbench {
                             gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(w, cx)
                         }
                     })
-                    .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
+                    .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+                        if e.keystroke.modifiers != Modifiers::default()
+                            || !keyboard[slot].is_focused(w)
+                        {
+                            return;
+                        }
                         let tabs = &v.tabs.sides[side];
-                        let slot = tabs
-                            .iter()
-                            .position(|p| Some(*p) == v.tabs.selected[side])
-                            .unwrap_or(slot);
                         let index = match e.keystroke.key.as_str() {
                             "home" => 0,
                             "end" => tabs.len() - 1,
                             "left" => (slot + tabs.len() - 1) % tabs.len(),
                             "right" => (slot + 1) % tabs.len(),
+                            "enter" | "space" => slot,
                             _ => return,
                         };
+                        w.focus(&keyboard[index], cx);
                         v.activate_tab(tabs[index], false, false, cx);
                         cx.stop_propagation();
                     }))
@@ -1260,6 +1273,7 @@ impl Workbench {
                                             .build(w, cx)
                                     }
                                 })
+                                .hover(move |s| s.bg(c.hover))
                                 .child(glyph("\u{e5cd}").text_size(px(10.)))
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     cx.stop_propagation();
@@ -1270,37 +1284,19 @@ impl Workbench {
                     .on_drag(DragPage(p, label), |payload, _, _, cx| {
                         cx.new(|_| payload.clone())
                     })
-                    .on_drag_move::<DragPage>(move |event, w, _| {
-                        if event.bounds.contains(&event.event.position) {
-                            let right = event.event.position.x > event.bounds.center().x;
-                            if zone.replace(right) != right {
-                                w.refresh()
+                    .drag_over::<DragPage>({
+                        let scroll = scroll.clone();
+                        move |style, _, w, _| {
+                            if scroll
+                                .bounds_for_item(slot)
+                                .is_some_and(|bounds| w.mouse_position().x >= bounds.center().x)
+                            {
+                                style.border_r_2().border_color(c.focus)
+                            } else {
+                                style.border_l_2().border_color(c.focus)
                             }
                         }
                     })
-                    .drag_over::<DragPage>(move |style, _, _, _| {
-                        if paint.get() {
-                            style.border_r_2().border_color(c.focus)
-                        } else {
-                            style.border_l_2().border_color(c.focus)
-                        }
-                    })
-                    .on_drop(cx.listener(move |this, drag: &DragPage, _, cx| {
-                        let before = this.tabs.sides[side]
-                            .iter()
-                            .position(|p| *p == drag.0)
-                            .is_some_and(|position| position < slot);
-                        if drag.0 == p {
-                            return;
-                        }
-                        this.move_tab(
-                            drag.0,
-                            side,
-                            slot + usize::from(after.get()) - usize::from(before),
-                            cx,
-                        );
-                        cx.notify()
-                    }))
                     .context_menu(move |menu, _, cx| {
                         let v = weak.clone();
 
@@ -1332,7 +1328,6 @@ impl Workbench {
             })
             .collect::<Vec<_>>();
         let weak = cx.weak_entity();
-        let scroll = &self.tab_scroll[side];
         let previous = w.use_keyed_state(("visible-tab", side), cx, |_, _| Cell::new(None));
         let visible = Some((
             active_slot,
@@ -1393,6 +1388,29 @@ impl Workbench {
                                     }
                                 }
                             })
+                            .drag_over::<DragPage>(move |s, _, _, _| s.bg(c.selected))
+                            .on_drag_move::<DragPage>(|event, w, _| {
+                                if event.bounds.contains(&event.event.position) {
+                                    w.refresh()
+                                }
+                            })
+                            .on_drop(cx.listener(move |v, drag: &DragPage, w, cx| {
+                                let tabs = &v.tabs.sides[side];
+                                let scroll = &v.tab_scroll[side];
+                                let index = tabs
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, p)| **p != drag.0)
+                                    .take_while(|(i, _)| {
+                                        scroll.bounds_for_item(*i).is_some_and(|b| {
+                                            b.center().x + scroll.offset().x <= w.mouse_position().x
+                                        })
+                                    })
+                                    .count();
+                                if tabs.get(index) != Some(&drag.0) {
+                                    v.move_tab(drag.0, side, index, cx);
+                                }
+                            }))
                             .children(tabs),
                     )
                     .when(scroll.max_offset().x > px(0.), |e| {
@@ -1447,6 +1465,8 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(w);
+        self.rules
+            .update(cx, |r, cx| r.watch_scripts(self.tabs.selected, cx));
         let split = self.tabs.selected.iter().all(Option::is_some);
         let body = if split {
             h_resizable("split")
@@ -1593,6 +1613,9 @@ impl Render for Workbench {
                     .child(env!("CARGO_PKG_VERSION")),
             );
         column().bg(c.surface).text_color(c.text).font_family("Geist").text_size(px(13.)).track_focus(&self.focus)
+            .capture_key_down(cx.listener(|_,event:&KeyDownEvent,w,cx|{
+                if event.keystroke.key=="escape" && cx.stop_active_drag(w) {cx.stop_propagation();w.refresh()}
+            }))
             .on_key_down(cx.listener(|this,event:&KeyDownEvent,w,cx|{
                 let k=&event.keystroke;
                 if k.key=="escape" {this.confirm=None;cx.notify();return}

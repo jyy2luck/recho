@@ -11,8 +11,9 @@ const groups=[
   ['侧栏交互','两边在模板页派发鼠标事件，分别断言收起与恢复状态。',{
     sidebar_hover:'箭头悬浮',sidebar_closed:'收起侧栏',sidebar_reopened:'恢复侧栏'
   }],
-  ['工作台标签','对两个独立请求和两份规则文档分别触发右键移动。两端都检查左右选中项、合并后的顺序和当前标签。',{
-    tab_hover:'未选中标签悬浮',request_split:'请求移到右侧',request_rejoined:'请求移回左侧',rule_split:'规则资源移到右侧',rule_rejoined:'规则资源移回左侧'
+  ['工作台标签','对两个独立请求和两份规则文档分别触发右键移动。两端都检查左右选中项、合并后的顺序和当前标签。请求另测实际跨栏拖放及取消。',{
+    tab_hover:'未选中标签悬浮',request_split:'请求移到右侧',request_rejoined:'请求移回左侧',rule_split:'规则资源移到右侧',rule_rejoined:'规则资源移回左侧',
+    tab_drag_cancel:'拖至边缘后取消',tab_drag_split:'拖至右边缘分屏',tab_drag_return:'拖回左栏空白处合并'
   }],
   ['右键菜单','核对触发对象、项目顺序、禁用态及子菜单。规则菜单额外检查打开移动目录与 Esc 取消，未执行删除。',{
     capture_context:'抓包行',column_context:'抓包表头',tab_context:'工作台标签',collection_context:'集合',request_context:'集合中的请求',environment_context:'环境',rule_context:'规则',rule_move:'规则移动目录与取消',resource_context:'规则资源',script_context:'脚本'
@@ -34,7 +35,7 @@ const groups=[
   }],
 ];
 const rows=groups.flatMap(([section,notes,items])=>Object.entries(items).map(([key,label])=>({section,notes,key,label})));
-assert.equal(new Set(rows.map(r=>r.key)).size,88);
+assert.equal(new Set(rows.map(r=>r.key)).size,91);
 const review=JSON.parse(await readFile(new URL('./review.json',import.meta.url),'utf8'));
 assert.deepEqual(Object.keys(review).sort(),rows.map(r=>r.key).sort());
 for (const row of rows) {
@@ -65,7 +66,7 @@ section.single{grid-template-columns:1fr}section.single figure{max-width:1450px;
 <div class="review"><div><b>本轮改动与核对</b><br><span id="changed"></span></div><div><b>剩余差异与验证范围</b><br><span id="open"></span></div></div><section><figure><figcaption>原版 · WebView2</figcaption><a target="_blank"><img alt="原版截图"></a></figure><figure><figcaption>GPUI Kit + Fast</figcaption><a target="_blank"><img alt="GPUI 截图"></a></figure></section>
 <p>Windows x64　·　1450 × 900　·　点击截图查看原图　·　使用左右方向键切换页面</p>
 <p id="note"></p><details id="all"><summary>逐项验收记录与剩余问题</summary><table><thead><tr><th>场景</th><th>状态</th><th>本轮改动与核对</th><th>剩余差异与验证范围</th></tr></thead><tbody id="body"></tbody></table></details>
-<p>采集于 Windows x64。图像尺寸已核验。交互已验证只涵盖本项注明的操作。已核对请求和规则资源的右键分屏与合并。跨栏拖放、键盘焦点和深色模式仍需复测。未更改系统代理或证书信任。截图使用独立临时目录，随机端口、时间、UUID 和后台标签可能不同。</p></main>
+<p>采集于 Windows x64。图像尺寸已核验。交互已验证只涵盖本项注明的操作。已核对请求和规则资源的右键分屏与合并。已实测拖至右边缘、Esc 取消及拖回空白处。溢出列表、键盘焦点和深色模式仍需复测。未更改系统代理或证书信任。截图使用独立临时目录，随机端口、时间、UUID 和后台标签可能不同。</p></main>
 <script>
 const data=${JSON.stringify(rows)};
 let rows=data;const get=id=>document.getElementById(id);

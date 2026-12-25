@@ -492,7 +492,7 @@ impl Capture {
                 ("And".into(), tr("全部满足 (AND)").into()),
                 ("Or".into(), tr("任一满足 (OR)").into()),
             ],
-            if ENGLISH.get() { 160. } else { 145. },
+            None,
             false,
             cx,
             move |v, s, _, cx| v.change(&p, |g| g.any = s == "Or", cx),
@@ -500,7 +500,7 @@ impl Capture {
         let mut header = div()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(5.))
             .h(px(34.))
             .flex_none()
             .when(nested, |row| {
@@ -519,7 +519,11 @@ impl Capture {
                     ),
                 )
             })
-            .child(mode)
+            .child(
+                div()
+                    .w(px(if ENGLISH.get() { 160. } else { 124. }))
+                    .child(mode),
+            )
             .child(add)
             .child(add_group);
         if let Some((&index, owner)) = path.split_last() {
@@ -712,7 +716,7 @@ impl Capture {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&input).small().h(px(29.))),
+                    .child(Input::new(&input).small().min_h(px(29.))),
             );
             if !field.choices().is_empty() {
                 let current = item

@@ -26,6 +26,48 @@ fn click(w: &mut Window, cx: &mut App, x: f32, y: f32, button: MouseButton) {
 }
 use std::time::Duration;
 
+fn drag_tab(w: &mut Window, cx: &mut App, x: f32, target: (f32, f32), cancel: bool) {
+    let button = MouseButton::Left;
+    let from = point(px(x), px(54.));
+    let to = point(px(target.0), px(target.1));
+    w.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            click_count: 1,
+            modifiers: Default::default(),
+            first_mouse: false,
+        }),
+        cx,
+    );
+    for position in [from + point(px(9.), px(0.)), to] {
+        w.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                ..Default::default()
+            }),
+            cx,
+        );
+        w.draw(cx).clear(cx);
+    }
+    assert!(cx.has_active_drag(), "tab did not start dragging");
+    if cancel {
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        assert!(!cx.has_active_drag(), "Escape did not cancel tab drag");
+    }
+    w.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            click_count: 1,
+            modifiers: Default::default(),
+        }),
+        cx,
+    );
+    w.draw(cx).clear(cx);
+}
+
 pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
     let dest =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../app/build/parity/native");
@@ -261,7 +303,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         .timer(Duration::from_millis(130))
                         .await;
                 }
-                cx.update(|w, cx| click(w, cx, 72., 229., MouseButton::Left))
+                cx.update(|w, cx| click(w, cx, 85., 229., MouseButton::Left))
                     .unwrap();
             }
             let port = view
@@ -356,6 +398,39 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 );
             }
             cx.update(|w, cx| snapshot(page, w, cx)).unwrap();
+            if page == "request_rejoined" {
+                let last = *order.last().unwrap();
+                for (name, side, target, cancel) in [
+                    ("tab_drag_cancel", 0, (1438., 380.), true),
+                    ("tab_drag_split", 0, (1438., 380.), false),
+                    ("tab_drag_return", 1, (610., 54.), false),
+                ] {
+                    let x = view
+                        .update_in(cx, |v, _, _| {
+                            let i = v.tabs.sides[side].iter().position(|p| *p == last).unwrap();
+                            f32::from(v.tab_scroll[side].bounds_for_item(i).unwrap().left()) + 20.
+                        })
+                        .unwrap();
+                    cx.update(|w, cx| drag_tab(w, cx, x, target, cancel))
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(230))
+                        .await;
+                    view.update_in(cx, |v, _, cx| {
+                        if name == "tab_drag_split" {
+                            assert_eq!(v.tabs.sides[1], [last]);
+                            assert_eq!(v.tabs.selected[0], Some(order[order.len() - 2]));
+                        } else {
+                            assert_eq!(v.tabs.sides[0], order);
+                            assert!(v.tabs.sides[1].is_empty());
+                        }
+                        assert_eq!(v.tabs.selected[v.tabs.side], Some(last));
+                        assert!(v.document(last, cx).unwrap().dirty);
+                    })
+                    .unwrap();
+                    cx.update(|w, cx| snapshot(name, w, cx)).unwrap();
+                }
+            }
             if split {
                 view.update_in(cx, |v, _, _| {
                     for side in 0..2 {
@@ -379,7 +454,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             }
             if page == "websocket" {
                 for scene in ["websocket_proxy", "websocket_direct"] {
-                    cx.update(|w, cx| click(w, cx, 555., 306., MouseButton::Left))
+                    cx.update(|w, cx| click(w, cx, 555., 327., MouseButton::Left))
                         .unwrap();
                     cx.background_executor()
                         .timer(Duration::from_millis(280))
@@ -441,7 +516,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                             .await;
                         &[(739., 282.), (714., 346.)]
                     } else {
-                        &[(103., 557.), (676., 336.), (604., 398.), (739., 520.)]
+                        &[(103., 575.), (676., 354.), (604., 416.), (739., 538.)]
                     };
                     for &(x, y) in points {
                         cx.update(|w, cx| click(w, cx, x, y, MouseButton::Left))
@@ -499,7 +574,12 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             }
             let menus: &[(&str, f32, f32)] = match page {
                 "live" => &[("tab_context", 95., 54.), ("column_context", 348., 267.)],
-                "capture_detail" => &[("capture_context", 512., 296.)],
+                "capture_detail" => {
+                    let point = view
+                        .update_in(cx, |v, _, cx| v.live.read(cx).fixture_row())
+                        .unwrap();
+                    &[("capture_context", point.x.into(), point.y.into())]
+                }
                 "collections_seeded" => &[
                     ("collection_context", 152., 160.),
                     ("request_context", 120., 188.),
@@ -511,7 +591,12 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 _ => &[],
             };
             for &(name, x, y) in menus {
-                cx.update(|w, cx| click(w, cx, x, y, MouseButton::Right))
+                let focus = cx
+                    .update(|w, cx| {
+                        let focus = w.focused(cx);
+                        click(w, cx, x, y, MouseButton::Right);
+                        focus
+                    })
                     .unwrap();
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
@@ -519,6 +604,12 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 cx.update(|w, cx| {
                     w.refresh();
                     w.draw(cx).clear(cx);
+                    if name != "column_context" {
+                        assert!(
+                            w.focused(cx).is_some() && w.focused(cx) != focus,
+                            "{name} did not take focus"
+                        );
+                    }
                     w.render_to_image()
                         .unwrap()
                         .save(dest.join(format!("{name}.png")))

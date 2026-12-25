@@ -5,13 +5,42 @@ pub(super) struct DebugPanel {
     deferred: BTreeSet<String>,
     pub queue: Value,
     active: Option<Breakpoint>,
-    logs: Value,
-    revision: u64,
-    poll_request: Option<u64>,
-    value: Option<Value>,
+    streams: BTreeMap<Option<String>, LogStream>,
     poll: Option<Task<()>>,
     runtime: Option<(String, Entity<InputState>)>,
     pub import: Option<Import>,
+}
+
+#[derive(Default)]
+struct LogStream {
+    logs: Value,
+    revision: u64,
+    pending: Option<u64>,
+    error: Option<String>,
+}
+
+impl DebugPanel {
+    fn receive(&mut self, msg: &Value) -> Option<bool> {
+        let request = msg["request"].as_u64()?;
+        let stream = self
+            .streams
+            .values_mut()
+            .find(|s| s.pending == Some(request))?;
+        stream.pending = None;
+        if let Some(error) = msg["error"].as_str() {
+            stream.error = Some(error.to_owned());
+            return Some(true);
+        }
+        let data = &msg["data"];
+        if let Some(rev) = data["revision"].as_u64() {
+            stream.revision = rev;
+        }
+        let changed = data["logs"].is_array() && data["logs"] != stream.logs;
+        if changed {
+            stream.logs = data["logs"].clone();
+        }
+        Some(changed)
+    }
 }
 
 pub(super) struct Import {
@@ -121,88 +150,72 @@ impl Rules {
     }
 
     fn refresh_logs(&mut self) {
-        if self.debug.poll_request.is_some() {
-            return;
+        for (id, stream) in &mut self.debug.streams {
+            if stream.pending.is_some() || stream.error.is_some() {
+                continue;
+            }
+            let request = self.client.id();
+            stream.pending = Some(request);
+            self.client.send(json!({"type":"rule_workspace","request":request,"action":{"type":"script_logs","since":stream.revision,"value_id":id}}));
         }
-        let request = self.client.id();
-        self.debug.poll_request = Some(request);
-        self.client.send(json!({"type":"rule_workspace","request":request,"action":{"type":"script_logs","since":self.debug.revision,"value_id":self.debug.value}}));
     }
 
     pub(super) fn receive_logs(&mut self, msg: &Value, cx: &mut Context<Self>) -> bool {
-        if self
-            .debug
-            .poll_request
-            .is_none_or(|id| msg["request"] != id)
-        {
+        let Some(changed) = self.debug.receive(msg) else {
             return false;
-        }
-        self.debug.poll_request = None;
-        if let Some(error) = msg["error"].as_str() {
-            self.error = error.to_owned();
-            self.debug.poll = None;
-            cx.notify();
-            return true;
-        }
-        let data = &msg["data"];
-        if let Some(rev) = data["revision"].as_u64() {
-            self.debug.revision = rev;
-        }
-        if data["logs"].is_array() && data["logs"] != self.debug.logs {
-            self.debug.logs = data["logs"].clone();
+        };
+        if changed {
             cx.notify();
         }
         true
     }
 
-    fn watch_logs(&mut self, value: Option<Value>, cx: &mut Context<Self>) {
-        self.debug.logs = Value::Null;
-        self.debug.revision = 0;
-        self.debug.poll_request = None;
-        let interval = if value.is_none() { 1500 } else { 250 };
-        self.debug.value = value;
+    pub(crate) fn watch_scripts(&mut self, selected: [Option<Page>; 2], cx: &mut Context<Self>) {
+        let visible = selected
+            .into_iter()
+            .flatten()
+            .filter_map(|page| match page {
+                Page::Document(tab) => self
+                    .docs
+                    .iter()
+                    .find(|doc| doc.tab == tab)?
+                    .script_id()
+                    .map(|id| Some(id.to_owned())),
+                Page::Rules if self.page == "script_logs" => Some(None),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        self.debug.streams.retain(|id, _| visible.contains(id));
+        if visible.is_empty() {
+            self.debug.poll = None;
+            return;
+        }
+        for id in visible {
+            self.debug.streams.entry(id).or_default();
+        }
+        if self.debug.poll.is_some() {
+            return;
+        }
         self.refresh_logs();
         self.debug.poll = Some(cx.spawn(async move |view, cx| {
             loop {
+                let Ok(interval) = view.update(cx, |r, _| {
+                    if r.debug.streams.keys().any(Option::is_some) {
+                        250
+                    } else {
+                        1500
+                    }
+                }) else {
+                    break;
+                };
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(interval))
                     .await;
-                if view
-                    .update(cx, |r, _| {
-                        if r.page != "script_logs" && r.active_script() != r.debug.value {
-                            return false;
-                        }
-                        r.refresh_logs();
-                        true
-                    })
-                    .ok()
-                    != Some(true)
-                {
+                if view.update(cx, |r, _| r.refresh_logs()).is_err() {
                     break;
                 }
             }
         }));
-    }
-
-    pub(super) fn open_logs(&mut self, value: Option<Value>, cx: &mut Context<Self>) {
-        self.page = "script_logs".into();
-        self.watch_logs(value, cx);
-    }
-
-    pub(super) fn watch_active_script(&mut self, cx: &mut Context<Self>) {
-        if self.page == "script_logs" {
-            return;
-        }
-        if let Some(id) = self.active_script() {
-            if self.debug.value.as_ref() != Some(&id) || self.debug.poll.is_none() {
-                self.watch_logs(Some(id), cx);
-            }
-        } else if self.debug.poll.is_some() {
-            self.debug.poll = None;
-            self.debug.poll_request = None;
-            self.debug.value = None;
-            self.debug.logs = Value::Null;
-        }
     }
 
     pub(super) fn debug_view(&self, c: Colors, cx: &Context<Self>) -> Div {
@@ -231,22 +244,31 @@ impl Rules {
             .child(controls(c).child(tr("脚本日志")).child(back).child(button(
                 cx,
                 "刷新",
-                |r, _, _| r.refresh_logs(),
+                |r, _, _| {
+                    if let Some(stream) = r.debug.streams.get_mut(&None) {
+                        stream.error = None;
+                    }
+                    r.refresh_logs();
+                },
             )))
-            .child(self.log_body(c))
+            .child(self.log_body(None, c))
     }
 
-    pub(super) fn log_body(&self, c: Colors) -> Stateful<Div> {
+    pub(super) fn log_body(&self, id: Option<&str>, c: Colors) -> Stateful<Div> {
+        let stream = self.debug.streams.get(&id.map(str::to_owned));
+        let logs = stream.map_or(&[][..], |stream| items(&stream.logs));
         let mut view = div()
             .id("script-logs")
             .flex_1()
             .min_h_0()
             .p(px(8.))
             .overflow_y_scroll();
-        if items(&self.debug.logs).is_empty() {
+        if let Some(error) = stream.and_then(|s| s.error.as_ref()) {
+            view = view.child(div().text_color(c.bad).child(error.clone()));
+        } else if logs.is_empty() {
             view = view.child(tr("暂无脚本日志"));
         }
-        for log in items(&self.debug.logs) {
+        for log in logs {
             view = view
                 .child(div().text_color(c.muted).child(format!(
                     "{} · {} · {}",
@@ -569,7 +591,7 @@ impl Rules {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Value, edited_message, json};
+    use super::{DebugPanel, Value, edited_message, json};
     #[test]
     fn unedited_binary_and_repeated_headers_are_preserved() {
         let response = json!({"phase":"response","response":{"status":200,"headers":{"set-cookie":["a","b"]},"bodyBase64":"AAAB"}});
@@ -583,5 +605,21 @@ mod tests {
             json!({"status":201})
         );
         assert!(edited_message(&response, "600", "", headers, None).is_err());
+    }
+
+    #[test]
+    fn script_replies_follow_their_request_even_after_a_tab_closes() {
+        let mut panel = DebugPanel::default();
+        let a = Some("left".to_owned());
+        let b = Some("right".to_owned());
+        panel.streams.entry(a.clone()).or_default().pending = Some(40);
+        panel.streams.entry(b.clone()).or_default().pending = Some(41);
+        let reply = |id| json!({"request":id,"data":{"revision":7,"logs":[{"text":"right"}]}});
+        assert_eq!(panel.receive(&reply(41)), Some(true));
+        assert_eq!(panel.streams[&b].logs[0]["text"], "right");
+        assert!(panel.streams[&a].logs.is_null());
+        panel.streams.remove(&a);
+        assert_eq!(panel.receive(&reply(40)), None);
+        assert_eq!(panel.streams[&b].revision, 7);
     }
 }

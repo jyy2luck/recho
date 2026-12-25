@@ -1,3 +1,4 @@
+use crate::chrome::form_row;
 mod codecs;
 mod media;
 
@@ -7,6 +8,7 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
 };
 use gpui_kit::component::{
+    checkbox::Checkbox,
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Textarea, TextareaState},
 };
@@ -163,16 +165,22 @@ impl Settings {
         let focus = tool.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .width(px(640.))
+                .width(px(if matches!(kind, "ip" | "color" | "image" | "qr") {
+                    600.
+                } else {
+                    640.
+                }))
                 .centered()
                 .entrance(gpui_kit::component::dialog::DialogEntrance::None)
                 .overlay(true)
                 .title(tr(title))
                 .child(tool.clone())
                 .footer(
-                    row()
-                        .justify_end()
-                        .child(btn("关闭").on_click(|_, w, cx| w.close_dialog(cx))),
+                    row().justify_end().child(
+                        btn("关闭")
+                            .h(px(26.))
+                            .on_click(|_, w, cx| w.close_dialog(cx)),
+                    ),
                 )
         });
         let tool = focus.read(cx);
@@ -477,11 +485,14 @@ impl Tool {
         }
         cx.notify();
     }
-    fn field(&self, title: &'static str, width: f32) -> Div {
-        row().child(tr(title)).child(
-            div()
-                .w(px(width))
-                .child(Input::new(&self.fields[title]).disabled(self.pending.is_some())),
+    fn field(&self, title: &'static str) -> Div {
+        form_row(
+            title,
+            Input::new(&self.fields[title])
+                .small()
+                .min_h(px(29.))
+                .aria_label(tr(title))
+                .disabled(self.pending.is_some()),
         )
     }
     fn encoding(&self, title: &'static str, i: usize, cx: &Context<Self>) -> Div {
@@ -492,19 +503,22 @@ impl Tool {
             .filter(|(id, _)| i != 1 || self.kind == "aes" || *id != "text")
             .map(|(id, name)| (id.to_string(), tr(name).to_string()))
             .collect();
-        row().justify_between().child(tr(title)).child(choice(
+        form_row(
             title,
-            self.enc[i],
-            items,
-            380.,
-            self.pending.is_some(),
-            cx,
-            move |s, v, _, _| {
-                if let Some((id, _)) = ENCODINGS.iter().find(|(id, _)| *id == v) {
-                    s.enc[i] = id;
-                }
-            },
-        ))
+            choice(
+                title,
+                self.enc[i],
+                items,
+                None,
+                self.pending.is_some(),
+                cx,
+                move |s, v, _, _| {
+                    if let Some((id, _)) = ENCODINGS.iter().find(|(id, _)| *id == v) {
+                        s.enc[i] = id;
+                    }
+                },
+            ),
+        )
     }
     fn crypto(&self, cx: &Context<Self>) -> Div {
         let aes = self.kind == "aes";
@@ -527,15 +541,16 @@ impl Tool {
         let title = if aes { "模式" } else { "算法" };
         stack()
             .gap(px(6.))
-            .child(
-                row().justify_between().child(tr(title)).child(choice(
+            .child(form_row(
+                title,
+                choice(
                     title,
                     self.algo,
                     values
                         .iter()
                         .map(|(v, name)| (v.to_string(), tr(name).into()))
                         .collect(),
-                    380.,
+                    None,
                     self.pending.is_some(),
                     cx,
                     move |s, value, _, _| {
@@ -543,15 +558,15 @@ impl Tool {
                             s.algo = v;
                         }
                     },
-                )),
-            )
+                ),
+            ))
             .when(aes, |el| el.child(self.operation(cx)))
             .when(self.kind != "hash", |el| {
-                el.child(self.field("密钥", 380.).justify_between())
+                el.child(self.field("密钥"))
                     .child(self.encoding("密钥格式", 2, cx))
             })
             .when(aes && self.algo != "ecb", |el| {
-                el.child(self.field("IV / Nonce", 380.).justify_between())
+                el.child(self.field("IV / Nonce"))
                     .child(self.encoding("IV / Nonce 格式", 3, cx))
             })
             .child(self.encoding("输入格式", 0, cx))
@@ -559,29 +574,32 @@ impl Tool {
 
     fn operation(&self, cx: &Context<Self>) -> Div {
         let labels = methods(self.kind);
-        row().justify_between().child(tr("操作")).child(choice(
+        form_row(
             "操作",
-            labels[self.mode],
-            labels
-                .iter()
-                .map(|&v| (v.to_string(), tr(v).to_owned()))
-                .collect(),
-            380.,
-            self.pending.is_some(),
-            cx,
-            move |s, v, _, _| {
-                if let Some(i) = labels.iter().position(|&name| name == v) {
-                    s.mode = i;
-                    if s.kind == "aes" {
-                        (s.enc[0], s.enc[1]) = if i == 0 {
-                            ("text", "base64")
-                        } else {
-                            ("base64", "text")
-                        };
+            choice(
+                "操作",
+                labels[self.mode],
+                labels
+                    .iter()
+                    .map(|&v| (v.to_string(), tr(v).to_owned()))
+                    .collect(),
+                None,
+                self.pending.is_some(),
+                cx,
+                move |s, v, _, _| {
+                    if let Some(i) = labels.iter().position(|&name| name == v) {
+                        s.mode = i;
+                        if s.kind == "aes" {
+                            (s.enc[0], s.enc[1]) = if i == 0 {
+                                ("text", "base64")
+                            } else {
+                                ("base64", "text")
+                            };
+                        }
                     }
-                }
-            },
-        ))
+                },
+            ),
+        )
     }
 }
 impl Render for Tool {
@@ -594,34 +612,32 @@ impl Render for Tool {
         }
         ui = match self.kind {
             "hash" | "hmac" | "aes" => ui.child(self.crypto(cx)),
-            "uuid" => ui.child(
-                row()
-                    .child(self.field("数量", 76.))
-                    .child(
-                        btn("使用大写")
-                            .selected(self.uppercase)
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.uppercase = !s.uppercase;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        btn("显示连字符")
-                            .selected(self.hyphens)
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.hyphens = !s.hyphens;
-                                cx.notify();
-                            })),
-                    ),
+            "uuid" => ui.child(self.field("数量")).children(
+                [("使用大写", self.uppercase), ("显示连字符", self.hyphens)].map(
+                    |(label, enabled)| {
+                        form_row(
+                            label,
+                            Checkbox::new(label)
+                                .small()
+                                .checked(enabled)
+                                .accessibility_label(tr(label))
+                                .on_change(cx.listener(move |s, checked: &bool, _, cx| {
+                                    if label == "使用大写" {
+                                        s.uppercase = *checked
+                                    } else {
+                                        s.hyphens = *checked
+                                    }
+                                    cx.notify()
+                                })),
+                        )
+                    },
+                ),
             ),
             "regex" => ui
-                .child(
-                    row()
-                        .child(self.field("表达式", 308.))
-                        .child(self.field("标志", 80.)),
-                )
-                .when(self.mode == 1, |el| el.child(self.field("替换文本", 412.))),
-            "ip" => ui.child(self.field("IP 地址", 360.)).child(hint(
+                .child(self.field("表达式"))
+                .child(self.field("标志"))
+                .when(self.mode == 1, |el| el.child(self.field("替换文本"))),
+            "ip" => ui.child(self.field("IP 地址")).child(hint(
                 "查询由 IPWHO.IS 提供。点击查询后会发送输入的 IP 地址。",
                 c,
             )),
@@ -648,10 +664,11 @@ impl Render for Tool {
             ui = ui.child(title).child(
                 Textarea::new(&self.input)
                     .aria_label(title)
-                    .h(px(if matches!(self.kind, "color" | "timestamp") {
-                        46.
-                    } else {
-                        90.
+                    .h(px(match self.kind {
+                        "color" | "timestamp" => 30.,
+                        "qr" => 65.,
+                        "image" => 52.,
+                        _ => 90.,
                     }))
                     .disabled(busy),
             );
@@ -663,8 +680,11 @@ impl Render for Tool {
             "timestamp" => "转换",
             _ => "运行",
         };
+        let crypto = matches!(self.kind, "hash" | "hmac" | "aes");
+        let primary = crypto || matches!(self.kind, "regex" | "timestamp" | "uuid" | "qr" | "ip");
         let mut actions = row().child(
             btn(title)
+                .when(primary, |b| b.primary())
                 .h(px(26.))
                 .disabled(busy)
                 .loading(busy)
@@ -682,9 +702,11 @@ impl Render for Tool {
                         }
                     })),
             );
-        } else {
+        } else if self.kind != "ip" || !self.output.read(cx).value().is_empty() {
             let title = if self.kind == "image" {
                 "复制 Data URL"
+            } else if self.kind == "ip" {
+                "复制查询结果"
             } else {
                 "复制结果"
             };
@@ -723,7 +745,6 @@ impl Render for Tool {
                 ))
                 .child(format!("{} × {} px", self.image_size.0, self.image_size.1));
         }
-        let crypto = matches!(self.kind, "hash" | "hmac" | "aes");
         let mut controls = Some(actions);
         if crypto {
             ui = ui.child(self.encoding("输出格式", 1, cx));
@@ -755,15 +776,23 @@ impl Render for Tool {
                     .overflow_scroll()
                     .child(image),
             );
-        } else if !matches!(self.kind, "qr" | "image") {
-            ui = ui.child(tr("结果")).child(
-                div().font_family(CODE).child(
-                    Textarea::new(&self.output)
-                        .readonly(true)
-                        .aria_label(tr("结果"))
-                        .h(px(90.)),
-                ),
-            );
+        } else if !matches!(self.kind, "qr" | "image")
+            && (self.kind != "ip" || !self.output.read(cx).value().is_empty())
+        {
+            ui = ui
+                .child(if self.kind == "uuid" {
+                    "UUID v4"
+                } else {
+                    tr("结果")
+                })
+                .child(
+                    div().font_family(CODE).child(
+                        Textarea::new(&self.output)
+                            .readonly(true)
+                            .aria_label(tr("结果"))
+                            .h(px(90.)),
+                    ),
+                );
         }
         div()
             .id("tool-dialog")

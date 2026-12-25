@@ -20,12 +20,6 @@ pub(super) fn row() -> Div {
         .gap(px(8.))
         .min_w_0()
 }
-pub(super) fn protocol_row(label: &'static str, field: impl IntoElement) -> Div {
-    row()
-        .child(div().w(relative(0.35)).child(tr(label)))
-        .child(div().flex_1().min_w_0().child(field))
-}
-
 pub(super) fn stack() -> Div {
     div().flex().flex_col().gap(px(8.)).min_w_0().flex_none()
 }
@@ -324,12 +318,15 @@ impl Api {
             };
             self.fields().insert(key.to_owned(), field);
         }
+        let fill = key == "body" && self.get("kind") == "rawHTTP" || key == "description";
         let el = div().flex_1().min_w_0();
         match &self.fields()[key] {
             Field::Line(state) => el.child(
                 Input::new(state)
                     .small()
-                    .when(protocol, |input| input.h(px(30.)))
+                    .when(protocol || matches!(key, "name" | "url"), |input| {
+                        input.min_h(px(30.))
+                    })
                     .aria_label(tr(hint))
                     .when(
                         key.starts_with("/queryFields/") || key.starts_with("/headerFields/"),
@@ -338,7 +335,14 @@ impl Api {
             ),
             Field::Code(state) => el
                 .font_family(CODE)
-                .child(Editor::new(state).w_full().h(px(lines as f32 * 20. + 16.))),
+                .when(fill, |el| el.min_h(px(90.)))
+                .child(Editor::new(state).w_full().map(|e| {
+                    if fill {
+                        e.h(relative(1.))
+                    } else {
+                        e.h(px(lines as f32 * 20. + 16.))
+                    }
+                })),
             Field::Multi(state) if protocol => el.child(
                 Textarea::new(state)
                     .w_full()

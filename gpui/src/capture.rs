@@ -754,6 +754,7 @@ impl Capture {
             bar = bar.child(
                 Button::new("pause")
                     .small()
+                    .when(!ENGLISH.get(), |b| b.w(px(64.)))
                     .h(px(30.))
                     .child(
                         div()
@@ -770,11 +771,12 @@ impl Capture {
         }
         bar = bar
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .max_w(px(340.))
-                    .child(Input::new(&self.search).small().h(px(29.)).cleanable(true)),
+                div().flex_1().min_w_0().max_w(px(340.)).child(
+                    Input::new(&self.search)
+                        .small()
+                        .min_h(px(30.))
+                        .cleanable(true),
+                ),
             )
             .child(div().flex_1());
         if self.history_mode {
@@ -1624,6 +1626,11 @@ impl Render for Capture {
 
 #[cfg(feature = "parity")]
 impl Capture {
+    pub(super) fn fixture_row(&self) -> Point<Pixels> {
+        assert_eq!(self.rows.visible.len(), 1);
+        let bounds = self.scroll.0.borrow().base_handle.bounds();
+        point(bounds.center().x, bounds.top() + px(13.))
+    }
     pub(super) fn record(&self) -> Value {
         json!(self.rows.current().unwrap())
     }
@@ -1685,7 +1692,7 @@ impl Capture {
                 .on_click(move |_, _, _| client.send(json!({"type":"export_har","ids":ids}))),
         )
         .item(
-            crate::menu_item(tr("清空捕获"), false, None)
+            crate::menu_item(tr("清空捕获"), !self.status.is_object(), None)
                 .on_click(move |_, _, _| clear.send(json!({"type":"clear","group":group}))),
         )
     }

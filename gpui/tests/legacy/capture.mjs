@@ -95,6 +95,25 @@ async function splitAndReturn(prefix) {
   assert.deepEqual(await run('tabs.groups.map(g=>g.tabs)'),[order]);
   assert.equal(await run('tabs.groups[0].active'),order.at(-1));
   await snap(prefix+'_rejoined');
+  if(prefix!=='request')return;
+  for(const [scene,side,x,y,cancel] of [
+    ['tab_drag_cancel',0,1438,380,true],
+    ['tab_drag_split',0,1438,380,false],
+    ['tab_drag_return',1,610,54,false],
+  ]){
+    const from=await run("(()=>{const r=document.querySelector('#workbench-tabs-"+side+" .active [data-action=workbench-tab]').getBoundingClientRect();return {x:r.left+12,y:r.top+12}})()");
+    const mouse=(type,point)=>command('Input.dispatchMouseEvent',{type,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1,...point});
+    await mouse('mousePressed',from);
+    await mouse('mouseMoved',{x:from.x+9,y:from.y});
+    await mouse('mouseMoved',{x,y});
+    assert.equal(await run("document.querySelector('#workspace-layout').hasAttribute('data-tab-dragging')"),true);
+    if(cancel)for(const type of ['keyDown','keyUp'])await command('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await mouse('mouseReleased',{x,y});
+    await sleep(200);
+    assert.deepEqual(await run('tabs.groups.map(g=>g.tabs)'),scene==='tab_drag_split'?[order.slice(0,-1),order.slice(-1)]:[order]);
+    assert.equal(await run('tabs.groups[tabs.focused].active'),order.at(-1));
+    await snap(scene);
+  }
 }
 async function headers(){
   const select=label=>run("[...document.querySelectorAll('.composer-http .view-tab')].find(e=>e.offsetWidth&&e.textContent.startsWith('"+label+"')).click()");

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::checkbox::Checkbox;
 
 const TOOLS: [(&str, &str, &str, &str, &str); 9] = [
     ("ssl", "SSL 配置", "sslProfiles", "", "activeSSLProfile"),
@@ -353,7 +354,7 @@ impl Rules {
             }
             return;
         }
-        let search = input("", w, cx);
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索配置名称或地址")));
         cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         self.network = Network {
@@ -503,10 +504,12 @@ impl Rules {
                 self.network.selected = None;
             }
             "启用" if !active.is_empty() => {
-                self.patch_network(json!({(active):if self.network.settings[active]==list[i]["id"]{Value::Null}else{list[i]["id"].clone()}}));
+                if self.network.settings[active] != list[i]["id"] {
+                    self.patch_network(json!({(active):list[i]["id"]}));
+                }
                 return;
             }
-            "启用" => list[i]["enabled"] = json!(list[i]["enabled"] != true),
+            "启用" => list[i]["enabled"] = json!(list[i]["enabled"] == false),
             _ => return,
         }
         patch[key] = Value::Array(list);
@@ -529,21 +532,31 @@ impl Rules {
             nav = nav.child(
                 button(cx, label, move |r, w, cx| r.open(name, Value::Null, w, cx))
                     .w_full()
+                    .justify_start()
                     .when(page == name, |b| b.bg(c.selected))
                     .disabled(busy),
             );
         }
-        let layout = div().size_full().flex().min_w_0().min_h_0().child(nav);
-        let mut root = column().flex_1();
-        let mut bar = controls(c)
-            .gap(px(4.))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr(title)));
+        let layout = div()
+            .size_full()
+            .flex()
+            .gap(px(10.))
+            .min_w_0()
+            .min_h_0()
+            .child(nav);
+        let mut root = column().flex_1().gap(px(8.));
+        let mut bar = flow().flex_none().min_h(px(36.)).gap(px(4.)).child(
+            div()
+                .flex_1()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tr(title)),
+        );
         let mut list = div()
             .id("network-content")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .p(px(16.));
+            .overflow_y_scroll();
         if let Some(form) = &network.editor {
             if network.discard {
                 bar = bar
@@ -577,13 +590,18 @@ impl Rules {
                 if name == "showBlocked" && !text(&form.value["mode"]).starts_with("block") {
                     continue;
                 }
-                let mut row = controls(c).child(div().w(px(211.)).child(label));
+                let mut row = flow()
+                    .mb(px(6.))
+                    .child(div().w(relative(0.35)).child(label));
                 row = match &field.control {
                     Control::Input(input) => row.child(
-                        div()
-                            .flex_1()
-                            .min_w(px(155.))
-                            .child(Input::new(input).small().aria_label(label).disabled(busy)),
+                        div().flex_1().min_w(px(155.)).child(
+                            Input::new(input)
+                                .small()
+                                .min_h(px(30.))
+                                .aria_label(label)
+                                .disabled(busy),
+                        ),
                     ),
                     Control::Lines(input) => row.child(
                         div().flex_1().min_w(px(155.)).child(
@@ -596,12 +614,12 @@ impl Rules {
                     Control::Flag => {
                         let active = form.value[name] == true;
                         row.child(
-                            Button::new(name)
+                            Checkbox::new(name)
                                 .small()
-                                .label(tr(if active { "是" } else { "否" }))
-                                .selected(active)
+                                .accessibility_label(label)
+                                .checked(active)
                                 .disabled(busy)
-                                .on_click(cx.listener(move |r, _, _, cx| {
+                                .on_change(cx.listener(move |r, _, _, cx| {
                                     if let Some(f) = &mut r.network.editor {
                                         f.value[name] = json!(!active);
                                         f.dirty = true;
@@ -622,6 +640,7 @@ impl Rules {
                         row.child(
                             Button::new(name)
                                 .small()
+                                .dropdown_caret(true)
                                 .label(title)
                                 .disabled(busy)
                                 .dropdown_menu(move |mut menu, _, _| {
@@ -746,41 +765,80 @@ impl Rules {
             })
             .disabled(busy),
         );
+        root = root.child(bar);
         if network.settings.is_null() {
-            return layout.child(root.child(bar));
+            return layout.child(root);
         }
         let enabled = if kind == 0 {
             network.tls
         } else {
             network.settings[enable] == true
         };
-        bar = bar.child(
-            button(
-                cx,
-                if kind == 0 { "SSL 代理" } else { "启用" },
-                move |r, _, _| {
-                    if kind == 0 {
-                        r.client.send(json!({"type":"tls","enabled":!enabled}));
-                    } else {
-                        r.patch_network(json!({(enable):!enabled}));
-                    }
-                },
-            )
-            .disabled(busy)
-            .selected(enabled),
+        let toggle = match kind {
+            0 => tr("SSL 代理").to_owned(),
+            _ if ENGLISH.get() => format!("{} {}", tr("启用"), tr(title)),
+            _ => format!("{}{}", tr("启用"), tr(title)),
+        };
+        bar = flow().flex_none().gap(px(10.)).child(
+            flow().gap(px(6.)).child(toggle.clone()).child(
+                Checkbox::new("enable-network")
+                    .small()
+                    .accessibility_label(toggle)
+                    .disabled(busy)
+                    .checked(enabled)
+                    .on_change(cx.listener(move |r, _, _, cx| {
+                        if kind == 0 {
+                            r.client.send(json!({"type":"tls","enabled":!enabled}));
+                        } else {
+                            r.patch_network(json!({(enable):!enabled}));
+                        }
+                        cx.notify()
+                    })),
+            ),
         );
         if kind == 0 {
             let ignore = network.settings["ignoreServerCertificateErrors"] == true;
             bar = bar.child(
-                button(cx, "忽略服务器证书错误", move |r, _, _| {
-                    r.patch_network(json!({"ignoreServerCertificateErrors":!ignore}))
-                })
-                .selected(ignore)
-                .disabled(!enabled || busy),
+                flow().gap(px(6.)).child(tr("忽略服务器证书错误")).child(
+                    Checkbox::new("ignore-certificate-errors")
+                        .small()
+                        .accessibility_label(tr("忽略服务器证书错误"))
+                        .checked(ignore)
+                        .disabled(!enabled || busy)
+                        .on_change(cx.listener(move |r, _, _, cx| {
+                            r.patch_network(json!({"ignoreServerCertificateErrors":!ignore}));
+                            cx.notify()
+                        })),
+                ),
             );
-            root = root.child(controls(c).text_color(c.muted).child(tr(
+            bar = bar.child(div().w_full().text_color(c.muted).child(tr(
                 "允许证书过期、域名不匹配或证书不受信任的连接，可能无法确认服务器身份。",
             )));
+        }
+        let entries = items(&network.settings[key]);
+        if !active.is_empty() {
+            let mut options = vec![(String::new(), tr("默认配置").into())];
+            options.extend(
+                entries
+                    .iter()
+                    .map(|entry| (text(&entry["id"]).into(), text(&entry["name"]).into())),
+            );
+            let current = text(&network.settings[active]);
+            bar = bar.child(flow().gap(px(6.)).child(tr("当前配置")).child(
+                div().w(px(if ENGLISH.get() { 150. } else { 110. })).child(
+                    crate::settings::choice(
+                        "当前配置",
+                        current,
+                        options,
+                        None,
+                        busy,
+                        cx,
+                        move |r, id, _, _| {
+                            r.patch_network(json!({(active):(!id.is_empty()).then_some(id)}))
+                        },
+                    ),
+                ),
+            ));
         }
         let rule = matches!(kind, 4 | 5);
         if rule {
@@ -817,8 +875,9 @@ impl Rules {
             .unwrap_or_default();
         if let Some(search) = &network.search {
             bar = bar.child(
-                div().w(px(210.)).child(
+                div().w_full().child(
                     Input::new(search)
+                        .min_h(px(29.))
                         .aria_label(tr("搜索配置名称或地址"))
                         .cleanable(true)
                         .small(),
@@ -826,7 +885,44 @@ impl Rules {
             );
         }
         root = root.child(bar);
-        let entries = items(&network.settings[key]);
+        let headings = match kind {
+            1 => ["HTTPS 源", "证书用途"],
+            4 => ["匹配条件", "控制层 / 行为"],
+            5 => ["原始地址", "镜像地址"],
+            _ => ["地址或匹配条件", "模式"],
+        };
+        let table_row = || {
+            div()
+                .flex()
+                .items_center()
+                .w_full()
+                .min_h(px(27.))
+                .border_b_1()
+                .border_color(c.line)
+        };
+        let cell = |width: f32| {
+            div()
+                .px(px(7.))
+                .min_w_0()
+                .truncate()
+                .when(width > 0., |el| el.w(relative(width)))
+                .when(width == 0., |el| el.flex_1())
+        };
+        let narrow = if rule { 0.145 } else { 0.18 };
+        list = list.child(
+            table_row()
+                .bg(c.chrome)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(cell(narrow).child(tr(if active.is_empty() {
+                    "启用"
+                } else {
+                    "当前"
+                })))
+                .child(cell(narrow).child(tr("名称")))
+                .when(rule, |row| row.child(cell(narrow).child(tr("分组"))))
+                .child(cell(0.).child(tr(headings[0])))
+                .child(cell(0.).child(tr(headings[1]))),
+        );
         let labels = [
             if rule { "新建规则" } else { "新建配置" },
             "编辑",
@@ -835,7 +931,7 @@ impl Rules {
             "下移",
             "删除",
         ];
-        let mut actions = controls(c).gap(px(4.));
+        let mut actions = flow().gap(px(8.)).mt(px(6.));
         let selected = network.selected;
         for (i, label) in labels.into_iter().enumerate() {
             actions = actions.child(
@@ -852,7 +948,6 @@ impl Rules {
                 ),
             );
         }
-        root = root.child(actions);
         if let Some(i) = network.delete
             && let Some(v) = entries.get(i)
         {
@@ -902,39 +997,42 @@ impl Rules {
                 continue;
             }
             let on = if active.is_empty() {
-                entry["enabled"] == true
+                entry["enabled"] != false
             } else {
                 network.settings[active] == entry["id"]
             };
             let weak = cx.weak_entity();
             let last = i + 1 == entries.len();
             list = list.child(
-                controls(c)
+                table_row()
                     .id(("profile", i))
                     .when(selected == Some(i), |row| row.bg(c.selected))
                     .hover(move |s| s.bg(c.chrome))
                     .cursor_pointer()
                     .child(
-                        Button::new(("profile-toggle", i))
-                            .small()
-                            .label(if on { "☑" } else { "☐" })
-                            .tooltip(tr("启用"))
-                            .disabled(busy)
-                            .on_click(cx.listener(move |r, _, w, cx| {
-                                cx.stop_propagation();
-                                r.profile_action(Some(i), "启用", w, cx);
-                                cx.notify();
-                            })),
+                        cell(narrow).child(
+                            Checkbox::new(("profile-toggle", i))
+                                .small()
+                                .checked(on)
+                                .accessibility_label(text(&entry["name"]).to_owned())
+                                .disabled(busy)
+                                .on_change(cx.listener(move |r, _, w, cx| {
+                                    cx.stop_propagation();
+                                    r.profile_action(Some(i), "启用", w, cx);
+                                    cx.notify();
+                                })),
+                        ),
                     )
-                    .child(
-                        div()
-                            .w(px(176.))
-                            .truncate()
-                            .child(text(&entry["name"]).to_owned()),
-                    )
-                    .child(text(&entry["folder"]).to_owned())
-                    .child(div().flex_1().truncate().child(summary))
-                    .child(text(&entry["mode"]).to_owned())
+                    .child(cell(narrow).child(text(&entry["name"]).to_owned()))
+                    .when(rule, |row| {
+                        row.child(cell(narrow).child(text(&entry["folder"]).to_owned()))
+                    })
+                    .child(cell(0.).child(if kind == 5 {
+                        text(&entry["host"]).to_owned()
+                    } else {
+                        summary
+                    }))
+                    .child(cell(0.).child(profile_mode(kind, entry)))
                     .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
                         r.network.selected = Some(i);
                         if e.click_count() > 1 {
@@ -942,7 +1040,11 @@ impl Rules {
                         }
                         cx.notify();
                     }))
-                    .context_menu(move |mut menu, _, _| {
+                    .context_menu(move |mut menu, _, cx| {
+                        let _ = weak.update(cx, |r, cx| {
+                            r.network.selected = Some(i);
+                            cx.notify()
+                        });
                         for label in labels.into_iter().skip(usize::from(!rule)) {
                             let weak = weak.clone();
                             menu = menu.item(
@@ -963,6 +1065,40 @@ impl Rules {
                     }),
             );
         }
-        layout.child(root.child(list))
+        layout.child(root.child(list.child(actions)))
+    }
+}
+
+fn profile_mode(kind: usize, entry: &Value) -> String {
+    if kind == 5 {
+        return text(&entry["target"]).to_owned();
+    }
+    if kind == 1 {
+        return [
+            ("clientCertificate", "客户端身份"),
+            ("serverCa", "服务端 CA"),
+        ]
+        .into_iter()
+        .filter_map(|(key, title)| (!text(&entry[key]).is_empty()).then(|| tr(title)))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    }
+    let layer = text(&entry["layer"]);
+    let mode = match text(&entry["mode"]) {
+        "allow" => tr("允许"),
+        "deny" => tr("禁止"),
+        "intercept" => tr("拦截"),
+        "bypass" => tr("绕行"),
+        "blockRequest" if layer == "l4" => tr("屏蔽"),
+        "blockRequest" => tr("屏蔽请求"),
+        "blockResponse" => tr("屏蔽响应"),
+        "suspendRequest" => tr("暂停请求"),
+        "suspendResponse" => tr("暂停响应"),
+        _ => "",
+    };
+    if kind == 4 {
+        format!("{} · {mode}", layer.to_uppercase())
+    } else {
+        mode.into()
     }
 }

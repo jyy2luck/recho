@@ -26,6 +26,14 @@ pub(super) struct Document {
     placeholders: Vec<(usize, usize)>,
 }
 impl Document {
+    pub(super) fn script_id(&self) -> Option<&str> {
+        if self.part == "values" && matches!(self.language(), "python" | "javascript") {
+            self.entry["id"].as_str()
+        } else {
+            None
+        }
+    }
+
     pub fn legacy(&self) -> bool {
         self.key.starts_with("legacy:")
     }
@@ -218,20 +226,6 @@ impl Rules {
             );
         }
     }
-    pub(super) fn active_script(&self) -> Option<Value> {
-        if !matches!(self.page.as_str(), "rules" | "resources" | "templates") {
-            return None;
-        }
-        self.docs
-            .iter()
-            .find(|doc| {
-                doc.key == self.active
-                    && doc.part == "values"
-                    && matches!(text(&doc.entry["kind"]), "python" | "javascript")
-            })
-            .map(|doc| doc.entry["id"].clone())
-    }
-
     pub(super) fn stored(&self, part: &str) -> &[Value] {
         if part == "templates" {
             items(&self.workspace["templates"]["entries"])
@@ -1117,7 +1111,7 @@ impl Rules {
                     ),
             );
         let editors = editors.when(
-            other.is_none() && self.active_script().is_some() && self.compare.is_none(),
+            doc.script_id().is_some() && (other.is_some() || self.compare.is_none()),
             |el| {
                 el.child(
                     div()
@@ -1137,7 +1131,7 @@ impl Rules {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(tr("脚本控制台")),
                         )
-                        .child(self.log_body(c)),
+                        .child(self.log_body(doc.script_id(), c)),
                 )
             },
         );
