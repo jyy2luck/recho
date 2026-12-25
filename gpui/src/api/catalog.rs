@@ -319,48 +319,7 @@ impl Api {
                         .when(global||selected,|el|el.child(glyph(if global{"\u{e897}"}else{"\u{e5ca}"}))));
                 }
             }
-            _ => {
-                pane = pane.child(strip(c).child(button(
-                    "new-proto",
-                    "新建规范",
-                    cx,
-                    |this, w, cx| this.open("protobuf", Value::Null, w, cx),
-                )));
-                for (index, spec) in items(&self.specs).iter().enumerate() {
-                    let id = spec["id"].clone();
-                    list = list.child(
-                        row()
-                            .child(
-                                div()
-                                    .id(("spec", index))
-                                    .flex_1()
-                                    .truncate()
-                                    .h(px(30.))
-                                    .line_height(px(30.))
-                                    .cursor_pointer()
-                                    .focusable()
-                                    .hover(move |s| s.bg(c.chrome))
-                                    .child(text(&spec["name"]).to_owned())
-                                    .on_click(cx.listener({
-                                        let id = id.clone();
-                                        move |this, _, _, cx| {
-                                            this.workspace(
-                                                json!({"type":"read_spec","id":id}),
-                                                Pending::ReadSpec,
-                                            );
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                            .child(
-                                button(("delete-spec", index), "删除", cx, move |this, _, _| {
-                                    this.show("删除规范", json!({"id":id}))
-                                })
-                                .ghost(),
-                            ),
-                    );
-                }
-            }
+            _ => unreachable!(),
         }
         pane.child(
             div()
@@ -476,18 +435,6 @@ impl Api {
                     .child(row().child(action("重命名",cx,|this|this.collection(json!({"type":"rename","id":this.data()["id"],"name":this.data()["name"]}),Pending::Refresh)))
                     .child(action("移动",cx,|this|this.show("移动",json!({"id":this.data()["id"],"kind":"request","parent":this.folder}))))
                     .child(action("删除",cx,|this|this.confirm_delete("remove_request",this.data()["id"].clone()))));
-            }
-            "删除规范" => {
-                body = body.child(tr("此操作无法撤销。"));
-                bar = bar.child(
-                    action("删除", cx, |this| {
-                        this.workspace(
-                            json!({"type":"delete_spec","id":this.data()["id"]}),
-                            Pending::Refresh,
-                        )
-                    })
-                    .primary(),
-                );
             }
             "确认操作" => {
                 body = body.child(tr("此操作无法撤销。"));

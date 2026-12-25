@@ -204,6 +204,52 @@ async function extras(){
     await snap('request_editor',"records.open({saved:{url:'"+path+"',kind:'http',method:'GET'}})");
   }finally{server.close();}
 }
+const composer="[...document.querySelectorAll('.composer-workspace')].find(el=>el.offsetWidth)";
+async function protocolDialog(){
+  const active=await run("tabs.groups[0].active");
+  const source='syntax = "proto3";\nmessage Echo { string text = 1; }\nservice Demo { rpc Ping(Echo) returns (Echo); }';
+  const panel="document.querySelector('#shell-dialog-content .workspace-editor')";
+  const dialog=expr=>run('((p)=>{'+expr+'})('+panel+')');
+  const waitReady=async()=>{
+    for(let i=0;i<50;i++){
+      await sleep(100);
+      if(await dialog("return !p.querySelector('select').disabled"))return;
+    }
+    throw Error("Protobuf operation timed out");
+  };
+  for(const [stage,body] of [['protobuf_invalid','syntax = "proto3";\nmessage {'],['protobuf_saved',source]]){
+    await dialog("p.querySelector('textarea').value="+JSON.stringify(body)+";p.querySelector('button').click()");
+    await waitReady();
+    assert.equal(await dialog("return p.querySelector('textarea').value"),body);
+    const status=await dialog("return p.querySelector('[role=status]').textContent");
+    assert.ok(status);
+    assert.equal(status==='规范已保存',stage==='protobuf_saved',status);
+    assert.equal(await dialog("return p.querySelector('select').options.length"),stage==='protobuf_saved'?2:1);
+    await snap(stage);
+  }
+  const close=()=>run("document.querySelector('#shell-dialog footer [data-dialog-close]').click()");
+  await close();
+  assert.equal(await run('tabs.groups[0].active'),active);
+  await run("action('protobuf')");
+  await waitReady();
+  await dialog("const s=p.querySelector('select');s.selectedIndex=1;s.dispatchEvent(new Event('change'))");
+  await waitReady();
+  assert.equal(await dialog("return p.querySelector('textarea').value"),source);
+  await snap('protobuf_reopened');
+  await close();
+  assert.equal(await run('tabs.groups[0].active'),active);
+  const button=label=>run("[..."+composer+".querySelectorAll('button')].find(b=>b.textContent==="+JSON.stringify(label)+").click()");
+  await button('加载本地规范');
+  const findMethod="[..."+composer+".querySelectorAll('select')].at(-1)";
+  for(let i=0;i<50&&await run(findMethod+'.options.length')<2;i++)await sleep(100);
+  assert.equal(await run(findMethod+'.options[1]?.value'),'/Demo/Ping');
+  await run("((s)=>{s.selectedIndex=1;s.dispatchEvent(new Event('change'))})("+findMethod+")");
+  await button('填入消息模板');
+  const value=await run("[..."+composer+".querySelectorAll('textarea')].at(-1).value");
+  assert.deepEqual(JSON.parse(value),{text:''});
+  await snap('grpc_template');
+}
+
 async function benchmark(){
   await snap('first-https');
   await run("document.querySelector('dialog[open]')?.close()");
@@ -224,6 +270,16 @@ async function benchmark(){
       await headers();
     }
     if(id==='rawHTTP')await splitAndReturn('request');
+    if(id==='websocket'){
+      const proxy=composer+".querySelector('input[type=checkbox]')";
+      const address=composer+".querySelector('input[placeholder=留空时使用当前代理]')";
+      await run(proxy+".click()");
+      assert.ok(await run(address+".offsetWidth"));
+      await snap('websocket_proxy');
+      await run(proxy+".click()");
+      assert.equal(await run(address+".offsetWidth"),0);
+    }
+    if(id==='protobuf')await protocolDialog();
     await run("document.querySelectorAll('dialog[open]').forEach(d=>d.close())");
     await sleep(100);
   }

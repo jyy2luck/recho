@@ -18,7 +18,7 @@ const groups=[
     capture_context:'抓包行',column_context:'抓包表头',tab_context:'工作台标签',collection_context:'集合',request_context:'集合中的请求',environment_context:'环境',rule_context:'规则',rule_move:'规则移动目录与取消',resource_context:'规则资源',script_context:'脚本'
   }],
   ['请求与数据','请求编辑器的布局、请求和响应标签、脚本和操作入口。抓包使用本地 HTTP 服务，随机端口和请求时间不同。',{
-    capture_selected:'选中抓包行',capture_detail:'抓包详情',collections_seeded:'集合目录',http:'HTTP',headers_blank:'空请求头表',headers_edited:'重复请求头与禁用行',rawHTTP:'HTTP 报文',websocket:'WebSocket',grpc:'gRPC',protobuf:'Protobuf',request_editor:'从抓包打开请求',library:'书签与对比池'
+    capture_selected:'选中抓包行',capture_detail:'抓包详情',collections_seeded:'集合目录',http:'HTTP',headers_blank:'空请求头表',headers_edited:'重复请求头与禁用行',rawHTTP:'HTTP 报文',websocket:'WebSocket',websocket_proxy:'WebSocket 代理地址显隐',grpc:'gRPC',protobuf:'Protobuf',protobuf_invalid:'规范校验失败',protobuf_saved:'规范保存',protobuf_reopened:'重开规范并读回',grpc_template:'本地规范与消息模板',request_editor:'从抓包打开请求',library:'书签与对比池'
   }],
   ['规则与脚本','使用隔离测试草稿与内置 Python 模板。检查正文编辑、工具栏、行号、调试区域和未保存状态。',{
     rule_editor:'规则正文',resource_editor:'规则资源正文',script_editor:'脚本编辑',template_editor:'脚本模板',highlights:'自动高亮'
@@ -34,7 +34,7 @@ const groups=[
   }],
 ];
 const rows=groups.flatMap(([section,notes,items])=>Object.entries(items).map(([key,label])=>({section,notes,key,label})));
-assert.equal(new Set(rows.map(r=>r.key)).size,79);
+assert.equal(new Set(rows.map(r=>r.key)).size,84);
 const review=JSON.parse(await readFile(new URL('./review.json',import.meta.url),'utf8'));
 assert.deepEqual(Object.keys(review).sort(),rows.map(r=>r.key).sort());
 for (const row of rows) {

@@ -42,6 +42,14 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 break;
             }
         }
+        let snapshot = |scene: &str, w: &mut Window, cx: &mut App| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.render_to_image()
+                .unwrap()
+                .save(dest.join(format!("{scene}.png")))
+                .unwrap();
+        };
         let mut order = vec![];
         for page in [
             "first-https",
@@ -68,6 +76,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "request_rejoined",
             "websocket",
             "grpc",
+            "protobuf",
             "collections_seeded",
             "environment_seeded",
             "rule_editor",
@@ -112,7 +121,6 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "capture_selected",
             "capture_detail",
             "request_editor",
-            "protobuf",
         ] {
             if cx
                 .update(|w, cx| {
@@ -347,15 +355,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     page == "sidebar_closed"
                 );
             }
-            cx.update(|w, cx| {
-                w.refresh();
-                w.draw(cx).clear(cx);
-                w.render_to_image()
-                    .unwrap()
-                    .save(dest.join(format!("{page}.png")))
-                    .unwrap();
-            })
-            .unwrap();
+            cx.update(|w, cx| snapshot(page, w, cx)).unwrap();
             if split {
                 view.update_in(cx, |v, _, _| {
                     for side in 0..2 {
@@ -376,6 +376,88 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     v.api.read(cx).verify_headers(page == "headers_edited")
                 })
                 .unwrap();
+            }
+            if page == "websocket" {
+                for scene in ["websocket_proxy", "websocket_direct"] {
+                    cx.update(|w, cx| click(w, cx, 555., 306., MouseButton::Left))
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(280))
+                        .await;
+                    cx.update(|w, cx| {
+                        if scene == "websocket_proxy" {
+                            snapshot(scene, w, cx);
+                        }
+                    })
+                    .unwrap();
+                    view.update_in(cx, |v, _, cx| v.api.read(cx).check_protocol(scene, "", cx))
+                        .unwrap();
+                }
+            }
+            if page == "protobuf" {
+                let order = view
+                    .update_in(cx, |v, _, _| v.tabs.sides[0].clone())
+                    .unwrap();
+                let source = concat!(
+                    "syntax = \"proto3\";\n",
+                    "message Echo { string text = 1; }\n",
+                    "service Demo { rpc Ping(Echo) returns (Echo); }",
+                );
+                for (scene, body) in [
+                    ("protobuf_invalid", "syntax = \"proto3\";\nmessage {"),
+                    ("protobuf_saved", source),
+                ] {
+                    view.update_in(cx, |v, w, cx| {
+                        v.api.update(cx, |a, cx| a.set_proto_source(body, w, cx))
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    cx.update(|w, cx| click(w, cx, 720., 569., MouseButton::Left))
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(620))
+                        .await;
+                    cx.update(|w, cx| snapshot(scene, w, cx)).unwrap();
+                    view.update_in(cx, |v, _, cx| {
+                        v.api.read(cx).check_protocol(scene, body, cx);
+                    })
+                    .unwrap();
+                }
+                for scene in ["protobuf_reopened", "grpc_template"] {
+                    cx.update(|w, cx| click(w, cx, 985., 643., MouseButton::Left))
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(390))
+                        .await;
+                    cx.update(|w, cx| assert!(!w.has_active_dialog(cx)))
+                        .unwrap();
+                    let points: &[(f32, f32)] = if scene == "protobuf_reopened" {
+                        view.update_in(cx, |v, w, cx| v.open("protobuf", Value::Null, w, cx))
+                            .unwrap();
+                        cx.background_executor()
+                            .timer(Duration::from_millis(390))
+                            .await;
+                        &[(739., 282.), (714., 346.)]
+                    } else {
+                        &[(103., 557.), (676., 336.), (604., 398.), (739., 520.)]
+                    };
+                    for &(x, y) in points {
+                        cx.update(|w, cx| click(w, cx, x, y, MouseButton::Left))
+                            .unwrap();
+                        cx.background_executor()
+                            .timer(Duration::from_millis(390))
+                            .await;
+                    }
+                    cx.update(|w, cx| snapshot(scene, w, cx)).unwrap();
+                    view.update_in(cx, |v, _, cx| {
+                        assert_eq!(v.tabs.sides[0], order);
+                        assert_eq!(v.tabs.selected[0], order.last().copied());
+                        v.api.read(cx).check_protocol(scene, source, cx);
+                    })
+                    .unwrap();
+                }
             }
             if page == "toolbox_base64" {
                 cx.update(|w, cx| {

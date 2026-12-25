@@ -20,6 +20,12 @@ pub(super) fn row() -> Div {
         .gap(px(8.))
         .min_w_0()
 }
+pub(super) fn protocol_row(label: &'static str, field: impl IntoElement) -> Div {
+    row()
+        .child(div().w(relative(0.35)).child(tr(label)))
+        .child(div().flex_1().min_w_0().child(field))
+}
+
 pub(super) fn stack() -> Div {
     div().flex().flex_col().gap(px(8.)).min_w_0().flex_none()
 }
@@ -221,6 +227,7 @@ impl Api {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let protocol = matches!(text(self.get("kind")), "grpc" | "websocket" | "protobuf");
         if !self.fields().contains_key(key) {
             let v = self.get(key);
             let val = if key == "redirectLimit" && v.is_null() {
@@ -231,6 +238,8 @@ impl Api {
                 }
             } else if key == "requestTimeout" && v.is_null() {
                 "0".into()
+            } else if protocol && v.is_number() {
+                v.as_f64().unwrap().to_string()
             } else if v.is_number() {
                 v.to_string()
             } else {
@@ -264,23 +273,18 @@ impl Api {
                 })
                 .detach();
                 Field::Line(state)
-            } else if matches!(
-                key,
-                "body" | "description" | "pythonScript" | "beforeScript" | "afterScript"
-            ) {
+            } else if !protocol
+                && matches!(
+                    key,
+                    "body" | "description" | "pythonScript" | "beforeScript" | "afterScript"
+                )
+            {
                 let language = match key {
                     "pythonScript" => "python",
                     "beforeScript" | "afterScript" => "javascript",
                     "description" => "markdown",
-                    _ if self.get("kind") == "grpc"
-                        || self.get("bodyMode") == "JSON"
-                        || self.get("websocketMode") == "JSON" =>
-                    {
-                        "json"
-                    }
-                    _ if self.get("bodyMode") == "XML" || self.get("websocketMode") == "XML" => {
-                        "xml"
-                    }
+                    _ if self.get("bodyMode") == "JSON" => "json",
+                    _ if self.get("bodyMode") == "XML" => "xml",
                     _ => "plain",
                 };
                 let state = cx.new(|cx| {
@@ -322,13 +326,24 @@ impl Api {
         }
         let el = div().flex_1().min_w_0();
         match &self.fields()[key] {
-            Field::Line(state) => el.child(Input::new(state).small().aria_label(tr(hint)).when(
-                key.starts_with("/queryFields/") || key.starts_with("/headerFields/"),
-                |e| e.appearance(false).bordered(false).focus_bordered(true),
-            )),
+            Field::Line(state) => el.child(
+                Input::new(state)
+                    .small()
+                    .when(protocol, |input| input.h(px(30.)))
+                    .aria_label(tr(hint))
+                    .when(
+                        key.starts_with("/queryFields/") || key.starts_with("/headerFields/"),
+                        |e| e.appearance(false).bordered(false).focus_bordered(true),
+                    ),
+            ),
             Field::Code(state) => el
                 .font_family(CODE)
                 .child(Editor::new(state).w_full().h(px(lines as f32 * 20. + 16.))),
+            Field::Multi(state) if protocol => el.child(
+                Textarea::new(state)
+                    .w_full()
+                    .h(px(lines as f32 * 17. + 12.)),
+            ),
             Field::Multi(state) => el.font_family(CODE).child(
                 Textarea::new(state)
                     .w_full()

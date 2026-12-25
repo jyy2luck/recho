@@ -105,7 +105,7 @@ pub(crate) fn choice<T: 'static>(
     id: &'static str,
     selected: &str,
     items: Vec<(String, String)>,
-    width: f32,
+    width: impl Into<Option<f32>>,
     disabled: bool,
     cx: &Context<T>,
     select: impl Fn(&mut T, &str, &mut Window, &mut Context<T>) + 'static,
@@ -120,8 +120,10 @@ pub(crate) fn choice<T: 'static>(
     let select = Rc::new(select);
     Button::new(id)
         .small()
-        .h(px(30.))
-        .w(px(width))
+        .map(|button| match width.into() {
+            Some(width) => button.h(px(30.)).w(px(width)),
+            None => button.w_full().h(px(26.)),
+        })
         .label(text)
         .dropdown_caret(true)
         .accessibility_label(tr(id))

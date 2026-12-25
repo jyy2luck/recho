@@ -164,7 +164,7 @@ const NEW: &[(&str, &str)] = &[
     ("rawHTTP", "HTTP 报文"),
     ("websocket", "WebSocket"),
     ("grpc", "gRPC"),
-    ("protobuf", "Protobuf"),
+    ("protobuf", "Protobuf 规范"),
     ("import", "导入 HAR"),
 ];
 const MENUS: &[(&str, &[(&str, &str)])] = &[
@@ -715,8 +715,12 @@ impl Workbench {
                 self.library.update(cx, |v, cx| v.list(cx));
                 Page::Library
             }
+            "protobuf" => {
+                self.api.update(cx, |v, cx| v.open(action, payload, w, cx));
+                return;
+            }
             "collections" | "environments" | "http" | "rawHTTP" | "grpc" | "websocket"
-            | "protobuf" | "edit_request" | "replay" => {
+            | "edit_request" | "replay" => {
                 self.api.update(cx, |v, cx| v.open(action, payload, w, cx));
                 self.api.read(cx).current_tab()
             }
@@ -750,7 +754,6 @@ impl Workbench {
                 | "rawHTTP"
                 | "grpc"
                 | "websocket"
-                | "protobuf"
                 | "edit_request"
                 | "replay"
                 | "settings"

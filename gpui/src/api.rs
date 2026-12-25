@@ -22,6 +22,7 @@ mod editor;
 mod fields;
 mod menus;
 mod performance;
+mod proto;
 use fields::*;
 
 fn text(v: &Value) -> &str {
@@ -36,7 +37,7 @@ const TYPES: [(&str, &str); 5] = [
     ("rawHTTP", "HTTP 报文"),
     ("websocket", "WebSocket"),
     ("grpc", "gRPC"),
-    ("protobuf", "Protobuf"),
+    ("protobuf", "Protobuf 规范"),
 ];
 
 #[derive(Default)]
@@ -87,6 +88,16 @@ impl Request {
         }
     }
 
+    fn methods(&self) -> impl Iterator<Item = &Value> {
+        items(&self.schema["services"])
+            .iter()
+            .flat_map(|s| items(&s["methods"]))
+    }
+    fn selected_method(&self) -> Option<&Value> {
+        self.methods()
+            .find(|m| m["path"] == self.draft["grpcMethod"])
+    }
+
     fn event(&mut self, kind: &str, message: &str) {
         if self.events.len() == 100 {
             self.events.pop_front();
@@ -129,7 +140,6 @@ enum Pending {
     Start,
     Events(String),
     Finish,
-    ReadSpec,
     SaveSpec(u64),
 }
 
@@ -143,7 +153,7 @@ pub(crate) struct Api {
     pending: HashMap<u64, (String, Pending)>,
     sheet: Option<Sheet>,
     catalog: Value,
-    specs: Value,
+    proto: Option<WeakEntity<proto::Proto>>,
     sidebar: &'static str,
     folder: String,
     collapsed: HashSet<String>,
@@ -210,7 +220,7 @@ impl Api {
             pending: HashMap::new(),
             sheet: None,
             catalog: Value::Null,
-            specs: Value::Null,
+            proto: None,
             sidebar: "集合",
             folder: String::new(),
             collapsed: HashSet::new(),
@@ -223,8 +233,9 @@ impl Api {
         api
     }
 
-    pub fn open(&mut self, page: &str, payload: Value, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, page: &str, payload: Value, w: &mut Window, cx: &mut Context<Self>) {
         match page {
+            "protobuf" => self.open_proto(w, cx),
             "replay" => {
                 let mut draft = self.client.draft("http");
                 if let Some(source) = payload.as_object() {
@@ -483,13 +494,15 @@ impl Api {
         match text(&draft["kind"]) {
             "websocket"=>{
                 let msg=json!({"type":"composer_socket","id":draft["id"],"action":{"type":action,"draft":draft}});
-                if action=="connect"{self.edit().connecting=true;}
+                if action=="connect"{self.edit().connecting=true;self.edit().events.clear();self.status(tr("正在连接"),false);}
                 self.client.send(msg);
             }
             "grpc"=>match action{
                 "schema"|"reflection"=>{
-                    let mut draft=draft.clone();
-                    draft["useReflection"]=json!(action=="reflection");
+                    let request=self.edit();
+                    request.schema=Value::Null;
+                    request.draft["useReflection"]=json!(action=="reflection");
+                    let draft=request.draft.clone();
                     self.workspace(json!({"type":"grpc_schema","draft":draft}),Pending::Schema);
                 }
                 "start"=>{
@@ -536,6 +549,9 @@ impl Api {
                 r.connected = true;
             }
             r.event(event, text(&msg["text"]));
+            if i == self.active && matches!(event, "connected" | "error" | "closed") {
+                self.status(text(&msg["text"]), event == "error");
+            }
             return;
         }
         let Some(seq) = msg["request"].as_u64() else {
@@ -582,7 +598,6 @@ impl Api {
         match op {
             Pending::Ack | Pending::Draft => {}
             Pending::State => {
-                self.specs = data["specs"].clone();
                 let initial = self.requests.is_empty();
                 for draft in items(&data["requests"]) {
                     if draft["id"].is_string() && self.index(text(&draft["id"])).is_none() {
@@ -629,7 +644,6 @@ impl Api {
                             r.draft["name"] = data["spec"]["name"].clone();
                             r.draft["unsavedChanges"] = json!(false);
                         }
-                        self.specs = data["specs"].clone();
                     } else if edited {
                         r.draft["collectionEntryID"] = data["draft"]["collectionEntryID"].clone();
                     } else {
@@ -672,22 +686,6 @@ impl Api {
                     if !preview {
                         self.persist()
                     }
-                }
-            }
-            Pending::ReadSpec => {
-                let spec = &data["spec"];
-                if let Some(i) = self
-                    .requests
-                    .iter()
-                    .position(|r| r.draft["specificationID"] == spec["id"])
-                {
-                    self.activate(i);
-                } else {
-                    let mut draft = self.client.draft("protobuf");
-                    draft["specificationID"] = spec["id"].clone();
-                    draft["name"] = spec["name"].clone();
-                    draft["body"] = spec["source"].clone();
-                    self.push(draft, false);
                 }
             }
             Pending::Capture(row) => {
@@ -852,7 +850,14 @@ impl Api {
         }
     }
 
-    pub fn receive(&mut self, msg: &Value, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn receive(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(seq) = msg["request"].as_u64()
+            && let Some(proto) = self.proto.as_ref().and_then(WeakEntity::upgrade)
+            && proto.read(cx).pending == Some(seq)
+        {
+            proto.update(cx, |v, cx| v.receive(msg, w, cx));
+            return;
+        }
         if matches!(text(&msg["type"]), "composer_changed" | "composer_socket")
             || msg["request"].as_u64().is_some_and(|n| {
                 self.pending.contains_key(&n) || self.requests.iter().any(|r| r.sending == Some(n))

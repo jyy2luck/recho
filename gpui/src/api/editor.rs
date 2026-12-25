@@ -138,6 +138,7 @@ impl Api {
             .to_owned();
         let env = Button::new("env")
             .small()
+            .dropdown_caret(true)
             .label(selected)
             .dropdown_menu(move |mut m, _, _| {
                 for (id, label) in &envs {
@@ -254,14 +255,11 @@ impl Api {
 
     fn protocol_view(&mut self, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let grpc = self.data()["kind"] == "grpc";
-        let line = |key: &'static str, field: Div| {
-            row()
-                .child(div().w(relative(0.35)).child(tr(key)))
-                .child(field)
-        };
         let mut body = stack()
             .p(px(12.))
-            .child(line(
+            .pt(px(6.))
+            .gap(px(6.))
+            .child(protocol_row(
                 if grpc {
                     "gRPC 服务 URL"
                 } else {
@@ -269,99 +267,146 @@ impl Api {
                 },
                 self.field("url", "", 1, w, cx),
             ))
-            .child(line(
+            .child(protocol_row(
                 if grpc {
-                    "元数据（每行一条）"
+                    "元信息（每行一条）"
                 } else {
                     "请求头"
                 },
-                self.field("headers", "", 3, w, cx),
+                self.field("headers", "", 4, w, cx),
+            ))
+            .child(protocol_row(
+                "超时（秒）",
+                self.field("timeout", "30", 1, w, cx),
             ));
+        let mut actions = row()
+            .mt(px(6.))
+            .pb(px(12.))
+            .border_b_1()
+            .border_color(c.line);
         if grpc {
-            body = body
-                .child(line("超时（秒）", self.field("timeout", "30", 1, w, cx)))
-                .child(line(
-                    "校验 TLS 证书",
-                    div().child(self.check("verifyTLS", "", true, cx)),
-                ))
-                .child(self.grpc(w, cx));
-            let mut actions = row();
-            if self.current().call.is_some() {
-                if self.current().streaming {
-                    actions = actions
-                        .child(action("发送消息", cx, |this| this.dispatch("send")))
-                        .child(action("结束请求流", cx, |this| {
-                            this.dispatch("finish")
-                        }));
-                }
-                actions = actions.child(action("取消调用", cx, |this| this.dispatch("cancel")));
-            } else {
-                actions = actions.child(
-                    action("发起调用", cx, |this| this.dispatch("start"))
+            let request = self.current();
+            let method = request.selected_method();
+            let selected = method.map_or("", |m| text(&m["path"]));
+            let mut options = vec![(String::new(), tr("请选择").into())];
+            options.extend(request.methods().map(|method| {
+                let path = text(&method["path"]).to_owned();
+                (path.clone(), path)
+            }));
+            let methods = crate::settings::choice(
+                "调用方法",
+                selected,
+                options,
+                None,
+                false,
+                cx,
+                |v, path, _, cx| v.set("grpcMethod", json!(path), cx),
+            );
+            let busy = request.call.is_some()
+                || self
+                    .pending
+                    .values()
+                    .any(|(id, op)| matches!(op, Pending::Start) && id == &self.id());
+            actions = actions
+                .child(action("加载本地规范", cx, |v| v.dispatch("schema")))
+                .child(action("服务反射", cx, |v| v.dispatch("reflection")))
+                .child(
+                    action("发起调用", cx, |v| v.dispatch("start"))
                         .primary()
-                        .disabled(
-                            self.current().schema.is_null()
-                                || text(&self.current().draft["grpcMethod"]).is_empty()
-                                || self.pending.values().any(|(id, op)| {
-                                    matches!(op, Pending::Start) && id == &self.id()
-                                }),
-                        ),
+                        .disabled(busy || method.is_none()),
                 );
+            if request.call.is_some() {
+                if request.streaming {
+                    actions = actions
+                        .child(action("发送消息", cx, |v| v.dispatch("send")))
+                        .child(action("结束请求流", cx, |v| v.dispatch("finish")));
+                }
+                actions = actions.child(action("取消调用", cx, |v| v.dispatch("cancel")));
             }
-            body = body.child(actions);
+            body = body
+                .child(protocol_row(
+                    "校验 TLS 证书",
+                    self.check("verifyTLS", "", true, cx),
+                ))
+                .child(protocol_row(
+                    "入口规范文件名（可选）",
+                    self.field("protoRoot", "", 1, w, cx),
+                ))
+                .child(protocol_row("调用方法", methods))
+                .child(protocol_row(
+                    "请求消息 JSON",
+                    self.field("body", "", 8, w, cx),
+                ))
+                .child(
+                    button("message-template", "填入消息模板", cx, |v, _, cx| {
+                        if let Some(m) = v.current().selected_method() {
+                            let value = pretty(&m["template"]);
+                            v.fields().remove("body");
+                            v.set("body", json!(value), cx);
+                        }
+                    })
+                    .w_full(),
+                );
         } else {
             let connected = self.current().connected;
+            let active = connected || self.current().connecting;
+            let selected = self.data()["websocketMode"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Text");
+            let options = ["Text", "JSON", "XML", "Base64", "Hex"]
+                .into_iter()
+                .map(|mode| {
+                    (
+                        mode.into(),
+                        if mode == "Text" { tr("文本") } else { mode }.into(),
+                    )
+                })
+                .collect();
+            let mode = crate::settings::choice(
+                "消息类型",
+                selected,
+                options,
+                None,
+                false,
+                cx,
+                |v, key, _, cx| v.set("websocketMode", json!(key), cx),
+            );
             body = body
-                .child(line("子协议", self.field("subprotocols", "", 1, w, cx)))
-                .child(line("超时（秒）", self.field("timeout", "30", 1, w, cx)))
-                .child(line(
+                .child(protocol_row(
+                    "子协议",
+                    self.field("subprotocols", "", 1, w, cx),
+                ))
+                .child(protocol_row(
+                    "通过 HTTP 代理连接",
+                    self.check("websocketUseProxy", "", false, cx),
+                ))
+                .when(self.data()["websocketUseProxy"] == true, |el| {
+                    el.child(protocol_row(
+                        "HTTP 代理 URL",
+                        self.field("websocketProxyURL", "留空时使用当前代理", 1, w, cx),
+                    ))
+                })
+                .child(protocol_row(
                     "Ping 间隔（秒）",
                     self.field("pingInterval", "30", 1, w, cx),
                 ))
-                .child(line(
-                    "使用代理",
-                    div().child(self.check("websocketUseProxy", "", false, cx)),
-                ))
-                .when(self.data()["websocketUseProxy"] == true, |el| {
-                    el.child(line(
-                        "代理地址",
-                        self.field("websocketProxyURL", "", 1, w, cx),
-                    ))
-                })
-                .child(line(
-                    "消息类型",
-                    self.choices(
-                        "websocketMode",
-                        &[
-                            ("Text", "文本"),
-                            ("JSON", "JSON"),
-                            ("XML", "XML"),
-                            ("Base64", "Base64"),
-                            ("Hex", "Hex"),
-                        ],
-                        c,
-                        cx,
-                    ),
-                ))
-                .child(line("消息", self.field("body", "", 5, w, cx)))
+                .child(protocol_row("消息类型", mode))
+                .child(protocol_row("消息内容", self.field("body", "", 5, w, cx)));
+            actions = actions
                 .child(
-                    row()
-                        .child(
-                            action(
-                                if connected { "断开连接" } else { "连接" },
-                                cx,
-                                move |this| {
-                                    this.dispatch(if connected { "disconnect" } else { "connect" })
-                                },
-                            )
-                            .disabled(self.current().connecting)
-                            .primary(),
-                        )
-                        .child(
-                            action("发送", cx, |this| this.dispatch("send")).disabled(!connected),
-                        ),
+                    action(if active { "断开" } else { "连接" }, cx, move |v| {
+                        v.dispatch(if active { "disconnect" } else { "connect" })
+                    })
+                    .when(!active, |b| b.primary()),
+                )
+                .child(
+                    action("发送消息", cx, |v| v.dispatch("send"))
+                        .disabled(!connected)
+                        .when(connected, |b| b.primary()),
                 );
         }
+        body = body.child(actions);
         if !self.current().events.is_empty() {
             body = body.child(div().h(px(300.)).child(self.result_view(c, cx)));
         }
@@ -566,39 +611,6 @@ impl Api {
         .detach();
     }
 
-    fn grpc(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut panel = stack().child(
-            row()
-                .child(self.field("protoRoot", "入口规范文件名（可选）", 1, w, cx))
-                .child(action("加载本地规范", cx, |this| {
-                    this.dispatch("schema")
-                }))
-                .child(action("服务反射", cx, |this| {
-                    this.dispatch("reflection")
-                })),
-        );
-        let mut methods = row().flex_wrap();
-        for method in items(&self.current().schema["services"])
-            .iter()
-            .flat_map(|s| items(&s["methods"]))
-        {
-            let path = text(&method["path"]).to_owned();
-            methods = methods.child(
-                Button::new(SharedString::from(path.clone()))
-                    .small()
-                    .label(path.clone())
-                    .when(self.current().draft["grpcMethod"] != path, |b| b.ghost())
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.set("grpcMethod", json!(path), cx)),
-                    ),
-            );
-        }
-        if !self.current().schema.is_null() {
-            panel = panel.child(methods);
-        }
-        panel.child(self.field("body", "JSON", 8, w, cx))
-    }
-
     fn body(&mut self, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut panel = stack().child(self.choices(
             "bodyMode",
@@ -717,7 +729,7 @@ impl Api {
                 .child(tr("消息"))
                 .child(div().flex_1())
                 .child(action("清空", cx, |this| this.edit().events.clear()).ghost());
-            content = content.children(r.events.iter().rev().map(|e| {
+            content = content.children(r.events.iter().map(|e| {
                 div()
                     .font_family(CODE)
                     .border_b_1()
@@ -869,49 +881,13 @@ impl Api {
                     })
                 })));
         }
-        if self.current().draft["kind"] == "protobuf" {
-            let mut card = stack()
-                .w(px(620.))
-                .max_w_full()
-                .bg(c.surface)
-                .border_1()
-                .border_color(c.line)
-                .rounded(px(12.))
-                .p(px(16.))
-                .child(
-                    row()
-                        .child(
-                            div()
-                                .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(tr("Protobuf 规范")),
-                        )
-                        .child(action("关闭", cx, |this| {
-                            if this.current().draft["unsavedChanges"] == true {
-                                this.show("关闭请求", json!({}));
-                            } else {
-                                this.close();
-                            }
-                        })),
-                )
-                .child(self.labeled("name", "文件名", window, cx))
-                .child(self.field("body", "Protobuf", 12, window, cx));
-            card = card.child(
-                row()
-                    .child(action("新建规范", cx, |this| {
-                        this.push(this.client.draft("protobuf"), false)
-                    }))
-                    .child(action("保存", cx, |this| this.save(false)).primary()),
-            );
-            return main.child(
-                column()
-                    .bg(rgba(0x00000044))
-                    .items_center()
-                    .justify_center()
-                    .child(card),
-            );
-        }
         main = main.child(self.top_bar(c, window, cx));
+        if self.current().draft["kind"] == "protobuf" {
+            return main.child(protocol_row(
+                "Protobuf 规范",
+                self.field("body", "", 16, window, cx),
+            ));
+        }
         if matches!(text(&self.current().draft["kind"]), "grpc" | "websocket") {
             return main.child(
                 div()
