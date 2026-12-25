@@ -526,7 +526,7 @@ impl Render for Rules {
         } else if self.debug.import.is_some() {
             self.import_view(c, cx)
         } else {
-            self.editor(c, cx)
+            self.editor(None, c, cx)
         };
         root.child(div().flex_1().min_h_0().child(page)).when(
             self.pending.is_some() || !self.error.is_empty() || !self.notice.is_empty(),

@@ -12,44 +12,73 @@ fn readable(value: &Value) -> String {
 }
 
 impl Api {
-    pub(crate) fn tab_items(&self) -> Vec<crate::DocTab> {
+    pub(crate) fn current_tab(&self) -> crate::Page {
         self.requests
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let name = text(&r.draft["name"]);
-                crate::DocTab {
-                    key: text(&r.draft["id"]).to_owned(),
-                    label: if name.is_empty() {
-                        tr("未命名")
-                    } else {
-                        name
-                    }
-                    .into(),
-                    dirty: r.draft["unsavedChanges"] == true,
-                    selected: i == self.active,
-                    preview: false,
-                    kind: if r.draft["collectionEntryID"].is_string() {
-                        "collections"
-                    } else {
-                        ""
-                    },
-                }
-            })
-            .collect()
+            .get(self.active)
+            .map_or(crate::Page::Api, |r| crate::Page::Request(r.tab))
     }
-    pub(crate) fn tab_action(&mut self, key: &str, close: bool, cx: &mut Context<Self>) {
-        if let Some(i) = self.index(key) {
-            self.activate(i);
-            if close {
-                if self.current().private {
-                    self.show("关闭请求", json!({}))
-                } else {
-                    self.close()
-                }
+    pub(crate) fn tab_item(&self, tab: u64) -> Option<crate::DocTab> {
+        let r = self.requests.iter().find(|r| r.tab == tab)?;
+        let name = text(&r.draft["name"]);
+        let url = text(&r.draft["url"])
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default();
+        Some(crate::DocTab {
+            label: if name.is_empty() {
+                tr("未命名")
+            } else {
+                name
             }
-            cx.notify()
+            .into(),
+            detail: if url.is_empty() {
+                String::new()
+            } else {
+                format!("  {}  {url}", text(&r.draft["method"]))
+            },
+            dirty: r.draft["unsavedChanges"] == true,
+            preview: r.preview,
+            kind: if r.draft["collectionEntryID"].is_string() {
+                "collections"
+            } else {
+                ""
+            },
+        })
+    }
+    pub(crate) fn tab_action(&mut self, tab: u64, close: bool, pin: bool, cx: &mut Context<Self>) {
+        let Some(i) = self.requests.iter().position(|r| r.tab == tab) else {
+            return;
+        };
+        if self.active != i {
+            self.dismiss();
+            self.active = i;
         }
+        if pin {
+            self.pin_request();
+        }
+        if close {
+            if self.current().private {
+                self.show("关闭请求", json!({}))
+            } else {
+                self.close()
+            }
+        }
+        cx.notify();
+    }
+    pub(crate) fn pane(&mut self, tab: u64, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(i) = self.requests.iter().position(|r| r.tab == tab) else {
+            return div().into_any_element();
+        };
+        if i == self.active {
+            return self.render(w, cx).into_any_element();
+        }
+        // An unfocused split keeps its own editor entities, without the focused pane's sheet.
+        let active = std::mem::replace(&mut self.active, i);
+        let sheet = self.sheet.take();
+        let view = self.front(Colors::new(w), w, cx);
+        self.sheet = sheet;
+        self.active = active;
+        view.into_any_element()
     }
     fn request_bar(&mut self, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut bar = strip(c).h(px(38.)).border_b_0();
@@ -58,7 +87,10 @@ impl Api {
             bar = bar.child(
                 Button::new("method")
                     .small()
+                    .w(px(85.))
+                    .h(px(26.))
                     .label(text(&self.current().draft["method"]).to_owned())
+                    .child(crate::glyph("\u{e5c5}"))
                     .dropdown_menu(move |mut m, _, _| {
                         for method in [
                             "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE",
@@ -351,10 +383,23 @@ impl Api {
         let selected = self.current().panel;
         let tabs = strip(c)
             .h(px(30.))
+            .pt(px(3.))
             .bg(c.chrome)
             .px(px(4.))
             .gap(px(4.))
             .children(panels.iter().map(|&title| {
+                let count = match title {
+                    "参数" => text(&self.current().draft["url"])
+                        .split('#')
+                        .next()
+                        .and_then(|s| s.split_once('?'))
+                        .map_or(0, |(_, s)| s.split('&').filter(|s| !s.is_empty()).count()),
+                    "请求头" => text(&self.current().draft["headers"])
+                        .lines()
+                        .filter(|s| !s.is_empty())
+                        .count(),
+                    _ => 0,
+                };
                 tab(
                     if title == "正文" {
                         if kind == "rawHTTP" {
@@ -368,6 +413,7 @@ impl Api {
                     selected == title,
                     c,
                 )
+                .when(count > 0, |e| e.child(format!(" ({count})")))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit().panel = title;
                     cx.notify();
@@ -384,12 +430,13 @@ impl Api {
                     .child(action("下载 Markdown",cx,|this|this.workspace(json!({"type":"save_documentation","source":text(&this.data()["description"])}),Pending::Ack))))
                 .child(self.field("description","使用 Markdown 编写 API 文档",16,w,cx)),
             "参数" => self.pairs("queryFields", false, w, cx),
-            "请求头" | "元数据" => stack().child(self.field("headers", "名称: 值", 9, w, cx)),
+            "请求头" => self.pairs("headerFields",false,w,cx),
+            "元数据" => stack().child(self.field("headers", "名称: 值", 9, w, cx)),
             "授权" => self.auth("", w, cx),
             "脚本" => self.scripts(c, w, cx),
             "设置" => self.options(&kind, c, w, cx),
             "正文" if kind == "rawHTTP" => {
-                stack().child(self.field("body", "HTTP 报文", 10, w, cx))
+                stack().child(tr("HTTP/1.1 报文")).child(self.field("body", "HTTP 报文", 10, w, cx))
             }
             _ => self.body(c, w, cx),
         };
@@ -400,13 +447,18 @@ impl Api {
                 .flex_1()
                 .overflow_y_scroll()
                 .p(px(12.))
+                .when(matches!(selected, "参数" | "请求头"), |e| e.p(px(8.)))
                 .child(editor),
         )
     }
 
     fn scripts(&mut self, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let python = self.data()["scriptLanguage"] != "javascript";
-        let field = if python { "pythonScript" } else { self.script };
+        let field = if python {
+            "pythonScript"
+        } else {
+            self.current().script
+        };
         let mut controls = row()
             .flex_wrap()
             .child(self.check("scriptEnabled", "启用脚本", false, cx))
@@ -419,7 +471,7 @@ impl Api {
         if !python {
             controls = controls.children(
                 [("beforeScript", "请求前"), ("afterScript", "响应后")].map(|(key, label)| {
-                    button(key, label, cx, move |this, _, _| this.script = key)
+                    button(key, label, cx, move |this, _, _| this.edit().script = key)
                         .when(field != key, |b| b.ghost())
                 }),
             );
@@ -499,10 +551,10 @@ impl Api {
                                     "javascript"
                                 });
                             if field != "pythonScript" {
-                                this.script = field;
+                                this.edit().script = field;
                             }
                         }
-                        this.fields.remove(field);
+                        this.fields().remove(field);
                         this.set(field, json!(source), cx);
                     }
                     Ok(None) => {}

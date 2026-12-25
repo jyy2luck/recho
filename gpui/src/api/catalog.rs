@@ -251,10 +251,14 @@ impl Api {
                                     .draggable("request", &request, path, c, cx)
                                     .on_click(cx.listener({
                                         let id = id.clone();
-                                        move |this, _, _, cx| {
+                                        move |this, e: &ClickEvent, _, cx| {
                                             this.collection(
                                                 json!({"type":"open","id":id}),
-                                                Pending::Open,
+                                                if e.click_count() > 1 {
+                                                    Pending::Open
+                                                } else {
+                                                    Pending::Preview
+                                                },
                                             );
                                             cx.notify();
                                         }
@@ -574,7 +578,9 @@ impl Api {
                             d[key] = blank[key].clone();
                         }
                         d["queryFields"] = json!([]);
+                        d["headerFields"] = json!([]);
                         d["bodyIncomplete"] = json!(false);
+                        this.edit().fields.clear();
                         this.changed(cx);
                     })
                     .primary(),

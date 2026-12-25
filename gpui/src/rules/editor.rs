@@ -9,6 +9,7 @@ pub(super) enum Confirm {
 }
 
 pub(super) struct Document {
+    pub tab: u64,
     pub key: String,
     pub part: &'static str,
     pub previous: Value,
@@ -288,6 +289,7 @@ impl Rules {
     }
     pub(super) fn from_capture(&mut self, record: &Value, w: &mut Window, cx: &mut Context<Self>) {
         self.new_entry("files", capture_file(record), Value::Null, w, cx);
+        cx.emit(Navigate("beside_capture", Value::Null));
     }
 
     pub(super) fn new_entry(
@@ -429,6 +431,11 @@ impl Rules {
             editor.create_decorations_collection(Vec::new(), cx)
         });
         let doc = Document {
+            tab: self
+                .docs
+                .iter()
+                .find(|d| d.key == id)
+                .map_or_else(|| self.client.id(), |d| d.tab),
             key: id.clone(),
             part,
             template_dirty: part == "templates" && previous.is_null(),
@@ -444,11 +451,7 @@ impl Rules {
             hover: None,
             placeholders: Vec::new(),
         };
-        if let Some(i) = self
-            .docs
-            .iter()
-            .position(|doc| doc.key == id || preview && doc.preview)
-        {
+        if let Some(i) = self.docs.iter().position(|doc| doc.key == id) {
             self.docs[i] = doc;
         } else {
             self.docs.push(doc);
@@ -670,7 +673,7 @@ impl Rules {
         cx.notify();
     }
 
-    fn template_from_line(&mut self, cx: &App) {
+    pub(super) fn template_from_line(&mut self, cx: &App) {
         let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) else {
             return;
         };
@@ -698,38 +701,57 @@ impl Rules {
         });
     }
 
-    pub(crate) fn tab_items(&self) -> Vec<DocTab> {
-        if !matches!(self.page.as_str(), "rules" | "templates" | "resources") {
-            return vec![];
-        }
+    pub(crate) fn current_tab(&self) -> Page {
         self.docs
             .iter()
-            .map(|doc| DocTab {
-                key: doc.key.clone(),
-                label: text(&doc.entry["name"]).to_owned(),
-                dirty: self.unsaved(doc),
-                selected: self.active == doc.key,
-                preview: doc.preview,
-                kind: name_of(doc.part),
-            })
-            .collect()
+            .find(|doc| doc.key == self.active)
+            .map_or(Page::Rules, |d| Page::Document(d.tab))
     }
-    pub(crate) fn tab_action(&mut self, key: &str, close: bool, pin: bool, cx: &mut Context<Self>) {
-        if let Some(doc) = self.docs.iter_mut().find(|d| d.key == key) {
-            if pin {
-                doc.preview = false
-            }
-            if close {
-                self.close_doc(key)
-            } else {
-                self.select_doc(key.into())
-            }
-            cx.notify()
+    pub(crate) fn tab_item(&self, tab: u64) -> Option<DocTab> {
+        let doc = self.docs.iter().find(|d| d.tab == tab)?;
+        Some(DocTab {
+            label: text(&doc.entry["name"]).to_owned(),
+            dirty: self.unsaved(doc),
+            preview: doc.preview,
+            kind: name_of(doc.part),
+            ..Default::default()
+        })
+    }
+    pub(crate) fn tab_action(&mut self, tab: u64, close: bool, pin: bool, cx: &mut Context<Self>) {
+        let Some(doc) = self.docs.iter_mut().find(|d| d.tab == tab) else {
+            return;
+        };
+        if pin {
+            doc.preview = false;
         }
+        let key = doc.key.clone();
+        if close {
+            self.close_doc(&key);
+        } else if key != self.active
+            || !matches!(self.page.as_str(), "rules" | "resources" | "templates")
+        {
+            self.help = None;
+            self.debug.import = None;
+            self.select_doc(key);
+        }
+        cx.notify()
     }
-    pub(super) fn editor(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn pane(&mut self, tab: u64, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.current_tab() == Page::Document(tab)
+            && matches!(self.page.as_str(), "rules" | "resources" | "templates")
+        {
+            return self.render(w, cx).into_any_element();
+        }
+        self.editor(Some(tab), Colors::new(w), cx)
+            .into_any_element()
+    }
+    pub(super) fn editor(&self, other: Option<u64>, c: Colors, cx: &mut Context<Self>) -> Div {
         let mut root = column();
-        let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) else {
+        let Some(doc) = self
+            .docs
+            .iter()
+            .find(|doc| other.map_or(doc.key == self.active, |t| t == doc.tab))
+        else {
             return root
                 .items_center()
                 .justify_center()
@@ -743,23 +765,6 @@ impl Rules {
         let mut tools = controls(c)
             .gap(px(4.))
             .justify_end()
-            .child(
-                div().w(px(132.)).child(
-                    Input::new(&doc.group)
-                        .aria_label(tr("存放路径"))
-                        .readonly(builtin || doc.legacy())
-                        .small(),
-                ),
-            )
-            .child("/")
-            .child(
-                div().w(px(164.)).child(
-                    Input::new(&doc.name)
-                        .aria_label(tr("名称"))
-                        .readonly(builtin || doc.legacy())
-                        .small(),
-                ),
-            )
             .child(button(cx, "撤销", |r, w, cx| {
                 r.edit_action(Box::new(Undo), w, cx)
             }))
@@ -787,9 +792,6 @@ impl Rules {
         match doc.part {
             "files" => {
                 tools = tools
-                    .child(button(cx, "保存为模板", |r, _, cx| {
-                        r.template_from_line(cx)
-                    }))
                     .child(self.templates_menu(cx))
                     .child(self.rule_menu(cx))
             }
@@ -807,45 +809,9 @@ impl Rules {
                         }))
                     })
             }
-            _ => match text(&doc.entry["kind"]) {
-                "javascript" | "python" => {
-                    let id = doc.entry["id"].clone();
-                    tools = tools.child(button(cx, "脚本控制台", move |r, _, cx| {
-                        r.open_logs(Some(id.clone()), cx)
-                    }));
-                }
-                _ => {
-                    let is_json = doc.entry["kind"] == "json";
-                    tools = tools
-                        .child(button(
-                            cx,
-                            if is_json { "JSON" } else { "TXT" },
-                            move |r, _, cx| {
-                                if let Some(doc) = r.docs.iter_mut().find(|doc| doc.key == r.active)
-                                {
-                                    doc.entry["kind"] =
-                                        json!(if is_json { "text" } else { "json" });
-                                    let entity = doc.body.entity_id();
-                                    r.change_doc(entity, cx);
-                                }
-                            },
-                        ))
-                        .child(
-                            button(cx, "格式化", |r, w, cx| {
-                                if let Some(doc) = r.docs.iter().find(|doc| doc.key == r.active) {
-                                    match pretty_json(&doc.body.read(cx).value()) {
-                                        Ok(formatted) => doc
-                                            .body
-                                            .update(cx, |s, cx| s.replace_all(formatted, w, cx)),
-                                        Err(error) => r.error = error.to_string(),
-                                    }
-                                }
-                            })
-                            .disabled(!is_json),
-                        );
-                }
-            },
+            _ => {}
         }
+        tools = self.file_tools(tools, doc.part, cx);
         if builtin {
             tools = controls(c)
                 .gap(px(4.))
@@ -860,6 +826,89 @@ impl Rules {
                 .child(button(cx, "另存为新版", |r, _, cx| r.save_doc(false, cx)).disabled(locked));
         }
         root = root.child(tools);
+        if !builtin && !doc.legacy() {
+            let path = div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .min_w_0()
+                .child(div().text_color(c.muted).truncate().child(
+                    if text(&doc.entry["group"]).is_empty() {
+                        tr("根目录").to_owned()
+                    } else {
+                        text(&doc.entry["group"]).to_owned()
+                    },
+                ))
+                .child("/")
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(text(&doc.entry["name"]).to_owned()),
+                );
+            if doc.part == "files" {
+                root = root.child(self.snippets(c, path, cx));
+            } else if doc.part == "templates" {
+                root = root.child(
+                    controls(c)
+                        .child(Input::new(&doc.group).aria_label(tr("存放路径")).small())
+                        .child(Input::new(&doc.name).aria_label(tr("名称")).small()),
+                );
+            } else {
+                root = root.child(controls(c).h(px(36.)).child(path));
+                if !matches!(text(&doc.entry["kind"]), "javascript" | "python") {
+                    let is_json = doc.entry["kind"] == "json";
+                    let weak = cx.weak_entity();
+                    root = root.child(
+                        flow()
+                            .justify_end()
+                            .gap(px(4.))
+                            .px(px(12.))
+                            .pt(px(8.))
+                            .child(
+                                Button::new("resource-type")
+                                    .small()
+                                    .label(if is_json { "JSON    ▾" } else { "TXT    ▾" })
+                                    .dropdown_menu(move |mut menu, _, _| {
+                                        for (label, kind) in [("TXT", "text"), ("JSON", "json")] {
+                                            let weak = weak.clone();
+                                            menu = menu.item(PopupMenuItem::new(label).on_click(
+                                                move |_, _, cx| {
+                                                    let _ = weak.update(cx, |r, cx| {
+                                                        if let Some(doc) = r
+                                                            .docs
+                                                            .iter_mut()
+                                                            .find(|doc| doc.key == r.active)
+                                                        {
+                                                            doc.entry["kind"] = json!(kind);
+                                                            let id = doc.body.entity_id();
+                                                            r.change_doc(id, cx)
+                                                        }
+                                                    });
+                                                },
+                                            ));
+                                        }
+                                        menu
+                                    }),
+                            )
+                            .child(
+                                button(cx, "格式化", |r, w, cx| {
+                                    if let Some(doc) = r.docs.iter().find(|doc| doc.key == r.active)
+                                    {
+                                        match pretty_json(&doc.body.read(cx).value()) {
+                                            Ok(formatted) => doc.body.update(cx, |s, cx| {
+                                                s.replace_all(formatted, w, cx)
+                                            }),
+                                            Err(error) => r.error = error.to_string(),
+                                        }
+                                    }
+                                })
+                                .disabled(!is_json),
+                            ),
+                    );
+                }
+            }
+        }
         if builtin {
             root = root
                 .child(
@@ -925,7 +974,7 @@ impl Rules {
                 ),
             );
         }
-        if self.confirm.is_some() {
+        if other.is_none() && self.confirm.is_some() {
             root = root.child(
                 controls(c)
                     .child(tr("放弃未保存的修改？"))
@@ -954,9 +1003,6 @@ impl Rules {
                     })),
             );
         }
-        if doc.part == "files" && !doc.legacy() {
-            root = root.child(self.snippets(c, cx));
-        }
         let editors = div()
             .flex()
             .flex_1()
@@ -964,16 +1010,19 @@ impl Rules {
             .px(px(12.))
             .py(px(8.))
             .font_family(CODE)
-            .when_some(self.compare.as_ref(), |el, compare| {
-                el.child(
-                    div().flex_1().min_w_0().child(
-                        Editor::new(&compare.before)
-                            .h(relative(1.))
-                            .readonly(true)
-                            .aria_label(tr("已保存版本")),
-                    ),
-                )
-            })
+            .when_some(
+                self.compare.as_ref().filter(|_| other.is_none()),
+                |el, compare| {
+                    el.child(
+                        div().flex_1().min_w_0().child(
+                            Editor::new(&compare.before)
+                                .h(relative(1.))
+                                .readonly(true)
+                                .aria_label(tr("已保存版本")),
+                        ),
+                    )
+                },
+            )
             .child(
                 div()
                     .id("rule-text")
@@ -1068,7 +1117,7 @@ impl Rules {
                     ),
             );
         let editors = editors.when(
-            self.active_script().is_some() && self.compare.is_none(),
+            other.is_none() && self.active_script().is_some() && self.compare.is_none(),
             |el| {
                 el.child(
                     div()
@@ -1092,9 +1141,9 @@ impl Rules {
                 )
             },
         );
-        root = root
-            .child(editors)
-            .children(self.completion_view(&doc.body, c, cx));
+        root = root.child(editors).when(other.is_none(), |e| {
+            e.children(self.completion_view(&doc.body, c, cx))
+        });
         if doc.part == "files" {
             for diag in items(&self.data["files"]["diagnostics"])
                 .iter()
@@ -1208,8 +1257,11 @@ impl Rules {
         }
     }
 
-    fn snippets(&self, c: Colors, cx: &Context<Self>) -> Div {
-        let mut toolbar = controls(c).gap(px(4.)).justify_end();
+    fn snippets(&self, c: Colors, path: Div, cx: &Context<Self>) -> Div {
+        let mut toolbar = controls(c)
+            .gap(px(4.))
+            .justify_end()
+            .child(path.mr_auto().max_w(relative(0.6)));
         let controls: &[(&'static str, &'static str)] = &[
             ("替换请求", "reqBody://{new-request-body}"),
             ("替换响应", "resBody://{new-response-body}"),
@@ -1248,139 +1300,147 @@ impl Rules {
                 continue;
             }
             let view = cx.weak_entity();
-            toolbar = toolbar.child(Button::new(label).small().label(tr(label)).dropdown_menu(
-                move |mut menu, w, cx| {
-                    let weak = view.clone();
-                    let item = move |label: &'static str, text: String| {
-                        let weak = weak.clone();
-                        PopupMenuItem::new(tr(label)).on_click(move |_, w, cx| {
-                            let _ = weak.update(cx, |r, cx| {
-                                r.insert(&text, w, cx);
-                                cx.notify();
-                            });
-                        })
-                    };
-                    let options: &[(&'static str, &'static str)] = match label {
-                        "修改请求" => &[
-                            ("设置请求头", "reqHeaders://x-debug=1"),
-                            ("设置查询参数", "urlParams://scene=test"),
-                            ("改写请求方法", "method://PATCH"),
-                            ("替换正文片段", "reqReplace://old=new"),
-                            ("合并 JSON 字段", "reqMerge://{request-patch.json}"),
-                        ],
-                        "修改响应" => &[
-                            ("设置响应头", "resHeaders://content-type=application/json"),
-                            ("修改响应状态码", "replaceStatus://403"),
-                            ("替换正文片段", "resReplace://old=new"),
-                            ("合并 JSON 字段", "resMerge://{response-patch.json}"),
-                        ],
-                        "延迟" => &[
-                            ("请求延迟", "reqDelay://1000"),
-                            ("响应延迟", "resDelay://2000"),
-                        ],
-                        "更多" => &[
-                            ("排除指定方法", "excludeFilter://m:OPTIONS"),
-                            ("替换请求头片段", "headerReplace://req.accept:html=plain"),
-                            (
-                                "替换响应头片段",
-                                "headerReplace://res.content-type:html=plain",
-                            ),
-                            ("删除请求头", "delete://reqHeaders.x-debug"),
-                            ("删除响应头", "delete://resHeaders.x-debug"),
-                            ("优先匹配", "lineProps://important"),
-                            ("断点", "breakpoint://request"),
-                        ],
-                        "直接返回" => {
-                            for code in ["200", "400", "401", "403", "404", "429", "500", "503"] {
-                                menu = menu.item(item(code, format!("statusCode://{code}")));
-                            }
-                            &[]
-                        }
-                        _ => {
-                            let groups: &[(
-                                &'static str,
-                                &'static [(&'static str, &'static str)],
-                            )] = &[
+            toolbar = toolbar.child(
+                Button::new(label)
+                    .small()
+                    .label(format!("{} ▾", tr(label)))
+                    .dropdown_menu(move |mut menu, w, cx| {
+                        let weak = view.clone();
+                        let item = move |label: &'static str, text: String| {
+                            let weak = weak.clone();
+                            PopupMenuItem::new(tr(label)).on_click(move |_, w, cx| {
+                                let _ = weak.update(cx, |r, cx| {
+                                    r.insert(&text, w, cx);
+                                    cx.notify();
+                                });
+                            })
+                        };
+                        let options: &[(&'static str, &'static str)] = match label {
+                            "修改请求" => &[
+                                ("设置请求头", "reqHeaders://x-debug=1"),
+                                ("设置查询参数", "urlParams://scene=test"),
+                                ("改写请求方法", "method://PATCH"),
+                                ("替换正文片段", "reqReplace://old=new"),
+                                ("合并 JSON 字段", "reqMerge://{request-patch.json}"),
+                            ],
+                            "修改响应" => &[
+                                ("设置响应头", "resHeaders://content-type=application/json"),
+                                ("修改响应状态码", "replaceStatus://403"),
+                                ("替换正文片段", "resReplace://old=new"),
+                                ("合并 JSON 字段", "resMerge://{response-patch.json}"),
+                            ],
+                            "延迟" => &[
+                                ("请求延迟", "reqDelay://1000"),
+                                ("响应延迟", "resDelay://2000"),
+                            ],
+                            "更多" => &[
+                                ("排除指定方法", "excludeFilter://m:OPTIONS"),
+                                ("替换请求头片段", "headerReplace://req.accept:html=plain"),
                                 (
-                                    "请求方法",
-                                    &[
-                                        ("GET", "m:GET"),
-                                        ("POST", "m:POST"),
-                                        ("PUT", "m:PUT"),
-                                        ("PATCH", "m:PATCH"),
-                                        ("DELETE", "m:DELETE"),
-                                        ("HEAD", "m:HEAD"),
-                                        ("OPTIONS", "m:OPTIONS"),
-                                        ("自定义方法", "m:METHOD"),
-                                        ("正则匹配", "m:/pattern/i"),
-                                        ("取反匹配", "m:!METHOD"),
-                                    ],
+                                    "替换响应头片段",
+                                    "headerReplace://res.content-type:html=plain",
                                 ),
-                                (
-                                    "请求头",
-                                    &[
-                                        ("存在", "reqH:name"),
-                                        ("不存在", "reqH:!name"),
-                                        ("包含", "reqH:name=value"),
-                                        ("不包含", "reqH:name!=value"),
-                                        ("完全匹配（正则）", "reqH:name=/^value$/"),
-                                        ("正则匹配", "reqH:name=/pattern/i"),
-                                        ("User-Agent 包含", "reqH:user-agent=value"),
-                                        ("Content-Type 包含", "reqH:content-type=value"),
-                                        ("Cookie 包含", "reqH:cookie=value"),
-                                        ("Authorization 存在", "reqH:authorization"),
-                                    ],
-                                ),
-                                (
-                                    "请求体",
-                                    &[
-                                        ("包含", "b:keyword"),
-                                        ("不包含", "b:!keyword"),
-                                        ("正则匹配", "b:/pattern/i"),
-                                        ("正则不匹配", "b:!/pattern/i"),
-                                    ],
-                                ),
-                                (
-                                    "URL",
-                                    &[
-                                        ("正则匹配", "/pattern/i"),
-                                        ("正则不匹配", "!/pattern/i"),
-                                        ("路径通配符", "*/path/*"),
-                                        ("路径通配符取反", "!*/path/*"),
-                                    ],
-                                ),
-                            ];
-                            for (prefix, title) in [
-                                ("include", "包含过滤 · 满足任一即可"),
-                                ("exclude", "排除过滤 · 命中任一即排除"),
-                            ] {
-                                if prefix == "exclude" {
-                                    menu = menu.separator();
+                                ("删除请求头", "delete://reqHeaders.x-debug"),
+                                ("删除响应头", "delete://resHeaders.x-debug"),
+                                ("优先匹配", "lineProps://important"),
+                                ("断点", "breakpoint://request"),
+                            ],
+                            "直接返回" => {
+                                for code in ["200", "400", "401", "403", "404", "429", "500", "503"]
+                                {
+                                    menu = menu.item(item(code, format!("statusCode://{code}")));
                                 }
-                                menu = menu.item(PopupMenuItem::new(tr(title)).disabled(true));
-                                for &(group, fields) in groups {
-                                    let item = item.clone();
-                                    menu =
-                                        menu.submenu(tr(group), w, cx, move |mut choices, _, _| {
-                                            for &(name, operand) in fields {
-                                                choices = choices.item(item(
-                                                    name,
-                                                    format!("{prefix}Filter://{operand}"),
-                                                ));
-                                            }
-                                            choices
-                                        });
-                                }
+                                &[]
                             }
-                            &[]
+                            _ => {
+                                let groups: &[(
+                                    &'static str,
+                                    &'static [(&'static str, &'static str)],
+                                )] = &[
+                                    (
+                                        "请求方法",
+                                        &[
+                                            ("GET", "m:GET"),
+                                            ("POST", "m:POST"),
+                                            ("PUT", "m:PUT"),
+                                            ("PATCH", "m:PATCH"),
+                                            ("DELETE", "m:DELETE"),
+                                            ("HEAD", "m:HEAD"),
+                                            ("OPTIONS", "m:OPTIONS"),
+                                            ("自定义方法", "m:METHOD"),
+                                            ("正则匹配", "m:/pattern/i"),
+                                            ("取反匹配", "m:!METHOD"),
+                                        ],
+                                    ),
+                                    (
+                                        "请求头",
+                                        &[
+                                            ("存在", "reqH:name"),
+                                            ("不存在", "reqH:!name"),
+                                            ("包含", "reqH:name=value"),
+                                            ("不包含", "reqH:name!=value"),
+                                            ("完全匹配（正则）", "reqH:name=/^value$/"),
+                                            ("正则匹配", "reqH:name=/pattern/i"),
+                                            ("User-Agent 包含", "reqH:user-agent=value"),
+                                            ("Content-Type 包含", "reqH:content-type=value"),
+                                            ("Cookie 包含", "reqH:cookie=value"),
+                                            ("Authorization 存在", "reqH:authorization"),
+                                        ],
+                                    ),
+                                    (
+                                        "请求体",
+                                        &[
+                                            ("包含", "b:keyword"),
+                                            ("不包含", "b:!keyword"),
+                                            ("正则匹配", "b:/pattern/i"),
+                                            ("正则不匹配", "b:!/pattern/i"),
+                                        ],
+                                    ),
+                                    (
+                                        "URL",
+                                        &[
+                                            ("正则匹配", "/pattern/i"),
+                                            ("正则不匹配", "!/pattern/i"),
+                                            ("路径通配符", "*/path/*"),
+                                            ("路径通配符取反", "!*/path/*"),
+                                        ],
+                                    ),
+                                ];
+                                for (prefix, title) in [
+                                    ("include", "包含过滤 · 满足任一即可"),
+                                    ("exclude", "排除过滤 · 命中任一即排除"),
+                                ] {
+                                    if prefix == "exclude" {
+                                        menu = menu.separator();
+                                    }
+                                    menu = menu.item(PopupMenuItem::new(tr(title)).disabled(true));
+                                    for &(group, fields) in groups {
+                                        let item = item.clone();
+                                        menu = menu.submenu(
+                                            tr(group),
+                                            w,
+                                            cx,
+                                            move |mut choices, _, _| {
+                                                for &(name, operand) in fields {
+                                                    choices = choices.item(item(
+                                                        name,
+                                                        format!("{prefix}Filter://{operand}"),
+                                                    ));
+                                                }
+                                                choices
+                                            },
+                                        );
+                                    }
+                                }
+                                &[]
+                            }
+                        };
+                        for &(label, syntax) in options {
+                            menu = menu.item(item(label, syntax.into()));
                         }
-                    };
-                    for &(label, syntax) in options {
-                        menu = menu.item(item(label, syntax.into()));
-                    }
-                    menu
-                },
-            ));
+                        menu
+                    }),
+            );
         }
         toolbar
     }

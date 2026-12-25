@@ -41,6 +41,10 @@ const TYPES: [(&str, &str); 5] = [
 
 #[derive(Default)]
 struct Request {
+    tab: u64,
+    preview: bool,
+    fields: HashMap<String, Field>,
+    script: &'static str,
     draft: Value,
     original: Value,
     private: bool,
@@ -62,7 +66,7 @@ struct Request {
 }
 
 impl Request {
-    fn new(mut draft: Value) -> Self {
+    fn new(tab: u64, mut draft: Value) -> Self {
         let panel = match text(&draft["kind"]) {
             "grpc" | "websocket" => "消息",
             "rawHTTP" | "protobuf" => "正文",
@@ -70,8 +74,11 @@ impl Request {
         };
         if draft["kind"] == "http" {
             sync_params(&mut draft);
+            sync_headers(&mut draft);
         }
         Self {
+            tab,
+            script: "beforeScript",
             original: draft.clone(),
             draft,
             panel,
@@ -101,6 +108,7 @@ enum Pending {
     Saved(u64),
     Close,
     Open,
+    Preview,
     Capture(Value),
     Import,
     Reset(u64),
@@ -142,7 +150,6 @@ pub(crate) struct Api {
     catalog_search: Entity<InputState>,
     notice: String,
     error: bool,
-    script: &'static str,
 }
 
 impl EventEmitter<Navigate> for Api {}
@@ -160,6 +167,22 @@ impl Api {
             .into_any_element()
     }
 
+    #[cfg(feature = "parity")]
+    pub fn verify_headers(&self, edited: bool) {
+        let r = self.current();
+        assert_eq!(r.panel, "请求头");
+        let rows = items(&r.draft["headerFields"]);
+        assert_eq!(rows.len(), if edited { 2 } else { 0 });
+        assert!(
+            r.fields
+                .contains_key(&format!("/headerFields/{}/name", rows.len()))
+        );
+        if edited {
+            assert_eq!(rows[0]["enabled"], false);
+            assert_eq!(rows[0]["value"], "first");
+            assert_eq!(r.draft["headers"], "X-Tag: v:2");
+        }
+    }
     #[cfg(feature = "parity")]
     pub fn fixture(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.catalog = json!({"folders":[{"id":"示例集合","name":"示例集合","parent":"","requests":[{"kind":"http","id":"sample-request","name":"未命名","method":"GET","url":"http://127.0.0.1/"}]}],"environments":[{"id":"global","name":"全局变量"},{"id":"sample-env","name":"测试环境"}]});
@@ -194,7 +217,6 @@ impl Api {
             catalog_search,
             notice: String::new(),
             error: false,
-            script: "beforeScript",
             client,
         };
         api.reload();
@@ -228,6 +250,7 @@ impl Api {
             }
             kind if TYPES.iter().any(|(id, _)| *id == kind) => {
                 let mut draft = self.client.draft(kind);
+                draft["unsavedChanges"] = json!(true);
                 draft["authorizationType"] = json!("无");
                 draft["useCookies"] = json!(true);
                 draft["followRedirects"] = json!(true);
@@ -238,6 +261,13 @@ impl Api {
         cx.notify();
     }
 
+    fn fields(&mut self) -> &mut HashMap<String, Field> {
+        if self.sheet.is_some() || self.requests.is_empty() {
+            &mut self.fields
+        } else {
+            &mut self.edit().fields
+        }
+    }
     fn current(&self) -> &Request {
         &self.requests[self.active]
     }
@@ -280,11 +310,16 @@ impl Api {
             self.activate(i);
             return;
         }
-        let mut entry = Request::new(draft);
+        let mut entry = Request::new(self.client.id(), draft);
         entry.private = private;
         self.requests.push(entry);
         self.activate(self.requests.len() - 1);
         self.persist();
+    }
+    fn pin_request(&mut self) {
+        if std::mem::take(&mut self.edit().preview) {
+            self.persist()
+        }
     }
     fn persist(&mut self) {
         if self.current().private {
@@ -321,7 +356,7 @@ impl Api {
         } else if let Some(fields) = draft.as_object_mut() {
             fields.remove("collectionEntryID");
         }
-        let mut request = Request::new(draft);
+        let mut request = Request::new(old.tab, draft);
         request.history = std::mem::take(&mut self.edit().history);
         request.original = std::mem::take(&mut self.edit().original);
         request.private = self.current().private;
@@ -357,6 +392,7 @@ impl Api {
     fn changed(&mut self, cx: &mut Context<Self>) {
         if self.sheet.is_none() {
             let entry = self.edit();
+            entry.preview = false;
             entry.version += 1;
             entry.draft["unsavedChanges"] = json!(true);
             let version = entry.version;
@@ -403,10 +439,13 @@ impl Api {
         } else {
             self.active.min(count.saturating_sub(1))
         };
-        self.activate(next);
+        if self.active == i {
+            self.dismiss();
+        }
+        self.active = next;
     }
     fn close(&mut self) {
-        if self.current().private {
+        if self.current().private || self.current().preview {
             self.remove(self.active);
         } else {
             self.edit().delayed_save = false;
@@ -547,7 +586,9 @@ impl Api {
                 let initial = self.requests.is_empty();
                 for draft in items(&data["requests"]) {
                     if draft["id"].is_string() && self.index(text(&draft["id"])).is_none() {
-                        self.requests.push(Request::new(draft.clone()));
+                        let request = Request::new(self.client.id(), draft.clone());
+                        cx.emit(Navigate("restore_request", json!(request.tab)));
+                        self.requests.push(request);
                     }
                 }
                 if initial {
@@ -596,6 +637,7 @@ impl Api {
                     }
                     r.private = false;
                     if !edited {
+                        r.fields.clear();
                         r.original = r.draft.clone();
                     }
                     if self.active == i {
@@ -606,19 +648,30 @@ impl Api {
                 self.list();
                 self.status(tr("已保存"), false);
             }
-            Pending::Open => {
+            Pending::Open | Pending::Preview => {
+                let preview = matches!(op, Pending::Preview);
                 self.list();
                 if let Some(i) = self
                     .requests
                     .iter()
                     .position(|r| r.draft["collectionEntryID"] == data["id"])
                 {
+                    let pin = self.requests[i].preview && !preview;
                     self.activate(i);
+                    if pin {
+                        self.pin_request();
+                    }
                 } else {
                     let mut draft = data["request"].clone();
                     draft["id"] = self.client.draft(text(&draft["kind"]))["id"].clone();
                     draft["collectionEntryID"] = data["id"].clone();
-                    self.push(draft, false);
+                    let mut entry = Request::new(self.client.id(), draft);
+                    entry.preview = preview;
+                    self.requests.push(entry);
+                    self.activate(self.requests.len() - 1);
+                    if !preview {
+                        self.persist()
+                    }
                 }
             }
             Pending::ReadSpec => {
@@ -653,6 +706,7 @@ impl Api {
                 }
                 draft["headers"] = source["headers"].clone();
                 draft["body"] = source["body"].clone();
+                draft["unsavedChanges"] = json!(true);
                 draft["authorizationType"] = json!("无");
                 if source["base64"] == true {
                     draft["bodyMode"] = json!("Base64");
@@ -693,9 +747,8 @@ impl Api {
                         draft.remove("headerFields");
                     }
                     sync_params(draft);
-                    if i == self.active {
-                        self.fields.clear();
-                    }
+                    sync_headers(draft);
+                    self.requests[i].fields.clear();
                     self.requests[i].version += 1;
                     self.requests[i].delayed_save = true;
                     self.flush_request(i);

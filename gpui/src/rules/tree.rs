@@ -40,7 +40,7 @@ pub(super) fn builtins() -> &'static [Value] {
     &EN
 }
 pub(super) struct Tree {
-    query: Entity<InputState>,
+    query: HashMap<&'static str, Entity<InputState>>,
     folded: BTreeSet<String>,
     selected: BTreeSet<String>,
     anchor: String,
@@ -58,9 +58,19 @@ impl Tree {
         self.cursor.clear();
     }
     pub fn new(w: &mut Window, cx: &mut Context<Rules>) -> Self {
-        let query = cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索")));
-        cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify())
-            .detach();
+        let query = [
+            ("files", "搜索规则"),
+            ("values", "搜索规则资源"),
+            ("templates", "搜索模板"),
+        ]
+        .into_iter()
+        .map(|(part, label)| {
+            let field = cx.new(|cx| InputState::new(w, cx).placeholder(tr(label)));
+            cx.subscribe(&field, |_, _, _: &InputEvent, cx| cx.notify())
+                .detach();
+            (part, field)
+        })
+        .collect();
         Self {
             query,
             folded: BTreeSet::new(),
@@ -73,8 +83,8 @@ impl Tree {
             undo: BTreeMap::new(),
         }
     }
-    pub fn reveal(&mut self, _: &str, group: &str, w: &mut Window, cx: &mut Context<Rules>) {
-        self.query.update(cx, |s, cx| s.set_value("", w, cx));
+    pub fn reveal(&mut self, part: &str, group: &str, w: &mut Window, cx: &mut Context<Rules>) {
+        self.query[part].update(cx, |s, cx| s.set_value("", w, cx));
         self.folded.retain(|p| !under(group, p));
         self.selected.clear();
     }
@@ -155,6 +165,10 @@ fn list(nodes: Vec<Node>) -> Vec<Node> {
 impl Rules {
     pub(super) fn templates_menu(&self, cx: &Context<Rules>) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
+        let can_save = self
+            .docs
+            .iter()
+            .any(|d| d.key == self.active && d.part == "files");
         let local = self
             .stored("templates")
             .iter()
@@ -162,7 +176,7 @@ impl Rules {
             .collect::<Vec<_>>();
         Button::new("templates")
             .small()
-            .label(tr("脚本模板"))
+            .label(format!("{} ▾", tr("脚本模板")))
             .dropdown_menu(move |mut menu, _, _| {
                 for (i, entry) in builtins().iter().enumerate() {
                     let view = view.clone();
@@ -187,14 +201,24 @@ impl Rules {
                             });
                         }));
                 }
-                menu
+                let view = view.clone();
+                menu.separator().item(
+                    PopupMenuItem::new(tr("将当前规则保存为模板…"))
+                        .disabled(!can_save)
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |r, cx| {
+                                r.template_from_line(cx);
+                                cx.notify()
+                            });
+                        }),
+                )
             })
     }
     pub(super) fn rule_menu(&self, cx: &Context<Rules>) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
         Button::new("rule-tools")
             .small()
-            .label(tr("规则工具"))
+            .label(format!("{} ▾", tr("规则工具")))
             .dropdown_menu(move |mut menu, _, _| {
                 for (label, page) in [
                     ("重写语法帮助", "rewrite_help"),
@@ -309,7 +333,7 @@ impl Rules {
         list(nodes)
     }
     fn visible(&self, cx: &App) -> Vec<Node> {
-        let query = self.tree.query.read(cx).value().to_lowercase();
+        let query = self.tree.query[self.part].read(cx).value().to_lowercase();
         let mut nodes = self.nodes(self.part());
         if query.is_empty() {
             nodes.retain(|n| !self.tree.folded.iter().any(|p| under(&n.group, p)));
@@ -999,6 +1023,37 @@ impl Rules {
         cx.notify();
     }
 
+    pub(super) fn file_tools(&self, mut tools: Div, part: &'static str, cx: &Context<Self>) -> Div {
+        let busy = self.pending.is_some();
+        if part != "templates" {
+            tools = tools
+                .child(
+                    button(cx, "导入", move |r, _, _| {
+                        r.start_import(part == "values", String::new())
+                    })
+                    .disabled(busy),
+                )
+                .child(
+                    button(
+                        cx,
+                        if part == "files" {
+                            "导出规则"
+                        } else {
+                            "导出规则资源"
+                        },
+                        move |r, _, _| {
+                            r.request(
+                                json!({"type":"export","values":part=="values"}),
+                                |r, data, _, _| r.notice = text(&data["name"]).into(),
+                            );
+                        },
+                    )
+                    .disabled(busy),
+                )
+                .child(button(cx, "刷新", move |r, _, _| r.sync()).disabled(busy));
+        }
+        tools
+    }
     pub(super) fn sidebar(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let part = self.part();
         let busy = self.pending.is_some();
@@ -1023,39 +1078,16 @@ impl Rules {
                         .child(count.to_string()),
                 )
             });
-        let mut tools = flow().justify_end().gap(px(4.)).my(px(4.));
+        let mut tools = flow()
+            .when(part != "values", |e| e.justify_end())
+            .gap(px(4.))
+            .my(px(4.));
         if part != "values" {
             tools = tools
                 .child(self.templates_menu(cx))
                 .child(self.rule_menu(cx));
         }
-        if part != "templates" {
-            tools = tools
-                .child(
-                    button(cx, "导入", |r, _, _| {
-                        r.start_import(r.part() == "values", String::new())
-                    })
-                    .disabled(busy),
-                )
-                .child(
-                    button(
-                        cx,
-                        if part == "files" {
-                            "导出规则"
-                        } else {
-                            "导出规则资源"
-                        },
-                        |r, _, _| {
-                            r.request(
-                                json!({"type":"export","values":r.part()=="values"}),
-                                |r, data, _, _| r.notice = text(&data["name"]).into(),
-                            );
-                        },
-                    )
-                    .disabled(busy),
-                )
-                .child(button(cx, "刷新", |r, _, _| r.sync()).disabled(busy));
-        }
+        tools = self.file_tools(tools, part, cx);
         let creates: &[(&'static str, &'static str)] = match part {
             "files" => &[("新建规则", "rule"), ("新建文件夹", "folder")],
             "values" => &[
@@ -1132,12 +1164,15 @@ impl Rules {
                 .border_color(c.line)
                 .pt(px(8.))
                 .child(
-                    div().flex_1().min_w(px(84.)).child(
-                        Input::new(&self.tree.query)
-                            .aria_label(tr("搜索"))
-                            .small()
-                            .cleanable(true),
-                    ),
+                    div()
+                        .when(part == "values", |e| e.w_full().flex_none())
+                        .when(part != "values", |e| e.flex_1().min_w(px(84.)))
+                        .child(
+                            Input::new(&self.tree.query[part])
+                                .aria_label(tr("搜索"))
+                                .small()
+                                .cleanable(true),
+                        ),
                 )
                 .map(|row| match part {
                     "templates" => row
@@ -1152,7 +1187,12 @@ impl Rules {
                         .child(button(cx, "新建普通内容", |r, w, cx| {
                             r.prompt("text", w, cx)
                         }))
-                        .child(create),
+                        .child(button(cx, "新建脚本", |r, w, cx| {
+                            r.prompt("python", w, cx)
+                        }))
+                        .child(button(cx, "新建文件夹", |r, w, cx| {
+                            r.prompt("folder", w, cx)
+                        })),
                     _ => row.child(sort).child(create),
                 }),
         );
@@ -1202,7 +1242,7 @@ impl Rules {
             .min_h_0()
             .overflow_y_scroll();
         if part == "templates" {
-            let query = self.tree.query.read(cx).value().to_lowercase();
+            let query = self.tree.query[self.part].read(cx).value().to_lowercase();
             rows = rows.child(div().text_color(c.muted).py(px(6.)).child(tr("内置模板")));
             for (i, entry) in builtins().iter().enumerate() {
                 let name = text(&entry["name"]);
@@ -1237,7 +1277,7 @@ impl Rules {
         } else {
             "scripts"
         };
-        let query = self.tree.query.read(cx).value().to_lowercase();
+        let query = self.tree.query[self.part].read(cx).value().to_lowercase();
         let mut has_legacy = false;
         if part != "templates"
             && let Some(drafts) = self.workspace["drafts"].as_object()
@@ -1291,13 +1331,14 @@ impl Rules {
             let id = n.key.clone();
             let mut row = div()
                 .id(("rule", i))
-                .h(px(30.))
+                .group("rule-row")
+                .h(px(28.))
                 .w_full()
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .pr(px(8.))
-                .pl(px(10. + 16. * indent as f32))
+                .pl(px(2. + 16. * indent as f32))
                 .border_l_2()
                 .border_color(if selected {
                     c.focus
@@ -1317,7 +1358,8 @@ impl Rules {
                     Button::new(("enable-rule", i))
                         .ghost()
                         .xsmall()
-                        .label(if n.enabled { "☑" } else { "☐" })
+                        .w(px(16.))
+                        .child(glyph(if n.enabled { "\u{e834}" } else { "\u{e835}" }))
                         .tooltip(tr("启用"))
                         .disabled(n.dirty || busy)
                         .on_click(cx.listener(move |r, _, _, cx| {
@@ -1327,7 +1369,19 @@ impl Rules {
                         })),
                 );
             } else {
-                row = row.child(glyph("\u{e873}"));
+                let draft = &self.workspace["drafts"][&n.key]["entry"];
+                let item = if draft.is_null() {
+                    self.stored_entry(part, &n.key)
+                } else {
+                    draft
+                };
+                row = row.child(glyph(
+                    if matches!(text(&item["kind"]), "python" | "javascript") {
+                        "\u{e86f}"
+                    } else {
+                        "\u{e873}"
+                    },
+                ));
             }
             let click = n.clone();
             let target = n.clone();
@@ -1343,21 +1397,28 @@ impl Rules {
             let delete = n.key.clone();
             let view = cx.weak_entity();
             rows = rows.child(
-                row.child(div().flex_1().truncate().child(n.name.clone()))
+                row.child(div().min_w_0().truncate().child(n.name.clone()))
                     .when(n.dirty, |s| s.child("*"))
+                    .child(div().flex_1())
                     .child(
-                        Button::new(("delete", i))
-                            .ghost()
-                            .xsmall()
-                            .child(glyph("\u{e872}"))
-                            .tooltip(tr("删除"))
-                            .disabled(busy)
-                            .on_click(cx.listener(move |r, _, w, cx| {
-                                cx.stop_propagation();
-                                r.tree.selected = BTreeSet::from([delete.clone()]);
-                                r.prompt("delete", w, cx);
-                                cx.notify();
-                            })),
+                        div()
+                            .when(!selected, |e| {
+                                e.invisible().group_hover("rule-row", |s| s.visible())
+                            })
+                            .child(
+                                Button::new(("delete", i))
+                                    .ghost()
+                                    .xsmall()
+                                    .child(glyph("\u{e872}"))
+                                    .tooltip(tr("删除"))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |r, _, w, cx| {
+                                        cx.stop_propagation();
+                                        r.tree.selected = BTreeSet::from([delete.clone()]);
+                                        r.prompt("delete", w, cx);
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .on_click(cx.listener(move |r, e, w, cx| {
                         w.focus(&r.tree.focus, cx);

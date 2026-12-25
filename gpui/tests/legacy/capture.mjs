@@ -71,6 +71,45 @@ async function context(name,selector) {
   console.log(await run("[...document.querySelectorAll('[role=menuitem]')].filter(e=>e.offsetWidth).map(e=>e.innerText).join(' | ')"));
   for (const type of ['keyDown','keyUp'])await command('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
 }
+async function splitAndReturn(prefix) {
+  const order=await run('tabs.groups[0].tabs.slice()');
+  const move=async (side)=>{
+    const tab=await run("(()=>{const r=document.querySelector('#workbench-tabs-"+side+" .active [data-action=workbench-tab]').getBoundingClientRect();return {x:r.left+12,y:r.top+12}})()");
+    for(const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,button:'right',clickCount:1,...tab});
+    await sleep(180);
+    const item=await run("(()=>{const r=document.querySelector('[data-action=move-workbench-tab]:enabled').getBoundingClientRect();return {x:r.left+40,y:r.top+14}})()");
+    for(const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...item});
+    await sleep(200);
+  };
+  await move(0);
+  assert.deepEqual(await run('tabs.groups.map(g=>g.active)'),order.slice(-2));
+  await snap(prefix+'_split');
+  await move(1);
+  assert.deepEqual(await run('tabs.groups.map(g=>g.tabs)'),[order]);
+  assert.equal(await run('tabs.groups[0].active'),order.at(-1));
+  await snap(prefix+'_rejoined');
+}
+async function headers(){
+  const select=label=>run("[...document.querySelectorAll('.composer-http .view-tab')].find(e=>e.offsetWidth&&e.textContent.startsWith('"+label+"')).click()");
+  await select("请求头");
+  await sleep(180);
+  const table="[...document.querySelectorAll('.composer-fields')].find(e=>e.offsetWidth)";
+  const count=()=>run(table+".tBodies[0].rows.length");
+  assert.equal(await count(),1);
+  await snap('headers_blank');
+  for(const [i,value] of ['first','v:2'].entries()){
+    for (const [column,content] of ['X-Tag',value].entries()){
+      await run(table+".tBodies[0].rows["+i+"].cells["+(1+column)+"].querySelector('input').focus()");
+      await command('Input.insertText',{text:content});
+      assert.equal(await count(),i+2);
+    }
+  }
+  await run(table+".tBodies[0].rows[0].querySelector('input').click()");
+  assert.equal(await run(table+".tBodies[0].rows[0].querySelector('input').checked"),false);
+  await snap('headers_edited');
+  await select("参数");
+}
+
 async function editors() {
   await run("navigate('collections')");
   await sleep(300);
@@ -94,6 +133,7 @@ async function editors() {
     if(name!=='script')await run("navigate('"+(part==='values'?'values':'rules')+"')");
     await sleep(380);
     await snap(name+'_editor',"addRuleText([...ruleViews].find(v=>v.navigation&&v.part==='"+part+"'),{kind:'"+kind+"',group:'',name:'"+name+"'})");
+    if(name==='resource')await splitAndReturn('rule');
     await context(name+'_context','#navigation-sidebar [data-rule-key][title="'+name+'"]');
   }
   await run("navigate('templates')");
@@ -161,8 +201,15 @@ async function benchmark(){
     await snap(id,"navigate('"+nav+"')");
   }
   await run("navigate('capture')");
-  for (const [id,command] of Object.entries({settings:'page',connection:'connection',certificate:'certificate',mcp:'mcp',tokens:'tokens',about:'about',http:'new-request',rawHTTP:'new-raw',websocket:'new-websocket',grpc:'new-grpc',protobuf:'protobuf'})){
-    await snap(id,command==='page'?"navigate('settings')":"action('"+command+"')");
+  for (const [id,actionName] of Object.entries({settings:'page',connection:'connection',certificate:'certificate',mcp:'mcp',tokens:'tokens',about:'about',http:'new-request',rawHTTP:'new-raw',websocket:'new-websocket',grpc:'new-grpc',protobuf:'protobuf'})){
+    await snap(id,actionName==='page'?"navigate('settings')":"action('"+actionName+"')");
+    if(id==='http'){
+      await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:90,y:54});
+      await snap('tab_hover');
+      await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:650,y:430});
+      await headers();
+    }
+    if(id==='rawHTTP')await splitAndReturn('request');
     await run("document.querySelectorAll('dialog[open]').forEach(d=>d.close())");
     await sleep(100);
   }

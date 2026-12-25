@@ -249,7 +249,9 @@ enum Page {
     Live,
     History,
     Api,
+    Request(u64),
     Rules,
+    Document(u64),
     Settings,
     Library,
 }
@@ -258,8 +260,8 @@ impl Page {
         tr(match self {
             Self::Live => "调试",
             Self::History => "全部历史",
-            Self::Api => "API 请求",
-            Self::Rules => "规则",
+            Self::Api | Self::Request(_) => "API 请求",
+            Self::Rules | Self::Document(_) => "规则",
             Self::Settings => "设置",
             Self::Library => "书签与对比池",
         })
@@ -282,7 +284,20 @@ impl Tabs {
         });
         self.selected[self.side] = Some(p);
     }
+    fn collapse(&mut self) {
+        if self.sides[0].is_empty() {
+            self.sides.swap(0, 1);
+            self.selected.swap(0, 1);
+        }
+        if self.sides[1].is_empty() {
+            self.side = 0;
+        }
+    }
     fn remove(&mut self, p: Page) {
+        self.take(p);
+        self.collapse();
+    }
+    fn take(&mut self, p: Page) {
         if let Some(i) = self.find(p) {
             let tabs = &mut self.sides[i];
             let index = tabs.iter().position(|t| *t == p).unwrap();
@@ -301,22 +316,23 @@ impl Tabs {
         {
             return;
         }
-        self.remove(p);
+        self.take(p);
         let target = &mut self.sides[side];
         target.insert(index.min(target.len()), p);
+        self.collapse();
         self.open(p);
     }
 }
 #[derive(Default)]
 struct DocTab {
-    key: String,
     label: String,
-    selected: bool,
+    detail: String,
     dirty: bool,
     preview: bool,
     kind: &'static str,
 }
-struct DragPage(Page);
+#[derive(Clone)]
+struct DragPage(Page, String);
 impl Render for DragPage {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(w);
@@ -325,7 +341,10 @@ impl Render for DragPage {
             .text_color(c.text)
             .rounded(px(6.))
             .p(px(8.))
-            .child(self.0.title())
+            .border_1()
+            .border_color(c.focus)
+            .shadow_md()
+            .child(self.1.clone())
     }
 }
 struct Workbench {
@@ -338,6 +357,7 @@ struct Workbench {
     settings: Entity<settings::Settings>,
     library: Entity<library::Library>,
     tabs: Tabs,
+    middle: Option<Page>,
     status: Value,
     notice: String,
     error: bool,
@@ -383,8 +403,8 @@ impl Workbench {
         })
         .detach();
         for observe in [
-            cx.observe(&api, |_, _, cx| cx.notify()),
-            cx.observe(&rules, |_, _, cx| cx.notify()),
+            cx.observe(&api, |this, _, cx| this.reconcile(cx)),
+            cx.observe(&rules, |this, _, cx| this.reconcile(cx)),
             cx.observe(&settings, |_, _, cx| cx.notify()),
             cx.observe(&live, |_, _, cx| cx.notify()),
             cx.observe(&history, |_, _, cx| cx.notify()),
@@ -437,6 +457,7 @@ impl Workbench {
             settings,
             library,
             tabs,
+            middle: None,
             status: Value::Null,
             notice: String::new(),
             error: false,
@@ -596,7 +617,18 @@ impl Workbench {
             });
             return;
         }
+        let payload_kind = payload["action"].as_str().map(str::to_owned);
         let page = match action {
+            "beside_capture" => {
+                let doc = self.rules.read(cx).current_tab();
+                if self.tabs.find(Page::Live) == Some(1) {
+                    self.tabs.move_to(Page::Live, 0, usize::MAX);
+                }
+                self.tabs.open(Page::Live);
+                self.tabs.open(doc);
+                self.move_tab(doc, 1, usize::MAX, cx);
+                return;
+            }
             "toggle_sidebar" => {
                 self.hidden = !self.hidden;
                 return;
@@ -605,8 +637,17 @@ impl Workbench {
                 self.hidden = true;
                 return;
             }
-            "api_document" => Page::Api,
-            "rules_document" => Page::Rules,
+            "restore_request" => {
+                if let Some(id) = payload.as_u64() {
+                    let page = Page::Request(id);
+                    if self.tabs.find(page).is_none() && self.document(page, cx).is_some() {
+                        self.tabs.sides[0].push(page);
+                    }
+                }
+                return;
+            }
+            "api_document" => self.api.read(cx).current_tab(),
+            "rules_document" => self.rules.read(cx).current_tab(),
             "history_document" => Page::History,
             "highlights" => {
                 self.live.update(cx, |v, cx| v.highlights(w, cx));
@@ -677,7 +718,7 @@ impl Workbench {
             "collections" | "environments" | "http" | "rawHTTP" | "grpc" | "websocket"
             | "protobuf" | "edit_request" | "replay" => {
                 self.api.update(cx, |v, cx| v.open(action, payload, w, cx));
-                Page::Api
+                self.api.read(cx).current_tab()
             }
             "settings" | "connection" | "certificate" | "tokens" | "mcp" | "toolbox" | "about"
             | "port" | "ios" | "android" => {
@@ -719,10 +760,15 @@ impl Workbench {
         ) {
             self.hidden = true;
         }
-        self.tabs.open(page);
-        if action == "create_rule" {
-            self.tabs.move_to(page, 1, usize::MAX);
+        if action == "edit_request" {
+            return;
         }
+        if action == "create_rule"
+            && !matches!(payload_kind.as_deref(), Some("add-gateway" | "add-mirror"))
+        {
+            return;
+        }
+        self.open_tab(page, cx);
     }
     fn menu(
         mut menu: PopupMenu,
@@ -822,32 +868,170 @@ impl Workbench {
                 .map(button),
             )
     }
-    fn documents(&self, p: Page, cx: &App) -> Vec<DocTab> {
+    fn document(&self, p: Page, cx: &App) -> Option<DocTab> {
         match p {
-            Page::Rules => self.rules.read(cx).tab_items(),
-            Page::Api => self.api.read(cx).tab_items(),
-            _ => vec![],
+            Page::Request(id) => self.api.read(cx).tab_item(id),
+            Page::Document(id) => self.rules.read(cx).tab_item(id),
+            _ => Some(DocTab {
+                label: if p == Page::Live {
+                    let n = self.live.read(cx).len();
+                    let count = if n >= 10000 {
+                        tr("(1万+)").to_owned()
+                    } else {
+                        format!("({n})")
+                    };
+                    format!("{} {count}", p.title())
+                } else {
+                    p.title().into()
+                },
+                ..Default::default()
+            }),
         }
     }
-    fn activate_tab(&mut self, p: Page, key: &str, close: bool, pin: bool, cx: &mut Context<Self>) {
-        if close && key.is_empty() {
-            self.dismiss(p, cx);
-            return;
-        }
-        self.tabs.open(p);
-        if !key.is_empty() {
-            match p {
-                Page::Api => self.api.update(cx, |a, cx| a.tab_action(key, close, cx)),
-                Page::Rules => self
-                    .rules
-                    .update(cx, |r, cx| r.tab_action(key, close, pin, cx)),
-                _ => {}
+    fn show_tabs(&self, w: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+        let query = cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索标签")));
+        cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
+        let focus = query.clone();
+        let workbench = cx.weak_entity();
+        w.open_dialog(cx, move |dialog, w, cx| {
+            let c = Colors::new(w);
+            let filter = query.read(cx).value().trim().to_lowercase();
+            let mut body = div()
+                .id("tab-picker")
+                .max_h(px(420.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(4.));
+            if let Some(view) = workbench.upgrade() {
+                let v = view.read(cx);
+                for (index, &page) in v.tabs.sides.iter().flatten().enumerate() {
+                    let Some(doc) = v.document(page, cx) else {
+                        continue;
+                    };
+                    let label = format!(
+                        "{}{}{}",
+                        doc.label,
+                        doc.detail,
+                        if doc.dirty { " *" } else { "" }
+                    );
+                    if !label.to_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    let choose = |close| {
+                        let weak = workbench.clone();
+                        move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
+                            w.close_dialog(cx);
+                            let _ = weak.update(cx, |v, cx| v.activate_tab(page, close, false, cx));
+                        }
+                    };
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .id(("choose", index))
+                                    .flex_1()
+                                    .truncate()
+                                    .min_w_0()
+                                    .h(px(30.))
+                                    .line_height(px(28.))
+                                    .px(px(8.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(c.line)
+                                    .bg(if v.tabs.selected.contains(&Some(page)) {
+                                        c.selected
+                                    } else {
+                                        c.chrome
+                                    })
+                                    .hover(move |s| s.bg(c.hover).border_color(c.focus))
+                                    .focusable()
+                                    .cursor_pointer()
+                                    .child(label)
+                                    .on_click(choose(false)),
+                            )
+                            .when(page != Page::Live, |e| {
+                                e.child(
+                                    Button::new(("close-tab", index))
+                                        .small()
+                                        .tooltip(format!("{} {}", tr("关闭"), doc.label))
+                                        .child(glyph("\u{e5cd}"))
+                                        .on_click(choose(true)),
+                                )
+                            }),
+                    );
+                }
             }
-            if close && self.documents(p, cx).is_empty() {
-                self.dismiss(p, cx)
+            dialog
+                .centered()
+                .width(px(480.))
+                .title(tr("所有标签"))
+                .child(Input::new(&query).aria_label(tr("搜索标签")))
+                .child(body)
+        });
+        focus.update(cx, |s, cx| s.focus(w, cx));
+    }
+    fn reconcile(&mut self, cx: &mut Context<Self>) {
+        let stale = self
+            .tabs
+            .sides
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&p| self.document(p, cx).is_none())
+            .collect::<Vec<_>>();
+        for p in stale {
+            self.tabs.remove(p);
+            if let Some(current) = self.tabs.selected[self.tabs.side] {
+                self.activate_tab(current, false, false, cx);
             }
         }
         cx.notify()
+    }
+    fn open_tab(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.tabs.find(page).is_none()
+            && self
+                .document(page, cx)
+                .is_some_and(|d| d.preview && !d.dirty)
+        {
+            let side = self.tabs.side;
+            if let Some(slot) = self.tabs.sides[side]
+                .iter()
+                .position(|&p| self.document(p, cx).is_some_and(|d| d.preview && !d.dirty))
+            {
+                let old = std::mem::replace(&mut self.tabs.sides[side][slot], page);
+                if let Page::Document(id) = old {
+                    self.rules
+                        .update(cx, |r, cx| r.tab_action(id, true, false, cx));
+                }
+            }
+        }
+        self.tabs.open(page);
+    }
+    fn activate_tab(&mut self, p: Page, close: bool, pin: bool, cx: &mut Context<Self>) {
+        if !close || self.document(p, cx).is_some_and(|d| d.dirty) {
+            self.tabs.open(p);
+        }
+        match p {
+            Page::Request(id) => self
+                .api
+                .update(cx, |a, cx| a.tab_action(id, close, pin, cx)),
+            Page::Document(id) => self
+                .rules
+                .update(cx, |r, cx| r.tab_action(id, close, pin, cx)),
+            _ if close => self.dismiss(p, cx),
+            _ => {}
+        }
+        cx.notify()
+    }
+    fn move_tab(&mut self, p: Page, side: usize, index: usize, cx: &mut Context<Self>) {
+        self.tabs.move_to(p, side, index);
+        self.activate_tab(p, false, true, cx);
     }
     fn dismiss(&mut self, p: Page, cx: &mut Context<Self>) {
         if p == Page::Live {
@@ -871,16 +1055,23 @@ impl Workbench {
             Page::Live => self.live.clone().into_any_element(),
             Page::History => self.history.clone().into_any_element(),
             Page::Api => self.api.clone().into_any_element(),
+            Page::Request(id) => self.api.update(cx, |a, cx| a.pane(id, w, cx)),
+            Page::Document(id) => self.rules.update(cx, |r, cx| r.pane(id, w, cx)),
             Page::Rules => self.rules.clone().into_any_element(),
             Page::Settings => self.settings.clone().into_any_element(),
             Page::Library => self.library.clone().into_any_element(),
         };
         let content = if (side == 0 || self.tabs.selected[0].is_none())
             && (!self.hidden
-                || matches!(active, Page::Live | Page::History | Page::Rules)
+                || matches!(
+                    active,
+                    Page::Live | Page::History | Page::Rules | Page::Document(_)
+                )
                 || self.active != "live"
-                    && !matches!(active, Page::Settings | Page::Library | Page::Api))
-        {
+                    && !matches!(
+                        active,
+                        Page::Settings | Page::Library | Page::Api | Page::Request(_)
+                    )) {
             let panel = &self.panels[self.active];
             let scroll = &panel.scroll;
             let mut row = div().size_full().flex().min_w_0();
@@ -934,50 +1125,35 @@ impl Workbench {
         let tabs = self.tabs.sides[side]
             .iter()
             .enumerate()
-            .flat_map(|(index, &p)| {
-                let mut docs = self.documents(p, cx);
-                if docs.is_empty() {
-                    docs.push(DocTab {
-                        selected: true,
-                        ..Default::default()
-                    })
-                }
-                docs.into_iter().map(move |doc| (index, p, doc))
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .enumerate()
-            .map(|(slot, (index, p, doc))| {
+            .map(|(slot, &p)| {
+                let doc = self.document(p, cx).unwrap_or_default();
                 let weak = cx.weak_entity();
                 let after = std::rc::Rc::new(Cell::new(false));
                 let zone = after.clone();
                 let paint = after.clone();
-                let selected = p == active && doc.selected;
+                let selected = p == active;
                 if selected {
                     active_slot = slot
                 }
-                let label = match p {
-                    _ if !doc.key.is_empty() => doc.label,
-                    Page::Live => format!("{} ({})", p.title(), self.live.read(cx).len()),
-                    Page::Rules if self.rules.read(cx).dirty() => format!("{} *", p.title()),
-                    _ => p.title().to_string(),
-                };
+                let label = doc.label;
                 let can_move =
                     self.tabs.sides[side].len() > 1 || self.tabs.selected[1 - side].is_some();
-                let close_key = doc.key.clone();
-                let middle_key = doc.key.clone();
                 div()
                     .id(("page", slot))
                     .flex_none()
-                    .max_w(px(225.))
+                    .max_w(px(240.))
                     .h_full()
                     .flex()
                     .items_center()
-                    .justify_center()
+                    .relative()
                     .gap(px(6.))
                     .min_w(px(120.))
-                    .px(px(8.))
-                    .rounded_t(px(6.))
+                    .pl(px(10.))
+                    .pr(px(2.))
+                    .border_x_1()
+                    .border_t_1()
+                    .border_color(transparent_black())
+                    .rounded_t(px(8.))
                     .cursor_pointer()
                     .focusable()
                     .when(selected, |el| {
@@ -989,6 +1165,7 @@ impl Workbench {
                     .when(!selected, |el| {
                         el.hover(move |s| s.bg(c.surface.opacity(0.4)))
                     })
+                    .focus_visible(move |s| s.border_2().border_color(c.focus))
                     .when(p == Page::Live, |e| e.child(glyph("\u{e1b8}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
                         e.child(nav_icon(n.0, n.2, c))
@@ -997,62 +1174,91 @@ impl Workbench {
                         div()
                             .min_w_0()
                             .truncate()
+                            .when(p == Page::Live, |e| e.w(px(74.)).text_center())
                             .when(doc.preview, |e| e.italic())
-                            .child(label),
+                            .child(label.clone()),
                     )
+                    .tooltip({
+                        let name = if p == Page::Live {
+                            format!("{} ({})", tr("调试"), self.live.read(cx).len())
+                        } else {
+                            label.clone()
+                        };
+                        move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(w, cx)
+                        }
+                    })
+                    .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
+                        let tabs = &v.tabs.sides[side];
+                        let slot = tabs
+                            .iter()
+                            .position(|p| Some(*p) == v.tabs.selected[side])
+                            .unwrap_or(slot);
+                        let index = match e.keystroke.key.as_str() {
+                            "home" => 0,
+                            "end" => tabs.len() - 1,
+                            "left" => (slot + tabs.len() - 1) % tabs.len(),
+                            "right" => (slot + 1) % tabs.len(),
+                            _ => return,
+                        };
+                        v.activate_tab(tabs[index], false, false, cx);
+                        cx.stop_propagation();
+                    }))
                     .on_click(cx.listener(move |v, e: &ClickEvent, _, cx| {
-                        v.activate_tab(p, &doc.key, false, e.click_count() > 1, cx)
+                        v.activate_tab(p, false, e.click_count() > 1, cx)
                     }))
                     .on_mouse_down(
                         MouseButton::Middle,
+                        cx.listener(move |v, _, _, _| v.middle = Some(p)),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Middle,
                         cx.listener(move |v, _, _, cx| {
-                            v.activate_tab(p, &middle_key, true, false, cx)
+                            if v.middle.take() == Some(p) {
+                                v.activate_tab(p, true, false, cx)
+                            }
                         }),
                     )
+                    .when(doc.dirty, |e| {
+                        e.child(
+                            div()
+                                .absolute()
+                                .right(px(4.))
+                                .top(px(1.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("*"),
+                        )
+                    })
                     .when(p != Page::Live, |e| {
                         e.child(
                             div()
                                 .relative()
                                 .id(("close", slot))
-                                .group("tab-close")
-                                .size(px(20.))
-                                .rounded(px(5.))
+                                .flex_none()
+                                .w(px(26.))
+                                .h(px(30.))
+                                .rounded(px(6.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .focusable()
-                                .hover(move |s| s.bg(c.hover).border_1().border_color(c.focus))
-                                .focus_visible(move |s| s.border_1().border_color(c.focus))
-                                .child(
-                                    div()
-                                        .when(doc.dirty && p == Page::Api, |e| {
-                                            e.invisible().group_hover("tab-close", |s| s.visible())
-                                        })
-                                        .child("×"),
-                                )
-                                .when(doc.dirty, |e| {
-                                    e.child(
-                                        div()
-                                            .absolute()
-                                            .text_color(c.focus)
-                                            .map(|e| {
-                                                if p == Page::Api {
-                                                    e.group_hover("tab-close", |s| s.invisible())
-                                                } else {
-                                                    e.right(px(-4.)).top(px(-7.))
-                                                }
-                                            })
-                                            .child("*"),
-                                    )
+                                .focus_visible(move |s| s.border_2().border_color(c.focus))
+                                .tooltip({
+                                    let text = format!("{} {}", tr("关闭"), label);
+                                    move |w, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(text.clone())
+                                            .build(w, cx)
+                                    }
                                 })
+                                .child(glyph("\u{e5cd}").text_size(px(10.)))
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     cx.stop_propagation();
-                                    v.activate_tab(p, &close_key, true, false, cx)
+                                    v.activate_tab(p, true, false, cx)
                                 })),
                         )
                     })
-                    .on_drag(DragPage(p), |payload, _, _, cx| {
-                        cx.new(|_| DragPage(payload.0))
+                    .on_drag(DragPage(p, label), |payload, _, _, cx| {
+                        cx.new(|_| payload.clone())
                     })
                     .on_drag_move::<DragPage>(move |event, w, _| {
                         if event.bounds.contains(&event.event.position) {
@@ -1073,65 +1279,83 @@ impl Workbench {
                         let before = this.tabs.sides[side]
                             .iter()
                             .position(|p| *p == drag.0)
-                            .is_some_and(|position| position < index);
+                            .is_some_and(|position| position < slot);
                         if drag.0 == p {
                             return;
                         }
-                        this.tabs.move_to(
+                        this.move_tab(
                             drag.0,
                             side,
-                            index + usize::from(after.get()) - usize::from(before),
+                            slot + usize::from(after.get()) - usize::from(before),
+                            cx,
                         );
                         cx.notify()
                     }))
                     .context_menu(move |menu, _, cx| {
                         let v = weak.clone();
 
-                        menu.item(
-                            PopupMenuItem::new(tr(if side == 0 {
-                                "移到右侧"
-                            } else {
-                                "移到左侧"
-                            }))
-                            .disabled(!can_move)
-                            .on_click(move |_, _, cx| {
-                                let _ = v.update(cx, |this, cx| {
-                                    this.tabs.move_to(p, 1 - side, usize::MAX);
-                                    cx.notify()
-                                });
-                            }),
-                        )
-                        .when(p == Page::Live, |menu| {
-                            weak.update(cx, |v, cx| {
-                                v.live.update(cx, |live, cx| live.tab_menu(menu, cx))
+                        menu.min_w(px(180.))
+                            .item(
+                                PopupMenuItem::new(tr(if side == 0 {
+                                    "移到右侧"
+                                } else {
+                                    "移到左侧"
+                                }))
+                                .disabled(!can_move)
+                                .on_click(move |_, _, cx| {
+                                    let _ = v.update(cx, |this, cx| {
+                                        this.move_tab(p, 1 - side, usize::MAX, cx);
+                                        cx.notify()
+                                    });
+                                }),
+                            )
+                            .when(p == Page::Live, |menu| {
+                                weak.update(cx, |v, cx| {
+                                    v.live.update(cx, |live, cx| live.tab_menu(menu, cx))
+                                })
+                                .unwrap()
                             })
-                            .unwrap()
-                        })
                     })
             })
             .collect::<Vec<_>>();
         let weak = cx.weak_entity();
         let scroll = &self.tab_scroll[side];
-        let previous = w.use_keyed_state(("visible-tab", side), cx, |_, _| Cell::new(usize::MAX));
-        if previous.read(cx).replace(active_slot) != active_slot {
+        let previous = w.use_keyed_state(("visible-tab", side), cx, |_, _| Cell::new(None));
+        let visible = Some((
+            active_slot,
+            scroll.bounds().size.width,
+            scroll.max_offset().x,
+        ));
+        if previous.read(cx).replace(visible) != visible {
             scroll.scroll_to_item(active_slot)
         }
         column()
             .id(("pane", side))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, _| this.tabs.side = side),
-            )
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                if this.tabs.side != side {
+                    this.activate_tab(active, false, false, cx);
+                }
+            }))
+            .capture_key_down(cx.listener(move |this, _, _, cx| {
+                if this.tabs.side != side {
+                    this.activate_tab(active, false, false, cx);
+                }
+            }))
             .child(
                 strip(c)
                     .h(px(40.))
                     .pt(px(4.))
                     .border_b_0()
                     .px(px(8.))
-                    .bg(c.chrome)
+                    .bg(if self.tabs.side == side {
+                        c.chrome
+                    } else {
+                        c.side
+                    })
                     .child(
                         div()
                             .id("tabs")
+                            .gap(px(6.))
                             .track_scroll(scroll)
                             .h_full()
                             .flex()
@@ -1139,12 +1363,35 @@ impl Workbench {
                             .flex_1()
                             .min_w_0()
                             .overflow_x_scroll()
+                            .on_scroll({
+                                let scroll = scroll.clone();
+                                move |e, w, cx| {
+                                    let delta = e.delta.pixel_delta(px(16.));
+                                    if !e.modifiers.control
+                                        && delta.x == px(0.)
+                                        && scroll.max_offset().x > px(0.)
+                                    {
+                                        let mut offset = scroll.offset();
+                                        offset.x = (offset.x + delta.y)
+                                            .clamp(-scroll.max_offset().x, px(0.));
+                                        scroll.set_offset(offset);
+                                        w.refresh();
+                                        cx.stop_propagation()
+                                    }
+                                }
+                            })
                             .children(tabs),
                     )
                     .when(scroll.max_offset().x > px(0.), |e| {
                         e.children([false, true].map(|forward| {
                             let scroll = scroll.clone();
+                            use gpui_kit::component::Disableable;
                             Button::new(if forward { "next-tab" } else { "prev-tab" })
+                                .disabled(if forward {
+                                    scroll.offset().x + scroll.max_offset().x <= px(1.)
+                                } else {
+                                    scroll.offset().x >= px(0.)
+                                })
                                 .small()
                                 .ghost()
                                 .tooltip(tr(if forward {
@@ -1155,11 +1402,21 @@ impl Workbench {
                                 .child(glyph(if forward { "\u{e5cc}" } else { "\u{e5cb}" }))
                                 .on_click(move |_, w, _| {
                                     let mut pos = scroll.offset();
-                                    pos.x += px(if forward { -120. } else { 120. });
+                                    let step = (scroll.bounds().size.width * 0.7).max(px(120.));
+                                    pos.x = (pos.x + if forward { -step } else { step })
+                                        .clamp(-scroll.max_offset().x, px(0.));
                                     scroll.set_offset(pos);
                                     w.refresh()
                                 })
                         }))
+                        .child(
+                            Button::new("all-tabs")
+                                .small()
+                                .ghost()
+                                .tooltip(tr("所有标签"))
+                                .child(glyph("\u{e5cf}"))
+                                .on_click(cx.listener(|v, _, w, cx| v.show_tabs(w, cx))),
+                        )
                     })
                     .child(
                         Button::new("new")
@@ -1199,9 +1456,9 @@ impl Render for Workbench {
                     div()
                         .absolute()
                         .right_0()
-                        .top_0()
-                        .w(px(30.))
-                        .h_full()
+                        .top(px(40.))
+                        .bottom_0()
+                        .w(px(32.))
                         .drag_over::<DragPage>(move |style, _, _, _| {
                             style
                                 .bg(c.selected.opacity(0.6))
@@ -1209,7 +1466,7 @@ impl Render for Workbench {
                                 .border_color(c.focus)
                         })
                         .on_drop(cx.listener(move |v, p: &DragPage, _, cx| {
-                            v.tabs.move_to(p.0, target, 0);
+                            v.move_tab(p.0, target, 0, cx);
                             cx.notify()
                         })),
                 )
@@ -1329,8 +1586,7 @@ impl Render for Workbench {
                 if this.confirm.is_some()||!(if cfg!(target_os="macos"){k.modifiers.platform}else{k.modifiers.control}){return}
                 match k.key.as_str(){
                     "w"=>if let Some(page)=this.tabs.selected[this.tabs.side]{
-                       let current=this.documents(page,cx).into_iter().find(|t|t.selected).unwrap_or_default();
-                       this.activate_tab(page,&current.key,true,false,cx)
+                       this.activate_tab(page,true,false,cx)
                     },
                     "t"=>this.open("http",Value::Null,w,cx),
                     "g"=>this.open("capture",Value::Null,w,cx),
@@ -1429,6 +1685,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::{Page, Tabs};
     #[test]
+    fn mixed_order_and_same_kind_split() {
+        let mut t = Tabs::default();
+        let [a, b, c, d] = [
+            Page::Request(1),
+            Page::Document(2),
+            Page::Request(3),
+            Page::Document(4),
+        ];
+        for page in [Page::Live, a, b, c, d] {
+            t.open(page)
+        }
+        t.move_to(d, 1, 0);
+        t.open(b);
+        assert_eq!(t.selected, [Some(b), Some(d)]);
+        t.move_to(c, 1, 0);
+        t.open(a);
+        assert_eq!(t.selected, [Some(a), Some(c)]);
+        assert_eq!(t.sides, [vec![Page::Live, a, b], vec![c, d]]);
+        t.move_to(b, 0, 1);
+        assert_eq!(t.sides[0], [Page::Live, b, a]);
+        t.remove(b);
+        assert_eq!(t.selected, [Some(a), Some(c)]);
+        t.remove(c);
+        assert_eq!(t.selected, [Some(a), Some(d)]);
+        t.move_to(d, 0, usize::MAX);
+        assert_eq!(t.selected, [Some(d), None]);
+        assert_eq!(t.sides[0], [Page::Live, a, d]);
+    }
+    #[test]
     fn split_move_and_collapse() {
         let mut t = Tabs::default();
         t.open(Page::Live);
@@ -1438,8 +1723,8 @@ mod tests {
         t.move_to(Page::Api, 1, 0);
         assert_eq!(t.selected, [Some(Page::Live), Some(Page::Api)]);
         t.move_to(Page::Live, 1, 0);
-        assert_eq!(t.sides[1], [Page::Live, Page::Api]);
+        assert_eq!(t.sides[0], [Page::Live, Page::Api]);
         t.remove(Page::Live);
-        assert_eq!(t.selected, [None, Some(Page::Api)]);
+        assert_eq!(t.selected, [Some(Page::Api), None]);
     }
 }

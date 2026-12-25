@@ -42,6 +42,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 break;
             }
         }
+        let mut order = vec![];
         for page in [
             "first-https",
             "live",
@@ -52,8 +53,6 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "resources",
             "templates",
             "toolbox",
-            "collections_seeded",
-            "environment_seeded",
             "settings",
             "connection",
             "certificate",
@@ -61,10 +60,25 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "tokens",
             "about",
             "http",
+            "tab_hover",
+            "headers_blank",
+            "headers_edited",
             "rawHTTP",
+            "request_split",
+            "request_rejoined",
             "websocket",
             "grpc",
-            "protobuf",
+            "collections_seeded",
+            "environment_seeded",
+            "rule_editor",
+            "resource_editor",
+            "rule_split",
+            "rule_rejoined",
+            "script_editor",
+            "template_editor",
+            "sidebar_hover",
+            "sidebar_closed",
+            "sidebar_reopened",
             "library",
             "ssl",
             "upstream_tls",
@@ -75,20 +89,12 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "gateway",
             "mirror",
             "reverse",
-            "breakpoints",
-            "script_logs",
-            "rule_editor",
-            "resource_editor",
-            "script_editor",
-            "template_editor",
-            "sidebar_hover",
-            "sidebar_closed",
-            "sidebar_reopened",
             "capture_selected",
             "capture_detail",
             "request_editor",
             "highlights",
             "proxy_terminal",
+            "protobuf",
             "toolbox_aes",
             "toolbox_base64",
             "toolbox_color",
@@ -145,11 +151,121 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 })
                 .unwrap();
             }
+            let split = page.ends_with("_split");
+            let join = page.ends_with("_rejoined");
+            if split || join {
+                let x = view
+                    .update_in(cx, |v, _, _| {
+                        let side = usize::from(join);
+                        if split {
+                            order = v.tabs.sides[0].clone();
+                            assert_eq!(v.tabs.selected[0], order.last().copied());
+                        }
+                        let bounds = v.tab_scroll[side]
+                            .bounds_for_item(v.tabs.sides[side].len() - 1)
+                            .unwrap();
+                        f32::from(bounds.left()) + 20.
+                    })
+                    .unwrap();
+                cx.update(|w, cx| click(w, cx, x, 54., MouseButton::Right))
+                    .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_millis(230))
+                    .await;
+                cx.update(|w, cx| click(w, cx, x + 40., 70., MouseButton::Left))
+                    .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_millis(260))
+                    .await;
+                view.update_in(cx, |v, _, cx| {
+                    let last = *order.last().unwrap();
+                    let prev = order[order.len() - 2];
+                    assert!(matches!(
+                        (prev, last),
+                        (Page::Document(_), Page::Document(_))
+                            | (Page::Request(_), Page::Request(_))
+                    ));
+                    if split {
+                        assert_eq!(v.tabs.selected, [Some(prev), Some(last)], "{page}");
+                        assert_eq!(v.tabs.sides[1], [last]);
+                    } else {
+                        assert_eq!(v.tabs.sides[0], order);
+                        assert_eq!(v.tabs.selected, [Some(last), None]);
+                    }
+                    assert!(v.document(last, cx).unwrap().dirty);
+                    assert!(v.document(prev, cx).unwrap().dirty);
+                })
+                .unwrap();
+            }
+            if matches!(page, "tab_hover" | "rawHTTP") {
+                cx.update(|w, cx| {
+                    let (x, y) = if page == "tab_hover" {
+                        (90., 54.)
+                    } else {
+                        (650., 430.)
+                    };
+                    w.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: point(px(x), px(y)),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+            }
+            if page == "headers_blank" || page == "rawHTTP" {
+                cx.update(|w, cx| {
+                    click(
+                        w,
+                        cx,
+                        if page == "headers_blank" { 190. } else { 76. },
+                        165.,
+                        MouseButton::Left,
+                    )
+                })
+                .unwrap();
+            }
+            if page == "headers_edited" {
+                for (x, y, text) in [
+                    (138., 229., "X-Tag"),
+                    (435., 229., "first"),
+                    (138., 259., "X-Tag"),
+                    (435., 259., "v:2"),
+                ] {
+                    cx.update(|w, cx| click(w, cx, x, y, MouseButton::Left))
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(110))
+                        .await;
+                    cx.update(|w, cx| {
+                        for c in text.chars() {
+                            let key = Keystroke {
+                                key: c.to_string(),
+                                key_char: Some(c.to_string()),
+                                ..Default::default()
+                            };
+                            assert!(w.dispatch_keystroke(key, cx), "header input at {x} {y}");
+                        }
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(130))
+                        .await;
+                }
+                cx.update(|w, cx| click(w, cx, 72., 229., MouseButton::Left))
+                    .unwrap();
+            }
             let port = view
                 .update_in(cx, |v, w, cx| {
                     if page == "first-https" {
                         v.settings.update(cx, |s, cx| s.first_https(w, cx))
-                    } else if page.starts_with("sidebar_") {
+                    } else if page.starts_with("sidebar_")
+                        || split
+                        || join
+                        || page == "tab_hover"
+                        || page.starts_with("headers_")
+                    {
                     } else if page == "capture_detail" {
                         v.live.update(cx, |v, cx| v.open_fixture(cx));
                     } else if page == "live" {
@@ -166,7 +282,6 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                             _ => "resources",
                         };
                         v.hidden = false;
-                        v.tabs.open(Page::Rules);
                         v.rules.update(cx, |r, cx| r.fixture(page, w, cx));
                     } else if page.ends_with("_seeded") {
                         v.open(
@@ -241,6 +356,27 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     .unwrap();
             })
             .unwrap();
+            if split {
+                view.update_in(cx, |v, _, _| {
+                    for side in 0..2 {
+                        let scroll = &v.tab_scroll[side];
+                        let bounds = scroll
+                            .bounds_for_item(v.tabs.sides[side].len() - 1)
+                            .unwrap();
+                        assert!(
+                            bounds.right() + scroll.offset().x <= scroll.bounds().right() + px(1.),
+                            "active tab clipped: {page}"
+                        );
+                    }
+                })
+                .unwrap();
+            }
+            if page.starts_with("headers_") {
+                view.update_in(cx, |v, _, cx| {
+                    v.api.read(cx).verify_headers(page == "headers_edited")
+                })
+                .unwrap();
+            }
             let menus: &[(&str, f32, f32)] = match page {
                 "live" => &[("tab_context", 95., 54.), ("column_context", 348., 267.)],
                 "capture_detail" => &[("capture_context", 512., 296.)],
@@ -250,8 +386,8 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 ],
                 "environment_seeded" => &[("environment_context", 108., 152.)],
                 "rule_editor" => &[("rule_context", 156., 220.)],
-                "resource_editor" => &[("resource_context", 156., 212.)],
-                "script_editor" => &[("script_context", 156., 242.)],
+                "resource_editor" => &[("resource_context", 156., 251.)],
+                "script_editor" => &[("script_context", 156., 279.)],
                 _ => &[],
             };
             for &(name, x, y) in menus {
