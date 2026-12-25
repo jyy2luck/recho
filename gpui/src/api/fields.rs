@@ -1,6 +1,6 @@
 use super::drag::DragItem;
 use super::*;
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::EditorState;
 
 pub(super) enum Field {
     Line(Entity<InputState>),
@@ -312,6 +312,7 @@ impl Api {
                         .language(language)
                         .searchable(true)
                         .line_number(true)
+                        .active_line_only_when_focused(true)
                         .soft_wrap(true)
                         .default_value(val)
                 });
@@ -362,13 +363,17 @@ impl Api {
             Field::Code(state) => el
                 .font_family(CODE)
                 .when(fill, |el| el.min_h(px(90.)))
-                .child(Editor::new(state).w_full().map(|e| {
-                    if fill {
-                        e.h(relative(1.))
-                    } else {
-                        e.h(px(lines as f32 * 20. + 16.))
-                    }
-                })),
+                .child(
+                    crate::chrome::source_editor(state, Colors::new(window))
+                        .w_full()
+                        .map(|e| {
+                            if fill {
+                                e.h(relative(1.))
+                            } else {
+                                e.h(px(lines as f32 * 20. + 16.))
+                            }
+                        }),
+                ),
             Field::Multi(state) if protocol => el.child(
                 Textarea::new(state)
                     .w_full()

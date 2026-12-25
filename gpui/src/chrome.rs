@@ -69,6 +69,27 @@ pub(super) fn workspace_dialog(
         )
 }
 
+pub(super) fn source_editor(
+    state: &Entity<gpui_kit::component::input::EditorState>,
+    c: Colors,
+) -> gpui_kit::component::input::Editor {
+    use gpui_kit::component::input::{Editor, GutterStyle};
+    Editor::new(state)
+        .font_family(CODE)
+        .text_size(px(12.))
+        .line_height(px(20.))
+        .rounded(px(5.))
+        .bg(c.surface)
+        .gutter_style(
+            GutterStyle::default()
+                .with_gap(px(8.))
+                .with_line_number_font_family(CODE)
+                .with_line_number_font_size(px(12.))
+                .with_line_number_color(c.muted)
+                .with_active_line_number_color(c.muted),
+        )
+}
+
 pub(super) fn form_row(label: &'static str, field: impl IntoElement) -> Div {
     div()
         .flex()

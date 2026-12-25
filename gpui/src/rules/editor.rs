@@ -1009,7 +1009,7 @@ impl Rules {
                 |el, compare| {
                     el.child(
                         div().flex_1().min_w_0().child(
-                            Editor::new(&compare.before)
+                            crate::chrome::source_editor(&compare.before, c)
                                 .h(relative(1.))
                                 .readonly(true)
                                 .aria_label(tr("已保存版本")),
@@ -1104,7 +1104,7 @@ impl Rules {
                             }))
                     })
                     .child(
-                        Editor::new(&doc.body)
+                        crate::chrome::source_editor(&doc.body, c)
                             .h(relative(1.))
                             .readonly(builtin || doc.legacy())
                             .aria_label(tr("内容")),
@@ -1116,16 +1116,17 @@ impl Rules {
                 el.child(
                     div()
                         .w(relative(0.36))
-                        .min_w(px(176.))
-                        .ml(px(8.))
+                        .min_w(px(130.))
+                        .ml(px(10.))
+                        .font_family("Geist")
+                        .text_size(px(13.))
                         .flex()
                         .flex_col()
                         .border_1()
                         .border_color(c.line)
-                        .rounded(px(6.))
+                        .rounded(px(5.))
                         .child(
                             div()
-                                .font_family("Geist")
                                 .px(px(8.))
                                 .pt(px(6.))
                                 .font_weight(FontWeight::SEMIBOLD)

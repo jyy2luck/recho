@@ -261,12 +261,13 @@ impl Rules {
             .id("script-logs")
             .flex_1()
             .min_h_0()
-            .p(px(8.))
+            .px(px(8.))
+            .py(px(6.))
             .overflow_y_scroll();
         if let Some(error) = stream.and_then(|s| s.error.as_ref()) {
             view = view.child(div().text_color(c.bad).child(error.clone()));
         } else if logs.is_empty() {
-            view = view.child(tr("暂无脚本日志"));
+            view = view.child(div().text_color(c.muted).child(tr("暂无脚本日志")));
         }
         for log in logs {
             view = view

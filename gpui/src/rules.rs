@@ -41,6 +41,7 @@ fn source(
             .language(language.to_owned())
             .searchable(true)
             .line_number(true)
+            .active_line_only_when_focused(true)
             .soft_wrap(true)
             .default_value(value.to_owned())
     })
