@@ -283,7 +283,7 @@ fn group_mut<'a>(mut root: &'a mut ConditionSet, path: &[usize]) -> Option<&'a m
 impl Capture {
     fn conditions(&mut self) -> &mut ConditionSet {
         if self.highlight {
-            &mut self.filters.highlights
+            &mut self.pending_highlights
         } else {
             &mut self.filters.conditions
         }
@@ -301,15 +301,10 @@ impl Capture {
         self.refresh(cx);
         self.persist()
     }
-    pub(super) fn advanced_panel(
-        &mut self,
-        c: Colors,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn preset_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let weak = cx.weak_entity();
         let entries = self.presets.clone();
-        let preset=Button::new("presets").small().ghost().label(tr("已保存搜索")).dropdown_menu(move|mut menu,w,cx|{
+        Button::new("presets").small().h(px(26.)).child(glyph("\u{e867}")).tooltip(tr("已保存搜索")).dropdown_menu(move|mut menu,w,cx|{
             for label in ["保存搜索","导入搜索"]{
                 let view=weak.clone();
                 menu=menu.item(PopupMenuItem::new(tr(label)).on_click(move|_,w,cx|{
@@ -341,36 +336,23 @@ impl Capture {
                 })
             }
             menu
-        });
+        })
+    }
+    pub(super) fn advanced_panel(
+        &mut self,
+        c: Colors,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let panel = div()
             .id("filter")
             .w_full()
-            .max_h(px(220.))
+            .max_h(px(self.filter_height.unwrap_or(220.)))
             .flex_none()
             .overflow_y_scroll()
-            .border_b_1()
-            .border_color(c.line)
-            .p(px(6.))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(preset)
-                    .when(!self.history_mode, |e| {
-                        e.child(
-                            Button::new("mark")
-                                .small()
-                                .ghost()
-                                .selected(self.highlight)
-                                .label(tr("自动高亮"))
-                                .on_click(cx.listener(|v, _, _, cx| {
-                                    v.highlight = !v.highlight;
-                                    v.editor_inputs.clear();
-                                    cx.notify()
-                                })),
-                        )
-                    }),
-            );
+            .bg(c.side)
+            .px(px(10.))
+            .py(px(6.));
         let mut group = self.conditions().clone();
         if group.items.is_empty() {
             group.items.push(Condition::default());

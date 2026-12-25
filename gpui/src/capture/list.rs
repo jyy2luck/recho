@@ -118,13 +118,24 @@ impl Capture {
         }
         menu
     }
-    pub(super) fn cell(&self, key: &str, width: f32) -> Div {
-        let width = self.columns["widths"][key]
+    pub(super) fn width(&self, key: &str) -> f32 {
+        self.columns["widths"][key]
             .as_u64()
-            .map(|x| x.clamp(34, 640) as f32)
-            .unwrap_or(width);
+            .map(|x| x.clamp(40, 1600) as f32)
+            .unwrap_or_else(|| {
+                COLS.iter()
+                    .find(|col| col.0 == key)
+                    .map_or(160., |col| col.2)
+            })
+    }
+    pub(super) fn cell(&self, key: &str, c: Colors) -> Div {
+        let width = self.width(key);
         div()
             .px(px(6.))
+            .h_full()
+            .line_height(px(26.))
+            .border_r_1()
+            .border_color(c.line)
             .truncate()
             .min_w_0()
             .when(width == 0., |e| e.flex_1().min_w(px(64.)))
@@ -168,79 +179,108 @@ impl Capture {
                 let m = event.modifiers();
                 this.select(&record, m.control || m.platform, m.shift, cx);
                 if event.click_count() == 2 {
-                    this.perform("view-url", &record, w, cx)
+                    this.show_detail = true;
+                    cx.notify()
                 }
             }))
-            .child(
-                div()
-                    .id("check")
-                    .w(px(26.))
-                    .flex()
-                    .justify_center()
-                    .child(glyph(if checked { "\u{e834}" } else { "\u{e835}" }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.select(&toggle, true, false, cx)
-                    })),
-            )
-            .children(
-                COLS.iter()
-                    .filter(|(k, _, _)| self.visible_columns.iter().any(|v| v == k))
-                    .map(|&(key, _, width)| {
-                        self.cell(key, width)
-                            .when(key == "status" && row.status >= 400, |e| {
-                                e.text_color(c.bad)
-                            })
-                            .child(cell_text(row, key))
-                    }),
-            )
+            .children(self.visible_columns.iter().map(|key| {
+                let mut cell = self.cell(key, c);
+                if key == "live_id" {
+                    cell = cell.flex().items_center().gap(px(4.)).child(
+                        div()
+                            .id("check")
+                            .cursor_pointer()
+                            .child(glyph(if checked { "\u{e834}" } else { "\u{e835}" }))
+                            .on_click(cx.listener({
+                                let toggle = toggle.clone();
+                                move |v, _, _, cx| {
+                                    cx.stop_propagation();
+                                    v.select(&toggle, true, false, cx)
+                                }
+                            })),
+                    );
+                }
+                cell.when(key == "status" && row.status >= 400, |e| {
+                    e.text_color(c.bad)
+                })
+                .child(cell_text(row, key))
+            }))
             .context_menu(move |m, _, cx| {
                 weak.update(cx, |v, cx| v.menu(m, &id, cx))
                     .expect("capture view")
             })
             .into_any_element()
     }
+    fn save_columns(&mut self) {
+        self.columns["visible"] = json!(self.visible_columns);
+        self.client
+            .send(json!({"type":"capture_columns","preferences":self.columns}));
+    }
+    fn column_title(&self, key: &str) -> String {
+        if let Some(c) = COLS.iter().find(|c| c.0 == key) {
+            return tr(c.1).into();
+        }
+        let Some((side, name)) = key.split_once(':') else {
+            return key.into();
+        };
+        let name = self.columns["headers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|h| {
+                h["side"] == side
+                    && h["name"]
+                        .as_str()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(name))
+            })
+            .and_then(|h| h["name"].as_str())
+            .unwrap_or(name);
+        format!(
+            "{} · {}",
+            tr(if side == "request" {
+                "请求头"
+            } else {
+                "响应头"
+            }),
+            name
+        )
+    }
     pub(super) fn header(&self, c: Colors, cx: &mut Context<Self>) -> AnyElement {
-        let weak = cx.weak_entity();
-        let visible = self.visible_columns.clone();
         div()
             .id("column-header")
             .h(px(30.))
             .flex_none()
             .flex()
             .items_center()
-            .bg(c.side)
+            .bg(c.surface)
             .border_b_1()
             .border_color(c.line)
-            .child(
-                div()
-                    .id("select-all")
-                    .w(px(26.))
-                    .flex()
-                    .justify_center()
-                    .child(glyph(
-                        if !self.rows.visible.is_empty()
-                            && self.rows.selection().len() == self.rows.visible.len()
-                        {
-                            "\u{e834}"
-                        } else {
-                            "\u{e835}"
-                        },
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.select_all(cx))),
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                    v.picker = Some(e.position);
+                    cx.notify()
+                }),
             )
-            .children(
-                COLS.iter()
-                    .enumerate()
-                    .filter(|(_, (key, _, _))| visible.iter().any(|v| v == key))
-                    .map(|(i, &(key, title, width))| {
-                        self.cell(key, width)
-                            .id(("column", i))
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .cursor_pointer()
-                            .child(tr(title))
+            .children(self.visible_columns.iter().enumerate().map(|(index, key)| {
+                let order = COLS.iter().position(|col| col.0 == key);
+                self.cell(key, c)
+                    .id(("column", index))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(matches!(key.as_str(), "live_id" | "icon" | "status"), |e| {
+                        e.justify_center()
+                    })
+                    .when(matches!(key.as_str(), "duration_ms" | "total_bytes"), |e| {
+                        e.justify_end()
+                    })
+                    .child(self.column_title(key))
+                    .when_some(order, |el, i| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(c.hover))
                             .when(self.filters.sort == i, |e| {
                                 e.child(if self.filters.descending {
                                     " ▾"
@@ -248,42 +288,221 @@ impl Capture {
                                     " ▴"
                                 })
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.filters.descending =
-                                    this.filters.sort == i && !this.filters.descending;
-                                this.filters.sort = i;
-                                this.filter(cx);
-                                this.persist();
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.filters.descending = v.filters.sort == i && !v.filters.descending;
+                                v.filters.sort = i;
+                                v.filter(cx);
+                                v.persist()
                             }))
-                    }),
-            )
-            .context_menu(move |mut menu, _, _| {
-                for &(key, label, _) in COLS {
-                    let weak = weak.clone();
-                    let checked = visible.iter().any(|v| v == key);
-                    menu = menu.item(
-                        PopupMenuItem::new(tr(label))
-                            .checked(checked)
-                            .disabled(checked && visible.len() == 1)
-                            .on_click(move |_, _, cx| {
-                                let _ = weak.update(cx, |v, cx| {
-                                    if checked {
-                                        v.visible_columns.retain(|s| s != key)
-                                    } else {
-                                        v.visible_columns.push(key.into())
-                                    }
-                                    v.columns["visible"] = json!(v.visible_columns);
-                                    v.client.send(
-                                        json!({"type":"capture_columns","preferences":v.columns}),
-                                    );
-                                    cx.notify()
-                                });
+                    })
+                    .child(
+                        div()
+                            .id(("resize-column", index))
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .h_full()
+                            .w(px(5.))
+                            .cursor(CursorStyle::ResizeLeftRight)
+                            .hover(move |s| s.bg(c.focus.opacity(0.45)))
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .on_drag(ColumnResize(key.clone()), |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.new(|_| crate::chrome::Empty)
                             }),
-                    );
-                }
-                menu
-            })
+                    )
+                    .on_drag_move::<ColumnResize>(cx.listener(
+                        move |v, e: &DragMoveEvent<ColumnResize>, _, cx| {
+                            let name = &e.drag(cx).0;
+                            if v.visible_columns.get(index) != Some(name) {
+                                return;
+                            }
+                            let width = f32::from(e.event.position.x - e.bounds.origin.x)
+                                .round()
+                                .clamp(40., 1600.) as u64;
+                            v.columns["widths"][name] = json!(width);
+                            cx.notify()
+                        },
+                    ))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, _| v.save_columns()),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(move |v, _, _, cx| {
+                            if index == 0 && cx.has_active_drag() {
+                                v.save_columns()
+                            }
+                        }),
+                    )
+            }))
             .into_any_element()
+    }
+    pub(super) fn column_picker(
+        &self,
+        pos: Point<Pixels>,
+        w: &Window,
+        c: Colors,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mut keys = COLS.iter().map(|x| x.0.to_string()).collect::<Vec<_>>();
+        for h in self.columns["headers"].as_array().into_iter().flatten() {
+            if let (Some(side), Some(name)) = (h["side"].as_str(), h["name"].as_str()) {
+                keys.push(format!("{}:{}", side, name.to_ascii_lowercase()))
+            }
+        }
+        let screen = w.viewport_size();
+        let mut menu =
+            div()
+                .id("column-picker")
+                .occlude()
+                .absolute()
+                .w(px(360.))
+                .max_h(px(460.).min(screen.height - px(20.)))
+                .overflow_y_scroll()
+                .bg(c.surface)
+                .border_1()
+                .border_color(c.line)
+                .rounded(px(8.))
+                .shadow_lg()
+                .p(px(8.))
+                .left(pos.x.min(screen.width - px(366.)).max(px(4.)))
+                .top(pos.y.min(screen.height - px(470.)).max(px(4.)))
+                .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                    v.picker = None;
+                    cx.notify()
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr("列选项")),
+                        )
+                        .child(
+                            Button::new("defaults")
+                                .small()
+                                .label(tr("恢复默认"))
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.visible_columns =
+                                        COLS[..9].iter().map(|c| c.0.to_owned()).collect();
+                                    v.columns["widths"] = json!({});
+                                    v.save_columns();
+                                    cx.notify()
+                                })),
+                        )
+                        .child(Button::new("picker-close").small().label("×").on_click(
+                            cx.listener(|v, _, _, cx| {
+                                v.picker = None;
+                                cx.notify()
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .children(keys.into_iter().enumerate().map(|(i, key)| {
+                            let on = self.visible_columns.contains(&key);
+                            div()
+                                .id(("option", i))
+                                .w(relative(0.5))
+                                .h(px(26.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .gap(px(5.))
+                                .truncate()
+                                .hover(move |s| s.bg(c.hover))
+                                .child(glyph(if on { "\u{e834}" } else { "\u{e835}" }))
+                                .child(self.column_title(&key))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    if !on {
+                                        v.visible_columns.push(key.clone())
+                                    } else if v.visible_columns.len() > 1 {
+                                        v.visible_columns.retain(|k| k != &key)
+                                    }
+                                    v.save_columns();
+                                    cx.notify()
+                                }))
+                        })),
+                )
+                .child(
+                    Button::new("headers")
+                        .small()
+                        .ghost()
+                        .label(format!(
+                            "{} {}",
+                            if self.custom { "▾" } else { "▸" },
+                            tr("头部信息")
+                        ))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.custom = !v.custom;
+                            cx.notify()
+                        })),
+                );
+        if self.custom {
+            menu = menu.child(
+                div()
+                    .flex()
+                    .gap(px(4.))
+                    .child(
+                        Button::new("side")
+                            .small()
+                            .label(tr(if self.response_header {
+                                "响应头"
+                            } else {
+                                "请求头"
+                            }))
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.response_header = !v.response_header;
+                                cx.notify()
+                            })),
+                    )
+                    .child(div().flex_1().child(Input::new(&self.header_name).small()))
+                    .child(
+                        Button::new("add")
+                            .small()
+                            .label(tr("添加"))
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                let name = v.header_name.read(cx).value().trim().to_owned();
+                                if !valid_name(&name) {
+                                    v.message = tr("头部名称无效").into();
+                                    cx.notify();
+                                    return;
+                                }
+                                let side = if v.response_header {
+                                    "response"
+                                } else {
+                                    "request"
+                                };
+                                let key = format!("{}:{}", side, name.to_ascii_lowercase());
+                                if let Some(headers) = v.columns["headers"].as_array_mut() {
+                                    if !headers.iter().any(|h| {
+                                        h["side"] == side
+                                            && h["name"]
+                                                .as_str()
+                                                .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+                                    }) {
+                                        headers.push(json!({"side":side,"name":name}))
+                                    }
+                                }
+                                if !v.visible_columns.contains(&key) {
+                                    v.visible_columns.push(key)
+                                }
+                                v.header_name.update(cx, |i, cx| i.set_value("", w, cx));
+                                v.save_columns();
+                                cx.notify()
+                            })),
+                    ),
+            )
+        }
+        deferred(menu).with_priority(3).into_any_element()
     }
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
         if self.rows.selection().len() == self.rows.visible.len() {
@@ -354,11 +573,17 @@ impl Capture {
         self.select(&id, false, k.modifiers.shift, cx);
         self.scroll.scroll_to_item(pos, ScrollStrategy::Nearest);
     }
-    pub(super) fn side_panel(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+    pub(super) fn side_panel(
+        &self,
+        c: Colors,
+        scroll: &ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut items = div()
             .id("tree")
             .flex_1()
             .min_h_0()
+            .track_scroll(scroll)
             .overflow_y_scroll()
             .px(px(8.));
         let mut side = column().bg(c.side).border_r_1().border_color(c.line);
@@ -500,5 +725,24 @@ impl Capture {
             }
         }
         side.child(items)
+    }
+}
+
+struct ColumnResize(String);
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_~|".contains(&b) || b == 96)
+}
+#[cfg(test)]
+mod tests {
+    use super::valid_name;
+    #[test]
+    fn header_names() {
+        assert!(valid_name("X-Request-ID"));
+        for bad in ["", "X:foo", "Foo bar", "X\r\nY"] {
+            assert!(!valid_name(bad))
+        }
     }
 }

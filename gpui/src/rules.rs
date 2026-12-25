@@ -53,6 +53,7 @@ fn button(
 ) -> Button {
     Button::new(label)
         .small()
+        .h(px(26.))
         .label(tr(label))
         .on_click(cx.listener(move |r, _, w, cx| {
             f(r, w, cx);
@@ -190,7 +191,13 @@ impl Rules {
             .map(|(id, _)| *id)
             .ok_or_else(|| self.error.clone())
     }
-    pub fn rail(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn rail(
+        &mut self,
+        scroll: &ScrollHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.tree.scroll = scroll.clone();
         self.sidebar(Colors::new(w), cx).into_any_element()
     }
     fn show_doc(&mut self, cx: &mut Context<Self>) {
@@ -242,26 +249,27 @@ impl Rules {
             self.isolated,
             "The test fixture requires a loopback session"
         );
-        let script = "def onRequest(context, request):\n    request.headers[\"X-Recho\"] = \"preview\"\n    return request\n";
         let (part, entry) = match name {
             "rule_editor" => (
                 "files",
-                json!({"name":"本地调试","group":"","enabled":false,"text":"$https://example.test/users resBody://{users.json} includeFilter://m:GET\n$https://example.test/health statusCode://200\n"}),
+                json!({"name":"rule","group":"","enabled":false,"text":""}),
             ),
             "resource_editor" => (
                 "values",
-                json!({"name":"users.json","id":uid(),"kind":"json","group":"","text":"{\n  \"users\": [\n    {\"id\": 1, \"name\": \"Recho\"}\n  ]\n}"}),
+                json!({"name":"resource","id":uid(),"kind":"text","group":"","text":""}),
             ),
             "script_editor" => (
                 "values",
-                json!({"name":"请求头","id":uid(),"kind":"python","group":"","text":script}),
+                json!({"name":"script","id":uid(),"kind":"python","group":"","text":"def onRequest(context, request):\n    return request\n\n\ndef onResponse(context, response):\n    return response\n\n\ndef afterRequest(context, request):\n    return request\n\n\ndef afterResponse(context, response):\n    return response\n"}),
             ),
-            "template_editor" => (
-                "templates",
-                json!({"id":uid(),"name":"请求头模板","group":"","content":{"line":"* reqScript://{main}","script_name":"main","kind":"python","text":script}}),
-            ),
+            "template_editor" => {
+                self.part = "templates";
+                self.open_builtin(0, true, w, cx);
+                return;
+            }
             _ => return,
         };
+        self.part = part;
         self.new_entry(part, entry, Value::Null, w, cx);
         cx.notify();
     }

@@ -197,6 +197,7 @@ mod tests {
             muted: color,
             focus: color,
             selected: color,
+            hover: color,
             key: color,
             ok: color,
             bad: color,

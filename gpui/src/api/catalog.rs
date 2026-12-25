@@ -1,6 +1,7 @@
 use super::drag::{DragItem, DragRow};
 use super::*;
-use gpui_kit::component::menu::ContextMenuExt;
+use crate::glyph;
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 
 impl Api {
     fn folder_buttons(&self, field: &'static str, c: Colors, cx: &Context<Self>) -> Div {
@@ -52,72 +53,169 @@ impl Api {
             )
     }
 
-    pub(super) fn sidebar_view(&self, c: Colors, cx: &Context<Self>) -> Div {
-        let mut pane = column().bg(c.side).border_r_1().border_color(c.line).child(
-            strip(c)
-                .gap_0()
-                .px(px(4.))
-                .children(["集合", "环境", "规范"].map(|label| {
-                    tab(label, self.sidebar == label, c).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.sidebar = label;
-                            this.reload();
-                            cx.notify();
-                        },
-                    ))
-                })),
-        );
-        let mut list = stack().gap(px(4.)).p(px(8.));
+    pub(super) fn sidebar_view(&self, c: Colors, scroll: &ScrollHandle, cx: &Context<Self>) -> Div {
+        let mut pane = column()
+            .bg(c.side)
+            .border_r_1()
+            .border_color(c.line)
+            .p(px(8.));
+        let mut list = stack().gap_0();
         match self.sidebar {
             "集合" => {
-                pane = pane.child(
-                    strip(c)
-                        .px(px(8.))
-                        .child(action("新建集合", cx, |this| {
-                            this.show("新建集合", json!({"entry":{"name":"","parent":""}}))
-                        }))
-                        .child(action("导入", cx, |this| this.show("导入集合", json!({}))).ghost())
-                        .child(
-                            action("导出", cx, |this| {
-                                this.collection(json!({"type":"export_workspace"}), Pending::Ack)
-                            })
-                            .ghost(),
+                let weak = cx.weak_entity();
+                pane = pane
+                    .child(
+                        row()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tr("集合")),
+                            )
+                            .child(
+                                Button::new("new-collection")
+                                    .small()
+                                    .ghost()
+                                    .tooltip(tr("新建集合"))
+                                    .child(glyph("\u{e2cc}"))
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.show(
+                                            "新建集合",
+                                            json!({"entry":{"name":"","parent":""}}),
+                                        );
+                                        cx.notify()
+                                    })),
+                            )
+                            .child(
+                                Button::new("import-collection")
+                                    .small()
+                                    .ghost()
+                                    .tooltip(tr("导入集合"))
+                                    .child(glyph("\u{e879}"))
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.show("导入集合", json!({}));
+                                        cx.notify()
+                                    })),
+                            )
+                            .child(
+                                Button::new("collection-menu")
+                                    .small()
+                                    .ghost()
+                                    .tooltip(tr("更多"))
+                                    .child(glyph("\u{e5d3}"))
+                                    .dropdown_menu(move |mut menu, _, _| {
+                                        for label in
+                                            ["导出", "全部展开", "全部折叠", "Protobuf 规范"]
+                                        {
+                                            let view = weak.clone();
+                                            menu =
+                                                menu.item(PopupMenuItem::new(tr(label)).on_click(
+                                                    move |_, w, cx| {
+                                                        let _ = view.update(cx, |v, cx| {
+                                                            match label {
+                                                            "导出" => v.collection(
+                                                                json!({"type":"export_workspace"}),
+                                                                Pending::Ack,
+                                                            ),
+                                                            "全部展开" => v.collapsed.clear(),
+                                                            "全部折叠" => {
+                                                                v.collapsed =
+                                                                    items(&v.catalog["folders"])
+                                                                        .iter()
+                                                                        .map(|f| {
+                                                                            text(&f["id"])
+                                                                                .to_owned()
+                                                                        })
+                                                                        .collect()
+                                                            }
+                                                            _ => v.open(
+                                                                "protobuf",
+                                                                Value::Null,
+                                                                w,
+                                                                cx,
+                                                            ),
+                                                        };
+                                                            cx.notify()
+                                                        });
+                                                    },
+                                                ))
+                                        }
+                                        menu
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div().my(px(6.)).child(
+                            Input::new(&self.catalog_search)
+                                .small()
+                                .h(px(29.))
+                                .cleanable(true),
                         ),
-                );
+                    );
+                let q = self.catalog_search.read(cx).value().trim().to_lowercase();
+                let matching = items(&self.catalog["folders"])
+                    .iter()
+                    .filter(|f| {
+                        text(&f["id"]).to_lowercase().contains(&q)
+                            || items(&f["requests"])
+                                .iter()
+                                .any(|r| text(&r["name"]).to_lowercase().contains(&q))
+                    })
+                    .map(|f| text(&f["id"]))
+                    .collect::<Vec<_>>();
+                if matching.is_empty() {
+                    list = list.child(div().px(px(6.)).text_color(c.muted).child(tr(
+                        if q.is_empty() {
+                            "暂无集合"
+                        } else {
+                            "没有匹配项"
+                        },
+                    )))
+                }
                 for (index, folder) in items(&self.catalog["folders"]).iter().enumerate() {
                     let path = text(&folder["id"]);
-                    if self
-                        .collapsed
-                        .iter()
-                        .any(|p| path.strip_prefix(p).is_some_and(|s| s.starts_with('/')))
+                    if !matching.iter().any(|id| {
+                        *id == path || id.strip_prefix(path).is_some_and(|p| p.starts_with('/'))
+                    }) {
+                        continue;
+                    }
+                    if q.is_empty()
+                        && self
+                            .collapsed
+                            .iter()
+                            .any(|p| path.strip_prefix(p).is_some_and(|s| s.starts_with('/')))
                     {
                         continue;
                     }
                     let depth = path.matches('/').count().min(6);
-                    let hidden = self.collapsed.contains(path);
+                    let hidden = q.is_empty() && self.collapsed.contains(path);
                     let name = format!(
-                        "{}  {}  ·  {}",
-                        if hidden { "▸" } else { "▾" },
+                        "{} ({})",
                         text(&folder["name"]),
                         items(&folder["requests"]).len()
                     );
                     let id = path.to_owned();
                     let node = folder.clone();
                     let view = cx.weak_entity();
-                    list=list.child(row().gap_0().pl(px(12.*depth as f32))
-                        .child(div().id(("folder",index)).flex_1().min_w_0().h(px(26.)).line_height(px(26.)).truncate().cursor_pointer().focusable()
-                            .font_weight(FontWeight::SEMIBOLD).hover(move|s|s.bg(c.chrome)).child(name)
+                    list=list.child(row().gap_0().pl(px(16.*depth as f32)).rounded(px(5.)).hover(move|s|s.bg(c.hover))
+                        .child(Button::new(("fold",index)).small().ghost().w(px(26.)).child(glyph(if hidden{"\u{e5c5}"}else{"\u{e5c7}"})).tooltip(tr(if hidden{"展开"}else{"收起"}))
+                            .on_click(cx.listener({let id=id.clone();move|this,_,_,cx|{if !this.collapsed.remove(&id){this.collapsed.insert(id.clone());}cx.notify()}})))
+                        .child(div().id(("folder",index)).flex_1().min_w_0().h(px(28.)).flex().items_center().truncate().cursor_pointer().focusable()
+                            .child(div().w(px(52.)).child(glyph(if hidden{"\u{e2c7}"}else{"\u{e2c8}"}))).child(name)
                             .draggable("folder",folder,text(&folder["parent"]),c,cx)
                             .on_click(cx.listener(move|this,_,_,cx|{
-                                this.folder=id.clone();if !this.collapsed.remove(&id){this.collapsed.insert(id.clone());}cx.notify();
-                            })).context_menu(move|menu,w,cx|Self::catalog_menu(menu,w,cx,&view,"folder",text(&node["parent"]),&node)))
-                        .child({let id=path.to_owned();button(("manage",index),"管理",cx,move |this,_,_|{
-                            this.folder=id.clone();this.command(json!({"type":"catalog_detail","kind":"collections","id":id}),Pending::Detail("集合设置"));
-                        }).ghost()}));
+                                this.folder=id.clone();this.command(json!({"type":"catalog_detail","kind":"collections","id":id}),Pending::Detail("集合设置"));cx.notify();
+                            })).context_menu(move|menu,w,cx|Self::catalog_menu(menu,w,cx,&view,"folder",text(&node["parent"]),&node))));
                     if hidden {
                         continue;
                     }
                     for request in items(&folder["requests"]) {
+                        if !path.to_lowercase().contains(&q)
+                            && !text(&request["name"]).to_lowercase().contains(&q)
+                        {
+                            continue;
+                        }
                         let id = text(&request["id"]).to_owned();
                         let selected = self
                             .requests
@@ -134,70 +232,65 @@ impl Api {
                         let parent = path.to_owned();
                         let view = cx.weak_entity();
                         list = list.child(
-                            row()
-                                .gap_0()
-                                .pl(px(12. + 12. * depth as f32))
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("open-{id}")))
-                                        .flex_1()
-                                        .cursor_pointer()
-                                        .focusable()
-                                        .truncate()
-                                        .h(px(26.))
-                                        .line_height(px(26.))
-                                        .rounded(px(6.))
-                                        .when(selected, |el| el.bg(c.selected))
-                                        .hover(move |s| s.bg(c.chrome))
-                                        .child(format!("{label}  {}", text(&request["name"])))
-                                        .draggable("request", &request, path, c, cx)
-                                        .on_click(cx.listener({
-                                            let id = id.clone();
-                                            move |this, _, _, cx| {
-                                                this.collection(
-                                                    json!({"type":"open","id":id}),
-                                                    Pending::Open,
-                                                );
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .context_menu(move |menu, w, cx| {
-                                            Self::catalog_menu(
-                                                menu, w, cx, &view, "request", &parent, &node,
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    button(
-                                        SharedString::from(format!("edit-{id}")),
-                                        "…",
-                                        cx,
-                                        move |this, _, _| this.show("管理请求", request.clone()),
-                                    )
-                                    .tooltip(tr("管理请求"))
-                                    .ghost(),
-                                ),
+                            row().gap_0().pl(px(42. + 16. * depth as f32)).child(
+                                div()
+                                    .id(SharedString::from(format!("open-{id}")))
+                                    .flex_1()
+                                    .cursor_pointer()
+                                    .focusable()
+                                    .truncate()
+                                    .h(px(26.))
+                                    .line_height(px(26.))
+                                    .rounded(px(6.))
+                                    .when(selected, |el| el.bg(c.selected))
+                                    .hover(move |s| s.bg(c.chrome))
+                                    .flex()
+                                    .items_center()
+                                    .child(div().w(px(52.)).child(label.to_owned()))
+                                    .child(text(&request["name"]).to_owned())
+                                    .draggable("request", &request, path, c, cx)
+                                    .on_click(cx.listener({
+                                        let id = id.clone();
+                                        move |this, _, _, cx| {
+                                            this.collection(
+                                                json!({"type":"open","id":id}),
+                                                Pending::Open,
+                                            );
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .context_menu(move |menu, w, cx| {
+                                        Self::catalog_menu(
+                                            menu, w, cx, &view, "request", &parent, &node,
+                                        )
+                                    }),
+                            ),
                         );
                     }
                 }
             }
             "环境" => {
                 pane = pane.child(
-                    strip(c)
-                        .child(action("新建环境", cx, |this| {
-                            this.show(
-                                "编辑环境",
-                                json!({"entry":{"name":"","variables":[],"active":false}}),
-                            )
-                        }))
+                    row()
                         .child(
-                            action("不使用环境", cx, |this| {
-                                this.collection(
-                                    json!({"type":"select_environment","id":null}),
-                                    Pending::Refresh,
-                                )
-                            })
-                            .ghost(),
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr("环境变量")),
+                        )
+                        .child(
+                            Button::new("add-env")
+                                .small()
+                                .ghost()
+                                .tooltip(tr("新建环境"))
+                                .child(glyph("\u{e145}"))
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.show(
+                                        "编辑环境",
+                                        json!({"entry":{"name":"","variables":[],"active":false}}),
+                                    );
+                                    cx.notify()
+                                })),
                         ),
                 );
                 for (index, env) in items(&self.catalog["environments"]).iter().enumerate() {
@@ -207,14 +300,12 @@ impl Api {
                     let node = env.clone();
                     let view = cx.weak_entity();
                     list=list.child(row().child(div().id(("env",index)).flex_1().h(px(30.)).line_height(px(30.)).truncate().cursor_pointer().focusable()
-                        .child(text(&env["name"]).to_owned()).hover(move |s|s.bg(c.chrome))
+                        .flex().items_center().gap(px(6.)).child(glyph(if global{"\u{e894}"}else{"\u{e231}"})).child(text(&env["name"]).to_owned()).hover(move|s|s.bg(c.hover))
                         .draggable("environment",env,"",c,cx)
                         .on_click(cx.listener({let id=id.clone();move|this,_,_,cx|{
                             this.command(json!({"type":"catalog_detail","kind":"environments","id":id}),Pending::Detail("编辑环境"));cx.notify();
                         }})).context_menu(move|menu,w,cx|Self::catalog_menu(menu,w,cx,&view,"environment","",&node)))
-                        .when(!global,|el|el.child(button(("activate",index),if selected{"使用中"}else{"使用"},cx,move|this,_,_|{
-                            this.collection(json!({"type":"select_environment","id":id}),Pending::Refresh);
-                        }).disabled(selected).ghost())));
+                        .when(global||selected,|el|el.child(glyph(if global{"\u{e897}"}else{"\u{e5ca}"}))));
                 }
             }
             _ => {
@@ -273,6 +364,7 @@ impl Api {
                         }
                     }))
                 })
+                .track_scroll(scroll)
                 .overflow_y_scroll()
                 .child(list),
         )

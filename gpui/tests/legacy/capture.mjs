@@ -65,7 +65,7 @@ async function snap(name,expression=''){
 
 async function context(name,selector) {
   const xy=await run("(()=>{let a=[...document.querySelectorAll("+JSON.stringify(selector)+")].filter(b=>b.offsetWidth).at(-1);if(!a)return null;let b=a.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()");
-  if(!xy){console.warn('Missing target',name);return;}
+  assert.ok(xy,'Missing context target '+name);
   for (const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,button:'right',clickCount:1,...xy});
   await snap(name);
   console.log(await run("[...document.querySelectorAll('[role=menuitem]')].filter(e=>e.offsetWidth).map(e=>e.innerText).join(' | ')"));
@@ -99,6 +99,14 @@ async function editors() {
   await run("navigate('templates')");
   await sleep(300);
   await snap('template_editor',"document.querySelector('#navigation-sidebar [data-template]').click()");
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:312,y:470});
+  await snap('sidebar_hover');
+  for(const [name,x] of [['sidebar_closed',312],['sidebar_reopened',52]]){
+    for(const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,button:'left',x,y:470,clickCount:1});
+    assert.equal(await run("document.getElementById('navigation-sidebar').hidden"),name==='sidebar_closed');
+    await snap(name);
+  }
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:600,y:500});
 }
 
 async function dismiss(){
@@ -108,8 +116,7 @@ async function dismiss(){
 async function extras(){
   await run("navigate('capture')");
   await sleep(170);
-  await context('tab_context','[data-action=workbench-tab]');
-  await context('column_context','#capture-grid .capture-heading:first-child');
+
   for(const tool of ['ssl','access','upstream','upstream_tls','gateway','mirror','reverse','network_condition','report_server','library','proxy_terminal','highlights']){
     await snap(tool,"action('"+tool+"')");
     await dismiss();
@@ -136,7 +143,9 @@ async function extras(){
       res.resume();res.once('end',resolve);
     }).on('error',reject).on('timeout',()=>reject(Error("local request timed out"))));
     await sleep(400);
-    await snap('capture_detail',"document.querySelector('#capture-grid .capture-row')?.click()");
+    await snap('capture_selected',"document.querySelector('#capture-grid .capture-row').click()");
+    await snap('capture_detail',"setInspector(true)");
+    assert.equal(await run("document.getElementById('detail-toggle').getAttribute('aria-expanded')"),'true');
     await context('capture_context','#capture-grid .capture-row');
     await snap('request_editor',"records.open({saved:{url:'"+path+"',kind:'http',method:'GET'}})");
   }finally{server.close();}
@@ -145,6 +154,8 @@ async function benchmark(){
   await snap('first-https');
   await run("document.querySelector('dialog[open]')?.close()");
   await snap('live');
+  await context('tab_context','[data-action=workbench-tab]');
+  await context('column_context','#capture-grid .capture-heading:first-child');
   assert.equal(await run("!!document.querySelector('dialog[open]')"),false);
   for(const [id,nav] of Object.entries({collections:'collections',environments:'environments',history:'history',rules:'rules',resources:'values',templates:'templates',toolbox:'tools'})){
     await snap(id,"navigate('"+nav+"')");

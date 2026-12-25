@@ -881,7 +881,7 @@ impl Settings {
     fn about(&self, cx: &Context<Self>) -> Div {
         stack()
             .child(row().child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Png,include_bytes!("../../desktop/assets/icons/recho.png").to_vec()))).size(px(48.)))
-               .child(format!("Recho  ·  GPUI Fast  {}  ·  {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH)))
+               .child(format!("recho  {}  ·  {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH)))
             .child(
                 row()
                     .child(self.send(

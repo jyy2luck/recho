@@ -5,6 +5,9 @@ fn main() {
     }
     #[cfg(windows)]
     winresource::WindowsResource::new()
+        .set("ProductName", "recho")
+        .set("FileDescription", "recho")
+        .set("OriginalFilename", "recho.exe")
         .set_icon("../desktop/assets/icons/recho.ico")
         .compile()
         .expect("failed to embed Recho's Windows icon");

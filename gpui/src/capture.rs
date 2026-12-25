@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::component::{Disableable, Selectable, resizable::v_resizable};
+use gpui_kit::component::{Disableable, Selectable};
 use recho_core::native::{Condition, ConditionSet, Field, Operator, QuickFilters};
 use std::collections::{BTreeMap, BTreeSet};
 mod advanced;
@@ -117,6 +117,21 @@ fn cell_text(r: &Row, key: &str) -> String {
             } else {
                 r.status.to_string()
             }
+        }
+        key if key.contains(':') => {
+            let (side, name) = key.split_once(':').unwrap();
+            let values = if side == "request" {
+                &r.request_headers
+            } else {
+                &r.response_headers
+            };
+            values
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .filter(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.trim())
+                .collect::<Vec<_>>()
+                .join(", ")
         }
         "url" => r.url.clone(),
         "method" => r.method.clone(),
@@ -238,6 +253,10 @@ pub struct Capture {
     marked: BTreeSet<String>,
     detail_id: u64,
     phase: &'static str,
+    request_tab: &'static str,
+    response_tab: &'static str,
+    request_id: u64,
+    request_view: Entity<Inspector>,
     stage: &'static str,
     detail: Entity<Inspector>,
     data: Value,
@@ -245,6 +264,13 @@ pub struct Capture {
     tree_query: Entity<InputState>,
     collapsed: BTreeSet<&'static str>,
     bottom: bool,
+    show_detail: bool,
+    detail_size: [Option<f32>; 2],
+    filter_height: Option<f32>,
+    picker: Option<Point<Pixels>>,
+    header_name: Entity<InputState>,
+    response_header: bool,
+    custom: bool,
     hex: bool,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -253,6 +279,7 @@ pub struct Capture {
     message: String,
     advanced: bool,
     highlight: bool,
+    pending_highlights: ConditionSet,
     presets: Value,
     editor_inputs: HashMap<Vec<usize>, Entity<InputState>>,
     repeating: bool,
@@ -297,6 +324,10 @@ impl Capture {
             marked: Default::default(),
             detail_id: 0,
             phase: "response",
+            request_tab: "总览",
+            response_tab: "响应体",
+            request_id: 0,
+            request_view: cx.new(|_| Inspector::default()),
             stage: "",
             detail: cx.new(|_| Inspector::default()),
             data: Value::Null,
@@ -304,6 +335,13 @@ impl Capture {
             tree_query,
             collapsed: BTreeSet::from(["path"]),
             bottom: false,
+            show_detail: false,
+            detail_size: [None, None],
+            filter_height: None,
+            picker: None,
+            header_name: cx.new(|cx| InputState::new(w, cx).placeholder("Content-Type")),
+            response_header: false,
+            custom: false,
             hex: false,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -312,16 +350,78 @@ impl Capture {
             message: String::new(),
             advanced: true,
             highlight: false,
+            pending_highlights: Default::default(),
             presets: json!({}),
             editor_inputs: Default::default(),
             repeating: false,
         }
     }
-    pub fn highlights(&mut self, cx: &mut Context<Self>) {
-        self.advanced = true;
+    fn cancel_highlights(&mut self, cx: &mut Context<Self>) {
+        if self.highlight {
+            self.highlight = false;
+            self.editor_inputs.clear();
+            cx.notify()
+        }
+    }
+    pub fn highlights(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
         self.highlight = true;
+        self.pending_highlights = self.filters.highlights.clone();
         self.editor_inputs.clear();
-        cx.notify()
+        let view = cx.weak_entity();
+        w.open_dialog(cx, move |d, w, cx| {
+            let weak = view.clone();
+            let body = view
+                .update(cx, |v, cx| {
+                    v.highlight = true;
+                    let panel = v.advanced_panel(Colors::new(w), w, cx);
+                    panel
+                })
+                .ok();
+            let closing = view.clone();
+            let cancel = view.clone();
+            d.on_close(move |_, _, cx| {
+                let _ = closing.update(cx, |v, cx| v.cancel_highlights(cx));
+            })
+            .width(px(600.))
+            .centered()
+            .title(tr("自动高亮"))
+            .child(div().children(body))
+            .footer(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(6.))
+                    .child(Button::new("cancel").small().label(tr("取消")).on_click(
+                        move |_, w, cx| {
+                            let _ = cancel.update(cx, |v, cx| v.cancel_highlights(cx));
+                            w.close_dialog(cx)
+                        },
+                    ))
+                    .child(Button::new("save").small().label(tr("保存")).on_click(
+                        move |_, w, cx| {
+                            let _ = weak.update(cx, |v, cx| {
+                                v.highlight = false;
+                                v.filters.highlights = v.pending_highlights.clone();
+                                v.editor_inputs.clear();
+                                v.refresh(cx);
+                                v.persist()
+                            });
+                            w.close_dialog(cx)
+                        },
+                    )),
+            )
+        });
+    }
+    pub fn counts(&self) -> String {
+        format!(
+            "{} {} {} · {} {}",
+            tr("共"),
+            self.rows.visible.len(),
+            tr("项"),
+            tr("已选择"),
+            self.rows.selected.len()
+        )
     }
     pub fn len(&self) -> usize {
         self.rows.entries.len()
@@ -333,7 +433,7 @@ impl Capture {
         cx.notify()
     }
     fn persist(&mut self) {
-        if self.history_mode {
+        if self.history_mode || self.highlight {
             return;
         }
         let s = &mut self.spaces[&self.group];
@@ -383,10 +483,12 @@ impl Capture {
             current: v["detail"].as_str().map(str::to_string),
             ..Default::default()
         };
+        self.show_detail = self.rows.current.is_some();
         self.editor_inputs.clear();
         self.matches = None;
         self.marked.clear();
         self.detail_id = 0;
+        self.request_id = 0;
         self.search.update(cx, |q, cx| q.set_value("", w, cx));
     }
     pub fn history(&mut self, append: bool, cx: &mut Context<Self>) {
@@ -456,16 +558,32 @@ impl Capture {
         {
             self.rows.current = None;
             self.detail_id = 0;
+            self.request_id = 0;
         }
         cx.notify()
     }
+    fn load_request(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.current() else {
+            return;
+        };
+        self.request_id = self.client.id();
+        self.request_view.update(cx, |d, cx| {
+            d.url = row.url.clone();
+            d.load(String::new(), vec![], tr("正在读取…").into());
+            cx.notify()
+        });
+        self.client.send(json!({"type":"detail","request":self.request_id,"row":row,"phase":"request","encoded":self.request_tab=="Raw2","offset":0,"expanded":true}));
+    }
     fn detail(&mut self, offset: usize, cx: &mut Context<Self>) {
+        if offset == 0 && matches!(self.request_tab, "原始" | "Raw2" | "请求体") {
+            self.load_request(cx)
+        }
         self.detail_id = self.client.id();
         if let Some(row) = self.rows.current() {
             if self.phase == "protocol" {
                 self.client.send(json!({"type":"protocol_messages","request":self.detail_id,"id":row.id,"offset":offset}));
             } else {
-                self.client.send(json!({"type":"detail","request":self.detail_id,"row":row,"phase":self.phase,"encoded":self.hex,"offset":offset,"expanded":true}));
+                self.client.send(json!({"type":"detail","request":self.detail_id,"row":row,"phase":self.phase,"encoded":self.response_tab=="Raw2"||(self.response_tab=="响应体"&&self.hex),"offset":offset,"expanded":true}));
             }
             self.detail.update(cx, |d, cx| {
                 d.url = row.url.clone();
@@ -503,7 +621,12 @@ impl Capture {
     }
     fn select(&mut self, id: &str, toggle: bool, range: bool, cx: &mut Context<Self>) {
         self.rows.select(id, toggle, range);
+
         self.stage = "";
+        if self.phase == "protocol" {
+            self.phase = "response";
+            self.response_tab = "响应体"
+        }
         self.data = Value::Null;
         self.detail(0, cx);
         self.persist();
@@ -598,6 +721,13 @@ impl Capture {
                     self.filter(cx);
                 }
             }
+            "detail" if req == Some(self.request_id) && self.request_id != 0 => {
+                self.request_view.update(cx, |d, cx| {
+                    let val = |k: &str| msg[k].as_str().unwrap_or_default().to_string();
+                    d.load(val("raw_head"), val("body").into_bytes(), val("notice"));
+                    cx.notify()
+                });
+            }
             "detail" | "protocol_messages" if req == Some(self.detail_id) => {
                 self.data = msg.clone();
                 self.present(cx);
@@ -619,21 +749,20 @@ impl Capture {
     fn toolbar(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let running = self.status["running"] == true;
         let private = self.status["incognito"] == true;
-        let mut bar = strip(c).px(px(8.)).gap(px(6.)).child(
-            Button::new("sidebar")
-                .small()
-                .ghost()
-                .child(glyph("\u{e8f0}"))
-                .tooltip(tr("工作区"))
-                .on_click(
-                    cx.listener(|_, _, _, cx| cx.emit(Navigate("toggle_sidebar", Value::Null))),
-                ),
-        );
+        let mut bar = strip(c).h(px(39.)).px(px(8.)).gap(px(8.));
         if !self.history_mode {
             bar = bar.child(
                 Button::new("pause")
                     .small()
-                    .label(tr(if running { "停止" } else { "开始" }))
+                    .h(px(30.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(glyph(if running { "\u{e047}" } else { "\u{e037}" }))
+                            .child(tr(if running { "停止" } else { "开始" })),
+                    )
                     .on_click(cx.listener(move |v, _, _, _| {
                         v.client.send(json!({"type":"capture","running":!running}))
                     })),
@@ -645,36 +774,28 @@ impl Capture {
                     .flex_1()
                     .min_w_0()
                     .max_w(px(340.))
-                    .child(Input::new(&self.search).small().cleanable(true)),
+                    .child(Input::new(&self.search).small().h(px(29.)).cleanable(true)),
             )
             .child(div().flex_1());
         if self.history_mode {
             bar=bar.child(Button::new("refresh").small().label(tr("刷新")).on_click(cx.listener(|v,_,_,cx|v.history(false,cx))))
                 .child(Button::new("delete").small().label(tr("删除所选")).disabled(self.rows.selection().is_empty()).on_click(cx.listener(|v,_,_,_|v.client.send(json!({"type":"prepare_history_delete","ids":v.rows.selection().iter().map(|r|&r.id).collect::<Vec<_>>()})))));
         } else {
-            bar=bar.when(self.isolated,|e|e.child(Button::new("local").small().label("发送本机请求").on_click(cx.listener(|v,_,_,cx|{
-                let port=v.status["port"].as_u64().unwrap_or_default() as u16;
-                let task=tokio::spawn(traffic::local_request(port));
-                cx.spawn(async move|view,cx|{if let Err(e)=task.await.map_err(|e|e.to_string()).and_then(|r|r){
-                    let _=view.update(cx,|v,cx|{v.message=e;cx.notify()});
-                }}).detach();
-            }))))
+            bar=bar
             .when(self.repeating,|e|e.child(Button::new("cancel-repeat").small().label(tr("停止重放")).on_click(cx.listener(|v,_,_,_|v.client.send(json!({"type":"cancel_repeat"}))))))
-            .child(Button::new("private").small().ghost().selected(private).label(tr("无痕模式")).on_click(cx.listener(move|v,_,_,_|v.client.send(json!({"type":"capture_settings","mode":if private{"automatic"}else{"incognito"},"limit":v.status["live_capture_limit"],"interval":v.status["archive_interval"]})))))
-            .child(Button::new("clear").small().child(glyph("\u{e872}")).tooltip(tr("清空捕获")).on_click(cx.listener(|v,_,_,_|v.client.send(json!({"type":"clear","group":v.group})))));
+            .child(Button::new("private").small().ghost().h(px(30.)).child(tr("无痕模式")).child(div().flex().items_center().w(px(28.)).h(px(16.)).p(px(2.)).rounded_full().bg(if private{c.focus}else{c.muted}).when(private,|e|e.justify_end()).child(div().size(px(12.)).rounded_full().bg(c.surface))).on_click(cx.listener(move|v,_,_,_|v.client.send(json!({"type":"capture_settings","mode":if private{"automatic"}else{"incognito"},"limit":v.status["live_capture_limit"],"interval":v.status["archive_interval"]})))))
+            .child(Button::new("clear").small().h(px(30.)).w(px(32.)).child(glyph("\u{e92e}")).tooltip(tr("清空捕获")).on_click(cx.listener(|v,_,_,_|v.client.send(json!({"type":"clear","group":v.group})))));
         }
         bar
     }
     fn quick(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let mut bar = div()
             .flex()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .flex_wrap()
             .items_center()
-            .p(px(6.))
-            .gap(px(2.))
-            .border_b_1()
-            .border_color(c.line);
+            .gap(px(4.));
         let q = &self.filters.quick;
         for (index, group) in [
             &["All", "HTTP", "HTTPS", "WebSocket", "SSE"][..],
@@ -694,6 +815,14 @@ impl Capture {
         .into_iter()
         .enumerate()
         {
+            let mut block = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(2.))
+                .when(index != 3, |e| {
+                    e.pr(px(6.)).mr(px(2.)).border_r_1().border_color(c.line)
+                });
             for (n, &label) in group.iter().enumerate() {
                 let value = if index == 2 {
                     [
@@ -721,9 +850,11 @@ impl Capture {
                     2 => q.content_type == value,
                     _ => q.status == n as u16 + 1,
                 };
-                bar = bar.child(
+                block = block.child(
                     Button::new(label)
-                        .xsmall()
+                        .small()
+                        .px(px(6.))
+                        .h(px(24.))
                         .ghost()
                         .label(tr(label))
                         .selected(active)
@@ -746,37 +877,76 @@ impl Capture {
                         })),
                 );
             }
+            bar = bar.child(block);
         }
-        bar.child(div().flex_1())
-            .children(
-                [(false, "\u{e8f0}", "右侧"), (true, "\u{e8ec}", "下方")].map(
-                    |(bottom, icon, label)| {
-                        Button::new(label)
-                            .small()
-                            .ghost()
-                            .child(glyph(icon))
-                            .tooltip(tr(label))
-                            .selected(self.bottom == bottom)
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.bottom = bottom;
-                                cx.notify()
-                            }))
-                    },
-                ),
-            )
-            .child(
-                Button::new("library")
+        div()
+            .flex()
+            .flex_none()
+            .items_start()
+            .gap(px(4.))
+            .px(px(8.))
+            .py(px(4.))
+            .border_b_1()
+            .border_color(c.line)
+            .child(bar)
+            .children([false, true].map(|bottom| {
+                let label = if bottom {
+                    "详情在下方"
+                } else {
+                    "详情在右侧"
+                };
+                Button::new(label)
                     .small()
-                    .ghost()
-                    .child(glyph("\u{e866}"))
-                    .tooltip(tr("书签与对比池"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate("library", Value::Null)))),
+                    .h(px(26.))
+                    .w(px(34.))
+                    .tooltip(tr(label))
+                    .when(self.bottom == bottom, |e| e.bg(c.selected))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(16.))
+                            .h(px(14.))
+                            .border_1()
+                            .border_color(c.text)
+                            .rounded(px(2.))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .right_0()
+                                    .bg(c.text.opacity(0.24))
+                                    .border_color(c.text)
+                                    .map(|e| {
+                                        if bottom {
+                                            e.w_full().h(px(6.)).border_t_1()
+                                        } else {
+                                            e.h_full().w(px(7.)).border_l_1()
+                                        }
+                                    }),
+                            ),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.bottom = bottom;
+                        cx.notify()
+                    }))
+            }))
+            .child(
+                Button::new("columns")
+                    .small()
+                    .h(px(26.))
+                    .child(glyph("\u{e8ec}"))
+                    .tooltip(tr("列选项"))
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.picker = Some(w.mouse_position());
+                        cx.notify()
+                    })),
             )
+            .child(self.preset_button(cx))
             .child(
                 Button::new("advanced")
                     .small()
-                    .ghost()
-                    .selected(self.advanced)
+                    .h(px(26.))
+                    .when(self.advanced, |e| e.bg(c.selected))
                     .label(tr("条件筛选"))
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.advanced = !v.advanced;
@@ -801,13 +971,15 @@ impl Capture {
                     .justify_center()
                     .gap(px(8.))
                     .text_color(c.muted)
-                    .child(tr(if reset {
-                        "没有匹配的请求"
-                    } else if self.history_mode {
-                        "暂无历史记录"
-                    } else {
-                        "等待捕获请求"
-                    }))
+                    .when(reset || self.history_mode, |e| {
+                        e.child(tr(if reset {
+                            "没有匹配的请求"
+                        } else if self.history_mode {
+                            "暂无历史记录"
+                        } else {
+                            "暂无历史记录"
+                        }))
+                    })
                     .when(reset, |e| {
                         e.child(Button::new("reset").small().label(tr("清除筛选")).on_click(
                             cx.listener(|v, _, w, cx| {
@@ -820,16 +992,57 @@ impl Capture {
                         ))
                     })
                     .when(!self.history_mode && !reset, |e| {
-                        e.children([("connection", "连接设置"), ("http", "新建 API 请求")].map(
-                            |(key, label)| {
-                                Button::new(key)
+                        let running = self.status["running"] == true;
+                        e.gap(px(4.))
+                            .text_color(c.text)
+                            .children(
+                                [
+                                    (
+                                        "capture",
+                                        if running {
+                                            "停止调试"
+                                        } else {
+                                            "开始调试"
+                                        },
+                                        "G",
+                                    ),
+                                    ("http", "创建 API 请求", "T"),
+                                ]
+                                .map(|(key, label, letter)| {
+                                    Button::new(key)
+                                        .small()
+                                        .h(px(26.))
+                                        .ghost()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .w(px(140.))
+                                                .justify_between()
+                                                .child(tr(label))
+                                                .child(div().text_color(c.key).child(format!(
+                                                    "{}{}",
+                                                    if cfg!(target_os = "macos") {
+                                                        "⌘"
+                                                    } else {
+                                                        "Ctrl+"
+                                                    },
+                                                    letter
+                                                ))),
+                                        )
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(Navigate(key, Value::Null))
+                                        }))
+                                }),
+                            )
+                            .child(
+                                Button::new("connection")
                                     .small()
-                                    .label(tr(label))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(Navigate(key, Value::Null))
-                                    }))
-                            },
-                        ))
+                                    .h(px(26.))
+                                    .label(tr("连接设置"))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(Navigate("connection", Value::Null))
+                                    })),
+                            )
                     }),
             );
         } else {
@@ -847,12 +1060,11 @@ impl Capture {
                 )
                 .vertical_scrollbar(&self.scroll);
         }
-        let width = COLS
+        let width = self
+            .visible_columns
             .iter()
-            .filter(|(key, _, _)| self.visible_columns.iter().any(|x| x == key))
-            .map(|(_, _, width)| width.max(64.))
-            .sum::<f32>()
-            + 26.;
+            .map(|k| self.width(k).max(64.))
+            .sum::<f32>();
         column()
             .child(
                 div()
@@ -860,54 +1072,193 @@ impl Capture {
                     .size_full()
                     .overflow_x_scroll()
                     .child(
-                        column()
-                            .min_w(px(width))
-                            .child(self.header(c, cx))
-                            .child(area),
+                        column().min_w(px(width)).child(self.header(c, cx)).child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .relative()
+                                .child(
+                                    div().absolute().inset_0().flex().children(
+                                        self.visible_columns.iter().map(|k| self.cell(k, c)),
+                                    ),
+                                )
+                                .child(div().relative().size_full().flex().flex_col().child(area)),
+                        ),
                     ),
             )
-            .child(
-                strip(c)
-                    .h(px(28.))
-                    .border_t_1()
-                    .text_color(c.muted)
-                    .child(format!(
-                        "{} {}    {} {}",
-                        tr("共"),
-                        len,
-                        tr("已选择"),
-                        self.rows.selection().len()
-                    ))
-                    .when(self.history_mode && self.more, |e| {
+            .when(self.history_mode && self.more, |e| {
+                e.child(strip(c).h(px(28.)).border_t_1().text_color(c.muted).when(
+                    self.history_mode && self.more,
+                    |e| {
                         e.child(
                             Button::new("more")
                                 .small()
                                 .label(tr("加载更多"))
                                 .on_click(cx.listener(|v, _, _, cx| v.history(true, cx))),
                         )
-                    }),
-            )
+                    },
+                ))
+            })
     }
     fn inspector(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        let mut header = strip(c).px(px(4.)).gap(px(4.)).children(
-            [
-                ("request", "请求"),
-                ("response", "响应"),
-                ("protocol", "消息"),
-            ]
-            .map(|(p, label)| {
-                tab(label, self.phase == p, c).on_click(cx.listener(move |v, _, _, cx| {
-                    v.phase = p;
-                    v.stage = "";
-                    v.data = Value::Null;
-                    v.detail(0, cx)
-                }))
-            }),
+        let r = self.rows.current().unwrap();
+        let url = r.url.clone();
+        let heading = |s| {
+            strip(c).h(px(26.)).px(px(6.)).border_b_0().child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr(s)),
+            )
+        };
+        let info = |k: &'static str, v: String, i: usize| {
+            div()
+                .flex()
+                .px(px(6.))
+                .min_h(px(23.))
+                .items_center()
+                .when(i % 2 == 1, |e| e.bg(c.side))
+                .child(div().w(relative(0.53)).flex_none().child(tr(k)))
+                .child(div().flex_1().min_w_0().child(v))
+        };
+        let overview = div()
+            .id("overview")
+            .size_full()
+            .overflow_y_scroll()
+            .px(px(8.))
+            .children(
+                [
+                    ("方法", r.method.clone()),
+                    ("代理 → 上游协议", r.protocol.clone()),
+                    (
+                        "客户端 → 代理协议",
+                        r.client_protocol.clone().unwrap_or_default(),
+                    ),
+                    ("应用程序", r.application.clone()),
+                    ("状态", cell_text(r, "status")),
+                    ("客户端", r.client_ip.clone().unwrap_or_default()),
+                    ("服务器", r.server_ip.clone()),
+                    ("连接 ID", cell_text(r, "connection_id")),
+                    ("流 ID", cell_text(r, "stream_id")),
+                    ("代理", r.proxy.clone().unwrap_or_default()),
+                    ("时间", r.started_at.clone()),
+                    ("时长", cell_text(r, "duration_ms")),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (k, v))| info(k, v, i)),
+            );
+        let mut req = column().child(heading("请求")).child(
+            strip(c)
+                .px(px(4.))
+                .gap_0()
+                .h(px(29.))
+                .bg(c.chrome)
+                .children(
+                    ["总览", "原始", "Raw2", "查询参数", "请求头", "请求体"].map(|title| {
+                        tab(title, self.request_tab == title, c).on_click(cx.listener(
+                            move |v, _, _, cx| {
+                                v.request_tab = title;
+                                if matches!(title, "原始" | "Raw2" | "请求体") {
+                                    v.load_request(cx)
+                                }
+                                cx.notify()
+                            },
+                        ))
+                    }),
+                ),
         );
+        let raw = |id: &'static str, value: String| {
+            div()
+                .id(id)
+                .size_full()
+                .p(px(8.))
+                .font_family(CODE)
+                .overflow_scroll()
+                .child(value)
+        };
+        let request = self.request_view.read(cx);
+        let content = match self.request_tab {
+            "总览" => overview.into_any_element(),
+            "请求体" => self.request_view.clone().into_any_element(),
+            "请求头" => raw("req-head", r.request_headers.clone()).into_any_element(),
+            "查询参数" => raw(
+                "params",
+                url::Url::parse(&url)
+                    .ok()
+                    .map(|u| {
+                        u.query_pairs()
+                            .map(|(k, v)| format!("{k}    {v}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default(),
+            )
+            .into_any_element(),
+            _ => raw(
+                "req-raw",
+                format!("{}\n\n{}", request.headers, request.body),
+            )
+            .into_any_element(),
+        };
+        req = req.child(div().flex_1().min_h_0().child(content));
+        let mut tabs = vec!["原始", "Raw2", "响应头", "响应体"];
+        if r.websocket || r.content_type.contains("grpc") || r.content_type.contains("event-stream")
+        {
+            tabs.push("消息")
+        }
+        let mut panel = column()
+            .child(
+                heading("响应").child(r.protocol.clone()).child(
+                    div()
+                        .text_color(if r.status >= 400 { c.bad } else { c.ok })
+                        .child(cell_text(r, "status")),
+                ),
+            )
+            .child(
+                strip(c)
+                    .h(px(29.))
+                    .px(px(4.))
+                    .gap_0()
+                    .bg(c.chrome)
+                    .children(tabs.into_iter().map(|label| {
+                        tab(label, self.response_tab == label, c).on_click(cx.listener(
+                            move |v, _, _, cx| {
+                                let previous = v.response_tab;
+                                v.response_tab = label;
+                                let phase = if label == "消息" {
+                                    "protocol"
+                                } else {
+                                    "response"
+                                };
+                                if v.phase != phase
+                                    || previous != label
+                                        && (label == "Raw2" || previous == "Raw2" || v.hex)
+                                {
+                                    v.phase = phase;
+                                    v.stage = "";
+                                    v.data = Value::Null;
+                                    v.detail(0, cx)
+                                }
+                                cx.notify()
+                            },
+                        ))
+                    })),
+            );
+        let mut actions = strip(c)
+            .px(px(6.))
+            .gap(px(4.))
+            .h(px(26.))
+            .text_color(c.muted)
+            .child(format!(
+                "{} ms  |  {} bytes",
+                r.duration_ms, r.response_bytes
+            ))
+            .child(div().flex_1());
         if self.phase != "protocol" {
-            header = header.child(
+            actions = actions.child(
                 Button::new("hex")
-                    .small()
+                    .xsmall()
                     .ghost()
                     .selected(self.hex)
                     .label("Hex")
@@ -916,28 +1267,27 @@ impl Capture {
                         v.detail(0, cx)
                     })),
             );
-            for (key, label) in [
-                ("save", "下载"),
-                ("copy", "复制"),
-                ("copy_json", "复制 JSON"),
-            ] {
-                header=header.child(Button::new(key).small().ghost().label(tr(label)).on_click(cx.listener(move|v,_,_,_|if let Some(row)=v.rows.current(){
-                    v.client.send(json!({"type":"capture_body","row":row,"phase":v.phase,"original":v.stage=="original","transmitted":v.stage=="transmitted","raw":false,"encoded":v.hex,"action":key}))
-                })))
+            for (key, label, icon) in [("copy", "复制", "\u{e14d}"), ("save", "下载", "\u{e2c4}")]
+            {
+                actions = actions.child(self.body_button(key, label, icon, "response", cx))
+            }
+            if self
+                .detail
+                .read(cx)
+                .body
+                .trim_start()
+                .starts_with(['{', '['])
+            {
+                actions = actions.child(self.body_button(
+                    "copy_json",
+                    "复制 JSON",
+                    "\u{e86f}",
+                    "response",
+                    cx,
+                ))
             }
         }
-        header = header.child(div().flex_1()).child(
-            Button::new("close-detail")
-                .small()
-                .ghost()
-                .label("×")
-                .tooltip(tr("关闭"))
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.rows.current = None;
-                    cx.notify()
-                })),
-        );
-        let mut panel = column().child(header);
+        panel = panel.child(actions);
         if self.data["original"]["preview"].is_object() || self.data["transmitted"].is_object() {
             panel = panel.child(
                 strip(c).h(px(32.)).children(
@@ -990,49 +1340,133 @@ impl Capture {
                 ),
             );
         }
-        panel.child(div().flex_1().min_h_0().child(self.detail.clone()))
+        let response = self.detail.read(cx);
+        panel = panel.child(
+            div().flex_1().min_h_0().child(match self.response_tab {
+                "响应头" => raw("resp-head", r.response_headers.clone()).into_any_element(),
+                "原始" | "Raw2" => raw(
+                    "resp-raw",
+                    format!("{}\n\n{}", response.headers, response.body),
+                )
+                .into_any_element(),
+                _ => self.detail.clone().into_any_element(),
+            }),
+        );
+        if self.request_tab == "请求体" {
+            req = req.child(
+                strip(c)
+                    .h(px(26.))
+                    .justify_end()
+                    .child(self.body_button("copy", "复制", "\u{e14d}", "request", cx))
+                    .child(self.body_button("save", "下载", "\u{e2c4}", "request", cx)),
+            );
+        }
+        column()
+            .child(
+                strip(c)
+                    .h(px(32.))
+                    .px(px(8.))
+                    .child(div().flex_1().min_w_0().truncate().child(url.clone()))
+                    .child(
+                        Button::new("copy-url")
+                            .small()
+                            .ghost()
+                            .child(glyph("\u{e14d}"))
+                            .tooltip(tr("复制 URL"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
+                            }),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    gpui_kit::component::resizable::v_resizable("traffic-inspector")
+                        .child(
+                            resizable_panel()
+                                .size_range(px(90.)..Pixels::MAX)
+                                .child(req),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(px(110.)..Pixels::MAX)
+                                .child(panel),
+                        ),
+                ),
+            )
+    }
+    fn body_button(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        icon: &'static str,
+        phase: &'static str,
+        cx: &Context<Self>,
+    ) -> Button {
+        Button::new(SharedString::from(format!("{phase}-{key}"))).xsmall().ghost().tooltip(tr(label)).accessibility_label(tr(label)).child(glyph(icon))
+            .on_click(cx.listener(move|v,_,_,_|if let Some(row)=v.rows.current(){
+                let response=phase=="response";
+                v.client.send(json!({"type":"capture_body","row":row,"phase":phase,"original":response&&v.stage=="original","transmitted":response&&v.stage=="transmitted","raw":false,"encoded":response&&v.hex,"action":key}))
+            }))
     }
 }
 impl Render for Capture {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(w);
         let table = self.table(c, cx);
-        let content = if self.rows.current.is_some() {
-            let detail = self.inspector(c, cx);
-            if self.bottom || w.viewport_size().width < px(1150.) {
-                v_resizable("row-stack")
-                    .child(
-                        resizable_panel()
-                            .size_range(px(100.)..Pixels::MAX)
-                            .child(table),
+        let horizontal = self.bottom;
+        let mut content = div()
+            .size_full()
+            .flex()
+            .min_h_0()
+            .min_w_0()
+            .when(horizontal, |e| e.flex_col())
+            .child(div().flex_1().min_h_0().min_w_0().child(table))
+            .child(divider(
+                "details",
+                horizontal,
+                self.show_detail,
+                tr(if self.show_detail {
+                    "收起详情面板"
+                } else {
+                    "展开详情面板"
+                })
+                .into(),
+                c,
+                move |v: &mut Capture, d| {
+                    let size = &mut v.detail_size[horizontal as usize];
+                    *size = Some(
+                        (size.unwrap_or(if horizontal { 260. } else { 460. }) - d)
+                            .clamp(if horizontal { 120. } else { 260. }, 1800.),
                     )
-                    .child(
-                        resizable_panel()
-                            .size(px(340.))
-                            .size_range(px(120.)..Pixels::MAX)
-                            .child(detail),
-                    )
-                    .into_any_element()
+                },
+                |v| v.show_detail = !v.show_detail,
+                cx,
+            ));
+        if self.show_detail {
+            let dim = self.detail_size[horizontal as usize];
+            let detail = if self.rows.current.is_some() {
+                self.inspector(c, cx)
             } else {
-                h_resizable("row-split")
-                    .child(
-                        resizable_panel()
-                            .size_range(px(280.)..Pixels::MAX)
-                            .child(table),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size(px(490.))
-                            .size_range(px(320.)..Pixels::MAX)
-                            .child(detail),
-                    )
-                    .into_any_element()
-            }
-        } else {
-            table.into_any_element()
-        };
+                column()
+                    .items_center()
+                    .justify_center()
+                    .text_color(c.muted)
+                    .child(tr("请选择一条抓包记录"))
+            };
+            content = content.child(detail.flex_none().map(|e| {
+                if horizontal {
+                    e.h(relative(0.42))
+                        .max_h(relative(0.8))
+                        .when_some(dim, |e, d| e.h(px(d)))
+                } else {
+                    e.w(relative(0.41))
+                        .max_w(relative(0.8))
+                        .when_some(dim, |e, d| e.w(px(d)))
+                }
+            }))
+        }
         let mut center = column().child(self.toolbar(c, cx)).child(self.quick(c, cx));
-        if self.advanced {
+        if self.advanced && !self.highlight {
             center = center.child(self.advanced_panel(c, w, cx));
         }
         if !self.message.is_empty() {
@@ -1114,6 +1548,9 @@ impl Render for Capture {
             root = root.child(groups)
         }
         root = root.child(div().flex_1().min_h_0().child(center));
+        if let Some(pos) = self.picker {
+            root = root.child(self.column_picker(pos, w, c, cx));
+        }
         if !self.modal.is_empty() {
             let repeat = self.modal == "重放所选…";
             root = root.child(
@@ -1190,6 +1627,10 @@ impl Capture {
     pub(super) fn record(&self) -> Value {
         json!(self.rows.current().unwrap())
     }
+    pub(super) fn open_fixture(&mut self, cx: &mut Context<Self>) {
+        self.show_detail = true;
+        cx.notify()
+    }
     pub(super) fn fixture(&mut self, cx: &mut Context<Self>) {
         assert!(self.isolated);
         let id = self
@@ -1205,8 +1646,14 @@ impl Capture {
 }
 
 impl Capture {
-    pub fn rail(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.side_panel(Colors::new(w), cx).into_any_element()
+    pub fn rail(
+        &mut self,
+        scroll: &ScrollHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.side_panel(Colors::new(w), scroll, cx)
+            .into_any_element()
     }
     pub fn tab_menu(&self, menu: PopupMenu, cx: &mut Context<Self>) -> PopupMenu {
         let weak = cx.weak_entity();

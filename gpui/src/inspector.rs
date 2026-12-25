@@ -29,7 +29,6 @@ pub struct Inspector {
     pub notice: String,
     view: View,
     valid_json: bool,
-    header: Option<Entity<EditorState>>,
     editor: Option<Entity<EditorState>>,
     lines: Vec<Line>,
     visible: Vec<usize>,
@@ -44,7 +43,6 @@ impl Inspector {
     pub fn load(&mut self, headers: String, bytes: Vec<u8>, notice: String) {
         self.headers = headers;
         self.notice = notice;
-        self.header = None;
         self.body = String::from_utf8(bytes).unwrap_or_else(|_| tr("二进制正文").into());
         // The engine already pages large bodies. Validate without a second copy of the JSON tree.
         self.valid_json = serde_json::from_str::<&serde_json::value::RawValue>(&self.body).is_ok();
@@ -306,81 +304,22 @@ impl Render for Inspector {
                 .into_any_element();
         }
         let active = self.active();
-        let mut panel = column()
-            .id("inspect-panel")
-            .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
-                let k = &e.keystroke;
-                if k.key == "f" && (k.modifiers.control || k.modifiers.platform) {
-                    s.find(w, cx);
-                    cx.stop_propagation();
-                } else if k.key == "escape" && s.find.is_some() {
-                    s.find = None;
-                    s.matches.clear();
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .px(px(12.))
-                    .h(px(32.))
-                    .bg(c.side)
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.url.clone()),
-                    )
-                    .child(
-                        Button::new("copy-url")
-                            .small()
-                            .ghost()
-                            .child(super::glyph("\u{e14d}"))
-                            .accessibility_label(tr("复制 URL"))
-                            .tooltip(tr("复制 URL"))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(s.url.clone()))
-                            })),
-                    ),
-            );
-        if !self.headers.is_empty() {
-            let header = self.header.get_or_insert_with(|| {
-                cx.new(|cx| {
-                    EditorState::new(w, cx)
-                        .line_number(false)
-                        .soft_wrap(true)
-                        .default_value(self.headers.clone())
-                })
-            });
-            let h = (self.headers.lines().count() as f32 * 20. + 16.).clamp(44., 144.);
-            panel = panel.child(
-                div()
-                    .h(px(h))
-                    .min_h(px(36.))
-                    .flex_shrink(1.)
-                    .font_family(CODE)
-                    .child(
-                        Editor::new(header)
-                            .readonly(true)
-                            .bordered(false)
-                            .h(relative(1.)),
-                    ),
-            );
-        }
-        let mut bar = strip(c)
-            .px(px(8.))
-            .gap(px(4.))
-            .h(px(36.))
-            .border_t_1()
-            .child(div().flex_1().truncate().child(tr(if self.response {
-                "响应体"
-            } else {
-                "请求体"
-            })));
+        let mut panel =
+            column()
+                .id("inspect-panel")
+                .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                    let k = &e.keystroke;
+                    if k.key == "f" && (k.modifiers.control || k.modifiers.platform) {
+                        s.find(w, cx);
+                        cx.stop_propagation();
+                    } else if k.key == "escape" && s.find.is_some() {
+                        s.find = None;
+                        s.matches.clear();
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }));
+        let mut bar = strip(c).px(px(4.)).gap(px(4.)).h(px(30.)).bg(c.chrome);
         let options = if self.response {
             [
                 (View::Json, "JSON"),

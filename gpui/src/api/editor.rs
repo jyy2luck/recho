@@ -12,79 +12,45 @@ fn readable(value: &Value) -> String {
 }
 
 impl Api {
-    fn request_tabs(&self, c: Colors, cx: &Context<Self>) -> Div {
-        strip(c)
-            .px(px(8.))
-            .child(
-                div()
-                    .id("api-drafts")
-                    .min_w_0()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .overflow_x_scroll()
-                    .children(self.requests.iter().enumerate().map(|(i, r)| {
-                        let name = text(&r.draft["name"]);
-                        let indicator = if r.sending.is_some() || r.connected || r.call.is_some() {
-                            "● "
-                        } else {
-                            ""
-                        };
-                        let dirty = if r.draft["unsavedChanges"] == true {
-                            " *"
-                        } else {
-                            ""
-                        };
-                        let kind = if r.draft["kind"] == "http" {
-                            text(&r.draft["method"])
-                        } else {
-                            text(&r.draft["kind"])
-                        };
-                        div()
-                            .id(("request", i))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .px(px(8.))
-                            .items_center()
-                            .max_w(px(235.))
-                            .focusable()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(c.chrome))
-                            .border_b_2()
-                            .border_color(if i == self.active {
-                                c.focus
-                            } else {
-                                transparent_black()
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(format!("{indicator}{kind}  {name}{dirty}")),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.activate(i);
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .when(!self.requests.is_empty(), |el| {
-                el.child(
-                    action("关闭", cx, |this| {
-                        if this.current().draft["unsavedChanges"] == true || this.current().private
-                        {
-                            this.show("关闭请求", json!({}));
-                        } else {
-                            this.close();
-                        }
-                    })
-                    .ghost(),
-                )
+    pub(crate) fn tab_items(&self) -> Vec<crate::DocTab> {
+        self.requests
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let name = text(&r.draft["name"]);
+                crate::DocTab {
+                    key: text(&r.draft["id"]).to_owned(),
+                    label: if name.is_empty() {
+                        tr("未命名")
+                    } else {
+                        name
+                    }
+                    .into(),
+                    dirty: r.draft["unsavedChanges"] == true,
+                    selected: i == self.active,
+                    preview: false,
+                    kind: if r.draft["collectionEntryID"].is_string() {
+                        "collections"
+                    } else {
+                        ""
+                    },
+                }
             })
+            .collect()
     }
-
+    pub(crate) fn tab_action(&mut self, key: &str, close: bool, cx: &mut Context<Self>) {
+        if let Some(i) = self.index(key) {
+            self.activate(i);
+            if close {
+                if self.current().private {
+                    self.show("关闭请求", json!({}))
+                } else {
+                    self.close()
+                }
+            }
+            cx.notify()
+        }
+    }
     fn request_bar(&mut self, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut bar = strip(c).h(px(38.)).border_b_0();
         if self.current().draft["kind"] == "http" {
@@ -225,7 +191,17 @@ impl Api {
                 div().w(px(205.)).child(name)
             })
             .when(http, |el| {
-                el.child(action("历史", cx, |this| this.edit().result = "历史").ghost())
+                el.child(
+                    Button::new("request-history")
+                        .small()
+                        .ghost()
+                        .tooltip(tr("请求记录"))
+                        .child(crate::glyph("\u{e889}"))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.edit().result = "历史";
+                            cx.notify()
+                        })),
+                )
             })
             .child(tr("环境"))
             .child(env)
@@ -671,6 +647,17 @@ impl Api {
         let r = self.current();
         let response = &r.response;
         let protocol = matches!(text(&r.draft["kind"]), "grpc" | "websocket");
+        if !protocol
+            && response.is_null()
+            && r.error.is_empty()
+            && r.result != "历史"
+            && r.sending.is_none()
+        {
+            return column()
+                .p(px(8.))
+                .text_color(c.muted)
+                .child(tr("尚未收到响应"));
+        }
         let mut panel = strip(c).px(px(6.)).gap(px(4.));
         let mut content = stack().p(px(12.));
         if protocol {
@@ -690,7 +677,7 @@ impl Api {
             let status = response["status"].as_u64().unwrap_or_default();
             panel = panel
                 .children(
-                    ["响应体", "响应头", "请求", "性能", "测试", "日志", "历史"].map(|label| {
+                    ["响应头", "响应体", "请求", "性能", "测试", "日志", "历史"].map(|label| {
                         tab(label, r.result == label, c).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.edit().result = label;
@@ -829,9 +816,6 @@ impl Api {
                         this.open(kind, Value::Null, w, cx)
                     })
                 })));
-        }
-        if self.requests.len() > 1 {
-            main = main.child(self.request_tabs(c, cx));
         }
         if self.current().draft["kind"] == "protobuf" {
             let mut card = stack()

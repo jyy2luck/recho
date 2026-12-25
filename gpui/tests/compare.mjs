@@ -8,13 +8,16 @@ const groups=[
   ['左侧导航','侧栏与内容区分别切换。检查选中状态、目录宽度、搜索、滚动和空状态。', {
     live:'工作台',collections:'集合',environments:'环境变量',history:'全部历史',rules:'规则',resources:'规则资源',templates:'模板管理',toolbox:'工具箱'
   }],
+  ['侧栏交互','两边在模板页派发鼠标事件，分别断言收起与恢复状态。',{
+    sidebar_hover:'箭头悬浮',sidebar_closed:'收起侧栏',sidebar_reopened:'恢复侧栏'
+  }],
   ['右键菜单','核对触发对象、项目顺序、禁用态及子菜单。此处只记录菜单打开状态，未逐一执行删除等操作。',{
     capture_context:'抓包行',column_context:'抓包表头',tab_context:'工作台标签',collection_context:'集合',request_context:'集合中的请求',environment_context:'环境',rule_context:'规则',resource_context:'规则资源',script_context:'脚本'
   }],
   ['请求与数据','请求编辑器的布局、请求和响应标签、脚本和操作入口。抓包使用本地 HTTP 服务，随机端口和请求时间不同。',{
-    capture_detail:'抓包详情',collections_seeded:'集合目录',http:'HTTP',rawHTTP:'HTTP 报文',websocket:'WebSocket',grpc:'gRPC',protobuf:'Protobuf',request_editor:'从抓包打开请求',library:'书签与对比池'
+    capture_selected:'选中抓包行',capture_detail:'抓包详情',collections_seeded:'集合目录',http:'HTTP',rawHTTP:'HTTP 报文',websocket:'WebSocket',grpc:'gRPC',protobuf:'Protobuf',request_editor:'从抓包打开请求',library:'书签与对比池'
   }],
-  ['规则与脚本','两侧均使用测试草稿，内容不同。检查正文编辑、工具栏、行号、调试区域和未保存状态。',{
+  ['规则与脚本','使用隔离测试草稿与内置 Python 模板。检查正文编辑、工具栏、行号、调试区域和未保存状态。',{
     rule_editor:'规则正文',resource_editor:'规则资源正文',script_editor:'脚本编辑',template_editor:'脚本模板',highlights:'自动高亮'
   }],
   ['调试与代理','检查配置分组、开关、校验提示及保存入口。没有在本机变更系统代理、证书信任或执行更新。',{
@@ -28,7 +31,14 @@ const groups=[
   }],
 ];
 const rows=groups.flatMap(([section,notes,items])=>Object.entries(items).map(([key,label])=>({section,notes,key,label})));
-assert.equal(new Set(rows.map(r=>r.key)).size,66);
+assert.equal(new Set(rows.map(r=>r.key)).size,70);
+const review=JSON.parse(await readFile(new URL('./review.json',import.meta.url),'utf8'));
+assert.deepEqual(Object.keys(review).sort(),rows.map(r=>r.key).sort());
+for (const row of rows) {
+  const [changed,open,status='仍有差异']=review[row.key];
+  assert.ok(changed&&open&&['仍有差异','交互已验证','待复测'].includes(status),row.key);
+  Object.assign(row,{changed,open,status});
+}
 for(const {key} of rows){
   for(const dir of ['legacy','native']){
     const file=join(root,dir,key+'.png');
@@ -41,36 +51,50 @@ const html=`<!doctype html><html lang="zh-CN"><meta charset="UTF-8">
 <title>Recho · 桌面工作台对照</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#fcfcfc;color:#262626;font:13px "Segoe UI","Microsoft YaHei UI",sans-serif}
-header,main{padding:16px 24px}header{display:flex;gap:12px;align-items:center;border-bottom:1px solid #d5d5d5;flex-wrap:wrap}
+.review{display:grid;grid-template-columns:1fr 1fr;gap:16px;line-height:1.65;margin:10px 0 0}.review div{border-left:3px solid #aaa;padding-left:10px}.review div+div{border-color:#b87a25}#status{padding:3px 9px;font-size:13px;font-weight:500;border-radius:5px;background:#fff1d6;color:#784b0a}#status[data-ok=true]{background:#e2f4ea;color:#195d38}summary{cursor:pointer}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:7px;border-bottom:1px solid #ddd}td:first-child{white-space:nowrap}td:nth-child(2){min-width:98px}header,main{padding:12px 20px}header{display:flex;gap:12px;align-items:center;border-bottom:1px solid #d5d5d5;flex-wrap:wrap}
 h1{font-size:16px;margin:0 auto 0 0}button,select{padding:4px 10px;border-radius:6px;border:1px solid #ccc;background:white;color:inherit;height:30px}
 button{cursor:pointer}button:hover{background:#eee}button:focus-visible,select:focus-visible{outline:2px solid #111}
 section{display:grid;grid-template-columns:1fr 1fr;gap:16px}figure{margin:0;min-width:0}figcaption{font-size:14px;font-weight:600;padding:12px 0}img{width:100%;border:1px solid #d5d5d5}p{color:#575757;line-height:1.8}h2{font-size:16px;margin:0}
 section.single{grid-template-columns:1fr}section.single figure{max-width:1450px;margin:auto}
 @media(max-width:900px){section{grid-template-columns:1fr}}
-</style><header><h1>Recho　桌面工作台对照</h1><button id="prev">← 上一项</button><select id="page" aria-label="选择要查看的页面"></select><button id="next">下一项 →</button><span id="count"></span><button id="layout">上下排列</button></header>
-<main><h2 id="heading"></h2><p id="note"></p><section><figure><figcaption>原版 · WebView2</figcaption><a target="_blank"><img alt="原版截图"></a></figure><figure><figcaption>GPUI Kit + Fast</figcaption><a target="_blank"><img alt="GPUI 截图"></a></figure></section>
+</style><header><h1>Recho　桌面工作台对照</h1><select id="filter" aria-label="按验收状态筛选"><option value="">全部场景</option><option>仍有差异</option><option>交互已验证</option></select><button id="prev">← 上一项</button><select id="page" aria-label="选择要查看的页面"></select><button id="next">下一项 →</button><span id="count"></span><button id="layout">上下排列</button></header>
+<main><h2><span id="heading"></span>　<span id="status"></span></h2>
+<div class="review"><div><b>本轮改动与核对</b><br><span id="changed"></span></div><div><b>剩余差异与验证范围</b><br><span id="open"></span></div></div><section><figure><figcaption>原版 · WebView2</figcaption><a target="_blank"><img alt="原版截图"></a></figure><figure><figcaption>GPUI Kit + Fast</figcaption><a target="_blank"><img alt="GPUI 截图"></a></figure></section>
 <p>Windows x64　·　1450 × 900　·　点击截图查看原图　·　使用左右方向键切换页面</p>
-<p>原版包含应用内标题栏。GPUI 只截取客户区。截图用于核对可见状态，功能验证及未完成项见 specs/005-gpui-fast/comparison.md。</p></main>
+<p id="note"></p><details id="all"><summary>逐项验收记录与剩余问题</summary><table><thead><tr><th>场景</th><th>状态</th><th>本轮改动与核对</th><th>剩余差异与验证范围</th></tr></thead><tbody id="body"></tbody></table></details>
+<p>采集于 Windows x64。图像尺寸已核验。交互已验证只涵盖本项注明的操作。当前仍有同类文档跨栏拖放、键盘焦点和深色模式等未完成项。未更改系统代理或证书信任。截图使用独立临时目录，随机端口、时间、UUID 和后台标签可能不同。</p></main>
 <script>
-const rows=${JSON.stringify(rows)};
-const get=id=>document.getElementById(id);
+const data=${JSON.stringify(rows)};
+let rows=data;const get=id=>document.getElementById(id);
 const page=get('page');
-let group;
-for(const r of rows){
+function rebuild(){
+  rows=data.filter(r=>!get('filter').value||r.status===get('filter').value);
+  page.replaceChildren();get('body').replaceChildren();
+  let group;
+  for(const r of rows){
   if(group?.label!==r.section){group=document.createElement('optgroup');group.label=r.section;page.append(group)}
   group.append(new Option(r.label,r.key));
+  const entry=get('body').insertRow();
+  const link=document.createElement('button');link.textContent=r.label;entry.insertCell().append(link);
+  link.onclick=()=>{show(rows.indexOf(r));window.scrollTo(0,0)};
+  for(const value of [r.status,r.changed,r.open])entry.insertCell().textContent=value;
+  }
 }
 function show(i){
   i=(i+rows.length)%rows.length;page.selectedIndex=i;
   const r=rows[i];get('count').textContent=(i+1)+' / '+rows.length;
   get('heading').textContent=r.section+'  ·  '+r.label;get('note').textContent=r.notes;
-  document.querySelectorAll('a').forEach((a,n)=>{a.href=(n?'native/':'legacy/')+r.key+'.png';a.firstElementChild.src=a.href});
+  for(const name of ['changed','open','status']) get(name).textContent=r[name];
+  get('status').dataset.ok=r.status==='交互已验证';
+  document.querySelectorAll('figure a').forEach((a,n)=>{a.href=(n?'native/':'legacy/')+r.key+'.png';a.firstElementChild.src=a.href});
   location.hash=r.key;
 }
+rebuild();
+get('filter').onchange=()=>{rebuild();show(0)};
 page.onchange=()=>show(page.selectedIndex);
 get('next').onclick=()=>show(page.selectedIndex+1);get('prev').onclick=()=>show(page.selectedIndex-1);
 get('layout').onclick=()=>get('layout').textContent=document.querySelector('section').classList.toggle('single')?'左右排列':'上下排列';
-document.onkeydown=e=>{if(e.target===page)return;if(e.key==='ArrowRight')get('next').click();if(e.key==='ArrowLeft')get('prev').click()};
+document.onkeydown=e=>{if(e.target.tagName==='SELECT')return;if(e.key==='ArrowRight')get('next').click();if(e.key==='ArrowLeft')get('prev').click()};
 show(Math.max(0,rows.findIndex(r=>r.key===location.hash.slice(1))));
 </script></html>`;
 await writeFile(join(root,'index.html'),html);

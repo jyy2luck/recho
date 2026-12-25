@@ -125,6 +125,20 @@ impl Api {
             let Some((path, last)) = key.rsplit_once('/') else {
                 return;
             };
+            if let Some(index) = path
+                .strip_prefix("/queryFields/")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                if index == items(&doc["queryFields"]).len() {
+                    if !doc["queryFields"].is_array() {
+                        doc["queryFields"] = json!([])
+                    }
+                    doc["queryFields"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"enabled":true,"name":"","value":""}));
+                }
+            }
             if let Some(target) = doc.pointer_mut(path) {
                 target[last] = value;
             }
@@ -362,7 +376,9 @@ impl Api {
     ) -> Div {
         let mut table = stack();
         let c = Colors::new(window);
-        for i in 0..items(self.get(key)).len() {
+        let count = items(self.get(key)).len();
+        let query = key == "queryFields";
+        for i in 0..count + usize::from(query) {
             let base = if key.starts_with('/') {
                 format!("{key}/{i}")
             } else {
@@ -412,25 +428,41 @@ impl Api {
                             },
                         ))
                     })
-                    .child(self.check(&format!("{base}/enabled"), "启用", true, cx))
+                    .map(|e| {
+                        if i == count {
+                            e.child(crate::glyph("\u{e835}").text_color(c.muted))
+                        } else {
+                            e.child(self.check(
+                                &format!("{base}/enabled"),
+                                if query { "" } else { "启用" },
+                                true,
+                                cx,
+                            ))
+                        }
+                    })
                     .child(name)
                     .child(value)
                     .when(files, |el| {
                         el.child(self.check(&format!("{base}/isFile"), "文件", false, cx))
                     })
-                    .child(
-                        button(("remove-pair", i), "删除", cx, move |this, _, cx| {
-                            let mut list = items(this.get(key)).to_vec();
-                            if i >= list.len() {
-                                return;
-                            }
-                            list.remove(i);
-                            this.fields.clear();
-                            this.set(key, json!(list), cx);
-                        })
-                        .ghost(),
-                    ),
+                    .when(i < count, |el| {
+                        el.child(
+                            button(("remove-pair", i), "删除", cx, move |this, _, cx| {
+                                let mut list = items(this.get(key)).to_vec();
+                                if i >= list.len() {
+                                    return;
+                                }
+                                list.remove(i);
+                                this.fields.clear();
+                                this.set(key, json!(list), cx);
+                            })
+                            .ghost(),
+                        )
+                    }),
             );
+        }
+        if query {
+            return table;
         }
         table.child(row().child(button(
             "add-pair",

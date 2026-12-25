@@ -139,6 +139,7 @@ pub(crate) struct Api {
     sidebar: &'static str,
     folder: String,
     collapsed: HashSet<String>,
+    catalog_search: Entity<InputState>,
     notice: String,
     error: bool,
     script: &'static str,
@@ -149,8 +150,14 @@ impl Api {
     pub fn bind_rules(&mut self, rules: Entity<crate::rules::Rules>) {
         self.rules = Some(rules);
     }
-    pub fn rail(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.sidebar_view(Colors::new(w), cx).into_any_element()
+    pub fn rail(
+        &mut self,
+        scroll: &ScrollHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.sidebar_view(Colors::new(w), scroll, cx)
+            .into_any_element()
     }
 
     #[cfg(feature = "parity")]
@@ -160,7 +167,11 @@ impl Api {
         cx.notify();
     }
 
-    pub fn new(client: Client, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(client: Client, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let catalog_search =
+            cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索集合、文件夹和请求名称")));
+        cx.subscribe(&catalog_search, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
         cx.observe_self(|this, cx| {
             if std::mem::take(&mut this.show_document) {
                 cx.emit(Navigate("api_document", Value::Null));
@@ -180,6 +191,7 @@ impl Api {
             sidebar: "集合",
             folder: String::new(),
             collapsed: HashSet::new(),
+            catalog_search,
             notice: String::new(),
             error: false,
             script: "beforeScript",

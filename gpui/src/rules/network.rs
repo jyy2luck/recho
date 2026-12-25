@@ -518,16 +518,26 @@ impl Rules {
         let kind = network.kind;
         let (page, title, key, enable, active) = TOOLS[kind];
         let busy = network.busy || network.transferring;
-        let mut nav = controls(c);
+        let mut nav = column()
+            .w(px(124.))
+            .flex_none()
+            .gap(px(4.))
+            .pr(px(8.))
+            .border_r_1()
+            .border_color(c.line);
         for (name, label, _, _, _) in TOOLS {
             nav = nav.child(
                 button(cx, label, move |r, w, cx| r.open(name, Value::Null, w, cx))
-                    .selected(page == name)
+                    .w_full()
+                    .when(page == name, |b| b.bg(c.selected))
                     .disabled(busy),
             );
         }
-        let mut root = column().child(nav);
-        let mut bar = controls(c).child(tr(title));
+        let layout = div().size_full().flex().min_w_0().min_h_0().child(nav);
+        let mut root = column().flex_1();
+        let mut bar = controls(c)
+            .gap(px(4.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr(title)));
         let mut list = div()
             .id("network-content")
             .flex_1()
@@ -728,7 +738,7 @@ impl Rules {
                 _ => "",
             };
             list = list.child(div().mt(px(12.)).text_color(c.muted).child(tr(hint)));
-            return root.child(bar).child(list);
+            return layout.child(root.child(bar).child(list));
         }
         bar = bar.child(
             button(cx, "刷新配置", move |r, w, cx| {
@@ -737,7 +747,7 @@ impl Rules {
             .disabled(busy),
         );
         if network.settings.is_null() {
-            return root.child(bar);
+            return layout.child(root.child(bar));
         }
         let enabled = if kind == 0 {
             network.tls
@@ -825,7 +835,7 @@ impl Rules {
             "下移",
             "删除",
         ];
-        let mut actions = controls(c);
+        let mut actions = controls(c).gap(px(4.));
         let selected = network.selected;
         for (i, label) in labels.into_iter().enumerate() {
             actions = actions.child(
@@ -953,6 +963,6 @@ impl Rules {
                     }),
             );
         }
-        root.child(list)
+        layout.child(root.child(list))
     }
 }

@@ -81,6 +81,10 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "resource_editor",
             "script_editor",
             "template_editor",
+            "sidebar_hover",
+            "sidebar_closed",
+            "sidebar_reopened",
+            "capture_selected",
             "capture_detail",
             "request_editor",
             "highlights",
@@ -119,10 +123,37 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     .timer(Duration::from_millis(180))
                     .await;
             }
+            if page.starts_with("sidebar_") {
+                cx.update(|w, cx| {
+                    if page == "sidebar_hover" {
+                        w.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: point(px(312.), px(470.)),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    } else {
+                        click(
+                            w,
+                            cx,
+                            if page == "sidebar_closed" { 312. } else { 52. },
+                            470.,
+                            MouseButton::Left,
+                        );
+                    }
+                })
+                .unwrap();
+            }
             let port = view
                 .update_in(cx, |v, w, cx| {
                     if page == "first-https" {
                         v.settings.update(cx, |s, cx| s.first_https(w, cx))
+                    } else if page.starts_with("sidebar_") {
+                    } else if page == "capture_detail" {
+                        v.live.update(cx, |v, cx| v.open_fixture(cx));
+                    } else if page == "live" {
+                        v.hidden = false;
                     } else if page == "proxy_terminal" {
                         v.open("terminal", Value::Null, w, cx)
                     } else if page == "request_editor" {
@@ -155,7 +186,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         v.settings.update(cx, |s, cx| s.fixture(kind, w, cx));
                     } else {
                         v.open(
-                            if page == "capture_detail" {
+                            if page == "capture_selected" {
                                 "live"
                             } else {
                                 page
@@ -176,7 +207,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 view.update_in(cx, |v, w, cx| v.api.update(cx, |a, cx| a.fixture(w, cx)))
                     .unwrap();
             }
-            if page == "capture_detail" {
+            if page == "capture_selected" {
                 tokio::spawn(traffic::local_request(port))
                     .await
                     .unwrap()
@@ -195,6 +226,12 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
                 .await;
+            if page.starts_with("sidebar_") {
+                assert_eq!(
+                    view.update_in(cx, |v, _, _| v.hidden).unwrap(),
+                    page == "sidebar_closed"
+                );
+            }
             cx.update(|w, cx| {
                 w.refresh();
                 w.draw(cx).clear(cx);
@@ -205,16 +242,16 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             })
             .unwrap();
             let menus: &[(&str, f32, f32)] = match page {
-                "live" => &[("tab_context", 95., 18.), ("column_context", 494., 232.)],
-                "capture_detail" => &[("capture_context", 512., 262.)],
+                "live" => &[("tab_context", 95., 54.), ("column_context", 348., 267.)],
+                "capture_detail" => &[("capture_context", 512., 296.)],
                 "collections_seeded" => &[
-                    ("collection_context", 152., 143.),
-                    ("request_context", 96., 171.),
+                    ("collection_context", 152., 160.),
+                    ("request_context", 120., 188.),
                 ],
-                "environment_seeded" => &[("environment_context", 108., 176.)],
-                "rule_editor" => &[("rule_context", 156., 185.)],
-                "resource_editor" => &[("resource_context", 156., 154.)],
-                "script_editor" => &[("script_context", 156., 183.)],
+                "environment_seeded" => &[("environment_context", 108., 152.)],
+                "rule_editor" => &[("rule_context", 156., 220.)],
+                "resource_editor" => &[("resource_context", 156., 212.)],
+                "script_editor" => &[("script_context", 156., 242.)],
                 _ => &[],
             };
             for &(name, x, y) in menus {
@@ -230,7 +267,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         .unwrap()
                         .save(dest.join(format!("{name}.png")))
                         .unwrap();
-                    click(w, cx, 1380., 16., MouseButton::Left);
+                    click(w, cx, 1350., 54., MouseButton::Left);
                     w.refresh();
                     w.draw(cx).clear(cx);
                 })

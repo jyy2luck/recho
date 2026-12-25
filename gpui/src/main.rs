@@ -2,12 +2,15 @@
 
 mod api;
 mod capture;
+mod chrome;
+use chrome::{Sidebar, divider, nav_icon};
 mod inspector;
 mod library;
 #[cfg(feature = "parity")]
 mod parity;
 mod rules;
 mod settings;
+#[cfg(any(feature = "parity", test))]
 mod traffic;
 
 use gpui_kit::{
@@ -61,6 +64,7 @@ struct Colors {
     muted: Hsla,
     focus: Hsla,
     selected: Hsla,
+    hover: Hsla,
     key: Hsla,
     ok: Hsla,
     bad: Hsla,
@@ -96,6 +100,7 @@ impl Colors {
             line: color(0xd5d5d5, 0x383838),
             muted: color(0x575757, 0xb5b5b5),
             focus: color(accent.0, accent.1),
+            hover: color(0xececec, 0x252525),
             selected: color(0xe2e2e2, 0x323232),
             key: color(0x31578b, 0xadcbf5),
             ok: color(0x216648, 0x98d8ae),
@@ -133,21 +138,18 @@ fn tab(label: &'static str, active: bool, c: Colors) -> Stateful<Div> {
         .px(px(8.))
         .cursor_pointer()
         .focusable()
-        .border_b_2()
-        .border_color(if active {
-            c.focus
-        } else {
-            gpui_kit::transparent_black()
-        })
-        .text_color(if active { c.text } else { c.muted })
-        .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
-        .hover(move |s| s.bg(c.chrome))
-        .focus_visible(move |s| s.bg(c.selected))
+        .border_t_1()
+        .border_x_1()
+        .rounded_t(px(5.))
+        .border_color(transparent_black())
+        .when(active, |s| s.border_color(c.line).bg(c.surface))
+        .when(!active, |s| s.hover(move |s| s.bg(c.surface.opacity(0.4))))
+        .focus_visible(move |s| s.border_color(c.focus))
         .child(tr(label))
 }
 
 const NAV: &[(&str, &str, &str)] = &[
-    ("live", "工作台", "\u{e01d}"),
+    ("live", "工作台", "\u{e871}"),
     ("collections", "集合", "\u{e53b}"),
     ("environments", "环境变量", "\u{e24a}"),
     ("history", "全部历史", "\u{e889}"),
@@ -236,7 +238,7 @@ const MENUS: &[(&str, &[(&str, &str)])] = &[
 fn glyph(icon: &'static str) -> Div {
     div()
         .font_family("Material Icons")
-        .text_size(px(17.))
+        .text_size(px(16.))
         .child(icon)
 }
 
@@ -305,6 +307,15 @@ impl Tabs {
         self.open(p);
     }
 }
+#[derive(Default)]
+struct DocTab {
+    key: String,
+    label: String,
+    selected: bool,
+    dirty: bool,
+    preview: bool,
+    kind: &'static str,
+}
 struct DragPage(Page);
 impl Render for DragPage {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -323,6 +334,7 @@ struct Workbench {
     history: Entity<capture::Capture>,
     api: Entity<api::Api>,
     rules: Entity<rules::Rules>,
+    network: Entity<rules::Rules>,
     settings: Entity<settings::Settings>,
     library: Entity<library::Library>,
     tabs: Tabs,
@@ -332,6 +344,8 @@ struct Workbench {
     expanded: bool,
     active: &'static str,
     hidden: bool,
+    tab_scroll: [ScrollHandle; 2],
+    panels: HashMap<&'static str, Sidebar>,
     pending: usize,
     closing: bool,
     reset: std::rc::Rc<Cell<bool>>,
@@ -360,6 +374,7 @@ impl Workbench {
         }
         let api = cx.new(|cx| api::Api::new(client.clone(), window, cx));
         let rules = cx.new(|cx| rules::Rules::new(client.clone(), window, cx));
+        let network = cx.new(|cx| rules::Rules::new(client.clone(), window, cx));
         api.update(cx, |api, _| api.bind_rules(rules.clone()));
         let settings = cx.new(|cx| settings::Settings::new(client.clone(), window, cx));
         let library = cx.new(|cx| library::Library::new(client.clone(), window, cx));
@@ -418,6 +433,7 @@ impl Workbench {
             history,
             api,
             rules,
+            network,
             settings,
             library,
             tabs,
@@ -427,6 +443,11 @@ impl Workbench {
             expanded: false,
             active: "live",
             hidden: false,
+            tab_scroll: Default::default(),
+            panels: NAV
+                .iter()
+                .map(|(key, _, _)| (*key, Sidebar::default()))
+                .collect(),
             pending: 0,
             closing: false,
             confirm: None,
@@ -439,7 +460,7 @@ impl Workbench {
             return;
         }
         self.api.update(cx, |api, _| api.flush());
-        if self.rules.read(cx).dirty() {
+        if self.rules.read(cx).dirty() || self.network.read(cx).dirty() {
             self.confirm = Some("仍有未保存的规则草稿，保留草稿并退出？");
         } else {
             self.close();
@@ -451,6 +472,7 @@ impl Workbench {
         self.client.send(json!({"type":"window_close"}));
     }
     fn receive(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        self.network.update(cx, |n, cx| n.receive(msg, w, cx));
         let kind = msg["type"].as_str().unwrap_or_default();
         match kind {
             "closed" => {
@@ -484,13 +506,7 @@ impl Workbench {
             "preferences" | "theme" => {
                 ENGLISH.set(msg["english"].as_bool().unwrap_or(false));
                 THEME.with_borrow_mut(|t| *t = msg["theme"].clone());
-                use gpui_kit::component::{Theme, ThemeMode};
-                let mode = if Colors::new(w).surface.l < 0.5 {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                };
-                Theme::change(mode, Some(w), cx);
+                Colors::apply(w, cx);
                 cx.refresh_windows();
             }
             "pending_breakpoints" => self.pending = msg["entries"].as_array().map_or(0, Vec::len),
@@ -530,7 +546,11 @@ impl Workbench {
                 | "templates"
                 | "toolbox"
         );
-        if side_only && self.active == action && !self.hidden {
+        if (side_only
+            || (action == "live" && self.tabs.selected[self.tabs.side] == Some(Page::Live)))
+            && self.active == action
+            && !self.hidden
+        {
             self.hidden = true;
             return;
         }
@@ -541,6 +561,40 @@ impl Workbench {
                 other => other,
             };
             self.hidden = false;
+        }
+        if matches!(
+            action,
+            "ssl"
+                | "upstream_tls"
+                | "access"
+                | "upstream"
+                | "gateway"
+                | "mirror"
+                | "reverse"
+                | "network_condition"
+                | "report_server"
+        ) {
+            use gpui_kit::component::WindowExt;
+            let network = self.network.clone();
+            network.update(cx, |v, cx| v.open(action, payload, w, cx));
+            w.open_dialog(cx, move |dialog, _, _| {
+                dialog
+                    .width(px(600.))
+                    .centered()
+                    .overlay(true)
+                    .entrance(gpui_kit::component::dialog::DialogEntrance::None)
+                    .title(tr("网络配置"))
+                    .child(div().h(px(430.)).child(network.clone()))
+                    .footer(
+                        div().flex().justify_end().child(
+                            Button::new("network-close")
+                                .small()
+                                .label(tr("关闭"))
+                                .on_click(|_, w, cx| w.close_dialog(cx)),
+                        ),
+                    )
+            });
+            return;
         }
         let page = match action {
             "toggle_sidebar" => {
@@ -555,10 +609,8 @@ impl Workbench {
             "rules_document" => Page::Rules,
             "history_document" => Page::History,
             "highlights" => {
-                self.hidden = false;
-                self.active = "live";
-                self.live.update(cx, |v, cx| v.highlights(cx));
-                Page::Live
+                self.live.update(cx, |v, cx| v.highlights(w, cx));
+                return;
             }
             "expand" => {
                 self.expanded = !self.expanded;
@@ -570,7 +622,38 @@ impl Workbench {
                 return;
             }
             "terminal" => {
-                self.confirm = Some("打开代理终端？仅该终端继承当前代理地址和 CA 证书路径。");
+                use gpui_kit::component::WindowExt;
+                let port = self.status["port"].as_u64().unwrap_or_default();
+                if port == 0 {
+                    self.notice = tr("代理尚未启动").into();
+                    return;
+                }
+                let path = self.status["ca_path"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let client = self.client.clone();
+                let terminal = cx.new(|_| chrome::Terminal {
+                    port,
+                    path,
+                    client,
+                    powershell: false,
+                });
+                w.open_dialog(cx, move |dialog, _, _| {
+                    dialog
+                        .centered()
+                        .width(px(600.))
+                        .title(tr("代理终端"))
+                        .child(terminal.clone())
+                        .footer(
+                            div().flex().justify_end().child(
+                                Button::new("close")
+                                    .small()
+                                    .label(tr("关闭"))
+                                    .on_click(|_, w, cx| w.close_dialog(cx)),
+                            ),
+                        )
+                });
                 return;
             }
             "import" => {
@@ -666,12 +749,35 @@ impl Workbench {
                     div()
                         .flex()
                         .w_full()
-                        .gap(px(10.))
+                        .gap(px(6.))
                         .items_center()
-                        .child(glyph(icon))
-                        .when(self.expanded, |e| e.child(tr(title))),
+                        .when(!self.expanded || key == "expand", |e| e.justify_center())
+                        .child(
+                            nav_icon(key, icon, c)
+                                .relative()
+                                .when(key == "connection", |e| {
+                                    e.child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .right(px(-3.))
+                                            .size(px(7.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(c.muted)
+                                            .bg(if self.status["running"] == true {
+                                                c.focus
+                                            } else {
+                                                c.chrome
+                                            }),
+                                    )
+                                }),
+                        )
+                        .when(self.expanded && key != "expand", |e| e.child(tr(title))),
                 )
-                .when(!self.hidden && self.active == key, |b| b.bg(c.selected));
+                .when(!self.hidden && key != "live" && self.active == key, |b| {
+                    b.bg(c.selected).border_color(c.focus).border_1()
+                });
             if key == "menu" {
                 let weak = cx.weak_entity();
                 b.dropdown_menu(move |mut menu, w, cx| {
@@ -689,9 +795,9 @@ impl Workbench {
             }
         };
         column()
-            .w(px(if self.expanded { 162. } else { 46. }))
+            .w(px(if self.expanded { 144. } else { 44. }))
             .flex_none()
-            .bg(c.side)
+            .bg(c.chrome)
             .border_r_1()
             .border_color(c.line)
             .p(px(4.))
@@ -700,7 +806,7 @@ impl Workbench {
             .child(div().flex_1())
             .children(
                 [
-                    ("connection", "连接", "\u{e63e}"),
+                    ("connection", "连接", "\u{e157}"),
                     ("menu", "菜单", "\u{e5d2}"),
                     ("settings", "设置", "\u{e8b8}"),
                     (
@@ -715,6 +821,33 @@ impl Workbench {
                 ]
                 .map(button),
             )
+    }
+    fn documents(&self, p: Page, cx: &App) -> Vec<DocTab> {
+        match p {
+            Page::Rules => self.rules.read(cx).tab_items(),
+            Page::Api => self.api.read(cx).tab_items(),
+            _ => vec![],
+        }
+    }
+    fn activate_tab(&mut self, p: Page, key: &str, close: bool, pin: bool, cx: &mut Context<Self>) {
+        if close && key.is_empty() {
+            self.dismiss(p, cx);
+            return;
+        }
+        self.tabs.open(p);
+        if !key.is_empty() {
+            match p {
+                Page::Api => self.api.update(cx, |a, cx| a.tab_action(key, close, cx)),
+                Page::Rules => self
+                    .rules
+                    .update(cx, |r, cx| r.tab_action(key, close, pin, cx)),
+                _ => {}
+            }
+            if close && self.documents(p, cx).is_empty() {
+                self.dismiss(p, cx)
+            }
+        }
+        cx.notify()
     }
     fn dismiss(&mut self, p: Page, cx: &mut Context<Self>) {
         if p == Page::Live {
@@ -742,43 +875,101 @@ impl Workbench {
             Page::Settings => self.settings.clone().into_any_element(),
             Page::Library => self.library.clone().into_any_element(),
         };
-        let content = if !self.hidden && (side == 0 || self.tabs.selected[0].is_none()) {
-            let rail = match self.active {
-                "collections" | "environments" => self.api.update(cx, |v, cx| v.rail(w, cx)),
-                "rules" | "templates" | "resources" => self.rules.update(cx, |v, cx| v.rail(w, cx)),
-                "toolbox" => self.settings.update(cx, |v, cx| v.rail(w, cx)),
-                "history" => self.history.update(cx, |v, cx| v.rail(w, cx)),
-                _ => self.live.update(cx, |v, cx| v.rail(w, cx)),
-            };
-            h_resizable(self.active)
-                .child(
-                    resizable_panel()
-                        .size(px(258.))
-                        .size_range(px(180.)..px(400.))
+        let content = if (side == 0 || self.tabs.selected[0].is_none())
+            && (!self.hidden
+                || matches!(active, Page::Live | Page::History | Page::Rules)
+                || self.active != "live"
+                    && !matches!(active, Page::Settings | Page::Library | Page::Api))
+        {
+            let panel = &self.panels[self.active];
+            let scroll = &panel.scroll;
+            let mut row = div().size_full().flex().min_w_0();
+            if !self.hidden {
+                let rail = match self.active {
+                    "collections" | "environments" => {
+                        self.api.update(cx, |v, cx| v.rail(scroll, w, cx))
+                    }
+                    "rules" | "templates" | "resources" => {
+                        self.rules.update(cx, |v, cx| v.rail(scroll, w, cx))
+                    }
+                    "toolbox" => self.settings.update(cx, |v, cx| v.rail(scroll, w, cx)),
+                    "history" => self.history.update(cx, |v, cx| v.rail(scroll, w, cx)),
+                    _ => self.live.update(cx, |v, cx| v.rail(scroll, w, cx)),
+                };
+                row = row.child(
+                    div()
+                        .id(self.active)
+                        .flex_none()
+                        .w(px(panel.width()))
+                        .max_w(relative(0.4))
+                        .h_full()
+                        .bg(c.side)
                         .child(rail),
-                )
-                .child(resizable_panel().child(content))
-                .into_any_element()
+                );
+            }
+            let name = NAV
+                .iter()
+                .find(|(key, _, _)| *key == self.active)
+                .map_or("侧边栏", |v| if v.0 == "live" { "侧边栏" } else { v.1 });
+            row.child(divider(
+                "sidebar",
+                false,
+                !self.hidden,
+                format!(
+                    "{}{}",
+                    tr(if self.hidden { "展开" } else { "收起" }),
+                    tr(name)
+                ),
+                c,
+                |v: &mut Workbench, delta| v.panels.get_mut(v.active).unwrap().resize(delta),
+                |v| v.hidden = !v.hidden,
+                cx,
+            ))
+            .child(div().flex_1().min_w_0().h_full().child(content))
+            .into_any_element()
         } else {
             content
         };
+        let mut active_slot = 0;
         let tabs = self.tabs.sides[side]
             .iter()
             .enumerate()
-            .map(|(index, &p)| {
+            .flat_map(|(index, &p)| {
+                let mut docs = self.documents(p, cx);
+                if docs.is_empty() {
+                    docs.push(DocTab {
+                        selected: true,
+                        ..Default::default()
+                    })
+                }
+                docs.into_iter().map(move |doc| (index, p, doc))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(slot, (index, p, doc))| {
                 let weak = cx.weak_entity();
                 let after = std::rc::Rc::new(Cell::new(false));
                 let zone = after.clone();
                 let paint = after.clone();
+                let selected = p == active && doc.selected;
+                if selected {
+                    active_slot = slot
+                }
                 let label = match p {
-                    Page::Live => format!("{} {}", p.title(), self.live.read(cx).len()),
+                    _ if !doc.key.is_empty() => doc.label,
+                    Page::Live => format!("{} ({})", p.title(), self.live.read(cx).len()),
                     Page::Rules if self.rules.read(cx).dirty() => format!("{} *", p.title()),
                     _ => p.title().to_string(),
                 };
                 let can_move =
                     self.tabs.sides[side].len() > 1 || self.tabs.selected[1 - side].is_some();
+                let close_key = doc.key.clone();
+                let middle_key = doc.key.clone();
                 div()
-                    .id(("page", index))
+                    .id(("page", slot))
+                    .flex_none()
+                    .max_w(px(225.))
                     .h_full()
                     .flex()
                     .items_center()
@@ -789,33 +980,74 @@ impl Workbench {
                     .rounded_t(px(6.))
                     .cursor_pointer()
                     .focusable()
-                    .when(p == active, |el| {
+                    .when(selected, |el| {
                         el.bg(c.surface)
                             .border_t_1()
                             .border_x_1()
                             .border_color(c.line)
                     })
-                    .when(p != active, |el| el.hover(move |s| s.bg(c.chrome)))
-                    .when(p == Page::Live, |e| e.child(glyph("\u{e01d}")))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tabs.open(p);
-                        cx.notify()
+                    .when(!selected, |el| {
+                        el.hover(move |s| s.bg(c.surface.opacity(0.4)))
+                    })
+                    .when(p == Page::Live, |e| e.child(glyph("\u{e1b8}")))
+                    .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
+                        e.child(nav_icon(n.0, n.2, c))
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(doc.preview, |e| e.italic())
+                            .child(label),
+                    )
+                    .on_click(cx.listener(move |v, e: &ClickEvent, _, cx| {
+                        v.activate_tab(p, &doc.key, false, e.click_count() > 1, cx)
                     }))
                     .on_mouse_down(
                         MouseButton::Middle,
-                        cx.listener(move |this, _, _, cx| this.dismiss(p, cx)),
+                        cx.listener(move |v, _, _, cx| {
+                            v.activate_tab(p, &middle_key, true, false, cx)
+                        }),
                     )
                     .when(p != Page::Live, |e| {
                         e.child(
-                            Button::new(("close", index))
-                                .xsmall()
-                                .ghost()
-                                .label("×")
-                                .tooltip(tr("关闭"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            div()
+                                .relative()
+                                .id(("close", slot))
+                                .group("tab-close")
+                                .size(px(20.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .focusable()
+                                .hover(move |s| s.bg(c.hover).border_1().border_color(c.focus))
+                                .focus_visible(move |s| s.border_1().border_color(c.focus))
+                                .child(
+                                    div()
+                                        .when(doc.dirty && p == Page::Api, |e| {
+                                            e.invisible().group_hover("tab-close", |s| s.visible())
+                                        })
+                                        .child("×"),
+                                )
+                                .when(doc.dirty, |e| {
+                                    e.child(
+                                        div()
+                                            .absolute()
+                                            .text_color(c.focus)
+                                            .map(|e| {
+                                                if p == Page::Api {
+                                                    e.group_hover("tab-close", |s| s.invisible())
+                                                } else {
+                                                    e.right(px(-4.)).top(px(-7.))
+                                                }
+                                            })
+                                            .child("*"),
+                                    )
+                                })
+                                .on_click(cx.listener(move |v, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.dismiss(p, cx)
+                                    v.activate_tab(p, &close_key, true, false, cx)
                                 })),
                         )
                     })
@@ -879,6 +1111,11 @@ impl Workbench {
             })
             .collect::<Vec<_>>();
         let weak = cx.weak_entity();
+        let scroll = &self.tab_scroll[side];
+        let previous = w.use_keyed_state(("visible-tab", side), cx, |_, _| Cell::new(usize::MAX));
+        if previous.read(cx).replace(active_slot) != active_slot {
+            scroll.scroll_to_item(active_slot)
+        }
         column()
             .id(("pane", side))
             .on_mouse_down(
@@ -887,12 +1124,15 @@ impl Workbench {
             )
             .child(
                 strip(c)
-                    .h(px(36.))
-                    .px(px(4.))
-                    .bg(c.side)
+                    .h(px(40.))
+                    .pt(px(4.))
+                    .border_b_0()
+                    .px(px(8.))
+                    .bg(c.chrome)
                     .child(
                         div()
                             .id("tabs")
+                            .track_scroll(scroll)
                             .h_full()
                             .flex()
                             .items_center()
@@ -901,6 +1141,26 @@ impl Workbench {
                             .overflow_x_scroll()
                             .children(tabs),
                     )
+                    .when(scroll.max_offset().x > px(0.), |e| {
+                        e.children([false, true].map(|forward| {
+                            let scroll = scroll.clone();
+                            Button::new(if forward { "next-tab" } else { "prev-tab" })
+                                .small()
+                                .ghost()
+                                .tooltip(tr(if forward {
+                                    "向右滚动"
+                                } else {
+                                    "向左滚动"
+                                }))
+                                .child(glyph(if forward { "\u{e5cc}" } else { "\u{e5cb}" }))
+                                .on_click(move |_, w, _| {
+                                    let mut pos = scroll.offset();
+                                    pos.x += px(if forward { -120. } else { 120. });
+                                    scroll.set_offset(pos);
+                                    w.refresh()
+                                })
+                        }))
+                    })
                     .child(
                         Button::new("new")
                             .small()
@@ -970,19 +1230,38 @@ impl Render for Workbench {
             self.status["host"].as_str().unwrap_or("127.0.0.1"),
             self.status["port"].as_u64().unwrap_or_default()
         );
+        let selected = self.tabs.selected[self.tabs.side];
+        let counts = match selected {
+            Some(Page::Live) => self.live.read(cx).counts(),
+            Some(Page::History) => self.history.read(cx).counts(),
+            _ => String::new(),
+        };
+        let dot = |on| {
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(if on { c.ok } else { c.muted })
+        };
         let footer = strip(c)
-            .h(px(30.))
+            .h(px(33.))
+            .px(px(8.))
+            .gap(px(6.))
             .border_b_0()
             .border_t_1()
-            .bg(c.side)
-            .child(div().size(px(8.)).rounded_full().bg(if running {
-                c.ok
-            } else if self.status["port_conflict"] == true {
-                c.bad
-            } else {
-                c.muted
-            }))
-            .child(action("capture", if running { "调试中" } else { "已暂停" }))
+            .bg(c.chrome)
+            .child(
+                Button::new("toggle-sidebar")
+                    .small()
+                    .h(px(26.))
+                    .tooltip(tr("展开或收起侧边栏"))
+                    .child(glyph("\u{e8f4}"))
+                    .when(!self.hidden, |e| e.bg(c.selected))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.hidden = !v.hidden;
+                        cx.notify()
+                    })),
+            )
+            .child(counts)
             .when(self.status["port_conflict"] == true, |e| {
                 e.child(tr("代理端口被占用"))
                     .child(action("port", "修改端口"))
@@ -1016,33 +1295,54 @@ impl Render for Workbench {
                         })),
                 )
             })
+            .child(dot(running).when(self.status["port_conflict"] == true, |e| e.bg(c.bad)))
+            .child(
+                Button::new("proxy")
+                    .small()
+                    .ghost()
+                    .label(addr.clone())
+                    .on_click(cx.listener(|v, _, w, cx| v.open("connection", Value::Null, w, cx))),
+            )
             .child(
                 Button::new("copy-addr")
                     .small()
                     .ghost()
                     .tooltip(tr("复制代理地址"))
-                    .label(addr.clone())
+                    .child(glyph("\u{e14d}"))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()))
                     }),
             )
-            .child(action("certificate", "证书"))
-            .child(action("mcp", "MCP"));
+            .child(action("certificate", "证书").child(glyph("\u{e8e8}")))
+            .child(dot(self.status["mcp_enabled"] == true))
+            .child(action("mcp", "MCP"))
+            .child(
+                div()
+                    .mr(px(16.))
+                    .text_color(c.muted)
+                    .child(env!("CARGO_PKG_VERSION")),
+            );
         column().bg(c.surface).text_color(c.text).font_family("Geist").text_size(px(13.)).track_focus(&self.focus)
             .on_key_down(cx.listener(|this,event:&KeyDownEvent,w,cx|{
                 let k=&event.keystroke;
                 if k.key=="escape" {this.confirm=None;cx.notify();return}
                 if this.confirm.is_some()||!(if cfg!(target_os="macos"){k.modifiers.platform}else{k.modifiers.control}){return}
                 match k.key.as_str(){
-                    "w"=>if let Some(page)=this.tabs.selected[this.tabs.side]{this.dismiss(page,cx)},
-                    "n"=>this.open("http",Value::Null,w,cx),
-                    "t"=>this.open("new_group",Value::Null,w,cx),
+                    "w"=>if let Some(page)=this.tabs.selected[this.tabs.side]{
+                       let current=this.documents(page,cx).into_iter().find(|t|t.selected).unwrap_or_default();
+                       this.activate_tab(page,&current.key,true,false,cx)
+                    },
+                    "t"=>this.open("http",Value::Null,w,cx),
+                    "g"=>this.open("capture",Value::Null,w,cx),
                     ","=>this.open("settings",Value::Null,w,cx),
                     "q"=>this.exit(cx),
                     _=>return,
                 }
                 cx.stop_propagation()
             }))
+            .child(gpui_kit::component::TitleBar::new().h(px(32.)).bg(c.chrome).border_b_1().border_color(c.line)
+                .child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Png,include_bytes!("../../desktop/assets/icons/recho.png").to_vec()))).size(px(18.)).ml(px(12.)))
+                .child(div().absolute().inset_0().flex().items_center().justify_center().child("recho")))
             .child(div().flex().flex_1().min_h_0().child(self.rail(c,cx)).child(div().flex_1().min_w_0().child(body)))
             .child(footer)
             .when_some(self.confirm,|e,text|e.child(div().absolute().inset_0().bg(black().opacity(0.35)).occlude().flex().items_center().justify_center()
@@ -1103,17 +1403,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 window_bounds: Some(WindowBounds::centered(None, size(px(1450.), px(900.)), cx)),
                 window_min_size: Some(size(px(1050.), px(600.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some(
-                        if isolated {
-                            "recho · GPUI Fast · 隔离会话"
-                        } else {
-                            "recho · GPUI Fast"
-                        }
-                        .into(),
-                    ),
-                    ..Default::default()
+                    title: Some("recho".into()),
+                    ..gpui_kit::component::TitleBar::title_bar_options()
                 }),
-                ..Default::default()
+                ..gpui_kit::component::TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.activate_window();

@@ -698,76 +698,37 @@ impl Rules {
         });
     }
 
-    pub(super) fn editor(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        let mut tabs = div()
-            .id("rule-docs")
-            .flex()
-            .flex_none()
-            .bg(c.side)
-            .overflow_x_scroll();
-        for (i, doc) in self.docs.iter().enumerate() {
-            let id = doc.key.clone();
-            let close = id.clone();
-            let middle = id.clone();
-            let selected = self.active == id;
-            let unsaved = self.unsaved(doc);
-            tabs = tabs.child(
-                div()
-                    .id(("rule-tab", i))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(34.))
-                    .px(px(8.))
-                    .min_w(px(124.))
-                    .max_w(px(230.))
-                    .border_color(c.line)
-                    .when(selected, |el| {
-                        el.bg(c.surface).border_l_1().border_r_1().border_t_1()
-                    })
-                    .when(!selected, |el| el.hover(move |s| s.bg(c.chrome)))
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |r, _, _, cx| {
-                            r.close_doc(&middle);
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .id(("select-doc", i))
-                            .flex_1()
-                            .truncate()
-                            .cursor_pointer()
-                            .when(doc.preview, |s| s.italic())
-                            .child(text(&doc.entry["name"]).to_owned())
-                            .on_click(cx.listener(move |r, e: &ClickEvent, _, cx| {
-                                if e.click_count() > 1
-                                    && let Some(doc) = r.docs.iter_mut().find(|doc| doc.key == id)
-                                {
-                                    doc.preview = false;
-                                }
-                                r.select_doc(id.clone());
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(("close-doc", i))
-                            .small()
-                            .label(if unsaved { "×*" } else { "×" })
-                            .tooltip(if unsaved {
-                                tr("未保存")
-                            } else {
-                                tr("关闭")
-                            })
-                            .on_click(cx.listener(move |r, _, _, cx| {
-                                r.close_doc(&close);
-                                cx.notify();
-                            })),
-                    ),
-            );
+    pub(crate) fn tab_items(&self) -> Vec<DocTab> {
+        if !matches!(self.page.as_str(), "rules" | "templates" | "resources") {
+            return vec![];
         }
-        let mut root = column().child(tabs);
+        self.docs
+            .iter()
+            .map(|doc| DocTab {
+                key: doc.key.clone(),
+                label: text(&doc.entry["name"]).to_owned(),
+                dirty: self.unsaved(doc),
+                selected: self.active == doc.key,
+                preview: doc.preview,
+                kind: name_of(doc.part),
+            })
+            .collect()
+    }
+    pub(crate) fn tab_action(&mut self, key: &str, close: bool, pin: bool, cx: &mut Context<Self>) {
+        if let Some(doc) = self.docs.iter_mut().find(|d| d.key == key) {
+            if pin {
+                doc.preview = false
+            }
+            if close {
+                self.close_doc(key)
+            } else {
+                self.select_doc(key.into())
+            }
+            cx.notify()
+        }
+    }
+    pub(super) fn editor(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+        let mut root = column();
         let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) else {
             return root
                 .items_center()
@@ -780,6 +741,8 @@ impl Rules {
         let stored = self.stored_entry(doc.part, &doc.key);
         let conflict = !doc.previous.is_null() && stored != &doc.previous;
         let mut tools = controls(c)
+            .gap(px(4.))
+            .justify_end()
             .child(
                 div().w(px(132.)).child(
                     Input::new(&doc.group)
@@ -883,6 +846,13 @@ impl Rules {
                 }
             },
         }
+        if builtin {
+            tools = controls(c)
+                .gap(px(4.))
+                .justify_end()
+                .child(self.templates_menu(cx))
+                .child(self.rule_menu(cx))
+        }
         if doc.legacy() {
             tools = controls(c)
                 .child(tr("旧版草稿（只读）"))
@@ -890,7 +860,60 @@ impl Rules {
                 .child(button(cx, "另存为新版", |r, _, cx| r.save_doc(false, cx)).disabled(locked));
         }
         root = root.child(tools);
-        if doc.part == "templates" {
+        if builtin {
+            root = root
+                .child(
+                    flow()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(text(&doc.entry["name"]).to_owned()),
+                        )
+                        .child(
+                            button(cx, "使用模板", |r, _, _| r.apply_template()).disabled(locked),
+                        ),
+                )
+                .child(div().px(px(12.)).child(tr("规则")))
+                .child(
+                    div()
+                        .mx(px(12.))
+                        .my(px(6.))
+                        .border_1()
+                        .border_color(c.line)
+                        .rounded(px(5.))
+                        .h(px(36.))
+                        .flex()
+                        .items_center()
+                        .font_family(CODE)
+                        .child(
+                            div()
+                                .bg(c.chrome)
+                                .px(px(10.))
+                                .h_full()
+                                .line_height(px(34.))
+                                .border_r_1()
+                                .border_color(c.line)
+                                .child("1"),
+                        )
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .truncate()
+                                .child(doc.line.read(cx).value().to_string()),
+                        ),
+                )
+                .child(div().px(px(12.)).child(format!(
+                    "{} ({})",
+                    tr("脚本"),
+                    if doc.entry["content"]["kind"] == "javascript" {
+                        "JavaScript"
+                    } else {
+                        "Python"
+                    }
+                )));
+        } else if doc.part == "templates" {
             root = root.child(
                 controls(c).child(tr("规则")).child(
                     div().flex_1().child(

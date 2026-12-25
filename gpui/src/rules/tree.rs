@@ -45,7 +45,7 @@ pub(super) struct Tree {
     selected: BTreeSet<String>,
     anchor: String,
     cursor: String,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     focus: FocusHandle,
     pub prompt: Option<(&'static str, Entity<InputState>)>,
     undo: BTreeMap<&'static str, Vec<String>>,
@@ -1007,11 +1007,22 @@ impl Rules {
             "values" => "规则资源",
             _ => "模板管理",
         };
-        let mut sidebar = column()
-            .bg(c.side)
-            .px(px(8.))
-            .py(px(8.))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr(title)));
+        let mut sidebar = column().bg(c.side).px(px(8.)).py(px(8.));
+        let count = self.nodes(part).iter().filter(|n| !n.folder).count();
+        let caption = div()
+            .flex()
+            .gap(px(6.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(tr(title))
+            .when(part != "templates", |e| {
+                e.child(
+                    div()
+                        .bg(c.selected)
+                        .px(px(4.))
+                        .rounded(px(4.))
+                        .child(count.to_string()),
+                )
+            });
         let mut tools = flow().justify_end().gap(px(4.)).my(px(4.));
         if part != "values" {
             tools = tools
@@ -1062,7 +1073,14 @@ impl Rules {
         let view = cx.weak_entity();
         let create = Button::new("new-rule")
             .small()
-            .label(tr("新建"))
+            .label(format!(
+                "{} ▾",
+                tr(if part == "values" {
+                    "新建脚本"
+                } else {
+                    "新建"
+                })
+            ))
             .disabled(busy)
             .dropdown_menu(move |mut menu, _, _| {
                 for &(title, kind) in creates {
@@ -1078,7 +1096,7 @@ impl Rules {
             });
         let view = cx.weak_entity();
         let sort = Button::new("sort-rules")
-            .label(tr("排序"))
+            .label(format!("{} ▾", tr("排序")))
             .small()
             .dropdown_menu(move |mut menu, _, _| {
                 for (i, label) in [
@@ -1101,7 +1119,12 @@ impl Rules {
                 }
                 menu
             });
-        sidebar = sidebar.child(tools).child(
+        sidebar = if part == "templates" {
+            sidebar.child(flow().gap_0().justify_between().child(caption).child(tools))
+        } else {
+            sidebar.child(caption).child(tools)
+        };
+        sidebar = sidebar.child(
             flow()
                 .my(px(6.))
                 .gap(px(4.))
@@ -1116,8 +1139,22 @@ impl Rules {
                             .cleanable(true),
                     ),
                 )
-                .when(part != "templates", |row| row.child(sort))
-                .child(create),
+                .map(|row| match part {
+                    "templates" => row
+                        .child(button(cx, "新建模板", |r, w, cx| {
+                            r.prompt("python", w, cx)
+                        }))
+                        .child(button(cx, "新建分组", |r, w, cx| {
+                            r.prompt("folder", w, cx)
+                        })),
+                    "values" => row
+                        .child(sort)
+                        .child(button(cx, "新建普通内容", |r, w, cx| {
+                            r.prompt("text", w, cx)
+                        }))
+                        .child(create),
+                    _ => row.child(sort).child(create),
+                }),
         );
         if !self.error.is_empty() {
             sidebar = sidebar.child(div().text_color(c.bad).child(self.error.clone()));
@@ -1167,7 +1204,7 @@ impl Rules {
         if part == "templates" {
             let query = self.tree.query.read(cx).value().to_lowercase();
             rows = rows.child(div().text_color(c.muted).py(px(6.)).child(tr("内置模板")));
-            for (i, entry) in BUILTINS.iter().enumerate() {
+            for (i, entry) in builtins().iter().enumerate() {
                 let name = text(&entry["name"]);
                 if !name.to_lowercase().contains(&query) {
                     continue;
@@ -1180,8 +1217,13 @@ impl Rules {
                         .items_center()
                         .px(px(8.))
                         .cursor_pointer()
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focusable()
                         .when(self.active == key(part, entry), |d| d.bg(c.selected))
-                        .hover(move |d| d.bg(c.chrome))
+                        .hover(move |d| d.bg(c.hover).border_color(c.focus))
+                        .focus_visible(move |s| s.border_color(c.focus))
                         .child(name.to_owned())
                         .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
                             r.open_builtin(i, e.click_count() == 1, w, cx)
@@ -1235,7 +1277,7 @@ impl Rules {
                 );
             }
         }
-        if nodes.is_empty() && !has_legacy {
+        if part != "templates" && nodes.is_empty() && !has_legacy {
             rows = rows.child(div().p(px(8.)).text_color(c.muted).child(tr("暂无条目")));
         }
         for (i, n) in nodes.into_iter().enumerate() {

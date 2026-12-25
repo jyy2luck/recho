@@ -61,7 +61,12 @@ const GROUPS: &[Group] = &[
 impl EventEmitter<Navigate> for Settings {}
 
 impl Settings {
-    pub fn rail(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn rail(
+        &mut self,
+        scroll: &ScrollHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let c = Colors::new(w);
         let mut content = stack().gap(px(10.)).px(px(8.));
         for (index, &(title, items)) in GROUPS.iter().enumerate() {
@@ -134,6 +139,7 @@ impl Settings {
                     .id("tools-list")
                     .flex_1()
                     .min_h_0()
+                    .track_scroll(scroll)
                     .overflow_y_scroll()
                     .child(content),
             )

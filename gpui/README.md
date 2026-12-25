@@ -4,10 +4,10 @@ GPUI Kit 1.1 提供组件和资源，GPUI Fast 负责渲染。原生程序通过
 
 ## Windows 上试用
 
-已构建的程序在 `app/build/debug/recho-gpui.exe`。从仓库根目录执行下列命令。隔离会话使用临时目录和本机回环端口，关闭即清除该目录。工具栏的「发送本机请求」会发出真实的本地 HTTP 请求，便于测试抓包和右键操作。
+已构建的程序在 `app/build/native/debug/recho.exe`。从仓库根目录执行下列命令。隔离会话使用临时目录和本机回环端口，关闭即清除该目录。隔离流量由对照采集器在本机产生。两个版本同名，从仓库根目录构建时请使用下方独立输出目录，防止覆盖原版。
 
 ```powershell
-./app/build/debug/recho-gpui.exe --isolated
+./app/build/native/debug/recho.exe --isolated
 ```
 
 省略 `--isolated` 会按原版的方式读取用户目录和代理设置，可能按已保存的偏好接管系统代理。可设置绝对路径 `RECHO_DATA_DIR` 和 `RECHO_PROXY_PORT`。切勿让两个进程同时写同一份数据。需要保留试用数据时，请给 GPUI 版使用独立的长期目录。MCP 仍可通过 `--mcp` 运行。
@@ -17,8 +17,8 @@ GPUI Kit 1.1 提供组件和资源，GPUI Fast 负责渲染。原生程序通过
 使用 Rust 1.100.1。在这台 Windows 机器上，独立工具链已安装至 `app/build/gpui-rust`，可以在当前 PowerShell 会话中设置 `$env:RUSTUP_HOME = Join-Path (Resolve-Path app/build) 'gpui-rust'`。其他机器使用已安装的对应工具链即可。
 
 ```sh
-cargo +1.100.1 build --locked --manifest-path gpui/Cargo.toml
-cargo +1.100.1 test --locked --manifest-path gpui/Cargo.toml
+cargo +1.100.1 build --locked --manifest-path gpui/Cargo.toml --target-dir app/build/native
+cargo +1.100.1 test --locked --manifest-path gpui/Cargo.toml --target-dir app/build/native
 ```
 
 ## 复现双版本对照
@@ -28,8 +28,8 @@ cargo +1.100.1 test --locked --manifest-path gpui/Cargo.toml
 ```sh
 cargo build --locked -p recho
 node gpui/tests/legacy/capture.mjs
-cargo +1.100.1 run --locked --manifest-path gpui/Cargo.toml --features parity -- --compare
+cargo +1.100.1 run --locked --manifest-path gpui/Cargo.toml --target-dir app/build/native --features parity -- --compare
 node gpui/tests/compare.mjs
 ```
 
-打开 `app/build/parity/index.html` 查看 66 组图片。左右方向键切换，可切为上下排列，点击图片查看原尺寸。截图是本机测试产物，未纳入 Git。请结合[对照记录](../specs/005-gpui-fast/comparison.md)理解验证范围。
+打开 `app/build/parity/index.html` 查看 70 组图片与逐项验收记录。左右方向键切换，可切为上下排列，点击图片查看原尺寸。截图是本机测试产物，未纳入 Git。请结合[对照记录](../specs/005-gpui-fast/comparison.md)理解验证范围。

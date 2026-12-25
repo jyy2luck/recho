@@ -1,0 +1,365 @@
+use super::*;
+use gpui_kit::component::{Theme, ThemeMode};
+
+impl Colors {
+    pub(super) fn apply(w: &mut Window, cx: &mut App) {
+        let c = Self::new(w);
+        Theme::change(
+            if c.surface.l < 0.5 {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            Some(w),
+            cx,
+        );
+        let theme = Theme::global_mut(cx);
+        theme.font_family = "Geist".into();
+        theme.radius = px(5.);
+        let colors = &mut theme.colors;
+        colors.background = c.surface;
+        colors.foreground = c.text;
+        colors.muted_foreground = c.muted;
+        colors.border = c.line;
+        colors.input = c.line;
+        colors.ring = c.focus;
+        colors.primary = c.focus;
+        colors.primary_foreground = c.surface;
+        colors.accent = c.hover;
+        colors.accent_foreground = c.text;
+        colors.button = c.chrome;
+        colors.button_hover = c.hover;
+        colors.button_active = c.selected;
+        colors.button_foreground = c.text;
+        colors.list_hover = c.hover;
+        colors.popover = c.side;
+        colors.overlay = black().opacity(0.35);
+        theme.tokens = theme.colors.into();
+        Theme::sync_base(cx);
+    }
+}
+
+pub(super) fn nav_icon(kind: &str, icon: &'static str, c: Colors) -> Div {
+    let frame = div()
+        .flex_none()
+        .size(px(16.))
+        .flex()
+        .items_center()
+        .justify_center();
+    let outline = div()
+        .relative()
+        .size(px(14.))
+        .rounded(px(2.))
+        .border_1()
+        .border_color(c.text);
+    let line = |x, y, width, height| {
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(width))
+            .h(px(height))
+            .bg(c.text)
+    };
+    frame.child(match kind {
+        "rules" => outline
+            .child(line(7., 3., 4., 1.))
+            .child(line(7., 7., 4., 1.))
+            .child(line(2., 7., 4., 1.))
+            .child(
+                glyph("\u{e5ca}")
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .text_size(px(7.))
+                    .line_height(px(7.)),
+            ),
+        "resources" => outline
+            .h(px(12.))
+            .child(line(0., 3., 12., 1.))
+            .child(line(4., 6., 4., 1.)),
+        "templates" => outline
+            .child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .left(px(2.))
+                    .w(px(8.))
+                    .h(px(7.))
+                    .border_1()
+                    .border_color(c.text),
+            )
+            .child(line(6., 4., 1., 6.)),
+        _ => glyph(icon),
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Sidebar {
+    pub width: Option<f32>,
+    pub scroll: ScrollHandle,
+}
+impl Sidebar {
+    pub fn width(&self) -> f32 {
+        self.width.unwrap_or(260.)
+    }
+    pub fn resize(&mut self, delta: f32) {
+        self.width = Some((self.width() + delta).clamp(180., 400.))
+    }
+}
+
+struct Resize {
+    id: &'static str,
+    last: Cell<Pixels>,
+}
+pub(super) struct Empty;
+impl Render for Empty {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+// Keep the drag hit area separate from the middle button, even when collapsed.
+pub(super) fn divider<V: 'static>(
+    id: &'static str,
+    horizontal: bool,
+    expanded: bool,
+    label: String,
+    c: Colors,
+    resize: impl Fn(&mut V, f32) + Copy + 'static,
+    toggle: impl Fn(&mut V) + 'static,
+    cx: &mut Context<V>,
+) -> Div {
+    let backwards = expanded == (id == "sidebar");
+    let arrow = match (horizontal, backwards) {
+        (false, true) => "\u{e5cb}",
+        (false, false) => "\u{e5cc}",
+        (true, true) => "\u{e5ce}",
+        (true, false) => "\u{e5cf}",
+    };
+    let coordinate = move |pos: Point<Pixels>| if horizontal { pos.y } else { pos.x };
+    div()
+        .flex_none()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(c.chrome)
+        .map(|el| {
+            if horizontal {
+                el.h(px(16.)).w_full().border_y_1()
+            } else {
+                el.w(px(16.)).h_full().border_x_1()
+            }
+        })
+        .border_color(c.line)
+        .when(expanded, |el| {
+            el.child(
+                div()
+                    .id(id)
+                    .absolute()
+                    .inset_0()
+                    .focusable()
+                    .cursor(if horizontal {
+                        CursorStyle::ResizeUpDown
+                    } else {
+                        CursorStyle::ResizeLeftRight
+                    })
+                    .hover(move |s| s.bg(c.selected))
+                    .focus_visible(move |s| s.bg(c.selected).border_1().border_color(c.focus))
+                    .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
+                        let delta = match (horizontal, e.keystroke.key.as_str()) {
+                            (true, "up") | (false, "left") => -12.,
+                            (true, "down") | (false, "right") => 12.,
+                            _ => return,
+                        };
+                        resize(v, delta);
+                        cx.stop_propagation();
+                        cx.notify()
+                    }))
+                    .on_drag(
+                        Resize {
+                            id,
+                            last: Cell::new(px(0.)),
+                        },
+                        move |drag, _, w, cx| {
+                            drag.last.set(coordinate(w.mouse_position()));
+                            cx.new(|_| Empty)
+                        },
+                    )
+                    .on_drag_move::<Resize>(cx.listener(
+                        move |v, e: &DragMoveEvent<Resize>, _, cx| {
+                            let drag = e.drag(cx);
+                            if drag.id != id {
+                                return;
+                            }
+                            let pos = coordinate(e.event.position);
+                            resize(v, (pos - drag.last.replace(pos)).into());
+                            cx.notify()
+                        },
+                    )),
+            )
+        })
+        .child(
+            div()
+                .id(("pane-toggle", if id == "sidebar" { 0usize } else { 1 }))
+                .relative()
+                .occlude()
+                .map(|el| {
+                    if horizontal {
+                        el.w(px(34.)).h_full()
+                    } else {
+                        el.h(px(34.)).w_full()
+                    }
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .focusable()
+                .rounded(px(5.))
+                .border_1()
+                .border_color(c.line)
+                .bg(c.side)
+                .hover(move |s| s.border_color(c.focus).bg(c.hover))
+                .active(move |s| s.bg(c.selected))
+                .focus_visible(move |s| s.border_color(c.focus))
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+                })
+                .child(glyph(arrow).text_size(px(12.)).line_height(px(12.)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    toggle(v);
+                    cx.notify()
+                })),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn terminal_quoting() {
+        assert_eq!(super::command_value("A", "a'b", true), "$env:A = 'a''b'");
+        assert_eq!(
+            super::command_value("A", "a'b", false),
+            "export A='a'\"'\"'b'"
+        );
+    }
+    #[test]
+    fn independent_sidebar_limits() {
+        let mut a = super::Sidebar::default();
+        let b = super::Sidebar::default();
+        assert_eq!(a.width(), 260.);
+        for (d, expected) in [(12., 272.), (510., 400.), (-12., 388.), (-800., 180.)] {
+            a.resize(d);
+            assert_eq!(a.width(), expected)
+        }
+        assert_eq!(b.width(), 260.);
+    }
+}
+
+pub(super) struct Terminal {
+    pub client: Client,
+    pub port: u64,
+    pub path: String,
+    pub powershell: bool,
+}
+fn command_value(name: &str, value: &str, powershell: bool) -> String {
+    if powershell {
+        format!("$env:{name} = '{}'", value.replace('\'', "''"))
+    } else {
+        format!("export {name}='{}'", value.replace('\'', "'\"'\"'"))
+    }
+}
+impl Render for Terminal {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = Colors::new(w);
+        let proxy = format!("http://127.0.0.1:{}", self.port);
+        let command = [
+            ("http_proxy", &proxy),
+            ("https_proxy", &proxy),
+            ("CURL_CA_BUNDLE", &self.path),
+            ("REQUESTS_CA_BUNDLE", &self.path),
+            ("NODE_EXTRA_CA_CERTS", &self.path),
+        ]
+        .map(|(k, v)| command_value(k, v, self.powershell))
+        .join("\n");
+        let view = cx.weak_entity();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().w(px(204.)).child("Shell"))
+                    .child(
+                        Button::new("shell")
+                            .small()
+                            .flex_1()
+                            .label(if self.powershell {
+                                "PowerShell"
+                            } else {
+                                "Bash / Zsh"
+                            })
+                            .dropdown_menu(move |mut m, _, _| {
+                                for name in ["Bash / Zsh", "PowerShell"] {
+                                    let view = view.clone();
+                                    m = m.item(PopupMenuItem::new(name).on_click(
+                                        move |_, _, cx| {
+                                            let _ = view.update(cx, |v, cx| {
+                                                v.powershell = name == "PowerShell";
+                                                cx.notify()
+                                            });
+                                        },
+                                    ))
+                                }
+                                m
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().w(px(204.)).child(tr("命令")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(CODE)
+                            .border_1()
+                            .border_color(c.line)
+                            .rounded(px(5.))
+                            .p(px(6.))
+                            .id("command")
+                            .h(px(92.))
+                            .overflow_scroll()
+                            .child(command.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_color(c.muted)
+                    .child(tr("在专用终端运行。关闭该终端即可清除这些环境变量。")),
+            )
+            .child(
+                Button::new("launch")
+                    .small()
+                    .label(tr("打开代理终端"))
+                    .on_click(cx.listener(|v, _, _, _| {
+                        v.client
+                            .send(json!({"type":"proxy_terminal","port":v.port}))
+                    })),
+            )
+            .child(
+                Button::new("copy-command")
+                    .small()
+                    .label(tr("复制命令"))
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
+                    }),
+            )
+    }
+}
