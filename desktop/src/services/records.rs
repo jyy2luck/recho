@@ -100,9 +100,6 @@ pub(super) enum WorkspaceAction {
     SaveDocumentation {
         source: String,
     },
-    RenderDocumentation {
-        source: String,
-    },
     PreviewScript {
         text: String,
         target: String,
@@ -573,9 +570,6 @@ pub(super) async fn workspace(
         }
         WorkspaceAction::CopyScript { draft } => {
             Ok(json!({"text":composer::script_share::encode(&draft)?}))
-        }
-        WorkspaceAction::RenderDocumentation { source } => {
-            Ok(json!({"html": super::rule_workspace::markdown_preview_html(&source)}))
         }
         WorkspaceAction::SaveResponse { .. }
         | WorkspaceAction::SaveScript { .. }

@@ -1684,7 +1684,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .add_fonts(vec![
                     Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Regular.ttf")),
                     Cow::Borrowed(include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
-                    Cow::Borrowed(include_bytes!("../assets/fonts/MaterialIcons-Regular.ttf")),
+                    Cow::Borrowed(include_bytes!("../assets/fonts/RechoIcons.ttf")),
                 ])
                 .expect("Recho fonts");
             cx.on_window_closed(|cx, _| {

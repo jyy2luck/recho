@@ -60,9 +60,6 @@ pub(super) enum CollectionAction {
         format: String,
         url: Option<String>,
     },
-    PreviewDescription {
-        source: String,
-    },
     Rename {
         id: String,
         name: String,
@@ -117,9 +114,6 @@ pub(super) async fn collection_action(
     engine: &DesktopEngine,
     action: CollectionAction,
 ) -> Result<Value, String> {
-    if let CollectionAction::PreviewDescription { source } = &action {
-        return Ok(json!({"html":super::rule_workspace::markdown_preview_html(source)}));
-    }
     let response = engine.request("GET", WORKSPACE, Value::Null).await?;
     let previous = &response["document"];
     let mut document = previous.clone();
@@ -227,7 +221,6 @@ pub(super) async fn collection_action(
                 json!({"collectionId":id,"request":request}),
             )
         }
-        CollectionAction::PreviewDescription { .. } => unreachable!(),
         CollectionAction::Rename { id, name } => (
             "collection_api_update",
             json!({"id":id,"request":{"name":name.trim()}}),
