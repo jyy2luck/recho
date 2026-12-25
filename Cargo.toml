@@ -4,8 +4,11 @@ default-members = ["desktop"]
 resolver = "2"
 
 [workspace.package]
-rust-version = "1.95"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
+
+[profile.dev]
+debug = 0
 
 [profile.release]
 opt-level = "s"

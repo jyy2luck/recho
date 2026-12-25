@@ -17,6 +17,7 @@ struct Session {
     directory: PathBuf,
     commands: mpsc::Sender<Command>,
     events: Events,
+    updates: Option<mpsc::UnboundedSender<HostCommand>>,
     sequence: Cell<u64>,
     workspace: RefCell<Result<RuleWorkspace, String>>,
     presets: RefCell<SearchPresets>,
@@ -72,6 +73,8 @@ impl Client {
                 let _ = sender.send(event);
             })?;
         let session = Session {
+            updates: (!loopback)
+                .then(|| updates::start(events.clone(), commands.clone(), theme.update_source)),
             commands,
             events,
             sequence: Cell::new(0),
@@ -277,8 +280,18 @@ impl Session {
             WindowResize { width, height } => {
                 publish(json!({"type":"window_resize","width":width,"height":height}))
             }
+            RequestRestart => publish(json!({"type":"restart_requested"})),
             ResetApp => publish(json!({"type":"reset_requested"})),
-            _ => Err("此操作在当前构建中不可用".into()),
+            CheckUpdate { .. }
+            | DownloadUpdate
+            | WindowClose {
+                install_update: true,
+            } => self
+                .updates
+                .as_ref()
+                .ok_or("隔离模式无法更新")?
+                .send(cmd)
+                .map_err(|e| e.to_string()),
         }
     }
 }

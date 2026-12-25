@@ -545,6 +545,7 @@ pub(super) enum Message {
     Closed,
 }
 
+#[cfg(test)]
 pub(super) fn start(
     directory: PathBuf,
     port: Option<u16>,
@@ -1802,7 +1803,7 @@ fn body_preview(
     offset: usize,
     encoded: bool,
 ) -> BodyPreview {
-    // Keep large bodies out of a single WebView IPC message.
+    // Bound the size of each body preview sent to the UI.
     let max_text = if expanded {
         8 * 1024 * 1024
     } else {

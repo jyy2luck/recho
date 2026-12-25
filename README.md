@@ -1,6 +1,6 @@
 # Recho
 
-Recho 是面向 Windows 和 macOS 的桌面抓包、流量调试和 API 测试工具。工作台通过系统 WebView 运行，Rust 代理引擎在应用内处理流量。
+Recho 是面向 Windows 和 macOS 的桌面抓包、流量调试和 API 测试工具。原生工作台和 Rust 代理引擎在同一进程内运行。
 
 ## 功能
 
@@ -24,7 +24,7 @@ Recho 是面向 Windows 和 macOS 的桌面抓包、流量调试和 API 测试�
 
 ## 从源码构建
 
-需要 Rust 1.95 或更新版本以及平台 C/C++ 编译工具。Windows 运行时需要 WebView2 Runtime，macOS 使用系统 WKWebView。
+需要 Rust 1.100 或更新版本以及平台 C/C++ 编译工具。
 
 在 macOS 上运行以下命令。
 
@@ -42,7 +42,7 @@ open app/build/release/recho.app
 
 也可用 `cargo run --locked -p recho` 启动调试版。构建产物位于 `app/build/`。
 
-默认数据目录在 Windows 上是 `%LOCALAPPDATA%\recho`，在 macOS 上是 `~/Library/Application Support/recho`。可用 `RECHO_DATA_DIR` 指定其他绝对路径，例如此前的 `recho-webview` 工作区。`RECHO_PROXY_PORT` 可指定端口，设置为 `0` 时由系统分配。
+默认数据目录在 Windows 上是 `%LOCALAPPDATA%\recho`，在 macOS 上是 `~/Library/Application Support/recho`。可用 `RECHO_DATA_DIR` 指定其他绝对路径。`RECHO_PROXY_PORT` 可指定端口，设置为 `0` 时由系统分配。
 
 ## API 请求变量
 

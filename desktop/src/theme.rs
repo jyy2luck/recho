@@ -1,4 +1,4 @@
-use crate::webview::Source;
+use crate::services::Source;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 

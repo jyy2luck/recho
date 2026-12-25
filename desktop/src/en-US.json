@@ -750,7 +750,6 @@
   "服务反射": "Server reflection",
   "调用已结束": "Call ended",
   "规范已保存": "Schema saved",
-  "请求编辑内容超过 WebView 单次传输上限": "Request exceeds the WebView transfer limit",
   "校验并保存": "Validate and save",
   "规范": "Schema",
   "源码": "Source",

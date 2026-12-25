@@ -10,8 +10,6 @@ mod files;
 mod library_ui;
 #[cfg(any(windows, target_os = "macos"))]
 mod mcp_ui;
-#[cfg(all(target_os = "macos", feature = "webview"))]
-mod native_menu;
 #[cfg(any(windows, target_os = "macos"))]
 mod platform;
 #[cfg(any(windows, target_os = "macos"))]
@@ -19,13 +17,11 @@ mod rules_ui;
 #[cfg(any(windows, target_os = "macos"))]
 mod search_presets;
 #[cfg(any(windows, target_os = "macos"))]
+mod services;
+#[cfg(any(windows, target_os = "macos"))]
 mod sharing;
 #[cfg(any(windows, target_os = "macos"))]
 mod theme;
-#[cfg(all(windows, feature = "webview"))]
-mod title_bar;
-#[cfg(any(windows, target_os = "macos"))]
-mod webview;
 #[cfg(any(windows, target_os = "macos"))]
 mod workbench;
 
@@ -63,14 +59,7 @@ pub fn options() -> Result<(PathBuf, Option<u16>), String> {
     Ok((directory, port))
 }
 
-#[cfg(all(feature = "webview", any(windows, target_os = "macos")))]
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    if webview::apply_pending_update()? {
-        return Ok(());
-    }
-    let (directory, port) = options()?;
-    webview::run(directory, port)
-}
-
-#[cfg(feature = "native-ui")]
-pub use webview::native::{Client, reset};
+pub use services::{
+    apply_pending_update,
+    native::{Client, reset},
+};

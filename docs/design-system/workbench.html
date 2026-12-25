@@ -771,7 +771,7 @@ body {
   <main id="split-layout" aria-label="工作台"><section class="work-pane" data-pane="0"><header class="pane-head" hidden></header><div id="pane-content-0" class="pane-content" role="region"></div></section><div class="split-divider" role="separator" tabindex="0" aria-label="调整分屏宽度" aria-controls="pane-content-0" aria-orientation="vertical" aria-valuemin="38" aria-valuemax="66" aria-valuenow="56" aria-valuetext="左侧占 56%"></div><section class="work-pane" data-pane="1"><header class="pane-head" hidden></header><div id="pane-content-1" class="pane-content" role="region"></div></section></main>
 </div>
 <footer class="status" aria-label="工作台状态"></footer>
-<dialog id="shell-dialog" aria-labelledby="dialog-title"></dialog><div id="tab-menu" class="popover" role="menu" aria-label="标签操作" hidden></div><div id="notice" role="status" hidden></div><script src="../../desktop/src/webview/tab_layout.js"></script><script>
+<dialog id="shell-dialog" aria-labelledby="dialog-title"></dialog><div id="tab-menu" class="popover" role="menu" aria-label="标签操作" hidden></div><div id="notice" role="status" hidden></div><script src="tab_layout.js"></script><script>
 
 const icon = (name, small = false) => `<i class="ico${small ? " small" : ""}" aria-hidden="true">${name}</i>`;
 const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({

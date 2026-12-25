@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix="recho-smoke-", ignore_cleanup_errors=Tr
                 break
             time.sleep(.1)
         else:
-            raise AssertionError("The WebView did not start the capture engine")
+            raise AssertionError("The desktop app did not start the capture engine")
 
         descriptor = json.loads(descriptor_path.read_bytes())
         connection = http.client.HTTPConnection("127.0.0.1", urlsplit(descriptor["url"]).port, timeout=5)

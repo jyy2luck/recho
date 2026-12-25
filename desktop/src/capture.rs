@@ -1715,13 +1715,28 @@ mod tests {
 
     #[test]
     fn context_menu_follows_the_desktop_order() {
-        let original = include_str!("../../desktop/src/webview/captures.html");
-        let keys: Vec<_> = original
-            .split("data-capture-action=\"")
-            .skip(1)
-            .map(|s| s.split('"').next().unwrap())
-            .collect();
-        assert_eq!(keys, MENU.iter().map(|item| item.0).collect::<Vec<_>>());
+        let keys = [
+            "edit_resend",
+            "repeat",
+            "view-url",
+            "copy_url",
+            "copy_curl",
+            "export_har",
+            "create-file-rule",
+            "add-rewrite",
+            "add-breakpoint",
+            "add-script",
+            "add-mirror",
+            "add-gateway",
+            "bookmark",
+            "add_compare",
+            "compare",
+            "hide",
+        ];
+        assert_eq!(
+            keys.as_slice(),
+            MENU.iter().map(|item| item.0).collect::<Vec<_>>()
+        );
         assert_eq!(COLS.len(), 30);
     }
 

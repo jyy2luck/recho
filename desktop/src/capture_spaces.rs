@@ -6,9 +6,6 @@ use std::{
     path::PathBuf,
 };
 
-pub(super) const LIVE_CAPTURE_LIMITS: [usize; 6] = [500, 1000, 1500, 2000, 2500, 3000];
-pub(super) const CAPTURE_ARCHIVE_INTERVALS: [u64; 5] = [5, 10, 20, 30, 60];
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Space {

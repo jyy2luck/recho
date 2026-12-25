@@ -1,4 +1,4 @@
-"""Isolated WebView smoke and app-process Release memory sample; requires macOS UI access."""
+"""Isolated Desktop smoke and app-process Release memory sample; requires macOS UI access."""
 import argparse
 import ctypes
 import gzip
@@ -19,7 +19,7 @@ import urllib.request
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--executable", type=Path, default=Path("app/build/release/recho.app/Contents/MacOS/recho"))
-parser.add_argument("--evidence-dir", type=Path, default=Path("research/evidence/webview-macos"))
+parser.add_argument("--evidence-dir", type=Path, default=Path("research/evidence/desktop-macos"))
 args = parser.parse_args()
 root = Path(__file__).resolve().parent.parent
 evidence = args.evidence_dir.resolve()
@@ -224,8 +224,8 @@ try:
     report["capture_controls"] = {"incognito_by_default": True, "auto_and_incognito_modes": True}
     print("Capture mode and settings controls passed", flush=True)
 
-    text = ("webview-start\n" + ("abcdefghijklmnopqrstuvwxyz0123456789" * 2 + "\n") * 1100 + "中文正文\nwebview-tail-END\n").encode()
-    phase = "webview_interaction"
+    text = ("desktop-start\n" + ("abcdefghijklmnopqrstuvwxyz0123456789" * 2 + "\n") * 1100 + "中文正文\ndesktop-tail-END\n").encode()
+    phase = "desktop_interaction"
     path = "/plain?item=first&item=second&decoded=a+b"
     proxy(path, text, {"Cookie": "session=test==; theme=dark"})
     url = f"http://127.0.0.1:{origin.server_port}{path}"
@@ -251,7 +251,7 @@ try:
     screenshot("request-headers")
     ui("click-text", "总览")
     ui("press", "加载更多正文")
-    wait_for(lambda: "webview-tail-END" in tree())
+    wait_for(lambda: "desktop-tail-END" in tree())
     ui("hover-text", "响应体", 60)
     ui("scroll", -10000)
     screenshot("plain-tail")
@@ -318,7 +318,7 @@ try:
     column_preferences = data / "desktop-capture-columns.json"
     wait_for(lambda: column_preferences.exists() and "request:content-type" in column_preferences.read_text())
     assert "path" in json.loads(column_preferences.read_text())["visible"]
-    phase = "webview_interaction"
+    phase = "desktop_interaction"
     ui("click-text", "JSON")
     wait_for(lambda: "共 0 项" in tree())
     ui("click-text", "All")
@@ -354,8 +354,8 @@ try:
     ui("key", 7, "ctrl")
     wait_for(lambda: not api("/state")["sessions"])
     assert history_count() == 3
-    report["webview"] = {"plain_and_gzip_decoded_bytes": len(text), "binary_bytes": len(binary), "exact_copy": True, "request_body_and_headers": True, "expanded_text_and_hex_tail": True, "quick_filters": True, "pause_resume": True, "archive_preserves_live_and_deduplicates": True, "clear_discards_unarchived_and_preserves_history": True}
-    print("WebView capture, copy, pause/resume, archive and clear passed", flush=True)
+    report["desktop"] = {"plain_and_gzip_decoded_bytes": len(text), "binary_bytes": len(binary), "exact_copy": True, "request_body_and_headers": True, "expanded_text_and_hex_tail": True, "quick_filters": True, "pause_resume": True, "archive_preserves_live_and_deduplicates": True, "clear_discards_unarchived_and_preserves_history": True}
+    print("Desktop capture, copy, pause/resume, archive and clear passed", flush=True)
 
     payload = ("p" * 400 + "\n") * 160
     payload = payload.encode()
@@ -376,7 +376,7 @@ try:
     target = f"http://127.0.0.1:{origin.server_port}/load/35"
     wait_for(lambda: within("抓包详情", target))
     screenshot("keyboard-scrolled")
-    report["webview"]["keyboard_detail_and_cross_viewport"] = True
+    report["desktop"]["keyboard_detail_and_cross_viewport"] = True
     ui("click-text", "新建标签")
     wait_for(lambda: window_contains("新建临时捕获"))
     ui("click-text", "新建临时捕获")
@@ -397,10 +397,10 @@ try:
     ui("key", 118)  # F4 opens persisted history, including the previously cleared rows.
     wait_for(lambda: "第 1 页" in tree())
     wait_for(lambda: window_contains('"/plain"', '"text/plain"'))
-    report["webview"]["capture_column_options_and_type_icons"] = True
+    report["desktop"]["capture_column_options_and_type_icons"] = True
     assert any(row["url"] == url for row in api(f"/history?query=127.0.0.1:{origin.server_port}/plain"))
     assert not any(row["url"] == second for row in api(f"/history?query=127.0.0.1:{origin.server_port}/second-space"))
-    report["webview"]["independent_capture_tabs_and_history"] = True
+    report["desktop"]["independent_capture_tabs_and_history"] = True
     ui("click-text", "新建标签")
     ui("click-text", "新建 HTTP")
     wait_for(lambda: window_contains("授权", "发送"))

@@ -16,6 +16,7 @@ pub(crate) struct Settings {
     folded: [bool; 4],
     settings_scroll: ScrollHandle,
     status: Value,
+    pub(crate) update: Value,
     theme: Value,
     directory: String,
     isolated: bool,
@@ -188,6 +189,7 @@ impl Settings {
             folded: [false; 4],
             settings_scroll: ScrollHandle::new(),
             status: Value::Null,
+            update: Value::Null,
             theme: Value::Null,
             directory: String::new(),
             isolated: true,
@@ -350,6 +352,10 @@ impl Settings {
                 if let Some(path) = msg["directory"].as_str() {
                     self.directory = path.into();
                 }
+            }
+            "update_status" => self.update = msg.clone(),
+            "close_failed" if self.update["state"] == "installing" => {
+                self.update = json!({"state":"error","message":msg["message"]})
             }
             "theme" => self.theme = msg["theme"].clone(),
             "status" => {
@@ -626,6 +632,10 @@ impl Settings {
         let mut theme = self.theme.clone();
         theme[key] = json!(value);
         self.client.send(json!({"type":"theme","theme":theme}));
+        if key == "update_source" && !self.isolated {
+            self.client
+                .send(json!({"type":"check_update","source":value}));
+        }
         cx.notify();
     }
     fn appearance(&self, cx: &Context<Self>) -> Div {
@@ -697,7 +707,8 @@ impl Settings {
                     .map(|(id, text)| (id.to_string(), tr(text).into()))
                     .collect(),
                 if key == "request_layout" { 90. } else { 125. },
-                self.theme.is_null(),
+                self.theme.is_null()
+                    || (key == "update_source" && (self.isolated || self.update_busy())),
                 cx,
                 move |s, v, _, cx| s.set_theme(key, v, cx),
             ))
@@ -883,7 +894,7 @@ impl Settings {
     }
     fn about(&self, cx: &Context<Self>) -> Div {
         stack()
-            .child(row().child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Png,include_bytes!("../../desktop/assets/icons/recho.png").to_vec()))).size(px(48.)))
+            .child(row().child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Png,include_bytes!("../assets/icons/recho.png").to_vec()))).size(px(48.)))
                .child(format!("recho  {}  ·  {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH)))
             .child(
                 row()
@@ -919,7 +930,7 @@ impl Settings {
                                         .max_h(px(380.))
                                         .overflow_y_scroll()
                                         .child(include_str!(
-                                            "../../desktop/assets/fonts/Geist-OFL.txt"
+                                            "../assets/fonts/Geist-OFL.txt"
                                         )),
                                 )
                             });
@@ -927,6 +938,63 @@ impl Settings {
                     ),
             )
     }
+    fn update_busy(&self) -> bool {
+        matches!(
+            string(&self.update["state"]),
+            "checking" | "downloading" | "installing"
+        )
+    }
+
+    fn update_view(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let state = string(&self.update["state"]);
+        let version = string(&self.update["version"]);
+        let (label, message) = match state {
+            "available" => ("下载更新", json!({"type":"download_update"})),
+            "ready" => ("重启并更新", json!({"type":"request_restart"})),
+            _ => (
+                "检查更新",
+                json!({"type":"check_update","source":self.theme["update_source"]}),
+            ),
+        };
+        let status = match state {
+            "checking" => tr("正在检查更新…").into(),
+            "available" => tr("发现新版本 {0}").replace("{0}", version),
+            "current" => tr("已是最新版本").into(),
+            "ready" => tr("版本 {0} 已下载，可以重启更新").replace("{0}", version),
+            "installing" => tr("正在准备重启…").into(),
+            "downloading" => match self.update["total"].as_u64() {
+                Some(total) if total > 0 => tr("正在下载更新… {0}%").replace(
+                    "{0}",
+                    &(self.update["received"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .saturating_mul(100)
+                        / total)
+                        .min(100)
+                        .to_string(),
+                ),
+                _ => tr("正在下载更新…").into(),
+            },
+            "error" => format!("{} · {}", tr("更新失败"), string(&self.update["message"])),
+            _ => String::new(),
+        };
+        let notes = string(&self.update["notes"]);
+        stack()
+            .child(
+                row()
+                    .child(
+                        self.send(label, message, cx)
+                            .disabled(self.isolated || self.update_busy()),
+                    )
+                    .child(
+                        div()
+                            .text_color(if state == "error" { c.bad } else { c.muted })
+                            .child(status),
+                    ),
+            )
+            .when(!notes.is_empty(), |el| el.child(notes.to_string()))
+    }
+
     fn settings(&self, c: Colors, cx: &Context<Self>) -> Div {
         let mut panel = stack().gap(px(0.));
         for (name, body) in [
@@ -963,7 +1031,7 @@ impl Settings {
                         &[("github", "官方源"), ("gitee", "国内镜像")],
                         cx,
                     ))
-                    .child(hint("GPUI 预览版暂不支持自动更新。", c)),
+                    .child(self.update_view(c, cx)),
             ),
             ("关于", self.about(cx)),
         ] {

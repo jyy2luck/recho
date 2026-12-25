@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext, runInThisContext } from "node:vm";
 
-const tabLayoutSource = readFileSync(new URL("../desktop/src/webview/tab_layout.js", import.meta.url), "utf8");
+const tabLayoutSource = readFileSync(new URL("../docs/design-system/tab_layout.js", import.meta.url), "utf8");
 const createTabLayout = runInThisContext(`${tabLayoutSource}\ncreateTabLayout;`);
 
 test("creating a rule puts it to the right and keeps its capture visible", () => {

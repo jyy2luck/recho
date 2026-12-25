@@ -24,7 +24,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> app/build"
-      - name: Check WebView and translations
+      - name: Check release scripts and tab layout
         run: node --test scripts/*.test.mjs
       - name: Check macOS
         if: runner.os == 'macOS'

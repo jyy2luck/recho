@@ -7,18 +7,18 @@
 
 [迁移规格](005-gpui-fast/spec.md) · [实施计划](005-gpui-fast/plan.md) · [任务与场景索引](005-gpui-fast/tasks.md)
 
-分支 `refactor/gpui-fast` 的目标是将下列所有工作流迁移到原生界面。历史、统一规则、脚本及 [Recho 设计标准](../docs/design-system/README.md) 的约束继续生效。原版保留为可执行的对照基准。每轮验收按 [对照记录](005-gpui-fast/comparison.md) 更新，缺失或未验证项不能计为通过。
+分支 `refactor/gpui-fast` 的目标是将下列所有工作流迁移到原生界面。历史、统一规则、脚本及 [Recho 设计标准](../docs/design-system/README.md) 的约束继续生效。原版以历史提交和既有发行包作为对照基准。每轮验收按 [对照记录](005-gpui-fast/comparison.md) 更新，缺失或未验证项不能计为通过。
 
 - 桌面程序共享 `recho-engine` 和 `recho_desktop` 的业务实现。一次会话只启动一个引擎，复用命令校验、文件对话框、配置及错误处理，关闭时先恢复系统代理、保存记录，失败时保留窗口供重试。
 - 原生界面使用 GPUI Kit 组件、GPUI Fast 布局及渲染，在 Windows 和 macOS 分别使用 Direct3D 11 和 Metal。原生二进制中不引入系统 WebView、HTML 或 JavaScript 界面。保持现有用户数据格式、命令行、平台快捷键及设计语言。
 - 在相同平台、缩放、语言、主题和窗口尺寸下，使用独立数据目录及相同的可重复输入依次运行两版。对照初始状态、鼠标、键盘、拖动、焦点、菜单、弹窗、失效状态、取消、并发冲突与重启恢复。核对结果数据和截图，记录平台、测试方法及尚未覆盖的路径。涉及信任、系统代理与清除数据的验证需要隔离环境。
 
-## 原版桌面工作台
+## 桌面工作台
 
-Windows 使用 WebView2，macOS 使用 WKWebView。应用直接启动系统 WebView 工作台，并在同一进程中运行 Rust 引擎。`--egui` 入口及 egui、eframe、wgpu 构建依赖已移除。
+根工作区的 `recho` 是唯一桌面入口，开发、测试和发行使用同一份源码。
 
 - 工作台提供实时抓包、详情和历史、请求编辑、规则、证书和 MCP 配置。导入导出、保存正文及选择证书目录使用系统文件对话框。MCP 可以读写集合、环境和 HTTP 草稿。
-- 默认数据目录为 Windows 的 `%LOCALAPPDATA%\recho` 和 macOS 的 `~/Library/Application Support/recho`。可用绝对路径 `RECHO_DATA_DIR` 打开保存在 `recho-webview` 等目录中的工作区。`RECHO_PROXY_PORT` 可覆盖监听端口。
+- 默认数据目录为 Windows 的 `%LOCALAPPDATA%\recho` 和 macOS 的 `~/Library/Application Support/recho`。可用绝对路径 `RECHO_DATA_DIR` 打开其他目录中的工作区。`RECHO_PROXY_PORT` 可覆盖监听端口。
 
 ### 当前版本验收
 
@@ -206,4 +206,4 @@ MCP 的 `history_get_by_id` 按历史日期和 ID 查询详情。旧记录仍可
 
 ### 工作台启动验收
 
-按 WebView 加载顺序合并所有脚本并检查语法。Windows 预览包使用独立数据目录冷启动，确认调试标签、抓包侧栏正常显示，抓包引擎进入运行状态。
+运行工作区测试并检查桌面构建依赖。Windows 预览包使用独立数据目录冷启动，确认调试标签、抓包侧栏正常显示，抓包引擎进入运行状态。

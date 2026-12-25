@@ -146,7 +146,7 @@ impl PreparedUpdate {
     }
 }
 
-pub(crate) fn apply_pending_update() -> io::Result<bool> {
+pub fn apply_pending_update() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
     if args.next().as_deref() != Some(OsStr::new(APPLY)) {
         #[cfg(windows)]
