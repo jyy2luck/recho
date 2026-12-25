@@ -125,6 +125,15 @@ async function splitAndReturn(prefix) {
     assert.deepEqual(await run('tabs.groups.map(g=>g.tabs)'),scene==='tab_drag_split'?[order.slice(0,-1),order.slice(-1)]:[order]);
     assert.equal(await run('tabs.groups[tabs.focused].active'),order.at(-1));
     await snap(scene);
+    if(scene==='tab_drag_split'){
+      for(const [x,text] of [[300,'http://left.test/a'],[946,'http://right.test/b']]){
+        for(const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,x,y:134,button:'left',clickCount:1});
+        await command('Input.insertText',{text});
+        await sleep(250);
+      }
+      assert.deepEqual(await run('records.entries().slice(-2).map(({url,title})=>[url,title])'),[['http://left.test/a','left.test'],['http://right.test/b','right.test']]);
+      await snap('split_urls');
+    }
   }
 }
 async function headers(){

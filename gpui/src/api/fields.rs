@@ -74,6 +74,26 @@ fn serialize_fields(fields: &Value, headers: bool) -> String {
         .join(if headers { "\r\n" } else { "&" })
 }
 
+fn request_host(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_else(|| tr("未命名").into())
+}
+
+fn update_request_name(draft: &mut Value, url: &Value) -> bool {
+    if draft["collectionEntryID"].is_string() || draft["name"] != request_host(text(&draft["url"]))
+    {
+        return false;
+    }
+    let next = request_host(text(url));
+    if draft["name"] == next {
+        return false;
+    }
+    draft["name"] = next.into();
+    true
+}
+
 pub(super) fn sync_headers(draft: &mut Value) {
     let source = text(&draft["headers"])
         .lines()
@@ -141,6 +161,12 @@ impl Api {
         }
     }
     pub(super) fn set(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
+        if key == "url"
+            && self.sheet.is_none()
+            && update_request_name(&mut self.edit().draft, &value)
+        {
+            self.fields().remove("name");
+        }
         let doc = self.data_mut();
         if key.starts_with('/') {
             let Some((path, last)) = key.rsplit_once('/') else {
@@ -647,6 +673,27 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::{serialize_fields, sync_headers, sync_params, sync_url};
+    #[test]
+    fn url_edits_only_rename_independent_default_titles() {
+        let mut draft = json!({"url":"http://old.test:3000/a","name":"old.test"});
+        assert!(super::update_request_name(
+            &mut draft,
+            &json!("https://new.test/path?key=1")
+        ));
+        assert_eq!(draft["name"], "new.test");
+        draft["name"] = json!("user title");
+        assert!(!super::update_request_name(
+            &mut draft,
+            &json!("https://other.test")
+        ));
+        draft["name"] = json!("old.test");
+        draft["collectionEntryID"] = json!("saved");
+        assert!(!super::update_request_name(
+            &mut draft,
+            &json!("https://other.test")
+        ));
+        assert_eq!(draft["name"], "old.test");
+    }
     #[test]
     fn header_rows_keep_duplicates_spacing_colons_and_disabled_values() {
         let mut draft = json!({"headers":"X-Tag:one\nX-Tag: two\r\n:path: /v1:2\r\n"});

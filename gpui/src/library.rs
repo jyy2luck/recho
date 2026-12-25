@@ -490,7 +490,7 @@ impl Render for Library {
                 choices.push((folder.into(), folder.into()));
             }
             toolbar = toolbar
-                .child(div().w(px(100.)).child(choice(
+                .child(div().w(px(116.)).child(choice(
                     "文件夹",
                     &self.folder,
                     choices,

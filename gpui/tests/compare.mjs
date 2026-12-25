@@ -13,7 +13,7 @@ const groups=[
   }],
   ['工作台标签','对两个独立请求和两份规则文档分别触发右键移动。两端都检查左右选中项、合并后的顺序和当前标签。请求另测实际跨栏拖放及取消。',{
     tab_hover:'未选中标签悬浮',request_split:'请求移到右侧',request_rejoined:'请求移回左侧',rule_split:'规则资源移到右侧',rule_rejoined:'规则资源移回左侧',
-    tab_drag_cancel:'拖至边缘后取消',tab_drag_split:'拖至右边缘分屏',tab_drag_return:'拖回左栏空白处合并'
+    tab_drag_cancel:'拖至边缘后取消',tab_drag_split:'拖至右边缘分屏',split_urls:'左右栏分别编辑请求地址',tab_drag_return:'拖回左栏空白处合并'
   }],
   ['右键菜单','核对触发对象、项目顺序、禁用态及子菜单。规则菜单额外检查打开移动目录与 Esc 取消，未执行删除。',{
     capture_context:'抓包行',column_context:'抓包表头',column_address:'地址分区与服务器端口',tab_context:'工作台标签',collection_context:'集合',request_context:'集合中的请求',environment_context:'环境',rule_context:'规则',rule_move:'规则移动目录与取消',resource_context:'规则资源',script_context:'脚本'
@@ -35,7 +35,7 @@ const groups=[
   }],
 ];
 const rows=groups.flatMap(([section,notes,items])=>Object.entries(items).map(([key,label])=>({section,notes,key,label})));
-assert.equal(new Set(rows.map(r=>r.key)).size,92);
+assert.equal(new Set(rows.map(r=>r.key)).size,93);
 const review=JSON.parse(await readFile(new URL('./review.json',import.meta.url),'utf8'));
 assert.deepEqual(Object.keys(review).sort(),rows.map(r=>r.key).sort());
 for (const row of rows) {

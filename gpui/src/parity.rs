@@ -429,6 +429,51 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     })
                     .unwrap();
                     cx.update(|w, cx| snapshot(name, w, cx)).unwrap();
+                    if name == "tab_drag_split" {
+                        for (side, x, url) in [
+                            (0, 300., "http://left.test/a"),
+                            (1, 946., "http://right.test/b"),
+                        ] {
+                            cx.update(|w, cx| click(w, cx, x, 134., MouseButton::Left))
+                                .unwrap();
+                            cx.background_executor()
+                                .timer(Duration::from_millis(130))
+                                .await;
+                            cx.update(|w, cx| {
+                                for ch in url.chars() {
+                                    assert!(w.dispatch_keystroke(
+                                        Keystroke {
+                                            key: ch.to_string(),
+                                            key_char: Some(ch.to_string()),
+                                            ..Default::default()
+                                        },
+                                        cx
+                                    ));
+                                }
+                            })
+                            .unwrap();
+                            cx.background_executor()
+                                .timer(Duration::from_millis(300))
+                                .await;
+                            view.update_in(cx, |v, _, cx| {
+                                assert_eq!(v.tabs.side, side);
+                                let tab = v.document(v.tabs.selected[side].unwrap(), cx).unwrap();
+                                assert!(tab.detail.ends_with(url), "{}", tab.detail);
+                                assert_eq!(
+                                    tab.label,
+                                    if side == 0 { "left.test" } else { "right.test" }
+                                );
+                                assert!(
+                                    v.document(v.tabs.selected[0].unwrap(), cx)
+                                        .unwrap()
+                                        .detail
+                                        .ends_with("http://left.test/a")
+                                );
+                            })
+                            .unwrap();
+                        }
+                        cx.update(|w, cx| snapshot("split_urls", w, cx)).unwrap();
+                    }
                 }
             }
             if split {
