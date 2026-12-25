@@ -32,4 +32,4 @@ cargo +1.100.1 run --locked --manifest-path gpui/Cargo.toml --target-dir app/bui
 node gpui/tests/compare.mjs
 ```
 
-打开 `app/build/parity/index.html` 查看 88 组图片与逐项验收记录。左右方向键切换，可切为上下排列，点击图片查看原尺寸。截图是本机测试产物，未纳入 Git。请结合[对照记录](../specs/005-gpui-fast/comparison.md)理解验证范围。
+打开 `app/build/parity/index.html` 查看 91 组图片与逐项验收记录。左右方向键切换，可切为上下排列，点击图片查看原尺寸。截图是本机测试产物，未纳入 Git。请结合[对照记录](../specs/005-gpui-fast/comparison.md)理解验证范围。
