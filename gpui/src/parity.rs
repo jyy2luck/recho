@@ -92,6 +92,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 .save(dest.join(format!("{scene}.png")))
                 .unwrap();
         };
+        let cases: Value = serde_json::from_str(include_str!("../tests/toolbox.json")).unwrap();
         let mut order = vec![];
         for page in [
             "first-https",
@@ -579,43 +580,77 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     .unwrap();
                 }
             }
-            if page == "toolbox_base64" {
-                cx.update(|w, cx| {
-                    for c in "Recho".chars() {
-                        assert!(w.dispatch_keystroke(
-                            Keystroke {
-                                key: c.to_string(),
-                                key_char: Some(c.to_string()),
-                                ..Default::default()
-                            },
-                            cx
-                        ));
+            if let Some(kind) = page.strip_prefix("toolbox_")
+                && let Some(case) = cases.get(kind)
+            {
+                for state in ["result", "error"] {
+                    let invalid = state == "error";
+                    if invalid && !matches!(kind, "image" | "color") {
+                        break;
                     }
-                })
-                .unwrap();
-                cx.background_executor()
-                    .timer(Duration::from_millis(180))
-                    .await;
-                cx.update(|w, cx| click(w, cx, 444., 445., MouseButton::Left))
+                    let input = if invalid {
+                        "invalid!"
+                    } else {
+                        case[0].as_str().unwrap()
+                    };
+                    cx.update(|w, cx| {
+                        if matches!(kind, "color" | "image") {
+                            let y = match (kind, invalid) {
+                                ("color", _) => 421.,
+                                (_, true) => 385.,
+                                _ => 406.,
+                            };
+                            click(w, cx, 780., y, MouseButton::Left);
+                            w.dispatch_keystroke(Keystroke::parse("ctrl-a").unwrap(), cx);
+                        }
+                        for c in input.chars() {
+                            assert!(
+                                w.dispatch_keystroke(
+                                    Keystroke {
+                                        key: c.to_string(),
+                                        key_char: Some(c.to_string()),
+                                        ..Default::default()
+                                    },
+                                    cx
+                                ),
+                                "{kind} {c}"
+                            );
+                        }
+                    })
                     .unwrap();
-                cx.background_executor()
-                    .timer(Duration::from_millis(270))
-                    .await;
-                cx.update(|w, cx| {
-                    w.refresh();
-                    w.draw(cx).clear(cx);
-                    w.render_to_image()
-                        .unwrap()
-                        .save(dest.join("toolbox_base64_result.png"))
-                        .unwrap();
-                    view.upgrade()
-                        .unwrap()
-                        .read(cx)
-                        .settings
-                        .read(cx)
-                        .check_base64(cx);
-                })
-                .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(180))
+                        .await;
+                    cx.update(|w, cx| {
+                        let (x, y) = match kind {
+                            "color" if !invalid => {
+                                w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+                                return;
+                            }
+                            "color" => (780., 467.),
+                            "image" if invalid => (540., 455.),
+                            "image" => (540., 485.),
+                            "qr" => (460., 485.),
+                            "jwt" => (444., 430.),
+                            _ => (444., 450.),
+                        };
+                        click(w, cx, x, y, MouseButton::Left)
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(350))
+                        .await;
+                    cx.update(|w, cx| {
+                        snapshot(&format!("{page}_{state}"), w, cx);
+                        view.upgrade()
+                            .unwrap()
+                            .read(cx)
+                            .settings
+                            .read(cx)
+                            .check_tool(input, &case[1], cx);
+                    })
+                    .unwrap();
+                }
             }
             let menus: &[(&str, f32, f32)] = match page {
                 "live" => &[("tab_context", 95., 54.), ("column_context", 348., 267.)],

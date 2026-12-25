@@ -31,11 +31,11 @@ const groups=[
     settings:'设置',mcp:'MCP',tokens:'访问令牌',about:'关于'
   }],
   ['工具箱','逐项核对输入框、下拉选项、工具按钮与弹窗布局。',{
-    toolbox_base64:'Base64',toolbox_base64_result:'Base64 初始焦点与编码',toolbox_url:'URL',toolbox_jwt:'JWT',toolbox_json_escape:'JSON 转义',toolbox_unicode:'Unicode',toolbox_hash:'Hash',toolbox_hmac:'HMAC',toolbox_aes:'AES',toolbox_json:'JSON',toolbox_xml:'XML',toolbox_hex:'Hex',toolbox_image:'图片',toolbox_color:'色彩',toolbox_timestamp:'时间戳',toolbox_uuid:'UUID',toolbox_regex:'正则表达式',toolbox_qr:'二维码',toolbox_ip:'IP 查询'
+    toolbox_base64:'Base64',toolbox_base64_result:'Base64 初始焦点与编码',toolbox_url:'URL',toolbox_url_result:'URL 编码结果',toolbox_jwt:'JWT',toolbox_jwt_result:'JWT 解析结果',toolbox_json_escape:'JSON 转义',toolbox_json_escape_result:'JSON 转义结果',toolbox_unicode:'Unicode',toolbox_unicode_result:'Unicode 转义结果',toolbox_hash:'Hash',toolbox_hmac:'HMAC',toolbox_aes:'AES',toolbox_json:'JSON',toolbox_json_result:'JSON 格式化结果',toolbox_xml:'XML',toolbox_xml_result:'XML 格式化结果',toolbox_hex:'Hex',toolbox_hex_result:'Hex 字节视图',toolbox_image:'图片',toolbox_image_error:'图片输入错误',toolbox_image_result:'图片预览',toolbox_color:'色彩',toolbox_color_error:'色彩输入错误',toolbox_color_result:'色彩格式同步',toolbox_timestamp:'时间戳',toolbox_uuid:'UUID',toolbox_regex:'正则表达式',toolbox_qr:'二维码',toolbox_qr_result:'二维码生成',toolbox_ip:'IP 查询'
   }],
 ];
 const rows=groups.flatMap(([section,notes,items])=>Object.entries(items).map(([key,label])=>({section,notes,key,label})));
-assert.equal(new Set(rows.map(r=>r.key)).size,93);
+assert.equal(new Set(rows.map(r=>r.key)).size,105);
 const review=JSON.parse(await readFile(new URL('./review.json',import.meta.url),'utf8'));
 assert.deepEqual(Object.keys(review).sort(),rows.map(r=>r.key).sort());
 for (const row of rows) {

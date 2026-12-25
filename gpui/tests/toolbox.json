@@ -1,0 +1,53 @@
+{
+  "base64": [
+    "Recho",
+    "UmVjaG8="
+  ],
+  "url": [
+    "a/b?x=1&y=2",
+    "a%2Fb%3Fx%3D1%26y%3D2"
+  ],
+  "jwt": [
+    "e30.e30.",
+    "头部\n{}\n载荷\n{}\n签名（未验证）\n（空）"
+  ],
+  "json_escape": [
+    "a\"b\\c",
+    "a\\\"b\\\\c"
+  ],
+  "unicode": [
+    "中😀",
+    "\\u4e2d\\ud83d\\ude00"
+  ],
+  "json": [
+    "{\"id\":9007199254740993}",
+    "{\n  \"id\": 9007199254740993\n}"
+  ],
+  "xml": [
+    "<doc><item/></doc>",
+    "<doc>\n  <item/>\n</doc>"
+  ],
+  "hex": [
+    "52 65 63 68 6f",
+    "00000000  52 65 63 68 6f                                   Recho"
+  ],
+  "image": [
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAYElEQVR4nM3OMQ2AQADAwH7lMSIAFVhACYqYMIEIduZP6AloOp5rZYbtPKZ0JEZiJEZiJEZiJEZiJEZiJEZiJEZiJGYs+02JxEiMxEiMxEiMxEiMxEiMxEiMxEiMfw98vRyhBWnQAPNdAAAAAElFTkSuQmCC",
+    [
+      48,
+      32
+    ]
+  ],
+  "color": [
+    "#f00",
+    [
+      "#FF0000",
+      "rgb(255, 0, 0)",
+      "hsl(0, 100%, 50%)"
+    ]
+  ],
+  "qr": [
+    "Recho",
+    116
+  ]
+}

@@ -50,6 +50,7 @@ pub(super) fn ip_result(data: &Value) -> String {
     }
     lines.join("\n")
 }
+pub(super) const COLOR_FIELDS: [&str; 3] = ["HEX", "RGB", "HSL"];
 pub(super) fn parse_color(value: &str) -> Result<Hsla, String> {
     let err = tr("请输入 3 或 6 位 HEX、RGB 或 HSL 颜色。");
     let v = value.trim().to_ascii_lowercase();
@@ -60,18 +61,20 @@ pub(super) fn parse_color(value: &str) -> Result<Hsla, String> {
             .map_err(|_| err.into());
     }
     let (kind, body) = v.split_once('(').ok_or(err)?;
-    let parts = body
-        .strip_suffix(')')
-        .ok_or(err)?
-        .split(|c: char| c == ',' || c.is_ascii_whitespace())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>();
+    let body = body.strip_suffix(')').ok_or(err)?;
+    let parts: Vec<_> = if body.contains(',') {
+        body.split(',').map(str::trim).collect()
+    } else {
+        body.split_whitespace().collect()
+    };
     if parts.len() != 3 {
         return Err(err.into());
     }
     let number = |s: &str| {
-        s.parse::<f32>()
-            .ok()
+        s.chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '.' | '-' | '+'))
+            .then(|| s.parse::<f32>().ok())
+            .flatten()
             .filter(|n| n.is_finite())
             .ok_or(err.to_string())
     };
@@ -118,6 +121,78 @@ pub(super) fn color_values(color: Hsla) -> [String; 3] {
 
 const MAX_IMAGE: usize = 16 * 1024 * 1024;
 impl Tool {
+    pub(super) fn set_color(&mut self, color: Hsla, w: &mut Window, cx: &mut Context<Self>) {
+        let rgb: Rgba = color.into();
+        let byte = |x: f32| (x * 255.).round() / 255.;
+        let color: Hsla = Rgba {
+            r: byte(rgb.r),
+            g: byte(rgb.g),
+            b: byte(rgb.b),
+            a: 1.,
+        }
+        .into();
+        self.picker
+            .as_ref()
+            .unwrap()
+            .update(cx, |picker, cx| picker.set_value(color, w, cx));
+        for (key, text) in COLOR_FIELDS.into_iter().zip(color_values(color)) {
+            self.fields[key].update(cx, |s, cx| s.set_value(text, w, cx));
+        }
+        self.error.clear();
+        cx.notify();
+    }
+
+    pub(super) fn color_panel(&self, c: Colors, window: &Window, cx: &Context<Self>) -> Div {
+        let picker = self.picker.as_ref().unwrap();
+        let color = picker.read(cx).value().unwrap_or(c.surface);
+        let width = (window.viewport_size().width - px(60.)).min(px(572.)) * 0.65 - px(20.);
+        let swatch = gpui_kit::component::Icon::empty()
+            .w(width)
+            .h(px(14.))
+            .bg(color)
+            .border_1()
+            .border_color(c.muted);
+        stack()
+            .gap(px(6.))
+            .child(form_row(
+                "颜色",
+                div()
+                    .border_1()
+                    .border_color(c.line)
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .bg(c.surface)
+                    .p(px(5.))
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .hover(|el| el.border_color(c.focus))
+                    .child(
+                        ColorPicker::new(picker)
+                            .accessibility_label(tr("颜色"))
+                            .icon(swatch),
+                    ),
+            ))
+            .children(COLOR_FIELDS.map(|key| {
+                let label = format!("{}{key}", tr("复制 "));
+                row()
+                    .my(px(6.))
+                    .child(div().flex_1().min_w_0().child(self.field(key)))
+                    .child(
+                        Button::new(key)
+                            .small()
+                            .h(px(26.))
+                            .label(label.clone())
+                            .accessibility_label(label)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    s.fields[key].read(cx).value().to_string(),
+                                ));
+                            })),
+                    )
+            }))
+    }
+
     fn show_image(&mut self, bytes: Vec<u8>) -> Result<String, String> {
         if bytes.len() > MAX_IMAGE {
             return Err(tr("图片超过 16 MiB。").into());
@@ -151,8 +226,7 @@ impl Tool {
         if text.len() > 24 * 1024 * 1024 {
             return Err(tr("图片超过预览上限。").into());
         }
-        let data = text.split_once(',').map_or(text, |(_, s)| s);
-        self.show_image(decode(data)?)
+        self.show_image(image_bytes(text)?)
     }
     pub(super) fn load_file(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
@@ -201,6 +275,32 @@ impl Tool {
     }
 }
 
+fn image_bytes(text: &str) -> Result<Vec<u8>, String> {
+    let err = tr("请输入图片的 Base64 或 Data URL。");
+    let encoded = text.split_whitespace().collect::<String>();
+    let body = if let Some((prefix, data)) = encoded.split_once(',') {
+        let prefix = prefix.to_ascii_lowercase();
+        let mime = prefix
+            .strip_prefix("data:")
+            .and_then(|s| s.strip_suffix(";base64"))
+            .ok_or(err)?;
+        if mime.is_empty()
+            || !mime
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.+/-".contains(&c))
+        {
+            return Err(err.into());
+        }
+        data
+    } else {
+        &encoded
+    };
+    if body.is_empty() || body.contains(['-', '_']) {
+        return Err(err.into());
+    }
+    decode(body).map_err(|_| err.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{color_values, parse_color, qr_png};
@@ -211,6 +311,31 @@ mod tests {
             assert_eq!(color_values(parse_color(s).unwrap())[0], "#FF0000");
         }
         assert!(parse_color("#ffaa0099").is_err());
+        assert!(parse_color("rgb(1,,2,3)").is_err());
+        assert!(parse_color("rgb(1e2 0 0)").is_err());
+        assert_eq!(
+            color_values(parse_color("#4A74D7").unwrap()),
+            ["#4A74D7", "rgb(74, 116, 215)", "hsl(222, 64%, 57%)"]
+        );
+    }
+    #[test]
+    fn image_input_rejects_invalid_prefix_and_empty_data() {
+        for text in [
+            "AQI",
+            "data:image/png;base64, AQI=",
+            "DATA:image/x-icon;BASE64,AQI=",
+        ] {
+            assert_eq!(super::image_bytes(text).unwrap(), [1, 2]);
+        }
+        for text in [
+            "",
+            "foo,AQI=",
+            "data:image/png,AQI=",
+            "data:;base64,AQI=",
+            "AQI_",
+        ] {
+            assert!(super::image_bytes(text).is_err());
+        }
     }
     #[test]
     fn qr_quiet_zone_and_module_size() {

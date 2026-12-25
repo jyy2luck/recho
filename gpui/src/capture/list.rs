@@ -130,11 +130,10 @@ impl Capture {
             let weak = cx.weak_entity();
             let record = id.to_string();
             menu = menu.item(
-                crate::menu_item(tr(label), !allowed(key, row, &selected), None).on_click(
-                    move |_, w, cx| {
+                crate::chrome::capture_menu_item(tr(label), !allowed(key, row, &selected))
+                    .on_click(move |_, w, cx| {
                         let _ = weak.update(cx, |this, cx| this.perform(key, &record, w, cx));
-                    },
-                ),
+                    }),
             );
         }
         menu

@@ -28,7 +28,19 @@ pub(super) fn menu_item(
     disabled: bool,
     shortcut: Option<String>,
 ) -> PopupMenuItem {
-    let label = label.into();
+    menu_row(label.into(), disabled, shortcut, false)
+}
+
+pub(super) fn capture_menu_item(label: &'static str, disabled: bool) -> PopupMenuItem {
+    menu_row(label.into(), disabled, None, true)
+}
+
+fn menu_row(
+    label: SharedString,
+    disabled: bool,
+    shortcut: Option<String>,
+    capture: bool,
+) -> PopupMenuItem {
     let name = label.clone();
     PopupMenuItem::element(move |w, _| {
         let c = Colors::new(w);
@@ -36,9 +48,9 @@ pub(super) fn menu_item(
             .flex()
             .flex_1()
             .items_center()
-            .h(px(30.))
-            .pl(px(20.))
-            .pr(px(10.))
+            // PopupMenu already adds a 2px gap and 8px horizontal padding.
+            .h(px(if capture { 27. } else { 28. }))
+            .when(!capture, |el| el.pl(px(20.)).pr(px(10.)))
             .gap(px(12.))
             .opacity(if disabled { 0.5 } else { 1. })
             .child(div().flex_1().child(label.clone()))

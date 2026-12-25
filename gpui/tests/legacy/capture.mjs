@@ -211,15 +211,42 @@ async function extras(){
   await run("navigate('tools')");
   await sleep(180);
   const tools=await run("Array.from(document.querySelectorAll('#navigation-sidebar [data-toolbox]'),b=>b.dataset.toolbox)");
+  const cases=JSON.parse(await readFile(new URL('../toolbox.json',import.meta.url),'utf8'));
   for (const key of tools) {
     assert.match(key,/^[a-z0-9_]+$/);
     await snap("toolbox_"+key,"document.querySelector('#navigation-sidebar [data-toolbox="+key+"]')?.click()");
-    if(key==='base64'){
-      assert.equal(await run("document.activeElement === document.querySelector('dialog[open] .toolbox-dialog textarea')"),true);
-      await command('Input.insertText',{text:'Recho'});
-      await run("document.querySelector('dialog[open] .toolbox-dialog .workspace-toolbar button').click()");
-      await snap('toolbox_base64_result');
-      assert.equal(await run("document.querySelector('dialog[open] .toolbox-dialog textarea[readonly]').value"),'UmVjaG8=');
+    if(cases[key]){
+      const [text,expected]=cases[key];
+      const panel="document.querySelector('dialog[open] .workspace-editor')";
+      if(key==='color'){
+        await run(panel+".querySelector('input[type=text]').select()");
+        await command('Input.insertText',{text});
+        await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+        await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+        await snap('toolbox_color_result');
+        assert.deepEqual(await run("Array.from("+panel+".querySelectorAll('input[type=text]'),e=>e.value)"),expected);
+      }else{
+        if(key==='image')await run(panel+".querySelector('textarea').focus()");
+        assert.equal(await run("document.activeElement === "+panel+".querySelector('textarea')"),true,key);
+        await command('Input.insertText',{text});
+        const buttons=panel+".querySelectorAll('.workspace-toolbar button')";
+        await snap('toolbox_'+key+'_result',buttons+'['+(key==='image'?1:0)+'].click()');
+        if(key==='image'){
+          assert.deepEqual(await run("Array.from("+panel+".querySelectorAll('img'),e=>[e.naturalWidth,e.naturalHeight])[0]"),expected);
+          assert.equal(await run(panel+".querySelector('select').disabled"),false);
+        }else if(key==='qr'){
+          assert.equal(await run(panel+".querySelector('canvas').width"),expected);
+        }else{
+          assert.equal(await run(panel+".querySelector('textarea[readonly]').value"),expected,key);
+        }
+        assert.equal(await run(buttons+'['+(key==='image'?2:1)+'].disabled'),false,key);
+      }
+      if(key==='image'||key==='color'){
+        await run(panel+".querySelector('"+(key==='color'?'input[type=text]':'textarea')+"').select()");
+        await command('Input.insertText',{text:'invalid!'});
+        await snap('toolbox_'+key+'_error',key==='color'? "document.activeElement.blur()":panel+".querySelectorAll('.workspace-toolbar button')[1].click()");
+        assert.ok(await run(panel+".querySelector('.workspace-error').textContent"));
+      }
     }
     await dismiss();
   }

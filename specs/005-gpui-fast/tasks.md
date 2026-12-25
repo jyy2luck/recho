@@ -2,7 +2,7 @@
 
 [规格与用户场景](spec.md) · [源码位置及复现步骤](plan.md) · [双版本实测](comparison.md) · [逐项验收记录](../../gpui/tests/review.json)
 
-**2026-12-25 · Windows x64 · 代码基准 `a1163b9`**。T001–T088、T102–T106 对应对照页的 93 个场景。23 项勾选只表示所列操作已验证，70 项待处理。T089–T101 记录已测场景的剩余路径、源码补查和跨平台工作，单独统计。任务数不代表工时占比。
+**2026-12-25 · Windows x64**。T001–T088、T102–T118 对应对照页的 105 个场景。35 项勾选只表示所列操作已验证，70 项待处理。T089–T101 记录已测场景的剩余路径、源码补查和跨平台工作，单独统计。任务数不代表工时占比。
 
 **下一步** 先做 T089、T090，再检查 T017–T026 的右键入口。场景键可用于定位本机 `app/build/parity/index.html#capture_context` 中的对应页。保留已分配的编号，新增场景使用新的任务号。
 
@@ -144,3 +144,15 @@
 - [x] T104 [US1] `tab_drag_return` 拖回左侧标签栏末尾空白区域，检查顺序、合并和选中项。
 - [x] T105 [US6] `column_address` 表头右键展开地址，勾选服务器端口，验证选中状态并取消勾选。
 - [x] T106 [US3] `split_urls` 左右分栏分别输入不同 URL，核对各自地址和自动更新的默认名称，不发请求。
+- [x] T107 [US5] `toolbox_url_result` 输入含斜线、问号、等号和与号的文本，核对百分号编码。
+- [x] T108 [US5] `toolbox_jwt_result` 用空对象构成的虚构样例核对头部、载荷和空签名提示。
+- [x] T109 [US5] `toolbox_json_escape_result` 输入双引号和反斜杠，断言输出保留正确的转义。
+- [x] T110 [US5] `toolbox_unicode_result` 输入中文和表情，核对三个 UTF-16 码元的转义。
+- [x] T111 [US5] `toolbox_json_result` 断言格式化后保留 9007199254740993 的原始数字及两空格缩进。
+- [x] T112 [US5] `toolbox_xml_result` 输入嵌套元素，核对缩进和自闭合子元素。
+- [x] T113 [US5] `toolbox_hex_result` 输入带空格的十六进制文本，逐字符核对偏移量、字节间距和 Recho。
+- [x] T114 [US5] `toolbox_image_result` 预览同一份本地 PNG Data URL，核对 48 × 32 像素、原尺寸居中显示和操作可用状态。
+- [x] T115 [US5] `toolbox_image_error` 有效预览后输入非法内容，核对错误提示，确认预览被清除。
+- [x] T116 [US5] `toolbox_color_result` 在 HEX 输入框键入 #f00 后回车，核对色条、#FF0000、RGB 和 HSL。
+- [x] T117 [US5] `toolbox_color_error` 把有效颜色改为无效文本后移出焦点，核对错误和保留的输入。
+- [x] T118 [US5] `toolbox_qr_result` 输入 Recho 后生成二维码，两端均断言图像宽度为 116 像素。

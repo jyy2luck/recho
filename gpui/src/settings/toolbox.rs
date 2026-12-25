@@ -164,7 +164,13 @@ impl Settings {
         self.tool = Some(tool.downgrade());
         let focus = tool.clone();
         window.open_dialog(cx, move |dialog, w, cx| {
+            let c = Colors::new(w);
             crate::chrome::style_dialog(dialog, w, cx, false)
+                .p_0()
+                .gap_0()
+                .bg(c.chrome)
+                .on_ok(|_, _, _| false)
+                .close_button(false)
                 .width(px(if matches!(kind, "ip" | "color" | "image" | "qr") {
                     600.
                 } else {
@@ -173,10 +179,32 @@ impl Settings {
                 .centered()
                 .entrance(gpui_kit::component::dialog::DialogEntrance::None)
                 .overlay(true)
-                .title(tr(title))
+                .title(
+                    row()
+                        .justify_between()
+                        .h(px(36.))
+                        .px(px(12.))
+                        .pt(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr(title)),
+                        )
+                        .child(
+                            Button::new("tool-close")
+                                .small()
+                                .w(px(34.))
+                                .h(px(28.))
+                                .child(glyph("\u{e5cd}"))
+                                .tooltip(tr("关闭"))
+                                .accessibility_label(tr("关闭"))
+                                .on_click(|_, w, cx| w.close_dialog(cx)),
+                        ),
+                )
                 .child(tool.clone())
                 .footer(
-                    row().justify_end().child(
+                    row().justify_end().py(px(8.)).pr(px(22.)).child(
                         btn("关闭")
                             .h(px(26.))
                             .on_click(|_, w, cx| w.close_dialog(cx)),
@@ -194,18 +222,48 @@ impl Settings {
             tool.fields[key]
                 .clone()
                 .update(cx, |s, cx| s.focus(window, cx));
-        } else if !matches!(kind, "timestamp" | "image" | "color") {
+        } else if let Some(picker) = &tool.picker {
+            window.focus(&picker.focus_handle(cx), cx);
+        } else if kind == "image" {
+            window.focus(&tool.open_image.clone(), cx);
+        } else if kind != "timestamp" {
             tool.input.clone().update(cx, |s, cx| s.focus(window, cx));
         }
     }
     #[cfg(feature = "parity")]
-    pub fn check_base64(&self, cx: &App) {
-        let tool = self.tool.as_ref().unwrap().upgrade().unwrap();
-        assert_eq!(tool.read(cx).input.read(cx).value().to_string(), "Recho");
-        assert_eq!(
-            tool.read(cx).output.read(cx).value().to_string(),
-            "UmVjaG8="
-        );
+    pub fn check_tool(&self, input: &str, expected: &Value, cx: &App) {
+        let entity = self.tool.as_ref().unwrap().upgrade().unwrap();
+        let tool = entity.read(cx);
+        if input == "invalid!" {
+            assert!(!tool.error.is_empty());
+            assert!(tool.image.is_none() && tool.output.read(cx).value().is_empty());
+            return;
+        }
+        assert!(tool.error.is_empty(), "{}", tool.error);
+        if tool.kind != "color" {
+            assert_eq!(tool.input.read(cx).value().as_str(), input, "{}", tool.kind);
+        }
+        match tool.kind {
+            "color" => assert_eq!(
+                json!(media::COLOR_FIELDS.map(|key| tool.fields[key].read(cx).value().to_string())),
+                *expected
+            ),
+            "image" => {
+                assert_eq!(json!(tool.image_size), *expected);
+                assert_eq!(tool.output.read(cx).value().as_str(), input);
+                assert!(tool.image.is_some());
+            }
+            "qr" => {
+                assert_eq!(tool.image_size.0, expected.as_u64().unwrap() as u32);
+                assert!(tool.image.is_some());
+            }
+            _ => assert_eq!(
+                tool.output.read(cx).value().as_str(),
+                expected.as_str().unwrap(),
+                "{}",
+                tool.kind
+            ),
+        }
     }
     #[cfg(feature = "parity")]
     pub fn fixture(&mut self, name: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -267,6 +325,7 @@ pub(super) struct Tool {
     image_size: (u32, u32),
     zoom: u32,
     picker: Option<Entity<ColorPickerState>>,
+    open_image: FocusHandle,
 }
 impl Tool {
     fn new(
@@ -282,6 +341,7 @@ impl Tool {
             "regex" => &[("表达式", ""), ("标志", "g"), ("替换文本", "")],
             "uuid" => &[("数量", "1")],
             "ip" => &[("IP 地址", "")],
+            "color" => &[("HEX", ""), ("RGB", ""), ("HSL", "")],
             _ => &[],
         };
         for &(key, value) in names {
@@ -290,41 +350,78 @@ impl Tool {
                 cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(key == "密钥")
+                        .validate(move |s, _| key != "IP 地址" || s.encode_utf16().count() <= 45)
                         .default_value(value)
                         .placeholder(if key == "IP 地址" {
                             tr("留空查询当前公网 IP")
                         } else {
-                            tr(key)
+                            ""
                         })
                 }),
             );
         }
-        let input = cx.new(|cx| TextareaState::new(window, cx).rows(4));
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx).rows(if matches!(kind, "image" | "qr") { 3 } else { 4 })
+        });
         let output = cx.new(|cx| TextareaState::new(window, cx).rows(5));
-        cx.subscribe(&input, |s, _, event: &InputEvent, cx| {
+        cx.subscribe_in(&input, window, |s, input, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Change) && s.kind == "qr" {
+                let value = input.read(cx).value();
+                if value.encode_utf16().count() > 3000 {
+                    let units = value.encode_utf16().take(3000).collect::<Vec<_>>();
+                    let text = String::from_utf16(&units)
+                        .unwrap_or_else(|_| String::from_utf16_lossy(&units[..2999]));
+                    input.update(cx, |s, cx| s.set_value(text, w, cx));
+                }
                 s.image = None;
+                s.pending = None;
+                s.error.clear();
+                s.notice.clear();
                 cx.notify();
             }
         })
         .detach();
         let picker = (kind == "color").then(|| {
-            let picker =
-                cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(0x4a74d7)));
+            let picker = cx.new(|cx| ColorPickerState::new(window, cx));
             cx.subscribe_in(
                 &picker,
                 window,
-                |this, _, event: &ColorPickerEvent, window, cx| {
+                |this, _, event: &ColorPickerEvent, w, cx| {
                     if let ColorPickerEvent::Change(Some(color)) = event {
-                        this.input.update(cx, |v, cx| {
-                            v.set_value(media::color_values(*color)[0].clone(), window, cx)
-                        });
-                        this.run(window, cx);
+                        this.set_color(*color, w, cx);
                     }
                 },
             )
             .detach();
-            input.update(cx, |v, cx| v.set_value("#4A74D7", window, cx));
+            for (i, key) in media::COLOR_FIELDS.into_iter().enumerate() {
+                cx.subscribe_in(
+                    &fields[key],
+                    window,
+                    move |this, field, event: &InputEvent, w, cx| {
+                        if !matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                            return;
+                        }
+                        let text = field.read(cx).value();
+                        if matches!(event, InputEvent::Blur)
+                            && this
+                                .picker
+                                .as_ref()
+                                .and_then(|p| p.read(cx).value())
+                                .is_some_and(|c| media::color_values(c)[i] == text.as_str())
+                        {
+                            return;
+                        }
+                        match media::parse_color(&text) {
+                            Ok(color) => this.set_color(color, w, cx),
+                            Err(message) => {
+                                this.error = message;
+                                cx.notify();
+                            }
+                        }
+                    },
+                )
+                .detach();
+            }
             picker
         });
         let mut tool = Self {
@@ -350,8 +447,11 @@ impl Tool {
             image_size: (0, 0),
             zoom: 0,
             picker,
+            open_image: cx.focus_handle(),
         };
-        if matches!(kind, "uuid" | "timestamp" | "color") {
+        if kind == "color" {
+            tool.set_color(rgb(0x4a74d7).into(), window, cx);
+        } else if matches!(kind, "uuid" | "timestamp") {
             tool.run(window, cx);
         }
         tool
@@ -377,12 +477,15 @@ impl Tool {
             return;
         }
         self.pending = None;
+        self.notice.clear();
         self.error = string(&msg["error"]).to_string();
         let data = &msg["data"];
         if self.error.is_empty() {
             match self.kind {
                 "qr" if data.is_object() => match qr_png(data) {
                     Ok(bytes) => {
+                        let side = (data["size"].as_u64().unwrap() as u32 + 8) * 4;
+                        self.image_size = (side, side);
                         self.image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
                     }
                     Err(error) => self.error = error,
@@ -421,6 +524,7 @@ impl Tool {
                 Ok(String::new())
             }
             "qr" => {
+                self.notice = tr("正在生成…").into();
                 self.send(json!({"type":"toolbox_media","action":"qr","text":text}));
                 Ok(String::new())
             }
@@ -429,12 +533,6 @@ impl Tool {
                 Ok(String::new())
             }
             "image" => self.preview(&text),
-            "color" => media::parse_color(&text).map(|color| {
-                if let Some(picker) = &self.picker {
-                    picker.update(cx, |p, cx| p.set_value(color, window, cx));
-                }
-                media::color_values(color).join("\n")
-            }),
             "uuid" => match field("数量").trim().parse::<usize>() {
                 Ok(n @ 1..=1000) => Ok((0..n)
                     .map(|_| {
@@ -606,7 +704,7 @@ impl Render for Tool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(window);
         let busy = self.pending.is_some();
-        let mut ui = stack().gap(px(8.)).text_size(px(13.)).pb(px(12.));
+        let mut ui = stack().gap(px(6.)).text_size(px(13.));
         if self.kind != "aes" && !methods(self.kind).is_empty() {
             ui = ui.child(self.operation(cx));
         }
@@ -641,36 +739,47 @@ impl Render for Tool {
                 "查询由 IPWHO.IS 提供。点击查询后会发送输入的 IP 地址。",
                 c,
             )),
-            "image" => ui.child(
-                row().child(
-                    btn("打开图片")
-                        .disabled(busy)
-                        .on_click(cx.listener(Self::load_file)),
-                ),
-            ),
-            "color" => ui.when_some(self.picker.as_ref(), |el, p| {
-                el.child(ColorPicker::new(p).label(tr("颜色")))
-            }),
+            "image" | "qr" => {
+                let label = if self.kind == "image" {
+                    "Base64 或图片 Data URL"
+                } else {
+                    "文本或网址"
+                };
+                ui.child(form_row(
+                    label,
+                    div()
+                        .h(px(66.))
+                        .my(px(-2.))
+                        .py(px(2.))
+                        .overflow_hidden()
+                        .child(
+                            Textarea::new(&self.input)
+                                .aria_label(tr(label))
+                                .h(px(62.))
+                                .disabled(busy && self.kind == "image"),
+                        ),
+                ))
+            }
+            "color" => ui.child(self.color_panel(c, window, cx)),
             _ => ui,
         };
-        if !matches!(self.kind, "ip" | "uuid") && !(self.kind == "timestamp" && self.mode == 0) {
+        if !matches!(self.kind, "ip" | "uuid" | "color" | "qr" | "image")
+            && !(self.kind == "timestamp" && self.mode == 0)
+        {
             let title = tr(match self.kind {
-                "image" => "Base64 或图片 Data URL",
-                "color" => "HEX / RGB / HSL",
                 "regex" => "测试文本",
-                "qr" => "文本或网址",
                 _ => "输入",
             });
             ui = ui.child(title).child(
-                Textarea::new(&self.input)
-                    .aria_label(title)
-                    .h(px(match self.kind {
-                        "color" | "timestamp" => 30.,
-                        "qr" => 65.,
-                        "image" => 52.,
-                        _ => 90.,
-                    }))
-                    .disabled(busy),
+                div().font_family(CODE).child(
+                    Textarea::new(&self.input)
+                        .aria_label(title)
+                        .h(px(match self.kind {
+                            "timestamp" => 30.,
+                            _ => 90.,
+                        }))
+                        .disabled(busy),
+                ),
             );
         }
         let title = match self.kind {
@@ -682,27 +791,64 @@ impl Render for Tool {
         };
         let crypto = matches!(self.kind, "hash" | "hmac" | "aes");
         let primary = crypto || matches!(self.kind, "regex" | "timestamp" | "uuid" | "qr" | "ip");
-        let mut actions = row().child(
-            btn(title)
-                .when(primary, |b| b.primary())
-                .h(px(26.))
-                .disabled(busy)
-                .loading(busy)
-                .on_click(cx.listener(|s, _, w, cx| s.run(w, cx))),
-        );
+        let mut actions = row()
+            .my(px(6.))
+            .when(self.kind == "image", |el| {
+                el.child(
+                    btn("打开图片")
+                        .h(px(26.))
+                        .track_focus(&self.open_image)
+                        .disabled(busy)
+                        .on_click(cx.listener(Self::load_file)),
+                )
+            })
+            .child(
+                btn(title)
+                    .when(primary, |b| b.primary())
+                    .h(px(26.))
+                    .disabled(busy)
+                    .loading(busy)
+                    .on_click(cx.listener(|s, _, w, cx| s.run(w, cx))),
+            );
         if self.kind == "qr" {
             actions = actions.child(
                 btn("保存 PNG")
+                    .h(px(26.))
                     .disabled(self.image.is_none() || busy)
                     .on_click(cx.listener(|s, _, _, cx| {
                         if let Some(image) = &s.image {
                             let png = STANDARD.encode(image.bytes());
+                            s.notice.clear();
                             s.send(json!({"type":"toolbox_media","action":"save_qr","png":png}));
                             cx.notify();
                         }
                     })),
             );
         } else if self.kind != "ip" || !self.output.read(cx).value().is_empty() {
+            if self.kind == "image" {
+                actions = actions.child(
+                    div().w(px(120.)).child(choice(
+                        "缩放比例",
+                        &self.zoom.to_string(),
+                        [0, 25, 50, 100, 200, 400]
+                            .map(|n| {
+                                (
+                                    n.to_string(),
+                                    if n == 0 {
+                                        tr("适应预览区").to_owned()
+                                    } else {
+                                        format!("{n}%")
+                                    },
+                                )
+                            })
+                            .to_vec(),
+                        None,
+                        busy || self.image.is_none(),
+                        cx,
+                        |s, v, _, _| s.zoom = v.parse().unwrap_or(0),
+                    )),
+                );
+            }
             let title = if self.kind == "image" {
                 "复制 Data URL"
             } else if self.kind == "ip" {
@@ -715,68 +861,66 @@ impl Render for Tool {
                     .h(px(26.))
                     .disabled(busy || self.output.read(cx).value().is_empty())
                     .on_click(cx.listener(|s, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            s.output.read(cx).value().to_string(),
-                        ));
+                        let value = s.output.read(cx).value();
+                        if s.kind == "image" && value.len() > 500_000 {
+                            s.error =
+                                tr("图片超过剪贴板传输上限，可从输入框复制完整 Data URL。").into();
+                            cx.notify();
+                            return;
+                        }
+                        cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
                     })),
             );
-        }
-        if self.kind == "image" && self.image.is_some() {
-            actions = actions
-                .child(choice(
-                    "缩放比例",
-                    &self.zoom.to_string(),
-                    [0, 25, 50, 100, 200, 400]
-                        .map(|n| {
-                            (
-                                n.to_string(),
-                                if n == 0 {
-                                    tr("适应预览区").to_string()
-                                } else {
-                                    format!("{n}%")
-                                },
-                            )
-                        })
-                        .to_vec(),
-                    152.,
-                    false,
-                    cx,
-                    |s, v, _, _| s.zoom = v.parse().unwrap_or(0),
-                ))
-                .child(format!("{} × {} px", self.image_size.0, self.image_size.1));
+            if self.kind == "image" && self.image.is_some() {
+                actions = actions.child(
+                    div()
+                        .text_color(c.muted)
+                        .child(format!("{} × {} px", self.image_size.0, self.image_size.1)),
+                );
+            }
         }
         let mut controls = Some(actions);
-        if crypto {
+        if self.kind == "color" {
+            controls = None;
+        } else if crypto {
             ui = ui.child(self.encoding("输出格式", 1, cx));
         } else if !matches!(self.kind, "regex" | "timestamp" | "uuid") {
             ui = ui.children(controls.take());
         }
-        if self.kind == "color" {
-            let output = self.output.read(cx).value();
-            for (i, line) in output.lines().enumerate() {
-                ui = ui.child(
-                    row()
-                        .child(div().font_family(CODE).flex_1().child(line.to_owned()))
-                        .child(copy(("copy-color", i), line.to_owned())),
-                );
-            }
-        } else if let Some(image) = &self.image {
+        if let Some(image) = &self.image {
+            let (width, height) = self.image_size;
+            let limit = if self.kind == "qr" {
+                px(240.)
+            } else {
+                px(554.)
+            };
+            let max_width = limit.min(window.viewport_size().width - px(80.));
+            let scale = if self.zoom == 0 {
+                (f32::from(max_width) / width as f32).min(1.)
+            } else {
+                self.zoom as f32 / 100.
+            };
             let image = img(image.clone())
-                .when(self.zoom == 0, |el| {
-                    el.w_full().h(px(252.)).object_fit(ObjectFit::Contain)
-                })
-                .when(self.zoom != 0, |el| {
-                    el.w(px(self.image_size.0 as f32 * self.zoom as f32 / 100.))
-                        .h(px(self.image_size.1 as f32 * self.zoom as f32 / 100.))
-                });
+                .w(px(width as f32 * scale))
+                .h(px(height as f32 * scale))
+                .flex_none();
             ui = ui.child(
                 div()
                     .id("tool-image")
-                    .max_h(px(300.))
+                    .max_h(window.viewport_size().height * 0.38)
+                    .border_1()
+                    .border_color(c.line)
+                    .rounded(px(5.))
+                    .p(px(8.))
+                    .bg(c.chrome)
                     .overflow_scroll()
+                    .flex()
+                    .when(px(width as f32 * scale) <= max_width, |el| {
+                        el.justify_center()
+                    })
                     .child(image),
             );
-        } else if !matches!(self.kind, "qr" | "image")
+        } else if !matches!(self.kind, "qr" | "image" | "color")
             && (self.kind != "ip" || !self.output.read(cx).value().is_empty())
         {
             ui = ui
@@ -796,9 +940,21 @@ impl Render for Tool {
         }
         div()
             .id("tool-dialog")
-            .max_h(window.viewport_size().height * 0.75)
+            .max_h(window.viewport_size().height * 0.65)
+            .p(px(13.))
+            .bg(c.side)
+            .when(
+                !crypto
+                    && !matches!(
+                        self.kind,
+                        "color" | "ip" | "qr" | "image" | "timestamp" | "uuid" | "regex"
+                    )
+                    && self.error.is_empty(),
+                |el| el.pb(px(44.)),
+            )
             .overflow_y_scroll()
             .child(ui.children(controls))
+            .text_size(px(13.))
             .when(!self.error.is_empty(), |el| {
                 el.child(div().text_color(c.bad).child(self.error.clone()))
             })
