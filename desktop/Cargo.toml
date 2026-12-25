@@ -5,6 +5,19 @@ edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 
+[lib]
+name = "recho_desktop"
+
+[[bin]]
+name = "recho"
+path = "src/main.rs"
+required-features = ["webview"]
+
+[features]
+default = ["webview"]
+webview = ["dep:tao", "dep:wry"]
+native-ui = []
+
 [dependencies]
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
@@ -38,8 +51,8 @@ winresource = { version = "0.1.34", default-features = false }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 arboard = { version = "3.7", default-features = false }
-tao = { version = "0.38.0", default-features = false, features = ["rwh_06"] }
-wry = { version = "0.57.1", default-features = false }
+tao = { optional = true, version = "0.38.0", default-features = false, features = ["rwh_06"] }
+wry = { optional = true, version = "0.57.1", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

@@ -1,0 +1,175 @@
+// Run from the project root with Node 22 after building the original recho.exe.
+import {createServer,get} from 'node:http';
+import {spawn} from 'node:child_process';
+import {mkdir, mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
+import {resolve,join,dirname} from 'node:path';
+import {setTimeout as sleep} from 'node:timers/promises';
+import assert from 'node:assert/strict';
+
+const base=resolve('app/build/parity');
+const dest=join(base,'legacy');
+await mkdir(dest,{recursive:true});
+const profile=await mkdtemp(join(base,'legacy-profile-'));
+const app=spawn(resolve('app/build/debug/recho.exe'),[],{
+  windowsHide:true,stdio:'ignore',
+  env:{...process.env,RECHO_DATA_DIR:profile,RECHO_PROXY_PORT:'0',WEBVIEW2_USER_DATA_FOLDER:join(profile,'webview2'),
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=0 --remote-debugging-address=127.0.0.1 --disable-background-networking'}
+});
+let ws;
+const pending=new Map();let seq=0;
+async function bind(){
+  for(let i=0;i<120;i++){
+    if(app.exitCode!==null)throw new Error('Recho exited early '+app.exitCode);
+    await sleep(150);
+    const port=Number.parseInt(await readFile(join(profile,'webview2','EBWebView','DevToolsActivePort'),'utf8').catch(()=>''));
+    if(!port)continue;
+    const targets=await fetch('http://127.0.0.1:'+port+'/json/list').then(r=>r.json()).catch(()=>[]);
+    const target=targets.find(t=>t.type==='page'&&new URL(t.url).hostname==='recho.localhost');
+    if(!target)continue;
+    const url=new URL(target.webSocketDebuggerUrl);
+    assert.equal(url.hostname,'127.0.0.1');
+    assert.equal(Number(url.port),port);
+    ws=new WebSocket(url);
+    ws.onmessage=({data})=>{
+      const {id,result,error}=JSON.parse(data);
+      const cb=pending.get(id);if(!cb)return;
+      pending.delete(id);error?cb.reject(Error(error.message)):cb.resolve(result);
+    };
+    await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
+    return;
+  }
+  throw Error('The temporary Recho WebView was not ready');
+}
+function command(method,params={}){
+  return new Promise((resolve,reject)=>{
+    const id=++seq;
+    const timer=setTimeout(()=>{pending.delete(id);reject(Error('Timed out '+method))},10000);
+    pending.set(id,{resolve:value=>{clearTimeout(timer);resolve(value)},reject});
+    ws.send(JSON.stringify({id,method,params}));
+  });
+}
+async function run(expression){
+  const {result,exceptionDetails}=await command('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+  if(exceptionDetails)throw Error(exceptionDetails.exception?.description??exceptionDetails.text);
+  return result.value;
+}
+async function snap(name,expression=''){
+  if(expression)await run('void('+expression+')');
+  await sleep(330);
+  const {data}=await command('Page.captureScreenshot',{format:'png',fromSurface:true});
+  const png=Buffer.from(data,'base64');
+  assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[1450,900]);
+  await writeFile(join(dest,name+'.png'),png);
+  console.log(name);
+}
+
+async function context(name,selector) {
+  const xy=await run("(()=>{let a=[...document.querySelectorAll("+JSON.stringify(selector)+")].filter(b=>b.offsetWidth).at(-1);if(!a)return null;let b=a.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()");
+  if(!xy){console.warn('Missing target',name);return;}
+  for (const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,button:'right',clickCount:1,...xy});
+  await snap(name);
+  console.log(await run("[...document.querySelectorAll('[role=menuitem]')].filter(e=>e.offsetWidth).map(e=>e.innerText).join(' | ')"));
+  for (const type of ['keyDown','keyUp'])await command('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+}
+async function editors() {
+  await run("navigate('collections')");
+  await sleep(300);
+  const newFolder={type:"create_folder",name:"示例集合"};
+  const newRequest={type:"create_request",id:"示例集合",kind:"http"};
+  for(const action of [newFolder,newRequest]){
+    await run('send('+JSON.stringify({type:"collection",action,request:76000001})+')');
+    await sleep(200);
+  }
+  await run("collections.refresh()");
+  await sleep(250);
+  await snap('collections_seeded');
+  await context('collection_context','#navigation-sidebar .collection-folder-row');
+  await context('request_context','#navigation-sidebar .collection-request-row');
+  await run("send({type:'save_catalog_item',kind:'environments',request:76000002,entry:{name:'测试环境',variables:[]}})");
+  await sleep(240);
+  await run("collections.refresh();navigate('environments')");
+  await sleep(330);
+  await context('environment_context','#navigation-sidebar [data-environment]');
+  for(const [name,part,kind] of [['rule','files',''],['resource','values','text'],['script','values','python']]){
+    if(name!=='script')await run("navigate('"+(part==='values'?'values':'rules')+"')");
+    await sleep(380);
+    await snap(name+'_editor',"addRuleText([...ruleViews].find(v=>v.navigation&&v.part==='"+part+"'),{kind:'"+kind+"',group:'',name:'"+name+"'})");
+    await context(name+'_context','#navigation-sidebar [data-rule-key][title="'+name+'"]');
+  }
+  await run("navigate('templates')");
+  await sleep(300);
+  await snap('template_editor',"document.querySelector('#navigation-sidebar [data-template]').click()");
+}
+
+async function dismiss(){
+  await run("document.querySelectorAll('dialog[open]').forEach(d=>d.close())");
+  await sleep(130);
+}
+async function extras(){
+  await run("navigate('capture')");
+  await sleep(170);
+  await context('tab_context','[data-action=workbench-tab]');
+  await context('column_context','#capture-grid .capture-heading:first-child');
+  for(const tool of ['ssl','access','upstream','upstream_tls','gateway','mirror','reverse','network_condition','report_server','library','proxy_terminal','highlights']){
+    await snap(tool,"action('"+tool+"')");
+    await dismiss();
+  }
+  await run("navigate('tools')");
+  await sleep(180);
+  const tools=await run("Array.from(document.querySelectorAll('#navigation-sidebar [data-toolbox]'),b=>b.dataset.toolbox)");
+  for (const key of tools) {
+    assert.match(key,/^[a-z0-9_]+$/);
+    await snap("toolbox_"+key,"document.querySelector('#navigation-sidebar [data-toolbox="+key+"]')?.click()");
+    await dismiss();
+  }
+  await run("navigate('capture')");
+  const server=createServer((req,res)=>{
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({ok:true,service:'recho'}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+    const host='127.0.0.1:'+server.address().port;
+    const port=await run('status.port');
+    const path='http://'+host+'/api/status';
+    await new Promise((resolve,reject)=>get({host:'127.0.0.1',port,path,headers:{Host:host},timeout:4500},res=>{
+      res.resume();res.once('end',resolve);
+    }).on('error',reject).on('timeout',()=>reject(Error("local request timed out"))));
+    await sleep(400);
+    await snap('capture_detail',"document.querySelector('#capture-grid .capture-row')?.click()");
+    await context('capture_context','#capture-grid .capture-row');
+    await snap('request_editor',"records.open({saved:{url:'"+path+"',kind:'http',method:'GET'}})");
+  }finally{server.close();}
+}
+async function benchmark(){
+  await snap('first-https');
+  await run("document.querySelector('dialog[open]')?.close()");
+  await snap('live');
+  assert.equal(await run("!!document.querySelector('dialog[open]')"),false);
+  for(const [id,nav] of Object.entries({collections:'collections',environments:'environments',history:'history',rules:'rules',resources:'values',templates:'templates',toolbox:'tools'})){
+    await snap(id,"navigate('"+nav+"')");
+  }
+  await run("navigate('capture')");
+  for (const [id,command] of Object.entries({settings:'page',connection:'connection',certificate:'certificate',mcp:'mcp',tokens:'tokens',about:'about',http:'new-request',rawHTTP:'new-raw',websocket:'new-websocket',grpc:'new-grpc',protobuf:'protobuf'})){
+    await snap(id,command==='page'?"navigate('settings')":"action('"+command+"')");
+    await run("document.querySelectorAll('dialog[open]').forEach(d=>d.close())");
+    await sleep(100);
+  }
+  await editors();
+  await extras();
+}
+try{
+  await bind();
+  await command('Emulation.setDeviceMetricsOverride',{width:1450,height:900,deviceScaleFactor:1,mobile:false});
+  for(let i=0;i<100;i++) {if(await run("typeof action==='function' && typeof status==='object' && !!status"))break;await sleep(150);}
+  assert.equal(await run("typeof action === 'function' && !!status && !status.system_proxy"),true);
+  await benchmark();
+}finally{
+  ws?.close();
+  if(app.exitCode===null){
+    app.kill();
+    await Promise.race([new Promise(resolve=>app.once('exit',resolve)),sleep(1000)]);
+  }
+  assert.equal(dirname(profile),base);
+  await rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+}

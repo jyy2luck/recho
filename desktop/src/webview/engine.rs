@@ -551,20 +551,31 @@ pub(super) fn start(
     commands: mpsc::Receiver<Command>,
     publish: impl Fn(Message) + Send + 'static,
 ) -> std::io::Result<thread::JoinHandle<()>> {
+    start_session(directory, port, false, commands, publish)
+}
+
+pub(super) fn start_session(
+    directory: PathBuf,
+    port: Option<u16>,
+    loopback: bool,
+    commands: mpsc::Receiver<Command>,
+    publish: impl Fn(Message) + Send + 'static,
+) -> std::io::Result<thread::JoinHandle<()>> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
     thread::Builder::new()
-        .name("recho-webview-engine".into())
+        .name("recho-desktop-engine".into())
         // The command loop polls several engine futures on this thread.
         .stack_size(4 * 1024 * 1024)
-        .spawn(move || runtime.block_on(run(directory, port, commands, publish)))
+        .spawn(move || runtime.block_on(run(directory, port, loopback, commands, publish)))
 }
 
 async fn run(
     directory: PathBuf,
     port: Option<u16>,
+    loopback: bool,
     mut commands: mpsc::Receiver<Command>,
     publish: impl Fn(Message),
 ) {
@@ -580,7 +591,12 @@ async fn run(
     }
 
     let mut system_proxy = ProxyOwner::new(&directory);
-    let engine = match DesktopEngine::start(directory, port).await {
+    let started = if loopback {
+        DesktopEngine::start_loopback(directory).await
+    } else {
+        DesktopEngine::start(directory, port).await
+    };
+    let engine = match started {
         Ok(engine) => engine,
         Err(message) => {
             publish(Message::Error {
@@ -614,14 +630,15 @@ async fn run(
             request: None,
         });
     }
-    if let Err(message) = system_proxy.recover(&engine).await {
+    if !loopback && let Err(message) = system_proxy.recover(&engine).await {
         publish(Message::Error {
             message,
             request: None,
         });
     }
     let initial_status = engine.status().await;
-    if initial_status.running
+    if !loopback
+        && initial_status.running
         && let Err(message) = system_proxy
             .enable_automatically(&engine, initial_status.port)
             .await
@@ -780,7 +797,7 @@ async fn run(
                     } else {
                         let was_running = engine.status().await.running;
                         match engine.configure(running, None).await {
-                            Ok(()) if running && !was_running => {
+                            Ok(()) if !loopback && running && !was_running => {
                                 let port = engine.status().await.port;
                                 system_proxy.enable_automatically(&engine, port).await
                             }

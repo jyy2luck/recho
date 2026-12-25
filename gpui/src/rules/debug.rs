@@ -1,0 +1,587 @@
+use super::*;
+
+#[derive(Default)]
+pub(super) struct DebugPanel {
+    deferred: BTreeSet<String>,
+    pub queue: Value,
+    active: Option<Breakpoint>,
+    logs: Value,
+    revision: u64,
+    poll_request: Option<u64>,
+    value: Option<Value>,
+    poll: Option<Task<()>>,
+    runtime: Option<(String, Entity<InputState>)>,
+    pub import: Option<Import>,
+}
+
+pub(super) struct Import {
+    values: bool,
+    folder: Option<String>,
+    files: Value,
+    preview: Value,
+    choices: Value,
+    changed: bool,
+}
+
+struct Breakpoint {
+    source: Value,
+    primary: Entity<InputState>,
+    url: Entity<InputState>,
+    headers: Entity<TextareaState>,
+    body: Option<Entity<TextareaState>>,
+}
+
+fn header_text(value: &Value) -> String {
+    let mut lines = Vec::new();
+    if let Some(headers) = value.as_object() {
+        for (key, values) in headers {
+            let entries = values
+                .as_array()
+                .map_or(std::slice::from_ref(values), Vec::as_slice);
+            for item in entries {
+                lines.push(format!("{key}: {}", text(item)));
+            }
+        }
+    }
+    lines.join("\n")
+}
+fn textarea(value: &str, w: &mut Window, cx: &mut Context<Rules>) -> Entity<TextareaState> {
+    cx.new(|cx| {
+        TextareaState::new(w, cx)
+            .rows(6)
+            .default_value(value.to_owned())
+    })
+}
+
+fn edited_message(
+    original: &Value,
+    primary: &str,
+    url: &str,
+    headers: &str,
+    body: Option<&str>,
+) -> Result<Value, &'static str> {
+    let phase = text(&original["phase"]);
+    let entry = &original[phase];
+    let mut edit = if phase == "request" {
+        if primary.trim().is_empty() || url.trim().is_empty() {
+            return Err("请输入请求方法和 URL");
+        }
+        json!({"method":primary,"url":url})
+    } else {
+        let code = primary
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (100..=599).contains(n))
+            .ok_or("状态码无效")?;
+        json!({"status":code})
+    };
+    let changed = if phase == "request" {
+        entry["method"] != primary || entry["url"] != url
+    } else {
+        entry["status"] != edit["status"]
+    };
+    if headers != header_text(&entry["headers"]) {
+        edit["headers"] = json!(headers);
+    }
+    if let Some(body) = body
+        && Some(body) != entry["bodyBase64"].as_str().or(entry["body"].as_str())
+    {
+        edit["body"] = json!(body);
+    }
+    if !changed && edit["headers"].is_null() && edit["body"].is_null() {
+        return Ok(Value::Null);
+    }
+    Ok(edit)
+}
+
+impl Rules {
+    pub(super) fn load_runtime(&mut self) {
+        self.request(json!({"type":"script_runtime"}), |r, data, w, cx| {
+            let exe = text(&data["executable"]);
+            r.debug.runtime = Some((exe.into(), input(exe, w, cx)));
+        });
+    }
+
+    pub(super) fn save_runtime(&mut self, cx: &App) {
+        let Some((expected, field)) = &self.debug.runtime else {
+            return;
+        };
+        let path = field.read(cx).value();
+        if path.trim().is_empty() {
+            self.error = tr("请输入 Python 命令或可执行文件路径。").into();
+            return;
+        }
+        self.request(
+            json!({"type":"script_runtime","executable":path.trim(),"expected":expected}),
+            |r, _, _, cx| {
+                r.show_doc(cx);
+                r.notice = tr("已保存").into();
+            },
+        );
+    }
+
+    fn refresh_logs(&mut self) {
+        if self.debug.poll_request.is_some() {
+            return;
+        }
+        let request = self.client.id();
+        self.debug.poll_request = Some(request);
+        self.client.send(json!({"type":"rule_workspace","request":request,"action":{"type":"script_logs","since":self.debug.revision,"value_id":self.debug.value}}));
+    }
+
+    pub(super) fn receive_logs(&mut self, msg: &Value, cx: &mut Context<Self>) -> bool {
+        if self
+            .debug
+            .poll_request
+            .is_none_or(|id| msg["request"] != id)
+        {
+            return false;
+        }
+        self.debug.poll_request = None;
+        if let Some(error) = msg["error"].as_str() {
+            self.error = error.to_owned();
+            self.debug.poll = None;
+            cx.notify();
+            return true;
+        }
+        let data = &msg["data"];
+        if let Some(rev) = data["revision"].as_u64() {
+            self.debug.revision = rev;
+        }
+        if data["logs"].is_array() && data["logs"] != self.debug.logs {
+            self.debug.logs = data["logs"].clone();
+            cx.notify();
+        }
+        true
+    }
+
+    fn watch_logs(&mut self, value: Option<Value>, cx: &mut Context<Self>) {
+        self.debug.logs = Value::Null;
+        self.debug.revision = 0;
+        self.debug.poll_request = None;
+        let interval = if value.is_none() { 1500 } else { 250 };
+        self.debug.value = value;
+        self.refresh_logs();
+        self.debug.poll = Some(cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(interval))
+                    .await;
+                if view
+                    .update(cx, |r, _| {
+                        if r.page != "script_logs" && r.active_script() != r.debug.value {
+                            return false;
+                        }
+                        r.refresh_logs();
+                        true
+                    })
+                    .ok()
+                    != Some(true)
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn open_logs(&mut self, value: Option<Value>, cx: &mut Context<Self>) {
+        self.page = "script_logs".into();
+        self.watch_logs(value, cx);
+    }
+
+    pub(super) fn watch_active_script(&mut self, cx: &mut Context<Self>) {
+        if self.page == "script_logs" {
+            return;
+        }
+        if let Some(id) = self.active_script() {
+            if self.debug.value.as_ref() != Some(&id) || self.debug.poll.is_none() {
+                self.watch_logs(Some(id), cx);
+            }
+        } else if self.debug.poll.is_some() {
+            self.debug.poll = None;
+            self.debug.poll_request = None;
+            self.debug.value = None;
+            self.debug.logs = Value::Null;
+        }
+    }
+
+    pub(super) fn debug_view(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let back = button(cx, "返回规则", |r, _, cx| r.show_doc(cx));
+        if self.page == "script_runtime" {
+            return column()
+                .child(controls(c).child(tr("Python 环境")).child(back))
+                .when_some(self.debug.runtime.as_ref(), |el, (_, field)| {
+                    el.child(
+                        flow()
+                            .p(px(16.))
+                            .child(tr("Python 3 可执行文件"))
+                            .child(
+                                div()
+                                    .w(px(360.))
+                                    .child(Input::new(field).aria_label(tr("Python 3 可执行文件"))),
+                            )
+                            .child(
+                                button(cx, "保存", |r, _, cx| r.save_runtime(cx))
+                                    .disabled(self.pending.is_some()),
+                            ),
+                    )
+                });
+        }
+        column()
+            .child(controls(c).child(tr("脚本日志")).child(back).child(button(
+                cx,
+                "刷新",
+                |r, _, _| r.refresh_logs(),
+            )))
+            .child(self.log_body(c))
+    }
+
+    pub(super) fn log_body(&self, c: Colors) -> Stateful<Div> {
+        let mut view = div()
+            .id("script-logs")
+            .flex_1()
+            .min_h_0()
+            .p(px(8.))
+            .overflow_y_scroll();
+        if items(&self.debug.logs).is_empty() {
+            view = view.child(tr("暂无脚本日志"));
+        }
+        for log in items(&self.debug.logs) {
+            view = view
+                .child(div().text_color(c.muted).child(format!(
+                    "{} · {} · {}",
+                    text(&log["timestamp"]),
+                    tr(if log["phase"] == "response" {
+                        "响应"
+                    } else {
+                        "请求"
+                    }),
+                    text(&log["url"])
+                )))
+                .child(
+                    div()
+                        .font_family(CODE)
+                        .mb(px(12.))
+                        .when(log["error"] == true, |s| s.text_color(c.bad))
+                        .child(text(&log["text"]).to_owned()),
+                );
+        }
+        view
+    }
+
+    pub(super) fn next_breakpoint(&mut self, cx: &mut Context<Self>) {
+        let queue = items(&self.debug.queue);
+        self.debug
+            .deferred
+            .retain(|id| queue.iter().any(|e| text(&e["id"]) == id));
+        if self.pending.is_some()
+            || self.debug.active.is_some()
+            || self.debug.import.is_some()
+            || self.confirm.is_some()
+            || self.tree.prompt.is_some()
+        {
+            return;
+        }
+        let Some(entry) = queue
+            .iter()
+            .filter(|e| e["id"].is_string() && !self.debug.deferred.contains(text(&e["id"])))
+            .min_by_key(|e| text(&e["expiresAt"]))
+        else {
+            return;
+        };
+        let id = entry["id"].clone();
+        self.page = "breakpoints".into();
+        self.help = None;
+        self.load_breakpoint(id);
+        cx.emit(Navigate("rules_document", Value::Null));
+    }
+
+    fn load_breakpoint(&mut self, id: Value) {
+        self.debug.deferred.insert(text(&id).into());
+        self.request(
+            json!({"type":"breakpoint","id":id}),
+            move |r, data, w, cx| {
+                let phase = text(&data["phase"]);
+                let entry = &data[phase];
+                let body = entry["bodyBase64"]
+                    .as_str()
+                    .or(entry["body"].as_str())
+                    .filter(|v| v.len() <= 256 * 1024)
+                    .map(|v| textarea(v, w, cx));
+                let primary = if phase == "request" {
+                    text(&entry["method"]).to_owned()
+                } else {
+                    entry["status"].as_u64().unwrap_or(200).to_string()
+                };
+                let mut source = data.clone();
+                source["id"] = id;
+                r.debug.active = Some(Breakpoint {
+                    source,
+                    body,
+                    primary: input(&primary, w, cx),
+                    url: input(text(&entry["url"]), w, cx),
+                    headers: textarea(&header_text(&entry["headers"]), w, cx),
+                });
+            },
+        );
+    }
+
+    fn resolve(&mut self, discard: bool, cx: &App) {
+        let Some(b) = &self.debug.active else { return };
+        let message = if discard {
+            Value::Null
+        } else {
+            let body = b.body.as_ref().map(|e| e.read(cx).value());
+            match edited_message(
+                &b.source,
+                &b.primary.read(cx).value(),
+                &b.url.read(cx).value(),
+                &b.headers.read(cx).value(),
+                body.as_deref(),
+            ) {
+                Ok(value) => value,
+                Err(msg) => {
+                    self.error = tr(msg).into();
+                    return;
+                }
+            }
+        };
+        self.request(
+            json!({"type":"resolve","id":b.source["id"],"drop":discard,"message":message}),
+            |r, _, _, cx| {
+                r.debug.active = None;
+                r.next_breakpoint(cx);
+            },
+        );
+    }
+
+    pub(super) fn breakpoint_view(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let mut root = column().child(self.features(c, cx));
+        let mut list = div()
+            .id("breakpoint-queue")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(16.));
+        if let Some(b) = &self.debug.active {
+            let phase = text(&b.source["phase"]);
+            let active = items(&self.debug.queue)
+                .iter()
+                .any(|entry| entry["id"] == b.source["id"]);
+            let busy = self.pending.is_some() || !active;
+            let request = phase == "request";
+            root = root.child(
+                controls(c)
+                    .child(button(cx, "稍后处理", |r, _, cx| {
+                        r.debug.active = None;
+                        r.next_breakpoint(cx);
+                    }))
+                    .child(button(cx, "中止", |r, _, cx| r.resolve(true, cx)).disabled(busy))
+                    .child(button(cx, "继续", |r, _, cx| r.resolve(false, cx)).disabled(busy))
+                    .when(!active, |el| {
+                        el.child(tr("断点已失效，请求已结束、取消或超时。"))
+                    }),
+            );
+            let primary = tr(if request { "方法" } else { "状态码" });
+            list = list
+                .child(
+                    flow()
+                        .child(primary)
+                        .child(
+                            div()
+                                .w(px(110.))
+                                .child(Input::new(&b.primary).aria_label(primary)),
+                        )
+                        .when(request, |el| {
+                            el.child("URL")
+                                .child(div().flex_1().child(Input::new(&b.url).aria_label("URL")))
+                        }),
+                )
+                .child(tr("消息头"))
+                .child(
+                    Textarea::new(&b.headers)
+                        .aria_label(tr("消息头"))
+                        .h(px(144.)),
+                );
+            let label = tr(if b.source[phase]["bodyBase64"].is_null() {
+                "正文"
+            } else {
+                "Base64 正文"
+            });
+            if let Some(body) = &b.body {
+                list = list
+                    .child(label)
+                    .child(Textarea::new(body).aria_label(label).h(px(264.)));
+            } else {
+                list = list.child(button(cx, "替换完整正文", |r, w, cx| {
+                    if let Some(active) = &mut r.debug.active {
+                        active.body = Some(textarea("", w, cx));
+                    }
+                }));
+            }
+        } else {
+            for (i, item) in items(&self.debug.queue).iter().enumerate() {
+                let id = item["id"].clone();
+                list = list.child(
+                    controls(c)
+                        .child(text(&item["phase"]).to_owned())
+                        .child(text(&item["request"]["method"]).to_owned())
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .child(text(&item["request"]["url"]).to_owned()),
+                        )
+                        .child(text(&item["expiresAt"]).to_owned())
+                        .child(
+                            Button::new(("breakpoint", i))
+                                .small()
+                                .label(tr("处理"))
+                                .disabled(self.pending.is_some())
+                                .on_click(cx.listener(move |r, _, _, cx| {
+                                    r.load_breakpoint(id.clone());
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            if items(&self.debug.queue).is_empty() {
+                list = list.child(tr("暂无待处理断点"));
+            }
+        }
+        root.child(list)
+    }
+
+    pub(super) fn start_import(&mut self, values: bool, group: String) {
+        // Called by a sidebar action which can be outside the active workbench tab.
+        self.request(json!({"type":"clear_import"}), move |r, _, _, cx| {
+            r.show_doc(cx);
+            r.debug.import = Some(Import {
+                values,
+                folder: (!group.is_empty()).then_some(group),
+                files: Value::Null,
+                preview: Value::Null,
+                choices: json!({}),
+                changed: false,
+            });
+        });
+    }
+    fn inspect(&mut self, apply: bool) {
+        let Some(import) = &self.debug.import else {
+            return;
+        };
+        let expected = apply.then(|| import.preview["expected"].clone());
+        self.request(json!({"type":"import","choices":import.choices,"expected":expected,"folder":import.folder,"values_only":import.values}),move|r,data,_,_|{
+            if apply{
+                r.debug.import=None;r.notice=tr("已导入规则与 Values").into();r.sync();
+            }else if let Some(import)=&mut r.debug.import{
+                import.preview=data.clone();
+                import.changed=false;
+            }
+        });
+    }
+
+    pub(super) fn import_view(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let import = self.debug.import.as_ref().unwrap();
+        let busy = self.pending.is_some();
+        let mut files = controls(c);
+        for (values, key, label) in [
+            (false, "rules", "规则文件或 Recho 导出包"),
+            (true, "values", "Values 文件"),
+        ] {
+            if import.values && !values {
+                continue;
+            }
+            let present = import.files[key].is_string();
+            let name = if present {
+                format!("{} ×", text(&import.files[key]))
+            } else {
+                tr(label).to_owned()
+            };
+            files=files.child(Button::new(label).small().label(name).disabled(busy).on_click(cx.listener(move|r,_,_,cx|{
+                r.request(json!({"type":if present{"remove_import"}else{"pick_import"},"values":values}),|r,data,_,_|{
+                    if let Some(import)=&mut r.debug.import{import.files=data.clone();import.preview=Value::Null;import.choices=json!({});}
+                });cx.notify();
+            })));
+        }
+        let mut view = div()
+            .id("rule-preview")
+            .min_h_0()
+            .flex_1()
+            .overflow_y_scroll()
+            .p(px(16.));
+        let preview = &import.preview;
+        let mut ready =
+            preview["canImport"] == true && !import.changed && !preview["expected"].is_null();
+        if !preview.is_null() {
+            view = view.child(format!(
+                "{} {} · {} {}",
+                preview["counts"]["files"],
+                tr("份规则文件"),
+                preview["counts"]["values"],
+                tr("个 Values")
+            ));
+        }
+        for (i, conflict) in items(&preview["conflicts"]).iter().enumerate() {
+            let key = text(&conflict["key"]);
+            ready &= !import.choices[key].is_null();
+            let mut row = controls(c).child(text(&conflict["name"]).to_owned());
+            for (option, label) in [("keep", "保留现有"), ("replace", "替换现有")] {
+                let id = key.to_string();
+                row = row.child(
+                    Button::new((option, i))
+                        .small()
+                        .label(tr(label))
+                        .selected(import.choices[key] == option)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |r, _, _, cx| {
+                            if let Some(import) = &mut r.debug.import {
+                                import.choices[&id] = json!(option);
+                                import.changed = true;
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            view = view.child(row);
+        }
+        for item in items(&preview["diagnostics"]) {
+            view = view.child(div().text_color(c.bad).child(format!(
+                "{}:{}  {}",
+                text(&item["file"]),
+                item["line"],
+                text(&item["message"])
+            )));
+        }
+        if import.changed {
+            view = view.child(tr("冲突选择已更改，请重新预览导入。"));
+        }
+        column().child(files).child(view).child(
+            controls(c)
+                .child(button(cx, "取消", |r, _, _| r.debug.import = None).disabled(busy))
+                .child(
+                    button(cx, "预览导入", |r, _, _| r.inspect(false))
+                        .disabled(busy || import.files.is_null()),
+                )
+                .child(button(cx, "导入", |r, _, _| r.inspect(true)).disabled(busy || !ready)),
+        )
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{Value, edited_message, json};
+    #[test]
+    fn unedited_binary_and_repeated_headers_are_preserved() {
+        let response = json!({"phase":"response","response":{"status":200,"headers":{"set-cookie":["a","b"]},"bodyBase64":"AAAB"}});
+        let headers = "set-cookie: a\nset-cookie: b";
+        assert_eq!(
+            edited_message(&response, "200", "", headers, None).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            edited_message(&response, "201", "", headers, Some("AAAB")).unwrap(),
+            json!({"status":201})
+        );
+        assert!(edited_message(&response, "600", "", headers, None).is_err());
+    }
+}

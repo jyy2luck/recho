@@ -1,0 +1,582 @@
+use crate::{
+    settings::{btn, choice, confirm},
+    *,
+};
+use gpui_kit::component::{Disableable, WindowExt, checkbox::Checkbox};
+use std::collections::BTreeMap;
+
+enum Pending {
+    Refresh,
+    Action,
+    Preview(String),
+    Replay,
+    File(bool),
+}
+pub struct Library {
+    client: Client,
+    data: Value,
+    pending: BTreeMap<u64, Pending>,
+    folder: String,
+    compare: bool,
+    selected: String,
+    pool_selection: String,
+    preview: Value,
+    second: bool,
+    error: String,
+    note: String,
+}
+impl EventEmitter<Navigate> for Library {}
+fn entries(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+
+fn inside(item: &Value, folder: &str) -> bool {
+    let path = text(&item["folder"]);
+    folder.is_empty()
+        || path == folder
+        || path
+            .strip_prefix(folder)
+            .is_some_and(|s| s.starts_with('/'))
+}
+impl Library {
+    pub fn new(client: Client, _: &mut Window, _: &mut Context<Self>) -> Self {
+        Self {
+            client,
+            data: Value::Null,
+            pending: BTreeMap::new(),
+            folder: String::new(),
+            compare: false,
+            selected: String::new(),
+            pool_selection: String::new(),
+            preview: Value::Null,
+            second: false,
+            error: String::new(),
+            note: String::new(),
+        }
+    }
+    pub fn list(&mut self, cx: &mut Context<Self>) {
+        self.action(json!({"type":"list"}), Pending::Refresh, cx);
+    }
+    fn busy(&self) -> bool {
+        self.pending
+            .values()
+            .any(|op| matches!(op, Pending::Action | Pending::File(_) | Pending::Replay))
+    }
+    fn action(&mut self, action: Value, op: Pending, cx: &mut Context<Self>) {
+        let request = self.client.id();
+        let msg = match op {
+            Pending::File(export) => {
+                json!({"type":"library_file","request":request,"export":export})
+            }
+            _ => json!({"type":"library","request":request,"action":action}),
+        };
+        self.pending.insert(request, op);
+        self.error.clear();
+        self.client.send(msg);
+        cx.notify();
+    }
+    fn preview(&mut self, id: String, cx: &mut Context<Self>) {
+        self.selected = id.clone();
+        self.preview = Value::Null;
+        self.action(json!({"type":"preview","id":id}), Pending::Preview(id), cx);
+    }
+    pub fn receive(&mut self, msg: &Value, _: &mut Window, cx: &mut Context<Self>) {
+        if msg["type"] == "library_changed" {
+            if !self.data.is_null() {
+                self.list(cx);
+            }
+            return;
+        }
+        if msg["type"] != "library" {
+            return;
+        }
+        let Some(op) = msg["request"]
+            .as_u64()
+            .and_then(|id| self.pending.remove(&id))
+        else {
+            return;
+        };
+        cx.notify();
+        if matches!(&op,Pending::Preview(id) if id!=&self.selected) {
+            return;
+        }
+        if let Some(error) = msg["error"].as_str() {
+            self.error = error.into();
+            return;
+        }
+        let data = &msg["data"];
+        match op {
+            Pending::Refresh | Pending::Action => {
+                self.data = data.clone();
+                if !entries(&data["folders"]).iter().any(|s| s == &self.folder) {
+                    self.folder.clear();
+                }
+                if !entries(&data["bookmarks"])
+                    .iter()
+                    .any(|b| b["id"] == self.selected && inside(b, &self.folder))
+                {
+                    self.selected.clear();
+                    self.preview = Value::Null;
+                }
+                self.second = false;
+            }
+            Pending::Replay => cx.emit(Navigate("replay", data.clone())),
+            Pending::Preview(_) => self.preview = data.clone(),
+            Pending::File(export) if data["written"] == true => {
+                self.note = tr(if export {
+                    "已导出书签库"
+                } else {
+                    "已导入书签库"
+                })
+                .into();
+                if !export {
+                    self.selected.clear();
+                    self.preview = Value::Null;
+                    self.list(cx);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn edit(&self, item: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = item.map(|b| text(&b["id"]).to_owned());
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr(if id.is_some() {
+                    "名称"
+                } else {
+                    "使用 / 建立层级"
+                }))
+                .default_value(
+                    item.map(|b| text(&b["name"]))
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+        });
+        let folder = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("文件夹"))
+                .default_value(
+                    item.map(|b| text(&b["folder"]))
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+        });
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx,move|alert,_,_|{
+            let title=if id.is_some(){"编辑书签"}else{"新建文件夹"};
+            let body=div().flex().flex_col().gap(px(8.)).child(tr("名称")).child(Input::new(&name))
+                .when(id.is_some(),|el|el.child(tr("文件夹")).child(Input::new(&folder)));
+            let (view,name,folder,id)=(view.clone(),name.clone(),folder.clone(),id.clone());
+            alert.centered().confirm().width(px(480.)).title(tr(title)).description(body)
+              .cancel_text(tr("取消")).ok_text(tr("保存")).on_ok(move|_,window,cx|{
+                let value=name.read(cx).value().to_string();
+                if value.trim().trim_matches('/').is_empty(){name.update(cx,|state,cx|state.focus(window,cx));return false;}
+                let msg=if let Some(id)=&id{
+                    json!({"type":"edit","id":id,"name":value,"folder":folder.read(cx).value().to_string()})
+                }else{json!({"type":"add_folder","name":value})};
+                let _=view.update(cx,|s,cx|s.action(msg,Pending::Action,cx));
+                true
+              })
+        });
+    }
+    fn remove(
+        &self,
+        title: &'static str,
+        description: String,
+        action: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.weak_entity();
+        confirm(
+            title,
+            description,
+            if self.compare {
+                "移出对比池"
+            } else {
+                "删除"
+            },
+            true,
+            window,
+            cx,
+            move |_, cx| {
+                let _ = view.update(cx, |s, cx| s.action(action.clone(), Pending::Action, cx));
+            },
+        );
+    }
+    fn menu(
+        mut menu: PopupMenu,
+        view: &WeakEntity<Self>,
+        item: &Value,
+        compare: bool,
+        disabled: bool,
+    ) -> PopupMenu {
+        for (key, title) in [
+            ("replay", "编辑请求"),
+            ("edit", "重命名或移动"),
+            ("add_to_pool", "加入对比池"),
+            (
+                "remove",
+                if compare {
+                    "移出对比池"
+                } else {
+                    "删除书签"
+                },
+            ),
+        ] {
+            if compare && matches!(key, "edit" | "add_to_pool") {
+                continue;
+            }
+            let view = view.clone();
+            let item = item.clone();
+            if key == "remove" {
+                menu = menu.separator();
+            }
+            menu = menu.item(PopupMenuItem::new(tr(title)).disabled(disabled).on_click(
+                move |_, w, cx| {
+                    let _ = view.update(cx, |s, cx| {
+                        let msg = json!({"type":key,"id":item["id"],"compare":compare});
+                        match key {
+                            "edit" => s.edit(Some(&item), w, cx),
+                            "remove" => {
+                                s.remove(title, text(&item["name"]).to_string(), msg, w, cx)
+                            }
+                            "replay" => s.action(msg, Pending::Replay, cx),
+                            _ => s.action(msg, Pending::Action, cx),
+                        }
+                    });
+                },
+            ));
+        }
+        menu
+    }
+    fn entry(&self, index: usize, item: &Value, c: Colors, cx: &Context<Self>) -> AnyElement {
+        let id = text(&item["id"]).to_string();
+        let name = if text(&item["name"]).is_empty() {
+            id.clone()
+        } else {
+            text(&item["name"]).to_string()
+        };
+        let compare = self.compare;
+        let busy = self.busy();
+        let selected = if compare {
+            id == self.pool_selection
+        } else {
+            id == self.selected
+        };
+        let mut row = div()
+            .id(("saved-entry", index))
+            .flex()
+            .items_center()
+            .w_full()
+            .gap(px(6.))
+            .px(px(8.))
+            .min_h(px(36.))
+            .when(selected, |el| el.bg(c.selected))
+            .when(!selected, |el| el.hover(move |s| s.bg(c.chrome)));
+        if compare {
+            let id = id.clone();
+            row = row.child(
+                Checkbox::new(("pair", index))
+                    .checked(entries(&self.data["pair"]).iter().any(|x| x == &id))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.action(json!({"type":"toggle_pair","id":id}), Pending::Action, cx);
+                    })),
+            );
+        }
+        let view = cx.weak_entity();
+        let menu_item = item.clone();
+        let dropdown = view.clone();
+        let data = item.clone();
+        row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    Button::new(("saved-name", index))
+                        .small()
+                        .ghost()
+                        .w_full()
+                        .tooltip(name.clone())
+                        .label(name)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if compare {
+                                s.pool_selection = id.clone();
+                                cx.notify();
+                            } else {
+                                s.preview(id.clone(), cx);
+                            }
+                        })),
+                )
+                .when(!text(&item["folder"]).is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_color(c.muted)
+                            .truncate()
+                            .child(text(&item["folder"]).to_string()),
+                    )
+                }),
+        )
+        .child(
+            Button::new(("saved-actions", index))
+                .ghost()
+                .small()
+                .label("⋯")
+                .accessibility_label(tr("操作"))
+                .tooltip(tr("操作"))
+                .dropdown_menu(move |menu, _, _| Self::menu(menu, &dropdown, &data, compare, busy)),
+        )
+        .context_menu(move |menu, _, _| Self::menu(menu, &view, &menu_item, compare, busy))
+        .into_any_element()
+    }
+    fn detail(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let mut pane = column();
+        let out = if self.compare {
+            &self.data["diff"]
+        } else {
+            &self.preview
+        };
+        if !self.compare
+            && let Some(item) = entries(&self.data["bookmarks"])
+                .iter()
+                .find(|i| i["id"] == self.selected)
+        {
+            pane = pane.child(
+                strip(c)
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .child(text(&item["name"]).to_string()),
+                    )
+                    .child(btn("编辑请求").disabled(self.busy()).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.action(
+                                json!({"type":"replay","id":s.selected,"compare":false}),
+                                Pending::Replay,
+                                cx,
+                            );
+                        },
+                    ))),
+            );
+        }
+        if out.is_null() {
+            let hint = if self.compare {
+                "选择两条记录逐行对比。"
+            } else if self.selected.is_empty() {
+                "选择书签查看已保存的请求和响应。"
+            } else if self.error.is_empty() {
+                "正在读取…"
+            } else {
+                "读取失败"
+            };
+            return pane
+                .items_center()
+                .justify_center()
+                .text_color(c.muted)
+                .child(tr(hint));
+        }
+        if out["partial"] == true {
+            pane = pane.child(
+                strip(c)
+                    .text_color(c.bad)
+                    .child(tr("包含不完整正文，仅显示已保存内容。")),
+            );
+        }
+        let highlight = self.compare && out["text"].is_string();
+        let value =
+            if self.compare && !highlight {
+                pane =
+                    pane.child(strip(c).child(tr("报文超过逐行对比上限，可分别查看两份报文。")))
+                        .child(strip(c).children(
+                            [(false, "第一份报文"), (true, "第二份报文")].map(|(second, name)| {
+                                tab(name, second == self.second, c).on_click(cx.listener(
+                                    move |s, _, _, cx| {
+                                        s.second = second;
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                        ));
+                text(&out[if self.second { "after" } else { "before" }])
+            } else {
+                text(&out["text"])
+            };
+        let mut content = div()
+            .id("saved-body")
+            .flex_1()
+            .min_h_0()
+            .p(px(12.))
+            .font_family(CODE)
+            .overflow_scroll();
+        if highlight {
+            for line in value.split('\n') {
+                let color = match line.chars().next() {
+                    Some('+') => c.ok,
+                    Some('-') => c.bad,
+                    _ => c.text,
+                };
+                content = content.child(
+                    div()
+                        .min_h(px(18.))
+                        .text_color(color)
+                        .child(line.to_string()),
+                );
+            }
+        } else {
+            content = content.child(value.to_string());
+        }
+        pane.child(content)
+    }
+}
+impl Render for Library {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = Colors::new(window);
+        let busy = self.busy();
+        let mut toolbar = strip(c)
+            .child(
+                btn("返回抓包")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate("live", Value::Null)))),
+            )
+            .child(
+                btn("刷新书签库")
+                    .disabled(busy)
+                    .on_click(cx.listener(|s, _, _, cx| s.list(cx))),
+            );
+        for (export, label) in [(false, "导入书签库"), (true, "导出书签库")] {
+            toolbar = toolbar.child(btn(label).disabled(busy).on_click(
+                cx.listener(move |s, _, _, cx| s.action(Value::Null, Pending::File(export), cx)),
+            ));
+        }
+        let mut filters =
+            strip(c).children([(false, "书签"), (true, "对比池")].map(|(pool, title)| {
+                tab(title, pool == self.compare, c).on_click(cx.listener(move |s, _, _, cx| {
+                    s.compare = pool;
+                    cx.notify();
+                }))
+            }));
+        if !self.compare {
+            let mut choices = vec![(String::new(), tr("全部文件夹").to_owned())];
+            for folder in entries(&self.data["folders"])
+                .iter()
+                .filter_map(Value::as_str)
+            {
+                choices.push((folder.into(), folder.into()));
+            }
+            filters = filters
+                .child(choice(
+                    "文件夹",
+                    &self.folder,
+                    choices,
+                    188.,
+                    busy,
+                    cx,
+                    |s, v, _, _| {
+                        s.folder = v.to_string();
+                        s.selected.clear();
+                        s.preview = Value::Null;
+                    },
+                ))
+                .child(
+                    btn("新建文件夹")
+                        .disabled(busy)
+                        .on_click(cx.listener(|s, _, w, cx| s.edit(None, w, cx))),
+                )
+                .child(
+                    btn("删除文件夹")
+                        .disabled(busy || self.folder.is_empty())
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.remove(
+                                "删除文件夹",
+                                format!("删除「{}」和其中的书签？", s.folder),
+                                json!({"type":"remove_folder","name":s.folder}),
+                                w,
+                                cx,
+                            );
+                        })),
+                );
+        }
+        let mut list = div()
+            .id(if self.compare {
+                "pool-list"
+            } else {
+                "saved-list"
+            })
+            .size_full()
+            .overflow_y_scroll();
+        let mut count = 0;
+        for (index, item) in entries(&self.data[if self.compare { "pool" } else { "bookmarks" }])
+            .iter()
+            .enumerate()
+        {
+            if self.compare || inside(item, &self.folder) {
+                list = list.child(self.entry(index, item, c, cx));
+                count += 1;
+            }
+        }
+        if count == 0 {
+            let hint = if self.data.is_null() && !self.pending.is_empty() {
+                "正在读取书签库…"
+            } else if self.compare {
+                "暂无对比记录"
+            } else if !self.folder.is_empty() {
+                "此文件夹暂无书签"
+            } else {
+                "暂无书签"
+            };
+            list = list.child(div().p(px(16.)).text_color(c.muted).child(tr(hint)));
+        }
+        column()
+            .bg(c.surface)
+            .child(toolbar)
+            .child(filters)
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("library-layout")
+                        .child(
+                            resizable_panel()
+                                .size(px(304.))
+                                .size_range(px(200.)..px(640.))
+                                .child(list),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(px(260.)..Pixels::MAX)
+                                .child(self.detail(c, cx)),
+                        ),
+                ),
+            )
+            .when(!self.error.is_empty() || !self.note.is_empty(), |el| {
+                el.child(
+                    strip(c)
+                        .text_color(if self.error.is_empty() {
+                            c.muted
+                        } else {
+                            c.bad
+                        })
+                        .child(if self.error.is_empty() {
+                            self.note.clone()
+                        } else {
+                            self.error.clone()
+                        }),
+                )
+            })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::inside;
+    use serde_json::json;
+    #[test]
+    fn folder_scopes_follow_path_segments() {
+        assert!(inside(&json!({"folder":"api"}), "api"));
+        assert!(inside(&json!({"folder":"api/dev"}), "api"));
+        assert!(!inside(&json!({"folder":"apiary"}), "api"));
+        assert!(inside(&json!({"folder":null}), ""));
+    }
+}

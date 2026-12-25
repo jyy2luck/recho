@@ -2,15 +2,19 @@ mod catalog;
 mod engine;
 mod library;
 mod local_data;
+#[cfg(feature = "native-ui")]
+pub(crate) mod native;
 mod records;
 mod rule_workspace;
 mod toolbox_crypto;
 mod toolbox_media;
 mod update;
 mod update_install;
+#[cfg(feature = "webview")]
 mod updates;
 
 pub(crate) use update::Source;
+#[cfg(feature = "webview")]
 pub(crate) use update_install::apply_pending_update;
 
 use crate::{
@@ -18,6 +22,7 @@ use crate::{
     search_presets::{SearchPresets, WebPresetAction},
     theme::Theme,
 };
+#[cfg(feature = "webview")]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use engine::{Command, Message};
 use serde::{Deserialize, Serialize};
@@ -26,6 +31,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
+#[cfg(feature = "webview")]
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -34,8 +40,10 @@ use tao::{
     window::WindowBuilder,
 };
 use tokio::sync::mpsc;
+#[cfg(feature = "webview")]
 use wry::{NewWindowResponse, WebView, WebViewBuilder};
 
+#[cfg(feature = "webview")]
 const MIN_WINDOW_SIZE: LogicalSize<u32> = LogicalSize::new(1050, 600);
 
 #[derive(Deserialize)]
@@ -65,6 +73,7 @@ enum HostCommand {
         height: u32,
     },
     #[cfg(target_os = "macos")]
+    #[cfg(feature = "webview")]
     MenuState {
         state: crate::native_menu::WebState,
     },
@@ -163,7 +172,7 @@ enum RuleFolderPart {
     Scripts,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct RuleDraft {
     previous: Option<serde_json::Map<String, serde_json::Value>>,
     entry: serde_json::Map<String, serde_json::Value>,
@@ -171,7 +180,7 @@ struct RuleDraft {
     extra: serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct RuleFolders {
     files: Vec<String>,
@@ -180,7 +189,7 @@ struct RuleFolders {
     scripts: Vec<String>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct RuleWorkspace {
     drafts: BTreeMap<String, RuleDraft>,
@@ -197,13 +206,13 @@ mod script_templates {
     use serde::{Deserialize, Serialize};
     use serde_json::json;
 
-    #[derive(Default, Deserialize, Serialize)]
+    #[derive(Clone, Default, Deserialize, Serialize)]
     pub(super) struct Library {
         groups: Vec<String>,
         entries: Vec<Template>,
     }
 
-    #[derive(Deserialize, Serialize)]
+    #[derive(Clone, Deserialize, Serialize)]
     struct Template {
         id: String,
         name: String,
@@ -282,6 +291,7 @@ impl RuleWorkspace {
     }
 }
 
+#[cfg(feature = "webview")]
 enum UiEvent {
     PageReady,
     #[cfg(target_os = "macos")]
@@ -293,6 +303,7 @@ enum UiEvent {
     Update(updates::Event),
 }
 
+#[cfg(feature = "webview")]
 fn page(theme: Theme, columns: Option<&CaptureColumns>, directory: &Path) -> String {
     let fonts = format!(
         "@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{})}}\
@@ -375,6 +386,7 @@ fn page(theme: Theme, columns: Option<&CaptureColumns>, directory: &Path) -> Str
 }
 
 #[cfg(target_os = "macos")]
+#[cfg(feature = "webview")]
 fn install_macos_titlebar(window: &tao::window::Window) {
     use objc2::AnyThread;
     use objc2_app_kit::{
@@ -408,6 +420,7 @@ fn install_macos_titlebar(window: &tao::window::Window) {
     window.addTitlebarAccessoryViewController(&accessory);
 }
 
+#[cfg(feature = "webview")]
 pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
     let theme_path = directory.join("desktop-theme.json");
     let (theme, theme_error) = match Theme::load(&theme_path) {
@@ -435,6 +448,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
         .with_visible(false);
     #[cfg(windows)]
     let window = {
+        #[cfg(feature = "webview")]
         use tao::{platform::windows::IconExtWindows, window::Icon};
 
         let icon = Icon::from_resource(1, None)?;
@@ -462,6 +476,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     #[cfg(windows)]
     let builder = {
         use std::borrow::Cow;
+        #[cfg(feature = "webview")]
         use wry::WebViewBuilderExtWindows as _;
 
         const PAGE_URL: &str = "recho://localhost/";
@@ -1020,6 +1035,7 @@ pub(super) fn run(directory: PathBuf, port: Option<u16>) -> Result<(), Box<dyn s
     Ok(())
 }
 
+#[cfg(feature = "webview")]
 fn resize_window_size(width: u32, height: u32) -> LogicalSize<u32> {
     LogicalSize::new(
         width.clamp(MIN_WINDOW_SIZE.width, u16::MAX.into()),
@@ -1028,6 +1044,7 @@ fn resize_window_size(width: u32, height: u32) -> LogicalSize<u32> {
 }
 
 #[test]
+#[cfg(feature = "webview")]
 fn window_resize_respects_size_limits() {
     assert_eq!(resize_window_size(700, 900), LogicalSize::new(1050, 900));
     assert_eq!(resize_window_size(1450, 400), LogicalSize::new(1450, 600));
@@ -1037,6 +1054,7 @@ fn window_resize_respects_size_limits() {
     );
 }
 
+#[cfg(feature = "webview")]
 fn deliver(webview: &WebView, message: &impl serde::Serialize) {
     let result = serde_json::to_string(message)
         .map_err(|error| error.to_string())

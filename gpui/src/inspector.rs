@@ -1,15 +1,24 @@
-use super::{Colors, column, strip, tab};
+use super::{CODE, Colors, column, strip, tab, tr};
 use gpui_kit::{
     component::{
         Sizable,
         button::{Button, ButtonVariants},
+        input::{Editor, EditorState, Input, InputEvent, InputState},
         scroll::ScrollableElement,
     },
     prelude::FluentBuilder,
     *,
 };
-use serde_json::Value;
 use std::collections::HashSet;
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum View {
+    #[default]
+    Auto,
+    Raw,
+    Json,
+    Tree,
+}
 
 #[derive(Default)]
 pub struct Inspector {
@@ -18,267 +27,520 @@ pub struct Inspector {
     pub headers: String,
     pub body: String,
     pub notice: String,
+    view: View,
+    valid_json: bool,
+    header: Option<Entity<EditorState>>,
+    editor: Option<Entity<EditorState>>,
     lines: Vec<Line>,
-    raw: bool,
+    visible: Vec<usize>,
     collapsed: HashSet<usize>,
     scroll: UniformListScrollHandle,
+    find: Option<Entity<InputState>>,
+    matches: Vec<usize>,
+    current: usize,
 }
 
 impl Inspector {
     pub fn load(&mut self, headers: String, bytes: Vec<u8>, notice: String) {
         self.headers = headers;
         self.notice = notice;
-        self.collapsed.clear();
+        self.header = None;
+        self.body = String::from_utf8(bytes).unwrap_or_else(|_| tr("二进制正文").into());
+        // The engine already pages large bodies. Validate without a second copy of the JSON tree.
+        self.valid_json = serde_json::from_str::<&serde_json::value::RawValue>(&self.body).is_ok();
+        self.reset_body();
+    }
+    fn reset_body(&mut self) {
         self.scroll = UniformListScrollHandle::new();
-        self.lines.clear();
-        // shortcut: limit the inspector's decoded preview until it can stream large bodies.
-        const LIMIT: usize = 512 * 1024;
-        self.body = if bytes.len() > LIMIT {
-            self.notice = format!(
-                "仅预览前 512 KiB，共 {} 字节。 {}",
-                bytes.len(),
-                self.notice
-            );
-            String::from_utf8_lossy(&bytes[..LIMIT]).into_owned()
-        } else if let Ok(text) = String::from_utf8(bytes) {
-            if let Ok(json) = serde_json::from_str(&text) {
-                tree(&json, "JSON".into(), 0, &mut self.lines);
+        self.collapsed.clear();
+        self.editor = None;
+        self.lines = vec![];
+        self.visible = vec![];
+        self.find = None;
+        self.matches = vec![];
+        self.current = 0;
+    }
+    fn active(&self) -> View {
+        if !self.valid_json {
+            return View::Raw;
+        }
+        match self.view {
+            View::Auto if self.response && self.body.len() <= 1024 * 1024 => View::Json,
+            View::Auto => View::Raw,
+            v => v,
+        }
+    }
+    fn tree_match(&mut self, step: isize, cx: &mut Context<Self>) {
+        if !self.matches.is_empty() {
+            self.current =
+                (self.current as isize + step).rem_euclid(self.matches.len() as isize) as usize;
+            let target = self.matches[self.current];
+            if self.visible.binary_search(&target).is_err() {
+                let mut depth = self.lines[target].depth;
+                for i in (0..target).rev() {
+                    if depth == 0 {
+                        break;
+                    }
+                    if self.lines[i].depth < depth {
+                        self.collapsed.remove(&i);
+                        depth -= 1;
+                    }
+                }
+                self.visible = visible_lines(&self.lines, &self.collapsed);
             }
-            text
+            if let Ok(pos) = self.visible.binary_search(&target) {
+                self.scroll.scroll_to_item(pos, ScrollStrategy::Center);
+            }
+        }
+        cx.notify();
+    }
+    fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active() != View::Tree {
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |e, cx| {
+                    e.focus(w, cx);
+                    e.open_search(false, cx);
+                });
+            }
+            return;
+        }
+        let input = self.find.get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索正文")));
+            cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    let query = input.read(cx).value().to_lowercase();
+                    this.matches.clear();
+                    if !query.is_empty() {
+                        for (i, line) in this.lines.iter().enumerate() {
+                            if line.text(&this.body).to_lowercase().contains(&query) {
+                                this.matches.push(i);
+                            }
+                        }
+                    }
+                    this.current = 0;
+                    this.tree_match(0, cx);
+                }
+                InputEvent::PressEnter { shift, .. } => {
+                    this.tree_match(if *shift { -1 } else { 1 }, cx)
+                }
+                _ => {}
+            })
+            .detach();
+            input
+        });
+        input.update(cx, |s, cx| {
+            s.focus(w, cx);
+            s.select_all(w, cx);
+        });
+        cx.notify();
+    }
+    fn tree_row(&self, pos: usize, c: Colors, cx: &Context<Self>) -> Stateful<Div> {
+        let i = self.visible[pos];
+        let line = &self.lines[i];
+        let branch = line.open != 0;
+        let key = self.matches.get(self.current) == Some(&i);
+        let value = line.text(&self.body);
+        let summary = if branch {
+            if line.open == b'[' { "[…]" } else { "{…}" }
         } else {
-            "二进制正文".into()
+            ""
         };
+        div()
+            .id(("json-line", i))
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(12. + 16. * line.depth as f32))
+            .when(key, |el| el.bg(c.selected))
+            .when(!key, |el| el.hover(move |s| s.bg(c.chrome)))
+            .child(div().w(px(14.)).text_color(c.muted).child(if !branch {
+                ""
+            } else if self.collapsed.contains(&i) {
+                "▸"
+            } else {
+                "▾"
+            }))
+            .when(branch, |el| {
+                el.cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if !s.collapsed.remove(&i) {
+                            s.collapsed.insert(i);
+                        }
+                        s.visible = visible_lines(&s.lines, &s.collapsed);
+                        cx.notify();
+                    }))
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_color(if branch { c.key } else { c.text })
+                    .child(if branch {
+                        format!("{}{summary}", &value[..value.len() - 1])
+                    } else {
+                        value.to_string()
+                    }),
+            )
+            .child(
+                Button::new(("copy-node", i))
+                    .xsmall()
+                    .ghost()
+                    .tooltip(tr("复制"))
+                    .accessibility_label(tr("复制"))
+                    .child(super::glyph("\u{e14d}"))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(line) = s.lines.get(i) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                s.body[line.value as usize..line.end as usize].to_owned(),
+                            ));
+                        }
+                    })),
+            )
     }
 }
 
+// Keep byte ranges into the validated source to preserve duplicate keys and exact numeric tokens.
 struct Line {
-    depth: usize,
-    label: String,
-    value: String,
-    branch: bool,
+    start: u32,
+    value: u32,
+    end: u32,
+    open: u8,
+    depth: u16,
 }
-
-fn tree(value: &Value, key: String, depth: usize, lines: &mut Vec<Line>) {
-    let summary = match value {
-        Value::Array(items) => format!("[{}]", items.len()),
-        Value::Object(map) => format!("{{{}}}", map.len()),
-        _ => value.to_string(),
-    };
-    let branch = value.is_object() || value.is_array();
-    lines.push(Line {
-        depth,
-        label: key,
-        value: summary,
-        branch,
-    });
-    match value {
-        Value::Array(items) => {
-            for (i, item) in items.iter().enumerate() {
-                tree(item, format!("[{i}]"), depth + 1, lines);
-            }
-        }
-        Value::Object(map) => {
-            for (k, item) in map {
-                tree(item, k.clone(), depth + 1, lines);
-            }
-        }
-        _ => {}
+impl Line {
+    fn text<'a>(&self, source: &'a str) -> &'a str {
+        let end = if self.open == 0 {
+            self.end
+        } else {
+            self.value + 1
+        };
+        &source[self.start as usize..end as usize]
     }
 }
-
+fn tree(source: &str) -> Vec<Line> {
+    let mut lines = Vec::<Line>::new();
+    let mut parents = Vec::<usize>::new();
+    let mut key = None;
+    let mut i = 0;
+    let bytes = source.as_bytes();
+    while i < bytes.len() {
+        let start = i;
+        let token = bytes[i];
+        i += 1;
+        match token {
+            b',' | b':' | b'\n' | b'\r' | b'\t' | b' ' => continue,
+            b'}' | b']' => {
+                if let Some(n) = parents.pop() {
+                    lines[n].end = i as u32;
+                }
+                continue;
+            }
+            b'"' => {
+                while i < bytes.len() {
+                    let c = bytes[i];
+                    i += 1;
+                    if c == b'"' {
+                        break;
+                    }
+                    if c == b'\\' {
+                        i += 1;
+                    }
+                }
+                if source[i..].trim_start().starts_with(':') {
+                    key = Some(start);
+                    continue;
+                }
+            }
+            b'{' | b'[' => {}
+            _ => {
+                while i < bytes.len()
+                    && !matches!(bytes[i], b',' | b'}' | b']' | b'\r' | b'\n' | b'\t' | b' ')
+                {
+                    i += 1;
+                }
+            }
+        }
+        let branch = matches!(token, b'{' | b'[');
+        lines.push(Line {
+            start: key.take().unwrap_or(start) as u32,
+            value: start as u32,
+            end: i as u32,
+            open: if branch { token } else { 0 },
+            depth: parents.len() as u16,
+        });
+        if branch {
+            parents.push(lines.len() - 1);
+        }
+    }
+    lines
+}
 fn visible_lines(lines: &[Line], closed: &HashSet<usize>) -> Vec<usize> {
-    let mut hidden = usize::MAX;
+    let mut hidden = u16::MAX;
     let mut visible = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
+    for (i, line) in lines.iter().enumerate() {
         if line.depth >= hidden {
             continue;
         }
-        visible.push(index);
-        hidden = if closed.contains(&index) {
+        visible.push(i);
+        hidden = if closed.contains(&i) {
             line.depth + 1
         } else {
-            usize::MAX
+            u16::MAX
         };
     }
     visible
 }
 
 impl Render for Inspector {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = Colors::new(window);
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = Colors::new(w);
         if self.url.is_empty() {
             return column()
                 .items_center()
                 .justify_center()
-                .text_color(colors.muted)
-                .child("选择一条请求查看详情");
+                .text_color(c.muted)
+                .child(tr("选择一条请求查看详情"))
+                .into_any_element();
         }
-        let as_tree = !self.lines.is_empty() && !self.raw;
-        let visible = if as_tree {
-            visible_lines(&self.lines, &self.collapsed)
-        } else {
-            vec![]
-        };
-        let list = uniform_list(
-            "body",
-            visible.len(),
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|index| {
-                        let index = visible[index];
-                        let line = &this.lines[index];
-                        let branch = line.branch.then_some(index);
+        let active = self.active();
+        let mut panel = column()
+            .id("inspect-panel")
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                let k = &e.keystroke;
+                if k.key == "f" && (k.modifiers.control || k.modifiers.platform) {
+                    s.find(w, cx);
+                    cx.stop_propagation();
+                } else if k.key == "escape" && s.find.is_some() {
+                    s.find = None;
+                    s.matches.clear();
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .px(px(12.))
+                    .h(px(32.))
+                    .bg(c.side)
+                    .child(
                         div()
-                            .id(("line", index))
-                            .flex()
-                            .items_center()
-                            .h(px(24.))
-                            .pl(px(12. + line.depth as f32 * 16.))
-                            .when(as_tree, |el| {
-                                el.child(div().w(px(16.)).text_color(colors.muted).child(
-                                    match branch {
-                                        Some(k) if this.collapsed.contains(&k) => "▸",
-                                        Some(_) => "▾",
-                                        None => "",
-                                    },
-                                ))
-                            })
-                            .when_some(branch, |el, k| {
-                                el.cursor_pointer()
-                                    .hover(move |s| s.bg(colors.chrome))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !this.collapsed.remove(&k) {
-                                            this.collapsed.insert(k);
-                                        }
-                                        cx.notify();
-                                    }))
-                            })
-                            .when(as_tree, |el| {
-                                el.child(
-                                    div()
-                                        .text_color(colors.key)
-                                        .child(format!("{}: ", line.label)),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .when(line.value.starts_with('"'), |el| {
-                                        el.text_color(colors.ok)
-                                    })
-                                    .child(line.value.clone()),
-                            )
-                    })
-                    .collect()
+                            .flex_1()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.url.clone()),
+                    )
+                    .child(
+                        Button::new("copy-url")
+                            .small()
+                            .ghost()
+                            .child(super::glyph("\u{e14d}"))
+                            .accessibility_label(tr("复制 URL"))
+                            .tooltip(tr("复制 URL"))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(s.url.clone()))
+                            })),
+                    ),
+            );
+        if !self.headers.is_empty() {
+            let header = self.header.get_or_insert_with(|| {
+                cx.new(|cx| {
+                    EditorState::new(w, cx)
+                        .line_number(false)
+                        .soft_wrap(true)
+                        .default_value(self.headers.clone())
+                })
+            });
+            let h = (self.headers.lines().count() as f32 * 20. + 16.).clamp(44., 144.);
+            panel = panel.child(
+                div()
+                    .h(px(h))
+                    .min_h(px(36.))
+                    .flex_shrink(1.)
+                    .font_family(CODE)
+                    .child(
+                        Editor::new(header)
+                            .readonly(true)
+                            .bordered(false)
+                            .h(relative(1.)),
+                    ),
+            );
+        }
+        let mut bar = strip(c)
+            .px(px(8.))
+            .gap(px(4.))
+            .h(px(36.))
+            .border_t_1()
+            .child(div().flex_1().truncate().child(tr(if self.response {
+                "响应体"
+            } else {
+                "请求体"
+            })));
+        let options = if self.response {
+            [
+                (View::Json, "JSON"),
+                (View::Tree, "Tree"),
+                (View::Raw, "Raw"),
+            ]
+        } else {
+            [
+                (View::Raw, "Raw"),
+                (View::Json, "JSON"),
+                (View::Tree, "Tree"),
+            ]
+        };
+        for (view, title) in options {
+            if view == View::Raw || self.valid_json {
+                bar = bar.child(tab(title, active == view, c).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        if s.active() != view {
+                            s.reset_body();
+                            s.view = view;
+                            cx.notify();
+                        }
+                    },
+                )));
+            }
+        }
+        if !self.body.is_empty() {
+            bar = bar.child(
+                Button::new("find-body")
+                    .small()
+                    .ghost()
+                    .child(super::glyph("\u{e8b6}"))
+                    .tooltip(tr("搜索正文"))
+                    .accessibility_label(tr("搜索正文"))
+                    .on_click(cx.listener(|s, _, w, cx| s.find(w, cx))),
+            );
+        }
+        panel = panel.child(bar);
+        if !self.notice.is_empty() {
+            panel = panel.child(
+                div()
+                    .px(px(12.))
+                    .py(px(6.))
+                    .text_color(c.bad)
+                    .child(self.notice.clone()),
+            );
+        }
+        if self.body.is_empty() {
+            return panel
+                .child(div().p(px(12.)).text_color(c.muted).child(tr("无正文")))
+                .into_any_element();
+        }
+        if active != View::Tree {
+            let editor = self.editor.get_or_insert_with(|| {
+                let value = if active == View::Json {
+                    super::rules::format_json(&self.body, true)
+                        .unwrap_or_else(|_| self.body.clone())
+                } else {
+                    self.body.clone()
+                };
+                cx.new(|cx| {
+                    EditorState::new(w, cx)
+                        .line_number(true)
+                        .soft_wrap(active == View::Json)
+                        .default_value(value)
+                })
+            });
+            return panel
+                .child(
+                    div().font_family(CODE).flex_1().min_h_0().child(
+                        Editor::new(editor)
+                            .readonly(true)
+                            .bordered(false)
+                            .h(relative(1.)),
+                    ),
+                )
+                .into_any_element();
+        }
+        if self.lines.is_empty() {
+            self.lines = tree(&self.body);
+            self.visible = visible_lines(&self.lines, &self.collapsed);
+        }
+        if let Some(find) = &self.find {
+            let count = if self.matches.is_empty() {
+                tr("无匹配").to_owned()
+            } else {
+                format!("{} / {}", self.current + 1, self.matches.len())
+            };
+            panel = panel.child(
+                strip(c)
+                    .child(div().flex_1().child(Input::new(find)))
+                    .child(count)
+                    .children([(-1, "上一处"), (1, "下一处")].map(|(step, label)| {
+                        Button::new(label)
+                            .small()
+                            .label(tr(label))
+                            .on_click(cx.listener(move |s, _, _, cx| s.tree_match(step, cx)))
+                    }))
+                    .child(
+                        Button::new("hide-find")
+                            .small()
+                            .ghost()
+                            .label("×")
+                            .tooltip(tr("关闭"))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.find = None;
+                                s.matches.clear();
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        let list = uniform_list(
+            "json-tree",
+            self.visible.len(),
+            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                range.map(|pos| s.tree_row(pos, c, cx)).collect()
             }),
         )
         .size_full()
         .track_scroll(&self.scroll);
-        column()
+        panel
             .child(
                 div()
-                    .flex_none()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .bg(colors.side)
-                    .border_b_1()
-                    .border_color(colors.line)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(self.url.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .max_h(px(160.))
-                    .flex_shrink(1.)
-                    .id("headers")
-                    .overflow_y_scroll()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .font_family(super::CODE)
-                    .line_height(px(20.))
-                    .child(self.headers.clone()),
-            )
-            .child(
-                strip(colors)
-                    .border_t_1()
-                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(
-                        if self.response {
-                            "响应体"
-                        } else {
-                            "请求体"
-                        },
-                    ))
-                    .when(!self.lines.is_empty(), |el| {
-                        el.children([(false, "JSON"), (true, "原文")].map(|(raw, label)| {
-                            tab(label, self.raw == raw, colors).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.raw = raw;
-                                    this.scroll = UniformListScrollHandle::new();
-                                    cx.notify();
-                                },
-                            ))
-                        }))
-                    })
-                    .when(!self.body.is_empty(), |el| {
-                        el.child(Button::new("copy").small().ghost().label("复制").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(this.body.clone()))
-                            }),
-                        ))
-                    }),
-            )
-            .when(!self.notice.is_empty(), |el| {
-                el.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .text_color(colors.bad)
-                        .child(self.notice.clone()),
-                )
-            })
-            .child(
-                div()
+                    .id("tree-body")
+                    .focusable()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .font_family(super::CODE)
-                    .when(self.body.is_empty(), |el| {
-                        el.child(div().p(px(12.)).text_color(colors.muted).child("无正文"))
-                    })
-                    .when(as_tree, |el| {
-                        el.child(list).vertical_scrollbar(&self.scroll)
-                    })
-                    .when(!as_tree && !self.body.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .id("raw")
-                                .size_full()
-                                .overflow_scroll()
-                                .p(px(12.))
-                                .line_height(px(20.))
-                                .child(self.body.clone()),
-                        )
-                    }),
+                    .font_family(CODE)
+                    .child(list)
+                    .vertical_scrollbar(&self.scroll),
             )
+            .into_any_element()
     }
 }
-
 #[cfg(test)]
 mod tests {
-    use super::{HashSet, tree, visible_lines};
+    use super::{HashSet, Inspector, View, tree, visible_lines};
     #[test]
-    fn folding_preserves_siblings() {
-        let root = serde_json::json!({"a":[1,2],"b":true});
-        let mut lines = Vec::new();
-        tree(&root, String::new(), 0, &mut lines);
-        assert_eq!(lines.len(), 5);
-        assert_eq!(visible_lines(&lines, &HashSet::from([1])), vec![0, 1, 4]);
+    fn folding_preserves_siblings_and_source() {
+        let root = r#"{"a":[1, 2],"a":"x\"y","c":123456789012345678902}"#;
+        let lines = tree(root);
+        assert_eq!(lines.len(), 6);
+        assert_eq!(visible_lines(&lines, &HashSet::from([1])), vec![0, 1, 4, 5]);
         assert_eq!(visible_lines(&lines, &HashSet::from([0])), vec![0]);
+        assert_eq!(
+            &root[lines[1].value as usize..lines[1].end as usize],
+            "[1, 2]"
+        );
+        assert_eq!(lines[5].text(root), r#""c":123456789012345678902"#);
+    }
+    #[test]
+    fn body_keeps_engine_page_even_when_larger_than_half_a_megabyte() {
+        let mut inspector = Inspector::default();
+        let text = "文".repeat(300_000);
+        inspector.load(String::new(), text.clone().into_bytes(), String::new());
+        assert_eq!(inspector.body, text);
+        assert!(inspector.active() == View::Raw);
+        assert!(inspector.notice.is_empty());
     }
 }

@@ -1,0 +1,1054 @@
+mod certificate;
+mod mcp;
+mod toolbox;
+
+use crate::*;
+use gpui_kit::component::{
+    Disableable, Selectable, WindowExt,
+    button::{ButtonVariant, ButtonVariants},
+    menu::{DropdownMenu, PopupMenuItem},
+};
+use std::rc::Rc;
+
+pub(crate) struct Settings {
+    client: Client,
+    page: String,
+    folded: [bool; 4],
+    settings_scroll: ScrollHandle,
+    status: Value,
+    theme: Value,
+    directory: String,
+    isolated: bool,
+    error: String,
+    notice: String,
+    proxy_pending: bool,
+    data_pending: bool,
+    port: Entity<InputState>,
+    port_pending: bool,
+    storage: Option<u64>,
+    releasing: bool,
+    ca: certificate::Certificate,
+    mcp: mcp::Mcp,
+    tool: Option<WeakEntity<toolbox::Tool>>,
+}
+
+fn string(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn stack() -> Div {
+    div().flex().flex_col().min_w_0().gap(px(12.))
+}
+fn row() -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .min_w_0()
+        .items_center()
+        .gap(px(8.))
+}
+fn label(s: &'static str) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(tr(s))
+}
+fn hint(s: &'static str, c: Colors) -> Div {
+    div().text_color(c.muted).child(tr(s))
+}
+pub(crate) fn btn(s: &'static str) -> Button {
+    Button::new(s)
+        .small()
+        .label(tr(s))
+        .h(px(30.))
+        .accessibility_label(tr(s))
+}
+fn copy(id: impl Into<ElementId>, value: String) -> Button {
+    Button::new(id)
+        .small()
+        .label(tr("复制"))
+        .disabled(value.is_empty())
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        })
+}
+
+pub(crate) fn confirm(
+    title: &'static str,
+    message: String,
+    action: &'static str,
+    danger: bool,
+    window: &mut Window,
+    cx: &mut App,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let run = Rc::new(run);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let run = run.clone();
+        alert
+            .confirm()
+            .centered()
+            .width(px(400.))
+            .title(tr(title))
+            .description(message.clone())
+            .ok_text(tr(action))
+            .cancel_text(tr("取消"))
+            .ok_variant(if danger {
+                ButtonVariant::Danger
+            } else {
+                ButtonVariant::Primary
+            })
+            .on_ok(move |_, window, cx| {
+                run(window, cx);
+                true
+            })
+    });
+}
+
+pub(crate) fn choice<T: 'static>(
+    id: &'static str,
+    selected: &str,
+    items: Vec<(String, String)>,
+    width: f32,
+    disabled: bool,
+    cx: &Context<T>,
+    select: impl Fn(&mut T, &str, &mut Window, &mut Context<T>) + 'static,
+) -> AnyElement {
+    let view = cx.weak_entity();
+    let text = items
+        .iter()
+        .find(|(v, _)| v == selected)
+        .map(|(_, s)| s.clone())
+        .unwrap_or_else(|| tr("未选择").into());
+    let selected = selected.to_owned();
+    let select = Rc::new(select);
+    Button::new(id)
+        .small()
+        .h(px(30.))
+        .w(px(width))
+        .label(text)
+        .dropdown_caret(true)
+        .accessibility_label(tr(id))
+        .disabled(disabled)
+        .dropdown_menu(move |mut menu, _, _| {
+            for (v, name) in &items {
+                let view = view.clone();
+                let v = v.clone();
+                let select = select.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .checked(v == selected)
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                select(this, &v, window, cx);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            menu
+        })
+        .into_any_element()
+}
+fn parse_port(text: &str) -> Option<u16> {
+    let value = text.trim();
+    value
+        .bytes()
+        .all(|c| c.is_ascii_digit())
+        .then(|| value.parse().ok())
+        .flatten()
+}
+fn first_capture(previous: &Value, status: &Value, isolated: bool) -> bool {
+    !isolated
+        && previous["running"] != true
+        && status["running"] == true
+        && status["intercept_tls_configured"] == false
+}
+fn retention_shrinks(previous: u64, days: u64) -> bool {
+    days != 0 && (previous == 0 || days < previous)
+}
+
+impl Settings {
+    pub fn new(client: Client, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let port = cx.new(|cx| InputState::new(window, cx).placeholder(tr("端口号")));
+        cx.subscribe(&port, |s, _, event: &InputEvent, cx| {
+            if s.page == "port" && !s.isolated && !s.port_pending {
+                match event {
+                    InputEvent::PressEnter { .. } => s.submit_port(false, cx),
+                    InputEvent::Change => {
+                        s.error.clear();
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .detach();
+        Self {
+            client,
+            page: "settings".into(),
+            folded: [false; 4],
+            settings_scroll: ScrollHandle::new(),
+            status: Value::Null,
+            theme: Value::Null,
+            directory: String::new(),
+            isolated: true,
+            error: String::new(),
+            notice: String::new(),
+            proxy_pending: false,
+            data_pending: false,
+            port,
+            port_pending: false,
+            storage: None,
+            releasing: false,
+            ca: Default::default(),
+            mcp: mcp::Mcp::new(window, cx),
+            tool: None,
+        }
+    }
+
+    #[cfg(feature = "parity")]
+    pub fn first_https(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open("certificate", json!("setup"), w, cx);
+    }
+    pub fn open(
+        &mut self,
+        page: &str,
+        payload: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if page == "toolbox" {
+            return;
+        }
+        let nested = page == "tokens" && self.page == "mcp" && window.has_active_dialog(cx);
+        self.page = page.into();
+        self.ca.first = page == "certificate" && payload == "setup";
+        self.error.clear();
+        self.notice.clear();
+        match page {
+            "settings" | "connection" | "about" => {
+                self.client
+                    .send(json!({"type":"history_storage","release":false}));
+                self.settings_scroll = ScrollHandle::new();
+                if page == "about" {
+                    self.settings_scroll.scroll_to_bottom();
+                }
+                cx.notify();
+                return;
+            }
+            "port" if !self.isolated => {
+                self.set_port(self.status["port"].as_u64().unwrap_or_default(), window, cx)
+            }
+            "mcp" | "tokens" => self.mcp.open(page, &self.client),
+            "certificate" => self.ca.open(
+                if self.ca.first {
+                    "local"
+                } else {
+                    payload.as_str().unwrap_or("local")
+                },
+                &self.client,
+            ),
+            _ => {}
+        }
+        cx.notify();
+        if nested {
+            window.refresh();
+            return;
+        }
+        let view = cx.entity();
+        window.open_dialog(cx, move |dialog, w, cx| {
+            let view = view.clone();
+            let (title, body, locked, small) = view.update(cx, |s, cx| {
+                let c = Colors::new(w);
+                let mut locked = false;
+                let (title, body) = match s.page.as_str() {
+                    "port" if s.isolated => (
+                        "修改端口号",
+                        stack().child(hint("隔离运行期间无法改变系统代理或监听端口", c)),
+                    ),
+                    "port" => {
+                        locked = s.port_pending;
+                        (
+                            "修改端口号",
+                            s.port_view(cx).when(!s.error.is_empty(), |el| {
+                                el.child(div().text_color(c.bad).child(s.error.clone()))
+                            }),
+                        )
+                    }
+                    "certificate" => {
+                        locked = s.ca.busy();
+                        (s.ca.title(), s.certificate(c, cx))
+                    }
+                    "tokens" => ("管理访问令牌", s.tokens(c, cx)),
+                    _ => (s.mcp.title(), s.mcp_panel(c, cx)),
+                };
+                (title, body, locked, s.page == "port")
+            });
+            let mut modal = dialog
+                .centered()
+                .entrance(gpui_kit::component::dialog::DialogEntrance::None)
+                .overlay(true)
+                .width(px(if small { 440. } else { 600. }))
+                .title(tr(title))
+                .keyboard(!locked)
+                .close_button(!locked)
+                .overlay_closable(false)
+                .child(
+                    div()
+                        .id("settings-modal")
+                        .text_size(px(13.))
+                        .max_h(w.viewport_size().height * 0.65)
+                        .overflow_y_scroll()
+                        .child(body),
+                );
+            if !small || view.read(cx).isolated {
+                let root = view.clone();
+                let caption = if view.read(cx).page == "certificate" {
+                    view.read(cx).ca.caption()
+                } else {
+                    "关闭"
+                };
+                modal = modal.footer(row().justify_end().child(
+                    btn(caption).disabled(locked).on_click(move |_, w, cx| {
+                        root.update(cx, |s, cx| s.dismiss(cx));
+                        w.close_dialog(cx);
+                    }),
+                ));
+            }
+            modal.on_close(move |_, _, cx| view.update(cx, |s, cx| s.dismiss(cx)))
+        });
+    }
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.ca.first)
+            && !self.isolated
+            && self.status["intercept_tls_configured"] == false
+        {
+            self.client.send(json!({"type":"tls","enabled":true}));
+        }
+        self.page = "settings".into();
+        self.mcp.dismiss();
+        self.error.clear();
+        cx.notify();
+    }
+    fn set_port(&self, port: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.port.update(cx, |input, cx| {
+            input.set_value(port.to_string(), window, cx);
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+    }
+    pub fn receive(&mut self, msg: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let error = string(&msg["error"]);
+        match string(&msg["type"]) {
+            "preferences" => {
+                if let Some(value) = msg["loopback"].as_bool() {
+                    self.isolated = value;
+                }
+                if msg["theme"].is_object() {
+                    self.theme = msg["theme"].clone();
+                }
+                if let Some(path) = msg["directory"].as_str() {
+                    self.directory = path.into();
+                }
+            }
+            "theme" => self.theme = msg["theme"].clone(),
+            "status" => {
+                let port_changed = self.status["port"] != msg["port"];
+                let first = first_capture(&self.status, msg, self.isolated);
+                self.status = msg.clone();
+                if first && !window.has_active_dialog(cx) {
+                    self.open("certificate", json!("setup"), window, cx);
+                }
+                self.proxy_pending = false;
+                if port_changed && matches!(self.page.as_str(), "mcp" | "tokens") {
+                    self.mcp.reload(&self.client);
+                }
+            }
+            "suggested_port" | "port_changed" => {
+                self.port_pending = false;
+                if msg["type"] == "port_changed" {
+                    if self.page == "port" {
+                        self.dismiss(cx);
+                        window.close_dialog(cx);
+                    }
+                } else if self.page == "port" {
+                    self.set_port(msg["port"].as_u64().unwrap_or_default(), window, cx);
+                }
+            }
+            "history_storage" => {
+                self.releasing = false;
+                if let Some(n) = msg["bytes"].as_u64() {
+                    self.storage = Some(n);
+                }
+                if !error.is_empty() {
+                    self.error = error.into();
+                }
+                if let Some(n) = msg["released"].as_u64() {
+                    self.notice = if n == 0 {
+                        tr("暂无可释放的空间").into()
+                    } else {
+                        format!("{}{:.1} KiB", tr("已释放 "), n as f64 / 1024.)
+                    };
+                }
+            }
+            "cache_cleared" => {
+                self.data_pending = false;
+                self.error = error.into();
+                if error.is_empty() {
+                    self.notice = tr("抓包缓存已清除").into();
+                    self.client
+                        .send(json!({"type":"history_storage","release":false}));
+                }
+            }
+            "reset_failed" | "close_failed" if self.data_pending => {
+                self.data_pending = false;
+                self.error = string(&msg["message"]).into();
+            }
+            "error"
+                if msg["request"].is_null()
+                    && (self.port_pending
+                        || self.proxy_pending
+                        || self.data_pending
+                        || self.releasing) =>
+            {
+                self.port_pending = false;
+                self.proxy_pending = false;
+                self.data_pending = false;
+                self.releasing = false;
+                self.error = string(&msg["message"]).into();
+            }
+            "certificate" => self.ca.receive(msg, cx),
+            "access_tokens" | "access_token_copy" | "mcp_config" => {
+                self.mcp.receive(msg, &self.client, cx)
+            }
+            "tool_settings" if msg["kind"] == "mcp" => self.mcp.receive(msg, &self.client, cx),
+            "toolbox_crypto" | "toolbox_media" => {
+                if let Some(tool) = &self.tool {
+                    let _ = tool.update(cx, |tool, cx| tool.receive(msg, window, cx));
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn send(&self, label: &'static str, message: Value, cx: &Context<Self>) -> Button {
+        btn(label).on_click(cx.listener(move |this, _, _, _| this.client.send(message.clone())))
+    }
+    fn link(&self, label: &'static str, page: &'static str, cx: &Context<Self>) -> Button {
+        btn(label).on_click(
+            cx.listener(move |this, _, window, cx| this.open(page, Value::Null, window, cx)),
+        )
+    }
+    fn preference(&mut self, key: &str, value: bool, cx: &mut Context<Self>) {
+        let mut prefs = self.status["proxy_preferences"].clone();
+        if !prefs.is_object() || self.proxy_pending {
+            return;
+        }
+        prefs[key] = json!(value);
+        self.proxy_pending = true;
+        self.error.clear();
+        self.client
+            .send(json!({"type":"proxy_preferences","preferences":prefs}));
+        cx.notify();
+    }
+    fn connection(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let s = &self.status;
+        let ready = s["port"].as_u64().is_some_and(|v| v > 0);
+        let address = format!("{}:{}", string(&s["host"]), s["port"]);
+        let enabled = s["system_proxy"] == true || s["system_proxy_pending"] == true;
+        let mut prefs = row();
+        let mut auto = row();
+        for (key, title) in [
+            ("http", "HTTP"),
+            ("https", "HTTPS"),
+            ("socks", "SOCKS5"),
+            ("auto", "随调试启动启用系统代理"),
+        ] {
+            let active = s["proxy_preferences"][key] == true;
+            let disabled = self.isolated
+                || !s["proxy_preferences"].is_object()
+                || self.proxy_pending
+                || (key == "socks" && s["socks_supported"] != true);
+            let check=gpui_kit::component::checkbox::Checkbox::new(key).checked(active).label(tr(title)).disabled(disabled)
+                .when(key=="socks" && s["socks_supported"]!=true,|el|el.tooltip(tr("此平台的系统代理不支持 SOCKS5")))
+                .on_click(cx.listener(move|this,_,window,cx| {
+                    if key=="auto" && !active {
+                        let view=cx.weak_entity();
+                        confirm(title,tr("下次启动 recho 或恢复调试时，recho 会将选中的协议指向本机监听端口。暂停、退出或手动恢复时会恢复原设置。").into(),"启用",false,window,cx,
+                            move |_,cx|{let _=view.update(cx,|s,cx|s.preference("auto",true,cx));});
+                    } else { this.preference(key,!active,cx); }
+                }));
+            if key == "auto" {
+                auto = auto.child(check);
+            } else {
+                prefs = prefs.child(check);
+            }
+        }
+        stack()
+            .when(self.isolated, |el| {
+                el.child(hint("隔离运行期间无法改变系统代理或监听端口", c))
+            })
+            .child(
+                row()
+                    .child(if ready {
+                        format!("{}  {}", tr("代理地址"), address)
+                    } else {
+                        tr("正在启动引擎…").into()
+                    })
+                    .child(
+                        self.link("修改端口号", "port", cx)
+                            .disabled(self.isolated || !ready),
+                    )
+                    .child(
+                        copy("copy-proxy", address.clone())
+                            .label(tr("复制代理地址"))
+                            .disabled(!ready || s["port_conflict"] == true),
+                    )
+                    .child(
+                        copy("copy-https", format!("https://{address}"))
+                            .label(tr("复制 HTTPS 代理 URL"))
+                            .disabled(!ready || s["port_conflict"] == true),
+                    ),
+            )
+            .child(
+                row()
+                    .child(
+                        btn(if enabled {
+                            "恢复系统代理"
+                        } else {
+                            "启用系统代理"
+                        })
+                        .disabled(
+                            self.isolated
+                                || !ready
+                                || self.proxy_pending
+                                || !(enabled || s["running"] == true),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.error.clear();
+                            this.proxy_pending = true;
+                            this.client
+                                .send(json!({"type":"system_proxy","enabled":!enabled}));
+                            cx.notify();
+                        })),
+                    )
+                    .child(if s["system_proxy"] == true {
+                        tr("已启用")
+                    } else if enabled {
+                        tr("等待恢复")
+                    } else {
+                        ""
+                    }),
+            )
+            .child(
+                stack()
+                    .gap(px(6.))
+                    .child(hint("系统代理协议", c))
+                    .child(prefs)
+                    .child(auto),
+            )
+            .child(hint(
+                "HTTPS 代理连接和 HTTPS 流量解密需要在客户端信任本地 CA。",
+                c,
+            ))
+            .child(row().child(self.link("安装 CA 证书", "certificate", cx)))
+    }
+    fn submit_port(&mut self, suggest: bool, cx: &mut Context<Self>) {
+        if self.port_pending || self.isolated {
+            return;
+        }
+        let n = parse_port(&self.port.read(cx).value());
+        self.error.clear();
+        if suggest {
+            self.client.send(json!({"type":"suggest_port","current":n.map_or_else(||self.status["port"].clone(),|p|json!(p))}));
+        } else if let Some(n) = n {
+            self.client.send(json!({"type":"port","port":n}));
+        } else {
+            self.error = tr("端口必须是 0–65535").into();
+            cx.notify();
+            return;
+        }
+        self.port_pending = true;
+        cx.notify();
+    }
+    fn port_view(&self, cx: &Context<Self>) -> Div {
+        let pending = self.port_pending;
+        stack()
+            .max_w(px(480.))
+            .child(
+                row()
+                    .child(tr("端口号"))
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .child(Input::new(&self.port).disabled(pending)),
+                    )
+                    .child(
+                        btn("换一个可用端口")
+                            .disabled(pending)
+                            .on_click(cx.listener(|s, _, _, cx| s.submit_port(true, cx))),
+                    ),
+            )
+            .child(tr("常用端口"))
+            .child(
+                row().children([8000_u64, 8080, 8888, 9000, 9090, 9999].map(|n| {
+                    Button::new(("port", n as usize))
+                        .small()
+                        .label(n.to_string())
+                        .disabled(pending)
+                        .on_click(cx.listener(move |s, _, w, cx| s.set_port(n, w, cx)))
+                })),
+            )
+            .child(
+                row()
+                    .justify_end()
+                    .child(
+                        btn("取消")
+                            .disabled(pending)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.dismiss(cx);
+                                w.close_dialog(cx);
+                            })),
+                    )
+                    .child(
+                        btn("完成")
+                            .primary()
+                            .disabled(pending)
+                            .on_click(cx.listener(|s, _, _, cx| s.submit_port(false, cx))),
+                    ),
+            )
+    }
+    fn set_theme(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if !self.theme.is_object() {
+            return;
+        }
+        let mut theme = self.theme.clone();
+        theme[key] = json!(value);
+        self.client.send(json!({"type":"theme","theme":theme}));
+        cx.notify();
+    }
+    fn appearance(&self, cx: &Context<Self>) -> Div {
+        let mut mode = row();
+        for (name, text, icon) in [
+            ("system", "跟随系统", "\u{e30c}"),
+            ("light", "浅色", "\u{e518}"),
+            ("dark", "深色", "\u{e51c}"),
+        ] {
+            mode = mode.child(
+                Button::new(name)
+                    .small()
+                    .w(px(32.))
+                    .h(px(28.))
+                    .selected(self.theme["appearance"] == name)
+                    .child(
+                        div()
+                            .font_family("Material Icons")
+                            .text_size(px(16.))
+                            .child(icon),
+                    )
+                    .tooltip(tr(text))
+                    .accessibility_label(tr(text))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.set_theme("appearance", name, cx)),
+                    ),
+            );
+        }
+        let mut palette = row();
+        for (name, text, color) in [
+            ("monochrome", "黑白", 0x363636),
+            ("green", "绿", 0x218562),
+            ("blue", "蓝", 0x2468d8),
+            ("purple", "紫色", 0x7854c6),
+            ("berry", "莓红", 0xb53d66),
+            ("orange", "橙", 0xd86b24),
+        ] {
+            palette = palette.child(
+                Button::new(name)
+                    .small()
+                    .h(px(30.))
+                    .w(px(30.))
+                    .tooltip(tr(text))
+                    .accessibility_label(tr(text))
+                    .selected(self.theme["color"] == name)
+                    .child(div().size(px(14.)).rounded_full().bg(rgb(color)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_theme("color", name, cx))),
+            );
+        }
+        stack()
+            .child(stack().gap(px(4.)).child(tr("外观")).child(mode))
+            .child(stack().gap(px(4.)).child(tr("强调色")).child(palette))
+    }
+    fn theme_select(
+        &self,
+        key: &'static str,
+        title: &'static str,
+        options: &[(&str, &'static str)],
+        cx: &Context<Self>,
+    ) -> Div {
+        row()
+            .when(key == "language", |el| el.child(glyph("\u{e894}")))
+            .when(key != "language", |el| el.child(tr(title)))
+            .child(choice(
+                title,
+                string(&self.theme[key]),
+                options
+                    .iter()
+                    .map(|(id, text)| (id.to_string(), tr(text).into()))
+                    .collect(),
+                if key == "request_layout" { 90. } else { 125. },
+                self.theme.is_null(),
+                cx,
+                move |s, v, _, cx| s.set_theme(key, v, cx),
+            ))
+    }
+    fn storage_view(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let mut content = stack();
+        for (key, title, help, numbers, suffix) in [
+            (
+                "live_capture_limit",
+                "实时列表上限",
+                "实时列表最多保留的请求数量",
+                &[500, 1000, 1500, 2000, 2500, 3000][..],
+                "",
+            ),
+            (
+                "archive_interval",
+                "自动存储间隔",
+                "分批写入历史记录的最长等待时间，无痕模式下不生效",
+                &[5, 10, 20, 30, 60],
+                " s",
+            ),
+            (
+                "retention_days",
+                "历史记录保留时间",
+                "自动清理超过保留时间的记录",
+                &[3, 7, 30, 0],
+                " 天",
+            ),
+        ] {
+            let options = numbers
+                .iter()
+                .map(|n| {
+                    (
+                        n.to_string(),
+                        if *n == 0 {
+                            tr("永久保留").into()
+                        } else {
+                            format!("{n}{suffix}")
+                        },
+                    )
+                })
+                .collect();
+            let select = choice(
+                title,
+                &self.status[key].to_string(),
+                options,
+                108.,
+                self.status[key].is_null(),
+                cx,
+                move |this, value, window, cx| {
+                    let Ok(n) = value.parse::<u64>() else {
+                        return;
+                    };
+                    let s = &this.status;
+                    if s[key] == n {
+                        return;
+                    }
+                    if key == "retention_days" {
+                        let previous = s[key].as_u64().unwrap_or_default();
+                        let msg = json!({"type":"history_retention","previous":previous,"days":n});
+                        if retention_shrinks(previous, n) {
+                            let client = this.client.clone();
+                            confirm(
+                                "缩短历史保留时间",
+                                format!("超过 {n} 天的历史记录将被删除。"),
+                                "保存",
+                                true,
+                                window,
+                                cx,
+                                move |_, _| client.send(msg.clone()),
+                            );
+                        } else {
+                            this.client.send(msg);
+                        }
+                    } else {
+                        let mut msg = json!({"type":"capture_settings","mode":if s["incognito"]==true{"incognito"}else{"automatic"},"limit":s["live_capture_limit"],"interval":s["archive_interval"]});
+                        msg[if key == "live_capture_limit" {
+                            "limit"
+                        } else {
+                            "interval"
+                        }] = json!(n);
+                        this.client.send(msg);
+                    }
+                },
+            );
+            content = content.child(
+                row()
+                    .child(
+                        stack()
+                            .flex_1()
+                            .gap(px(4.))
+                            .child(label(title))
+                            .child(hint(help, c)),
+                    )
+                    .child(select),
+            );
+        }
+        content.child(
+            row()
+                .child(
+                    stack()
+                        .flex_1()
+                        .gap(px(4.))
+                        .child(
+                            row().child(label("历史库占用")).child(
+                                self.storage
+                                    .map(|n| format!("{:.1} MiB", n as f64 / 1048576.))
+                                    .unwrap_or_else(|| "—".into()),
+                            ),
+                        )
+                        .child(hint("回收已删除记录占用的空间，保留现有历史记录。", c)),
+                )
+                .child(
+                    btn("释放空闲空间")
+                        .w(px(108.))
+                        .disabled(self.releasing || self.storage.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.releasing = true;
+                            this.error.clear();
+                            this.notice = tr("正在释放空间…").into();
+                            this.client
+                                .send(json!({"type":"history_storage","release":true}));
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+    fn data_view(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let mut content = stack().child(
+            row()
+                .child(div().flex_1().min_w_0().child(self.directory.clone()))
+                .child(copy("copy-directory", self.directory.clone()))
+                .child(self.send(
+                    "打开目录",
+                    json!({"type":"settings_location","location":"data"}),
+                    cx,
+                )),
+        );
+        for (command, title, help) in [
+            (
+                "clear_cache",
+                "清除缓存",
+                "此操作会删除所有实时捕获、抓包历史及关联的正文。",
+            ),
+            (
+                "reset_app",
+                "重置应用",
+                "此操作会删除本地设置、规则、工作区、集合、环境、访问令牌、抓包历史和 Recho CA 文件，并重启应用。",
+            ),
+        ] {
+            content = content.child(
+                row().child(hint(help, c).flex_1()).child(
+                    btn(title)
+                        .disabled(self.data_pending || self.status["port"].is_null())
+                        .on_click(cx.listener(move |s, _, window, cx| {
+                            if command == "reset_app" {
+                                s.client.send(json!({"type":"reset_app"}));
+                                return;
+                            }
+                            let view = cx.weak_entity();
+                            confirm(
+                                title,
+                                tr(help).into(),
+                                title,
+                                true,
+                                window,
+                                cx,
+                                move |_, cx| {
+                                    let _ = view.update(cx, |s, cx| {
+                                        s.data_pending = true;
+                                        s.error.clear();
+                                        s.notice.clear();
+                                        s.client.send(json!({"type":command}));
+                                        cx.notify();
+                                    });
+                                },
+                            );
+                        })),
+                ),
+            );
+        }
+        content
+    }
+    fn about(&self, cx: &Context<Self>) -> Div {
+        stack()
+            .child(row().child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Png,include_bytes!("../../desktop/assets/icons/recho.png").to_vec()))).size(px(48.)))
+               .child(format!("Recho  ·  GPUI Fast  {}  ·  {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH)))
+            .child(
+                row()
+                    .child(self.send(
+                        "项目主页",
+                        json!({"type":"settings_location","location":"project"}),
+                        cx,
+                    ))
+                    .child(
+                        btn("使用文档").on_click(cx.listener(|_,_,window,cx|{
+                            window.open_dialog(cx,|dialog,_,_|{
+                                let shortcuts=if cfg!(target_os="macos"){"⌘"}else{"Ctrl+"};
+                                let guide=stack()
+                                   .child(label("开始抓包"))
+                                   .child(format!("{}{}",tr("在工作台点击「调试」，或按").trim_end_matches("，或按").trim_end_matches(" or press "),tr("。在「设置 → 连接与代理」查看地址和端口，启用系统代理，或在测试客户端手动设置 HTTP 代理。")))
+                                   .child(label("查看手机上的 HTTPS 请求"))
+                                   .child(tr("让手机和电脑连接同一局域网。在证书引导中选择手机系统，按提示设置 Wi-Fi 代理、安装并信任 CA，再扫码验证。测试完成后恢复手机原来的代理设置。"))
+                                   .child(label("筛选与查看请求"))
+                                   .child(tr("在搜索框输入域名或路径，或打开「条件筛选」组合多个条件。选中一条记录，在请求体和响应体中切换 Raw、JSON、Tree 或 Hex 视图。"))
+                                   .child(label("创建 API 请求")).child(format!("{}{shortcuts}N{}",tr("按"),tr("新建 HTTP 请求。选择方法，填写 URL，按需添加参数、请求头和请求体，再点击「发送」。")))
+                                   .child(label("保存与清理"))
+                                   .child(tr("开启无痕模式后，新抓包仅保留在内存中。关闭后，后续抓包会自动保存到历史记录。在「设置 → 抓包与存储」调整保留时间。「释放空闲空间」会保留现有历史记录。"));
+                                dialog.title(tr("使用文档")).width(px(640.)).child(div().id("settings-guide").max_h(px(380.)).overflow_y_scroll().child(guide))
+                            });
+                        }))
+                    )
+                    .child(
+                        btn("Geist 字体许可证").on_click(cx.listener(|_, _, window, cx| {
+                            window.open_dialog(cx, |dialog, _, _| {
+                                dialog.title("Geist").width(px(680.)).child(
+                                    div()
+                                        .id("geist-license")
+                                        .max_h(px(380.))
+                                        .overflow_y_scroll()
+                                        .child(include_str!(
+                                            "../../desktop/assets/fonts/Geist-OFL.txt"
+                                        )),
+                                )
+                            });
+                        })),
+                    ),
+            )
+    }
+    fn settings(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let mut panel = stack().gap(px(0.));
+        for (name, body) in [
+            ("连接与代理", self.connection(c, cx)),
+            ("主题", self.appearance(cx)),
+            (
+                "视图与交互",
+                stack()
+                    .child(self.theme_select(
+                        "language",
+                        "语言",
+                        &[
+                            ("system", "跟随系统"),
+                            ("zh-CN", "简体中文"),
+                            ("en-US", "English"),
+                        ],
+                        cx,
+                    ))
+                    .child(self.theme_select(
+                        "request_layout",
+                        "请求与响应布局",
+                        &[("side-by-side", "左右"), ("stacked", "上下")],
+                        cx,
+                    )),
+            ),
+            ("抓包与存储", self.storage_view(c, cx)),
+            ("本地数据", self.data_view(c, cx)),
+            (
+                "更新",
+                stack()
+                    .child(self.theme_select(
+                        "update_source",
+                        "更新下载源",
+                        &[("github", "官方源"), ("gitee", "国内镜像")],
+                        cx,
+                    ))
+                    .child(hint("GPUI 预览版暂不支持自动更新。", c)),
+            ),
+            ("关于", self.about(cx)),
+        ] {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(24.))
+                    .p(px(24.))
+                    .border_b_1()
+                    .border_color(c.line)
+                    .child(
+                        label(name)
+                            .w(relative(0.22))
+                            .min_w(px(144.))
+                            .max_w(px(220.))
+                            .text_size(px(16.)),
+                    )
+                    .child(body.flex_1().min_w(px(300.)).max_w(px(720.))),
+            );
+        }
+        panel
+    }
+}
+
+impl Render for Settings {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = Colors::new(window);
+
+        column()
+            .bg(c.surface)
+            .text_color(c.text)
+            .child(
+                div()
+                    .id("settings-page")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.settings_scroll)
+                    .child(self.settings(c, cx)),
+            )
+            .when(
+                self.page != "port" && (!self.error.is_empty() || !self.notice.is_empty()),
+                |el| {
+                    el.child(
+                        strip(c)
+                            .text_color(if self.error.is_empty() {
+                                c.muted
+                            } else {
+                                c.bad
+                            })
+                            .child(if self.error.is_empty() {
+                                self.notice.clone()
+                            } else {
+                                self.error.clone()
+                            }),
+                    )
+                },
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_capture, parse_port, retention_shrinks};
+    use serde_json::json;
+    #[test]
+    fn setup_only_appears_when_new_capture_starts() {
+        let running = json!({"running":true,"intercept_tls_configured":false});
+        assert!(first_capture(&json!(null), &running, false));
+        assert!(!first_capture(&running, &running, false));
+        assert!(!first_capture(&json!(null), &running, true));
+        assert!(!first_capture(
+            &json!(null),
+            &json!({"running":true,"intercept_tls_configured":true}),
+            false
+        ));
+    }
+    #[test]
+    fn port_and_retention_boundaries() {
+        assert_eq!(parse_port(" 0 "), Some(0));
+        assert_eq!(parse_port("65535"), Some(65535));
+        for invalid in ["", "-1", "+7", "1.2", "65536"] {
+            assert_eq!(parse_port(invalid), None);
+        }
+        assert!(retention_shrinks(0, 30));
+        assert!(retention_shrinks(7, 3));
+        assert!(!retention_shrinks(7, 0));
+        assert!(!retention_shrinks(3, 7));
+    }
+}

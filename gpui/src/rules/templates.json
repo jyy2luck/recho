@@ -1,0 +1,112 @@
+[
+  {
+    "id": "builtin-request",
+    "name": "Python 请求示例",
+    "content": {
+      "line": "api.example.com/search reqScript://{Python 请求示例}",
+      "script_name": "Python 请求示例",
+      "kind": "python",
+      "text": "from recho import *\n\ndef onRequest(context, request):\n    # 打印请求 URL\n    # print(context.url)\n\n    # 设置查询参数和请求头\n    # request.queries[\"preview\"] = \"1\"\n    # request.headers[\"X-Debug\"] = \"1\"\n\n    # 替换正文，或从本地文件读取正文\n    # request.body = \"Hello, Recho\"\n    # request.body.textFromFile(\"~/Desktop/body.json\")\n\n    # 解析并修改 JSON 正文\n    # request.body.jsonify()\n    # request.body[\"preview\"] = True\n\n    return request\n"
+    }
+  },
+  {
+    "id": "builtin-response",
+    "name": "Python 响应示例",
+    "content": {
+      "line": "api.example.com/search resScript://{Python 响应示例}",
+      "script_name": "Python 响应示例",
+      "kind": "python",
+      "text": "from recho import *\n\ndef onResponse(context, response):\n    # 打印状态码和原请求 URL\n    # print(response.code, response.request.url)\n\n    # 设置响应状态码和响应头\n    # response.code = 201\n    # response.headers[\"X-Debug\"] = \"1\"\n\n    # 解析并修改 JSON 正文\n    # response.body.jsonify()\n    # response.body[\"preview\"] = True\n\n    return response\n"
+    }
+  },
+  {
+    "id": "builtin-after-request",
+    "name": "Python 请求后示例",
+    "content": {
+      "line": "api.example.com/search afterReqScript://{Python 请求后示例}",
+      "script_name": "Python 请求后示例",
+      "kind": "python",
+      "text": "from recho import *\n\ndef afterRequest(context, request):\n    # 打印请求 URL\n    # print(context.url)\n\n    # 设置查询参数和请求头\n    # request.queries[\"preview\"] = \"1\"\n    # request.headers[\"X-Debug\"] = \"1\"\n\n    # 替换正文，或从本地文件读取正文\n    # request.body = \"Hello, Recho\"\n    # request.body.textFromFile(\"~/Desktop/body.json\")\n\n    # 解析并修改 JSON 正文\n    # request.body.jsonify()\n    # request.body[\"preview\"] = True\n\n    return request\n"
+    }
+  },
+  {
+    "id": "builtin-after-response",
+    "name": "Python 响应后示例",
+    "content": {
+      "line": "api.example.com/search afterResScript://{Python 响应后示例}",
+      "script_name": "Python 响应后示例",
+      "kind": "python",
+      "text": "from recho import *\n\ndef afterResponse(context, response):\n    # 打印状态码和原请求 URL\n    # print(response.code, response.request.url)\n\n    # 设置响应状态码和响应头\n    # response.code = 201\n    # response.headers[\"X-Debug\"] = \"1\"\n\n    # 解析并修改 JSON 正文\n    # response.body.jsonify()\n    # response.body[\"preview\"] = True\n\n    return response\n"
+    }
+  },
+  {
+    "id": "builtin-aes-encrypt",
+    "name": "AES 加密",
+    "content": {
+      "line": "api.example.com/search reqScript://{AES 加密}",
+      "script_name": "AES 加密",
+      "kind": "javascript",
+      "text": "// 示例采用 AES-CBC 和 PKCS#7。按目标接口的约定替换示例密钥和 IV。\nconst key = \"1234567812345678\";\nconst iv = \"1234567812345678\";\n\nconst body = request.bodyBase64 ?? request.body;\nif (body) {\n    request.body = rechoCrypto.aesCbcEncrypt(key, iv, body, request.bodyBase64 !== undefined);\n    delete request.bodyBase64;\n    request.headers[\"content-type\"] = \"text/plain; charset=us-ascii\";\n    delete request.headers[\"content-encoding\"];\n}\n"
+    }
+  },
+  {
+    "id": "builtin-aes-decrypt",
+    "name": "AES 解密",
+    "content": {
+      "line": "api.example.com/search resScript://{AES 解密}",
+      "script_name": "AES 解密",
+      "kind": "javascript",
+      "text": "// 按目标接口的约定替换示例密钥、IV 和解密后的正文类型。\nconst key = \"1234567812345678\";\nconst iv = \"1234567812345678\";\nconst contentType = \"application/octet-stream\";\n\nconst body = response.bodyBase64 ?? response.body;\nif (body) {\n    response.bodyBase64 = rechoCrypto.aesCbcDecrypt(key, iv, body, response.bodyBase64 !== undefined);\n    delete response.body;\n    response.headers[\"content-type\"] = contentType;\n    delete response.headers[\"content-encoding\"];\n}\n"
+    }
+  },
+  {
+    "id": "builtin-after-decrypt-request",
+    "name": "AES 请求解密（仅展示）",
+    "content": {
+      "line": "api.example.com/search afterReqScript://{AES 请求解密（仅展示）}",
+      "script_name": "AES 请求解密（仅展示）",
+      "kind": "javascript",
+      "text": "// 按目标接口的约定替换示例密钥、IV 和解密后的正文类型。\nconst key = \"1234567812345678\";\nconst iv = \"1234567812345678\";\nconst contentType = \"application/octet-stream\";\n\nconst body = request.bodyBase64 ?? request.body;\nif (body) {\n    request.bodyBase64 = rechoCrypto.aesCbcDecrypt(key, iv, body, request.bodyBase64 !== undefined);\n    delete request.body;\n    request.headers[\"content-type\"] = contentType;\n    delete request.headers[\"content-encoding\"];\n}\n"
+    }
+  },
+  {
+    "id": "builtin-after-decrypt-response",
+    "name": "AES 响应解密（仅展示）",
+    "content": {
+      "line": "api.example.com/search afterResScript://{AES 响应解密（仅展示）}",
+      "script_name": "AES 响应解密（仅展示）",
+      "kind": "javascript",
+      "text": "// 按目标接口的约定替换示例密钥、IV 和解密后的正文类型。\nconst key = \"1234567812345678\";\nconst iv = \"1234567812345678\";\nconst contentType = \"application/octet-stream\";\n\nconst body = response.bodyBase64 ?? response.body;\nif (body) {\n    response.bodyBase64 = rechoCrypto.aesCbcDecrypt(key, iv, body, response.bodyBase64 !== undefined);\n    delete response.body;\n    response.headers[\"content-type\"] = contentType;\n    delete response.headers[\"content-encoding\"];\n}\n"
+    }
+  },
+  {
+    "id": "builtin-oss-sign",
+    "name": "阿里云 OSS 签名",
+    "content": {
+      "line": "https://bucket.oss-cn-hangzhou.aliyuncs.com reqScript://{阿里云 OSS 签名} includeFilter://m:GET",
+      "script_name": "阿里云 OSS 签名",
+      "kind": "python",
+      "text": "import base64\nimport hmac\nfrom email.utils import formatdate\nfrom urllib.parse import unquote\n\nACCESS_KEY_ID = \"YOUR_ACCESS_KEY_ID\"\nACCESS_KEY_SECRET = \"YOUR_ACCESS_KEY_SECRET\"\n\n\ndef onRequest(context, request):\n    # shortcut: 使用 OSS V1 签名读取对象。签名子资源或 x-oss-* 头时补充规范化字段。\n    bucket = context.host.split(\".\", 1)[0]\n    date = formatdate(usegmt=True)\n    resource = f\"/{bucket}{unquote(request.path)}\"\n    fields = [request.method, request.headers.get(\"Content-MD5\", \"\"),\n              request.headers.get(\"Content-Type\", \"\"), date, resource]\n    digest = hmac.digest(ACCESS_KEY_SECRET.encode(), \"\\n\".join(fields).encode(), \"sha1\")\n    signature = base64.b64encode(digest).decode(\"ascii\")\n    request.headers[\"Date\"] = date\n    request.headers[\"Authorization\"] = f\"OSS {ACCESS_KEY_ID}:{signature}\"\n    return request\n"
+    }
+  },
+  {
+    "id": "builtin-aws-sign",
+    "name": "AWS 签名",
+    "content": {
+      "line": "https://bucket.s3.us-east-1.amazonaws.com reqScript://{AWS 签名}",
+      "script_name": "AWS 签名",
+      "kind": "python",
+      "text": "import hashlib\nimport hmac\nfrom datetime import datetime, timezone\nfrom urllib.parse import quote_from_bytes, unquote_to_bytes, urlsplit\n\n# 示例使用 AWS Signature V4 签名 S3 请求。\nACCESS_KEY = \"YOUR_ACCESS_KEY\"\nSECRET_KEY = \"YOUR_SECRET_KEY\"\nREGION = \"us-east-1\"\n\n\ndef encode(component):\n    return quote_from_bytes(unquote_to_bytes(component), safe=\"-_.~\")\n\n\ndef onRequest(context, request):\n    if request.body.isMultipart:\n        raise ValueError(\"请先提供要签名的原始 multipart 字节\")\n    body = request.body.payload if request.body.isBinary else str(request.body).encode(\"utf-8\")\n    payload_hash = hashlib.sha256(body).hexdigest()\n    timestamp = datetime.now(timezone.utc).strftime(\"%Y%m%dT%H%M%SZ\")\n    request.headers[\"X-Amz-Date\"] = timestamp\n    request.headers[\"X-Amz-Content-Sha256\"] = payload_hash\n\n    path = \"/\".join(encode(segment) for segment in request.path.split(\"/\"))\n    query = []\n    for pair in filter(None, request.queries.wire().split(\"&\")):\n        name, _, value = pair.partition(\"=\")\n        query.append((encode(name), encode(value)))\n    canonical_query = \"&\".join(f\"{name}={value}\" for name, value in sorted(query))\n\n    authority = urlsplit(request.url).netloc.rsplit(\"@\", 1)[-1]\n    headers = {\"host\": [request.headers.get(\"Host\", authority)]}\n    for header in request.headers:\n        name, _, value = header.partition(\":\")\n        name = name.lower()\n        if name in (\"content-md5\", \"content-type\") or name.startswith(\"x-amz-\"):\n            headers.setdefault(name, []).append(\" \".join(value.split()))\n    names = sorted(headers)\n    signed_headers = \";\".join(names)\n    canonical_headers = \"\".join(f\"{name}:{','.join(headers[name])}\\n\" for name in names)\n    canonical_request = \"\\n\".join([request.method, path, canonical_query, canonical_headers,\n                                   signed_headers, payload_hash])\n\n    algorithm = \"AWS4-HMAC-SHA256\"\n    date = timestamp[:8]\n    scope = f\"{date}/{REGION}/s3/aws4_request\"\n    request_hash = hashlib.sha256(canonical_request.encode()).hexdigest()\n    string_to_sign = \"\\n\".join([algorithm, timestamp, scope, request_hash])\n    key = (\"AWS4\" + SECRET_KEY).encode()\n    for part in (date, REGION, \"s3\", \"aws4_request\"):\n        key = hmac.digest(key, part.encode(), \"sha256\")\n    signature = hmac.new(key, string_to_sign.encode(), \"sha256\").hexdigest()\n    request.headers[\"Authorization\"] = (\n        f\"{algorithm} Credential={ACCESS_KEY}/{scope}, SignedHeaders={signed_headers}, Signature={signature}\"\n    )\n    return request\n"
+    }
+  },
+  {
+    "id": "builtin-query-md5",
+    "name": "请求参数 MD5 签名",
+    "content": {
+      "line": "api.example.com/search reqScript://{请求参数 MD5 签名}",
+      "script_name": "请求参数 MD5 签名",
+      "kind": "python",
+      "text": "import hashlib\nfrom recho import HttpQueries\n\n\ndef onRequest(context, request):\n    # 对参数键和值排序后做 URL 编码。按服务端的签名约定调整拼接方式。\n    query = HttpQueries(sorted(request.queries)).concat(encode=True)\n    request.headers[\"signature\"] = hashlib.md5(query.encode(\"utf-8\")).hexdigest()\n    return request\n"
+    }
+  }
+]

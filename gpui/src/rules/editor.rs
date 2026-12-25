@@ -1,0 +1,1430 @@
+use super::*;
+use gpui_kit::component::input::{Redo, Undo};
+use gpui_kit::component::input::{TextDecoration, TextDecorationCollection};
+
+#[derive(Clone, Copy)]
+pub(super) enum Confirm {
+    Close,
+    Discard,
+}
+
+pub(super) struct Document {
+    pub key: String,
+    pub part: &'static str,
+    pub previous: Value,
+    pub entry: Value,
+    pub template_dirty: bool,
+    pub preview: bool,
+    pub name: Entity<InputState>,
+    pub group: Entity<InputState>,
+    line: Entity<InputState>,
+    pub body: Entity<EditorState>,
+    syntax: TextDecorationCollection,
+    link: TextDecorationCollection,
+    hover: Option<(std::ops::Range<usize>, String)>,
+    placeholders: Vec<(usize, usize)>,
+}
+impl Document {
+    pub fn legacy(&self) -> bool {
+        self.key.starts_with("legacy:")
+    }
+    pub fn language(&self) -> &str {
+        match self.part {
+            "files" => "rules",
+            "templates" => text(&self.entry["content"]["kind"]),
+            _ => text(&self.entry["kind"]),
+        }
+    }
+}
+
+pub(super) fn identity(part: &str, entry: &Value) -> String {
+    if part == "files" {
+        json!([text(&entry["group"]), entry["name"]]).to_string()
+    } else {
+        text(&entry["id"]).to_owned()
+    }
+}
+
+pub(super) fn key(part: &str, entry: &Value) -> String {
+    json!([part, identity(part, entry)]).to_string()
+}
+
+fn name_of(part: &str) -> &'static str {
+    match part {
+        "files" => "rules",
+        "templates" => "templates",
+        _ => "resources",
+    }
+}
+
+fn legacy_copy(part: &str, draft: &Value) -> Value {
+    let source = &draft["entry"];
+    let name = text(&source["name"])
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect::<String>();
+    let name = if name.is_empty() {
+        tr("脚本规则").to_string()
+    } else {
+        name
+    };
+    if part == "files" {
+        json!({"name":name,"group":text(&source["group"]),"text":text(&source["text"]),"enabled":false})
+    } else {
+        let mut copy = source.clone();
+        copy["name"] = json!(name);
+        copy["id"] = json!(uid());
+        copy
+    }
+}
+fn capture_file(record: &Value) -> Value {
+    let address = text(&record["url"]);
+    let host = address
+        .split_once("://")
+        .map_or(address, |(_, url)| url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let mut pattern = String::from("$")
+        + &address
+            .replace(' ', "%20")
+            .replace('\n', "%0A")
+            .replace('\r', "%0D")
+            .replace('\t', "%09");
+    let action = match text(&record["action"]) {
+        "add-script" => " reqScript://{A.check}",
+        "add-breakpoint" => " breakpoint://request",
+        _ => "",
+    };
+    pattern.push_str(action);
+    let method = text(&record["method"]);
+    if !method.is_empty() && method.bytes().all(|b| b.is_ascii_alphabetic()) {
+        pattern.push_str(&format!(" includeFilter://m:{method}"));
+        if action.is_empty() {
+            pattern.push(' ');
+        }
+    }
+    json!({"name":format!("{} {host}",tr("规则")),"group":"","enabled":false,"text":pattern})
+}
+
+fn resource_at(
+    source: &str,
+    pos: usize,
+    bindings: &Value,
+    entries: &[Value],
+) -> Option<(std::ops::Range<usize>, String)> {
+    let left = source.get(..pos)?.rfind('{')?;
+    let right = pos + source.get(pos..)?.find('}')?;
+    let name = &source[left + 1..right];
+    if name.is_empty() || name.contains(['{', '}', '\n']) || !source[..left].ends_with("://") {
+        return None;
+    }
+    let script = source[..left].ends_with("Script://");
+    let mut found = None;
+    let mut best = 5;
+    for entry in entries {
+        let group = text(&entry["group"]);
+        let label = text(&entry["name"]);
+        let rank = if script && bindings[name].is_string() {
+            if entry["id"] == bindings[name] {
+                0
+            } else {
+                continue;
+            }
+        } else if script != matches!(text(&entry["kind"]), "python" | "javascript") {
+            continue;
+        } else if name
+            == if group.is_empty() {
+                format!("/{label}")
+            } else {
+                format!("/{group}/{label}")
+            }
+        {
+            1
+        } else if group.is_empty() && name == label {
+            2
+        } else if !group.is_empty() && name == format!("{}.{}", group.replace('/', "."), label) {
+            3
+        } else if label == name {
+            4
+        } else {
+            continue;
+        };
+        if rank < best {
+            best = rank;
+            found = Some(key("values", entry));
+        } else if rank == best {
+            found = None;
+        }
+    }
+    found.map(|id| (left..right + 1, id))
+}
+
+// Reindent tokens verbatim so integers, exponents, duplicate keys and escapes survive formatting.
+fn pretty_json(value: &str) -> Result<String, serde_json::Error> {
+    format_json(value, true)
+}
+pub(crate) fn format_json(value: &str, pretty: bool) -> Result<String, serde_json::Error> {
+    serde_json::from_str::<serde_json::Value>(value)?;
+    let mut out = String::new();
+    let mut string = false;
+    let mut escape = false;
+    let mut depth = 0;
+    let mut prev = ' ';
+    for ch in value.chars() {
+        if string {
+            out.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                string = false;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            continue;
+        }
+        let closing = matches!(ch, ']' | '}');
+        if closing {
+            depth -= 1;
+        }
+        if pretty && (prev == ',' || (closing != matches!(prev, '[' | '{'))) {
+            out.push('\n');
+            out.push_str(&"  ".repeat(depth));
+        }
+        out.push(ch);
+        match ch {
+            '[' | '{' => depth += 1,
+            ':' if pretty => out.push(' '),
+            '"' => string = true,
+            _ => (),
+        }
+        prev = ch;
+    }
+    Ok(out)
+}
+
+impl Rules {
+    pub(super) fn update_palette(&self, w: &Window, cx: &mut Context<Self>) {
+        let c = Colors::new(w);
+        for doc in &self.docs {
+            doc.syntax.set(
+                highlight::syntax(&doc.body.read(cx).value(), doc.language(), c),
+                cx,
+            );
+        }
+    }
+    pub(super) fn active_script(&self) -> Option<Value> {
+        if !matches!(self.page.as_str(), "rules" | "resources" | "templates") {
+            return None;
+        }
+        self.docs
+            .iter()
+            .find(|doc| {
+                doc.key == self.active
+                    && doc.part == "values"
+                    && matches!(text(&doc.entry["kind"]), "python" | "javascript")
+            })
+            .map(|doc| doc.entry["id"].clone())
+    }
+
+    pub(super) fn stored(&self, part: &str) -> &[Value] {
+        if part == "templates" {
+            items(&self.workspace["templates"]["entries"])
+        } else {
+            items(&self.data[part][part])
+        }
+    }
+
+    pub(super) fn stored_entry(&self, part: &str, id: &str) -> &Value {
+        if part == "templates"
+            && let Some(template) = tree::builtins().iter().find(|entry| key(part, entry) == id)
+        {
+            return template;
+        }
+        self.stored(part)
+            .iter()
+            .find(|v| key(part, v) == id)
+            .unwrap_or(&Value::Null)
+    }
+
+    pub(super) fn cache(&mut self, id: &str, draft: Value) {
+        if draft.is_null() {
+            if let Some(map) = self.workspace["drafts"].as_object_mut() {
+                map.remove(id);
+            }
+        } else {
+            self.workspace["drafts"][id] = draft.clone();
+        }
+        self.client
+            .send(json!({"type":"rule_draft","key":id,"draft":draft}));
+    }
+
+    pub(super) fn open_legacy(
+        &mut self,
+        part: &'static str,
+        original: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = format!("legacy:{original}");
+        let draft = &self.workspace["drafts"][original];
+        let mut entry = legacy_copy(part, draft);
+        let base = text(&entry["name"]).to_owned();
+        let nodes = self.nodes(part);
+        let mut suffix = 1;
+        while nodes
+            .iter()
+            .any(|n| n.name == entry["name"] && n.group == text(&entry["group"]))
+        {
+            entry["name"] = json!(format!("{base}{}{}）", tr("（旧草稿 "), suffix));
+            suffix += 1;
+        }
+        self.show_doc(cx);
+        self.add_doc(part, id, Value::Null, entry, true, w, cx);
+    }
+    pub(super) fn from_capture(&mut self, record: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        self.new_entry("files", capture_file(record), Value::Null, w, cx);
+    }
+
+    pub(super) fn new_entry(
+        &mut self,
+        part: &'static str,
+        mut entry: Value,
+        script: Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let base = text(&entry["name"]).to_owned();
+        let rows = self.nodes(part);
+        let mut n = 2;
+        while rows
+            .iter()
+            .any(|row| entry["name"] == row.name && row.group == text(&entry["group"]))
+        {
+            entry["name"] = json!(format!("{base} {n}"));
+            n += 1;
+        }
+        let id = if part == "templates" {
+            key(part, &entry)
+        } else {
+            json!([part, uid(), "draft"]).to_string()
+        };
+        if part != "templates" {
+            let mut draft = json!({"part":part,"previous":null,"entry":entry});
+            if !script.is_null() {
+                draft["script"] = script;
+            }
+            self.cache(&id, draft);
+        }
+        self.tree.reveal(part, text(&entry["group"]), w, cx);
+        self.part = part;
+        self.show_doc(cx);
+        self.add_doc(part, id, Value::Null, entry, false, w, cx);
+    }
+
+    pub(super) fn open_doc(
+        &mut self,
+        part: &'static str,
+        id: String,
+        preview: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_doc(cx);
+        if let Some(doc) = self.docs.iter_mut().find(|doc| doc.key == id) {
+            if !preview {
+                doc.preview = false;
+            }
+            self.select_doc(id);
+            return;
+        }
+        let draft = &self.workspace["drafts"][&id];
+        let (previous, entry) = if draft.is_null() {
+            let stored = self.stored_entry(part, &id);
+            if stored.is_null() {
+                return;
+            }
+            (stored.clone(), stored.clone())
+        } else {
+            (draft["previous"].clone(), draft["entry"].clone())
+        };
+        self.add_doc(part, id, previous, entry, preview, w, cx);
+    }
+
+    fn select_doc(&mut self, id: String) {
+        if let Some(doc) = self.docs.iter().find(|doc| doc.key == id) {
+            self.page = name_of(doc.part).into();
+        }
+        self.completion = None;
+        self.active = id;
+        self.confirm = None;
+        self.compare = None;
+        self.notice.clear();
+        self.error.clear();
+    }
+
+    fn add_doc(
+        &mut self,
+        part: &'static str,
+        id: String,
+        previous: Value,
+        entry: Value,
+        preview: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let content = if part == "templates" {
+            &entry["content"]
+        } else {
+            &entry
+        };
+        let editor = source(text(&content["text"]), text(&content["kind"]), w, cx);
+        let name = input(text(&entry["name"]), w, cx);
+        let group = input(text(&entry["group"]), w, cx);
+        let line = input(text(&content["line"]), w, cx);
+        let entity = editor.entity_id();
+        for control in [&name, &group, &line] {
+            cx.subscribe(control, move |r, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    r.change_doc(entity, cx);
+                }
+            })
+            .detach();
+        }
+        cx.subscribe_in(&editor, w, move |r, _, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::Blur) {
+                r.completion = None;
+                cx.notify();
+            }
+            if matches!(event, InputEvent::Change) {
+                r.change_doc(entity, cx);
+                if let Some(document) = r.docs.iter().find(|doc| doc.body.entity_id() == entity) {
+                    document.syntax.set(
+                        highlight::syntax(
+                            &document.body.read(cx).value(),
+                            document.language(),
+                            Colors::new(w),
+                        ),
+                        cx,
+                    );
+                    if document.key == r.active {
+                        r.schedule_diff(cx);
+                        r.complete(cx);
+                    }
+                }
+            }
+        })
+        .detach();
+        let lang = if part == "files" {
+            "rules"
+        } else {
+            text(&content["kind"])
+        };
+        let syntax = highlight::decorate(&editor, lang, Colors::new(w), cx);
+        let link = editor.update(cx, |editor, cx| {
+            editor.create_decorations_collection(Vec::new(), cx)
+        });
+        let doc = Document {
+            key: id.clone(),
+            part,
+            template_dirty: part == "templates" && previous.is_null(),
+            previous,
+            entry,
+            preview,
+            body: editor,
+            name,
+            group,
+            line,
+            link,
+            syntax,
+            hover: None,
+            placeholders: Vec::new(),
+        };
+        if let Some(i) = self
+            .docs
+            .iter()
+            .position(|doc| doc.key == id || preview && doc.preview)
+        {
+            self.docs[i] = doc;
+        } else {
+            self.docs.push(doc);
+        }
+        self.select_doc(id);
+    }
+
+    fn change_doc(&mut self, entity: EntityId, cx: &mut Context<Self>) {
+        let Some(doc) = self
+            .docs
+            .iter_mut()
+            .find(|doc| doc.body.entity_id() == entity)
+        else {
+            return;
+        };
+        if doc.legacy() {
+            return;
+        }
+        let mut next = doc.entry.clone();
+        next["name"] = json!(doc.name.read(cx).value().trim());
+        next["group"] = json!(doc.group.read(cx).value().trim());
+        let value = doc.body.read(cx).value();
+        if doc.part == "templates" {
+            next["content"]["line"] = json!(doc.line.read(cx).value().to_string());
+            next["content"]["text"] = json!(value.to_string());
+        } else {
+            next["text"] = json!(value.to_string());
+        }
+        doc.preview = false;
+        doc.entry = next;
+        let mut previous = doc.previous.clone();
+        if !previous.is_null() && previous["group"].is_null() {
+            previous["group"] = json!("");
+        }
+        let changed = doc.entry != previous;
+        if doc.part == "templates" {
+            doc.template_dirty = changed;
+        } else {
+            let mut draft = self.workspace["drafts"][&doc.key].clone();
+            if changed {
+                draft["part"] = json!(doc.part);
+                draft["entry"] = doc.entry.clone();
+                draft["previous"] = doc.previous.clone();
+            } else {
+                draft = Value::Null;
+            }
+            let id = doc.key.clone();
+            self.cache(&id, draft);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn refresh_docs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.active.clone();
+        let page = self.page.clone();
+        let saved: Vec<_> = self
+            .docs
+            .iter()
+            .filter(|doc| !doc.legacy() && !self.unsaved(doc))
+            .map(|doc| (doc.part, doc.key.clone(), doc.preview, doc.previous.clone()))
+            .collect();
+        for (part, id, preview, prev) in saved {
+            let current = self.stored_entry(part, &id).clone();
+            if current.is_null() {
+                self.remove_doc(&id);
+            } else if current != prev {
+                self.add_doc(part, id, current.clone(), current, preview, w, cx);
+            }
+        }
+        if self.docs.iter().any(|doc| doc.key == selected) {
+            self.active = selected;
+        }
+        self.page = page;
+    }
+
+    fn unsaved(&self, doc: &Document) -> bool {
+        doc.template_dirty || !self.workspace["drafts"][&doc.key].is_null()
+    }
+
+    fn close_doc(&mut self, id: &str) {
+        if self
+            .docs
+            .iter()
+            .any(|doc| doc.key == id && self.unsaved(doc))
+        {
+            self.select_doc(id.into());
+            self.confirm = Some(Confirm::Close);
+        } else {
+            self.remove_doc(id);
+        }
+    }
+
+    pub(super) fn remove_doc(&mut self, id: &str) {
+        self.docs.retain(|doc| doc.key != id);
+        if self.active == id {
+            self.active = self
+                .docs
+                .last()
+                .map(|doc| doc.key.clone())
+                .unwrap_or_default();
+            self.confirm = None;
+            self.compare = None;
+        }
+    }
+
+    fn discard_doc(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) else {
+            return;
+        };
+        let part = doc.part;
+        let id = self.active.clone();
+        let close = matches!(self.confirm, Some(Confirm::Close));
+        if part != "templates" {
+            self.cache(&id, Value::Null);
+        }
+        self.remove_doc(&id);
+        if !close {
+            self.open_doc(part, id, false, w, cx);
+        }
+    }
+
+    pub(super) fn save_doc(&mut self, close: bool, cx: &mut Context<Self>) {
+        let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) else {
+            return;
+        };
+        let legacy = doc.legacy();
+        if (!legacy && !self.unsaved(doc)) || self.pending.is_some() {
+            return;
+        }
+        let part = doc.part;
+        let id = doc.key.clone();
+        let entry = doc.entry.clone();
+        if text(&entry["name"]).trim().is_empty() {
+            self.error = tr("请输入名称").into();
+            return;
+        }
+        if self
+            .nodes(part)
+            .iter()
+            .any(|n| n.key != id && entry["name"] == n.name && text(&entry["group"]) == n.group)
+        {
+            self.error = tr("当前文件夹已存在同名条目").into();
+            return;
+        }
+        let stored = self.stored_entry(part, &id).clone();
+        if !doc.previous.is_null()
+            && doc.previous != stored
+            && self
+                .compare
+                .as_ref()
+                .is_none_or(|comparison| comparison.version != stored)
+        {
+            self.error = tr("列表已更新，请重试").into();
+            return;
+        }
+        let script = self.workspace["drafts"][&id]["script"].clone();
+        let mut library = self.workspace["templates"].clone();
+        let action = if part == "templates" {
+            let mut entries = items(&library["entries"]).to_vec();
+            let created = if let Some(old) = entries.iter_mut().find(|v| v["id"] == entry["id"]) {
+                *old = entry.clone();
+                Value::Null
+            } else {
+                entries.push(entry.clone());
+                entry["id"].clone()
+            };
+            library["entries"] = json!(entries);
+            let mut groups = items(&library["groups"]).to_vec();
+            if !text(&entry["group"]).is_empty() && !groups.contains(&entry["group"]) {
+                groups.push(entry["group"].clone());
+            }
+            library["groups"] = json!(groups);
+            json!({"type":"save_script_templates","library":library,"created":created})
+        } else if !script.is_null() {
+            json!({"type":"save_template_draft","file":entry,"script":script})
+        } else {
+            json!({"type":"save","part":part,"previous":stored,"entry":entry})
+        };
+        self.request(action, move |r, data, _, cx| {
+            if part == "templates" {
+                r.workspace["templates"] = library;
+            } else {
+                r.data[part] = data.clone();
+            }
+            let new_id = key(part, &entry);
+            let saved = r.stored_entry(part, &new_id).clone();
+            if saved.is_null() {
+                r.error = tr("列表已更新，请重试").into();
+                r.sync();
+                return;
+            }
+            if part != "templates" && !legacy {
+                r.cache(&id, Value::Null);
+            }
+            if let Some(doc) = r.docs.iter_mut().find(|doc| doc.key == id) {
+                doc.previous = saved.clone();
+                doc.key = new_id.clone();
+                doc.template_dirty = false;
+                if doc.entry == entry {
+                    doc.entry = saved;
+                } else {
+                    let entity = doc.body.entity_id();
+                    r.change_doc(entity, cx);
+                }
+            }
+            if r.active == id {
+                r.active = new_id.clone();
+                r.confirm = None;
+                r.compare = None;
+            }
+            if close {
+                r.close_doc(&new_id);
+            }
+            r.notice = tr("已保存").into();
+            if part != "templates" {
+                r.sync();
+            }
+        });
+        cx.notify();
+    }
+
+    fn template_from_line(&mut self, cx: &App) {
+        let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) else {
+            return;
+        };
+        let source = doc.body.read(cx);
+        let value = source.value();
+        let cursor = source.cursor().min(value.len());
+        let line = value[..cursor]
+            .rsplit_once('\n')
+            .map_or(&value[..cursor], |(_, line)| line)
+            .to_owned()
+            + value[cursor..].split('\n').next().unwrap_or("");
+        let name = doc.entry["name"].clone();
+        self.request(json!({"type":"capture_script_template","line":line,"name":name,"group":doc.entry["group"]}), move |r,content,w,cx|{
+            r.new_entry("templates",json!({"id":uid(),"name":name,"group":"","content":content}),Value::Null,w,cx);
+        });
+    }
+
+    fn apply_template(&mut self) {
+        let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) else {
+            return;
+        };
+        let names: Vec<_> = self.docs.iter().map(|doc| &doc.entry["name"]).collect();
+        self.request(json!({"type":"use_script_template","name":doc.entry["name"],"content":doc.entry["content"],"reserved":names}),|r,data,w,cx|{
+            r.new_entry("files",data["file"].clone(),data["script"].clone(),w,cx);
+        });
+    }
+
+    pub(super) fn editor(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+        let mut tabs = div()
+            .id("rule-docs")
+            .flex()
+            .flex_none()
+            .bg(c.side)
+            .overflow_x_scroll();
+        for (i, doc) in self.docs.iter().enumerate() {
+            let id = doc.key.clone();
+            let close = id.clone();
+            let middle = id.clone();
+            let selected = self.active == id;
+            let unsaved = self.unsaved(doc);
+            tabs = tabs.child(
+                div()
+                    .id(("rule-tab", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(34.))
+                    .px(px(8.))
+                    .min_w(px(124.))
+                    .max_w(px(230.))
+                    .border_color(c.line)
+                    .when(selected, |el| {
+                        el.bg(c.surface).border_l_1().border_r_1().border_t_1()
+                    })
+                    .when(!selected, |el| el.hover(move |s| s.bg(c.chrome)))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |r, _, _, cx| {
+                            r.close_doc(&middle);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id(("select-doc", i))
+                            .flex_1()
+                            .truncate()
+                            .cursor_pointer()
+                            .when(doc.preview, |s| s.italic())
+                            .child(text(&doc.entry["name"]).to_owned())
+                            .on_click(cx.listener(move |r, e: &ClickEvent, _, cx| {
+                                if e.click_count() > 1
+                                    && let Some(doc) = r.docs.iter_mut().find(|doc| doc.key == id)
+                                {
+                                    doc.preview = false;
+                                }
+                                r.select_doc(id.clone());
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(("close-doc", i))
+                            .small()
+                            .label(if unsaved { "×*" } else { "×" })
+                            .tooltip(if unsaved {
+                                tr("未保存")
+                            } else {
+                                tr("关闭")
+                            })
+                            .on_click(cx.listener(move |r, _, _, cx| {
+                                r.close_doc(&close);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        let mut root = column().child(tabs);
+        let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) else {
+            return root
+                .items_center()
+                .justify_center()
+                .text_color(c.muted)
+                .child(tr("选择要编辑的条目"));
+        };
+        let locked = self.pending.is_some();
+        let builtin = doc.part == "templates" && text(&doc.entry["id"]).starts_with("builtin-");
+        let stored = self.stored_entry(doc.part, &doc.key);
+        let conflict = !doc.previous.is_null() && stored != &doc.previous;
+        let mut tools = controls(c)
+            .child(
+                div().w(px(132.)).child(
+                    Input::new(&doc.group)
+                        .aria_label(tr("存放路径"))
+                        .readonly(builtin || doc.legacy())
+                        .small(),
+                ),
+            )
+            .child("/")
+            .child(
+                div().w(px(164.)).child(
+                    Input::new(&doc.name)
+                        .aria_label(tr("名称"))
+                        .readonly(builtin || doc.legacy())
+                        .small(),
+                ),
+            )
+            .child(button(cx, "撤销", |r, w, cx| {
+                r.edit_action(Box::new(Undo), w, cx)
+            }))
+            .child(button(cx, "重做", |r, w, cx| {
+                r.edit_action(Box::new(Redo), w, cx)
+            }))
+            .child(
+                button(cx, "放弃修改", |r, _, _| {
+                    r.confirm = Some(Confirm::Discard)
+                })
+                .disabled(locked || !self.unsaved(doc)),
+            )
+            .child(
+                button(
+                    cx,
+                    if self.compare.is_some() {
+                        "保存合并结果"
+                    } else {
+                        "保存"
+                    },
+                    |r, _, cx| r.save_doc(false, cx),
+                )
+                .disabled(locked || !self.unsaved(doc) || (conflict && self.compare.is_none())),
+            );
+        match doc.part {
+            "files" => {
+                tools = tools
+                    .child(button(cx, "保存为模板", |r, _, cx| {
+                        r.template_from_line(cx)
+                    }))
+                    .child(self.templates_menu(cx))
+                    .child(self.rule_menu(cx))
+            }
+            "templates" => {
+                tools = tools
+                    .child(button(cx, "使用模板", |r, _, _| r.apply_template()).disabled(locked))
+                    .when(builtin, |row| {
+                        row.child(button(cx, "创建副本", |r, w, cx| {
+                            if let Some(doc) = r.docs.iter().find(|doc| doc.key == r.active) {
+                                let mut entry = doc.entry.clone();
+                                entry["id"] = json!(uid());
+                                entry["group"] = json!("");
+                                r.new_entry("templates", entry, Value::Null, w, cx);
+                            }
+                        }))
+                    })
+            }
+            _ => match text(&doc.entry["kind"]) {
+                "javascript" | "python" => {
+                    let id = doc.entry["id"].clone();
+                    tools = tools.child(button(cx, "脚本控制台", move |r, _, cx| {
+                        r.open_logs(Some(id.clone()), cx)
+                    }));
+                }
+                _ => {
+                    let is_json = doc.entry["kind"] == "json";
+                    tools = tools
+                        .child(button(
+                            cx,
+                            if is_json { "JSON" } else { "TXT" },
+                            move |r, _, cx| {
+                                if let Some(doc) = r.docs.iter_mut().find(|doc| doc.key == r.active)
+                                {
+                                    doc.entry["kind"] =
+                                        json!(if is_json { "text" } else { "json" });
+                                    let entity = doc.body.entity_id();
+                                    r.change_doc(entity, cx);
+                                }
+                            },
+                        ))
+                        .child(
+                            button(cx, "格式化", |r, w, cx| {
+                                if let Some(doc) = r.docs.iter().find(|doc| doc.key == r.active) {
+                                    match pretty_json(&doc.body.read(cx).value()) {
+                                        Ok(formatted) => doc
+                                            .body
+                                            .update(cx, |s, cx| s.replace_all(formatted, w, cx)),
+                                        Err(error) => r.error = error.to_string(),
+                                    }
+                                }
+                            })
+                            .disabled(!is_json),
+                        );
+                }
+            },
+        }
+        if doc.legacy() {
+            tools = controls(c)
+                .child(tr("旧版草稿（只读）"))
+                .child(text(&doc.entry["name"]).to_owned())
+                .child(button(cx, "另存为新版", |r, _, cx| r.save_doc(false, cx)).disabled(locked));
+        }
+        root = root.child(tools);
+        if doc.part == "templates" {
+            root = root.child(
+                controls(c).child(tr("规则")).child(
+                    div().flex_1().child(
+                        Input::new(&doc.line)
+                            .aria_label(tr("规则"))
+                            .readonly(builtin || doc.legacy())
+                            .small(),
+                    ),
+                ),
+            );
+        }
+        if self.confirm.is_some() {
+            root = root.child(
+                controls(c)
+                    .child(tr("放弃未保存的修改？"))
+                    .child(button(cx, "取消", |r, _, _| r.confirm = None))
+                    .child(button(cx, "不保存", Self::discard_doc).disabled(locked))
+                    .when(matches!(self.confirm, Some(Confirm::Close)), |el| {
+                        el.child(
+                            button(cx, "保存并关闭", |r, _, cx| r.save_doc(true, cx))
+                                .disabled(locked),
+                        )
+                    }),
+            );
+        }
+        if conflict {
+            root = root.child(
+                controls(c)
+                    .text_color(c.bad)
+                    .child(if stored.is_null() {
+                        tr("条目不存在")
+                    } else {
+                        tr("规则工作区已变更")
+                    })
+                    .child(button(cx, "查看差异", Self::compare_edits))
+                    .child(button(cx, "采用已保存版本", |r, _, _| {
+                        r.confirm = Some(Confirm::Discard)
+                    })),
+            );
+        }
+        if doc.part == "files" && !doc.legacy() {
+            root = root.child(self.snippets(c, cx));
+        }
+        let editors = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .px(px(12.))
+            .py(px(8.))
+            .font_family(CODE)
+            .when_some(self.compare.as_ref(), |el, compare| {
+                el.child(
+                    div().flex_1().min_w_0().child(
+                        Editor::new(&compare.before)
+                            .h(relative(1.))
+                            .readonly(true)
+                            .aria_label(tr("已保存版本")),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .id("rule-text")
+                    .flex_1()
+                    .min_w_0()
+                    .when(doc.part == "files", |el| {
+                        el.when(doc.hover.is_some(), |el| el.cursor_pointer())
+                            .on_mouse_move(cx.listener(|r, e: &MouseMoveEvent, w, cx| {
+                                r.hover_link(
+                                    (e.modifiers.control || e.modifiers.platform)
+                                        .then_some(e.position),
+                                    w,
+                                    cx,
+                                )
+                            }))
+                            .on_hover(cx.listener(|r, over: &bool, w, cx| {
+                                if !over {
+                                    r.hover_link(None, w, cx);
+                                }
+                            }))
+                            .on_modifiers_changed(cx.listener(
+                                |r, e: &ModifiersChangedEvent, w, cx| {
+                                    r.hover_link(
+                                        (e.modifiers.control || e.modifiers.platform)
+                                            .then_some(w.mouse_position()),
+                                        w,
+                                        cx,
+                                    )
+                                },
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|r, e: &MouseDownEvent, w, cx| {
+                                    if let Some(doc) = r.docs.iter_mut().find(|d| d.key == r.active)
+                                    {
+                                        doc.placeholders.clear();
+                                    }
+                                    if e.modifiers.control || e.modifiers.platform {
+                                        r.hover_link(Some(e.position), w, cx);
+                                        if let Some((_, id)) = r
+                                            .docs
+                                            .iter()
+                                            .find(|d| d.key == r.active)
+                                            .and_then(|d| d.hover.clone())
+                                        {
+                                            r.hover_link(None, w, cx);
+                                            r.open_doc("values", id, false, w, cx);
+                                            cx.stop_propagation();
+                                        }
+                                    }
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|r, _, _, cx| r.complete(cx)),
+                            )
+                            .capture_key_down(cx.listener(|r, e: &KeyDownEvent, w, cx| {
+                                if r.completion_key(e, w, cx) {
+                                    return;
+                                }
+                                let Some(doc) = r.docs.iter_mut().find(|d| d.key == r.active)
+                                else {
+                                    return;
+                                };
+                                if e.keystroke.key == "tab" && !e.keystroke.modifiers.shift {
+                                    if let Some((a, b)) = doc.placeholders.pop() {
+                                        let value = doc.body.read(cx).value();
+                                        let range = value.len().saturating_sub(a)
+                                            ..value.len().saturating_sub(b);
+                                        if value.get(range.clone()).is_some() {
+                                            doc.body.update(cx, |s, cx| {
+                                                s.set_selected_range(range, cx)
+                                            });
+                                            cx.stop_propagation();
+                                        }
+                                    }
+                                } else if matches!(
+                                    e.keystroke.key.as_str(),
+                                    "escape" | "up" | "down" | "left" | "right"
+                                ) || e.keystroke.modifiers.control
+                                    || e.keystroke.modifiers.platform
+                                {
+                                    doc.placeholders.clear();
+                                }
+                            }))
+                    })
+                    .child(
+                        Editor::new(&doc.body)
+                            .h(relative(1.))
+                            .readonly(builtin || doc.legacy())
+                            .aria_label(tr("内容")),
+                    ),
+            );
+        let editors = editors.when(
+            self.active_script().is_some() && self.compare.is_none(),
+            |el| {
+                el.child(
+                    div()
+                        .w(relative(0.36))
+                        .min_w(px(176.))
+                        .ml(px(8.))
+                        .flex()
+                        .flex_col()
+                        .border_1()
+                        .border_color(c.line)
+                        .rounded(px(6.))
+                        .child(
+                            div()
+                                .font_family("Geist")
+                                .px(px(8.))
+                                .pt(px(6.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr("脚本控制台")),
+                        )
+                        .child(self.log_body(c)),
+                )
+            },
+        );
+        root = root
+            .child(editors)
+            .children(self.completion_view(&doc.body, c, cx));
+        if doc.part == "files" {
+            for diag in items(&self.data["files"]["diagnostics"])
+                .iter()
+                .filter(|item| {
+                    item["file"] == doc.previous["name"]
+                        && text(&item["group"]) == text(&doc.previous["group"])
+                })
+                .take(3)
+            {
+                root = root.child(controls(c).text_color(c.bad).child(format!(
+                    "{}  {}",
+                    diag["line"],
+                    text(&diag["message"])
+                )));
+            }
+        }
+        root
+    }
+
+    fn edit_action(&self, action: Box<dyn Action>, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) {
+            doc.body.update(cx, |s, cx| s.focus(w, cx));
+            w.dispatch_action(action, cx);
+        }
+    }
+
+    fn hover_link(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self
+            .docs
+            .iter_mut()
+            .find(|d| d.key == self.active && d.part == "files")
+        else {
+            return;
+        };
+        let next = position.and_then(|point| {
+            let editor = doc.body.read(cx);
+            let (offset, _) = editor.index_for_mouse_position(point);
+            resource_at(
+                text(&doc.entry["text"]),
+                offset,
+                &doc.entry["scriptBindings"],
+                items(&self.data["values"]["values"]),
+            )
+        });
+        if next == doc.hover {
+            return;
+        }
+        if let Some((range, _)) = &next {
+            let color = Colors::new(w).key;
+            doc.link.set(
+                vec![TextDecoration::new(
+                    range.clone(),
+                    HighlightStyle {
+                        color: Some(color),
+                        underline: Some(UnderlineStyle {
+                            color: Some(color),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
+                        ..Default::default()
+                    },
+                )],
+                cx,
+            );
+        } else {
+            doc.link.clear(cx);
+        }
+        doc.hover = next;
+        cx.notify();
+    }
+
+    fn insert(&mut self, snippet: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(doc) = self.docs.iter_mut().find(|doc| doc.key == self.active) {
+            doc.placeholders.clear();
+            doc.body.update(cx, |s, cx| {
+                s.focus(w, cx);
+                let start = s.selected_range().start;
+                let gap = if start == 0 || s.value()[..start].ends_with(char::is_whitespace) {
+                    ""
+                } else {
+                    " "
+                };
+                s.insert(format!("{gap}{snippet}"), w, cx);
+                let end = start + gap.len() + snippet.len();
+                let offset = start + gap.len() + snippet.find("://").unwrap_or_default() + 3;
+                if snippet.contains("Filter://") {
+                    static PLACEHOLDER: LazyLock<regex::Regex> = LazyLock::new(|| {
+                        regex::Regex::new(r"\b(name|value|pattern|keyword|path|METHOD)\b").unwrap()
+                    });
+                    let mut fields = PLACEHOLDER.find_iter(snippet).map(|m| {
+                        (end - (snippet.len() - m.start()))..(end - (snippet.len() - m.end()))
+                    });
+                    if let Some(first) = fields.next() {
+                        s.set_selected_range(first, cx);
+                        let len = s.value().len();
+                        doc.placeholders = fields
+                            .filter(|range| range.end <= len)
+                            .map(|range| (len - range.start, len - range.end))
+                            .collect();
+                        doc.placeholders.reverse();
+                    }
+                } else {
+                    s.set_selected_range(offset..end, cx);
+                }
+            });
+        }
+    }
+
+    fn snippets(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let mut toolbar = controls(c).gap(px(4.)).justify_end();
+        let controls: &[(&'static str, &'static str)] = &[
+            ("替换请求", "reqBody://{new-request-body}"),
+            ("替换响应", "resBody://{new-response-body}"),
+            ("重定向 URL", "https://test.example.com/"),
+            ("修改请求", ""),
+            ("修改响应", ""),
+            ("修改请求脚本", "reqScript://{A.check}"),
+            ("修改响应脚本", "resScript://{A.format}"),
+            ("请求后脚本", "afterReqScript://{A.check}"),
+            ("响应后脚本", "afterResScript://{A.format}"),
+            ("指向 IP", "host://127.0.0.1"),
+            (
+                "本地文件响应",
+                if cfg!(windows) {
+                    r"file://D:\mock_data\response.json"
+                } else {
+                    "file:///Users/me/mock_data/response.json"
+                },
+            ),
+            ("延迟", ""),
+            ("条件过滤", ""),
+            ("直接返回", ""),
+            ("更多", ""),
+        ];
+        for &(label, snippet) in controls {
+            if !snippet.is_empty() {
+                toolbar = toolbar.child(
+                    button(cx, label, move |r, w, cx| r.insert(snippet, w, cx)).tooltip(
+                        if snippet.starts_with("after") {
+                            tr("仅修改抓包展示内容，不影响实际通信")
+                        } else {
+                            snippet
+                        },
+                    ),
+                );
+                continue;
+            }
+            let view = cx.weak_entity();
+            toolbar = toolbar.child(Button::new(label).small().label(tr(label)).dropdown_menu(
+                move |mut menu, w, cx| {
+                    let weak = view.clone();
+                    let item = move |label: &'static str, text: String| {
+                        let weak = weak.clone();
+                        PopupMenuItem::new(tr(label)).on_click(move |_, w, cx| {
+                            let _ = weak.update(cx, |r, cx| {
+                                r.insert(&text, w, cx);
+                                cx.notify();
+                            });
+                        })
+                    };
+                    let options: &[(&'static str, &'static str)] = match label {
+                        "修改请求" => &[
+                            ("设置请求头", "reqHeaders://x-debug=1"),
+                            ("设置查询参数", "urlParams://scene=test"),
+                            ("改写请求方法", "method://PATCH"),
+                            ("替换正文片段", "reqReplace://old=new"),
+                            ("合并 JSON 字段", "reqMerge://{request-patch.json}"),
+                        ],
+                        "修改响应" => &[
+                            ("设置响应头", "resHeaders://content-type=application/json"),
+                            ("修改响应状态码", "replaceStatus://403"),
+                            ("替换正文片段", "resReplace://old=new"),
+                            ("合并 JSON 字段", "resMerge://{response-patch.json}"),
+                        ],
+                        "延迟" => &[
+                            ("请求延迟", "reqDelay://1000"),
+                            ("响应延迟", "resDelay://2000"),
+                        ],
+                        "更多" => &[
+                            ("排除指定方法", "excludeFilter://m:OPTIONS"),
+                            ("替换请求头片段", "headerReplace://req.accept:html=plain"),
+                            (
+                                "替换响应头片段",
+                                "headerReplace://res.content-type:html=plain",
+                            ),
+                            ("删除请求头", "delete://reqHeaders.x-debug"),
+                            ("删除响应头", "delete://resHeaders.x-debug"),
+                            ("优先匹配", "lineProps://important"),
+                            ("断点", "breakpoint://request"),
+                        ],
+                        "直接返回" => {
+                            for code in ["200", "400", "401", "403", "404", "429", "500", "503"] {
+                                menu = menu.item(item(code, format!("statusCode://{code}")));
+                            }
+                            &[]
+                        }
+                        _ => {
+                            let groups: &[(
+                                &'static str,
+                                &'static [(&'static str, &'static str)],
+                            )] = &[
+                                (
+                                    "请求方法",
+                                    &[
+                                        ("GET", "m:GET"),
+                                        ("POST", "m:POST"),
+                                        ("PUT", "m:PUT"),
+                                        ("PATCH", "m:PATCH"),
+                                        ("DELETE", "m:DELETE"),
+                                        ("HEAD", "m:HEAD"),
+                                        ("OPTIONS", "m:OPTIONS"),
+                                        ("自定义方法", "m:METHOD"),
+                                        ("正则匹配", "m:/pattern/i"),
+                                        ("取反匹配", "m:!METHOD"),
+                                    ],
+                                ),
+                                (
+                                    "请求头",
+                                    &[
+                                        ("存在", "reqH:name"),
+                                        ("不存在", "reqH:!name"),
+                                        ("包含", "reqH:name=value"),
+                                        ("不包含", "reqH:name!=value"),
+                                        ("完全匹配（正则）", "reqH:name=/^value$/"),
+                                        ("正则匹配", "reqH:name=/pattern/i"),
+                                        ("User-Agent 包含", "reqH:user-agent=value"),
+                                        ("Content-Type 包含", "reqH:content-type=value"),
+                                        ("Cookie 包含", "reqH:cookie=value"),
+                                        ("Authorization 存在", "reqH:authorization"),
+                                    ],
+                                ),
+                                (
+                                    "请求体",
+                                    &[
+                                        ("包含", "b:keyword"),
+                                        ("不包含", "b:!keyword"),
+                                        ("正则匹配", "b:/pattern/i"),
+                                        ("正则不匹配", "b:!/pattern/i"),
+                                    ],
+                                ),
+                                (
+                                    "URL",
+                                    &[
+                                        ("正则匹配", "/pattern/i"),
+                                        ("正则不匹配", "!/pattern/i"),
+                                        ("路径通配符", "*/path/*"),
+                                        ("路径通配符取反", "!*/path/*"),
+                                    ],
+                                ),
+                            ];
+                            for (prefix, title) in [
+                                ("include", "包含过滤 · 满足任一即可"),
+                                ("exclude", "排除过滤 · 命中任一即排除"),
+                            ] {
+                                if prefix == "exclude" {
+                                    menu = menu.separator();
+                                }
+                                menu = menu.item(PopupMenuItem::new(tr(title)).disabled(true));
+                                for &(group, fields) in groups {
+                                    let item = item.clone();
+                                    menu =
+                                        menu.submenu(tr(group), w, cx, move |mut choices, _, _| {
+                                            for &(name, operand) in fields {
+                                                choices = choices.item(item(
+                                                    name,
+                                                    format!("{prefix}Filter://{operand}"),
+                                                ));
+                                            }
+                                            choices
+                                        });
+                                }
+                            }
+                            &[]
+                        }
+                    };
+                    for &(label, syntax) in options {
+                        menu = menu.item(item(label, syntax.into()));
+                    }
+                    menu
+                },
+            ));
+        }
+        toolbar
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{capture_file, format_json, json, key, pretty_json, resource_at};
+    #[test]
+    fn ctrl_click_distinguishes_bound_and_ambiguous_resources() {
+        let values = [
+            json!({"id":"a","group":"a","name":"同名","kind":"python"}),
+            json!({"id":"b","group":"b","name":"同名","kind":"python"}),
+        ];
+        let line = "* reqScript://{同名}";
+        let offset = line.find('名').unwrap();
+        assert!(resource_at(line, offset, &json!({}), &values).is_none());
+        assert_eq!(
+            resource_at(line, offset, &json!({"同名":"b"}), &values)
+                .unwrap()
+                .1,
+            key("values", &values[1])
+        );
+        let line = "* reqScript://{/a/同名}";
+        assert_eq!(
+            resource_at(line, line.find('名').unwrap(), &json!({}), &values)
+                .unwrap()
+                .1,
+            key("values", &values[0])
+        );
+    }
+    #[test]
+    fn legacy_preview_is_a_separate_disabled_copy() {
+        let legacy = json!({"part":"script_rules","entry":{"name":"rule","enabled":true,"text":"* reqScript://{a}","group":"folder","id":"old"}});
+        let original = legacy.clone();
+        let copy = super::legacy_copy("files", &legacy);
+        assert_eq!(copy["enabled"], false);
+        assert_eq!(copy["text"], legacy["entry"]["text"]);
+        assert_ne!(
+            super::legacy_copy("values", &legacy)["id"],
+            legacy["entry"]["id"]
+        );
+        assert_eq!(legacy, original);
+    }
+    #[test]
+    fn formatting_is_lossless() {
+        let raw = r#"{"n":12345678901234567890123,"n":1.00e-3,"s":"a, ] \"","empty":[]}"#;
+        let pretty = pretty_json(raw).unwrap();
+        assert!(
+            pretty.contains("12345678901234567890123")
+                && pretty.contains("1.00e-3")
+                && pretty.contains(r#""a, ] \"""#)
+        );
+        assert_eq!(pretty.matches("\"n\"").count(), 2);
+        assert_eq!(format_json(&pretty, false).unwrap(), raw);
+        assert_eq!(pretty_json(&pretty).unwrap(), pretty);
+        assert!(pretty_json("{").is_err());
+    }
+    #[test]
+    fn capture_scopes_disabled_rule_to_url_and_method() {
+        let rule = capture_file(
+            &json!({"method":"POST","url":"http://localhost/a b","action":"add-breakpoint"}),
+        );
+        assert_eq!(
+            rule["text"],
+            "$http://localhost/a%20b breakpoint://request includeFilter://m:POST"
+        );
+        assert_eq!(rule["enabled"], false);
+    }
+}
