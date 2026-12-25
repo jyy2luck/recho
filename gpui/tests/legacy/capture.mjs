@@ -285,6 +285,22 @@ async function benchmark(){
   }
   await editors();
   await extras();
+  await run("navigate('collections')");
+  await sleep(350);
+  for(const [scene,index] of [['workspace_import',2],['workspace_export',3],['collection_overview',0]]){
+    await run("document.querySelector('.collection-sidebar-header button:last-child').click()");
+    await sleep(180);
+    const entries="[...document.querySelectorAll('[role=menuitem]')].filter(e=>e.offsetWidth)";
+    assert.deepEqual(await run(entries+".map(b=>b.innerText.trim())"),["集合总览","从剪贴板导入","导入工作区…","导出工作区…"]);
+    if(index===2)await snap('collection_more');
+    await run(entries+"["+index+"].click()");
+    await snap(scene);
+    if(index){
+      assert.equal(await run("document.querySelector('#shell-dialog').open"),true);
+      await run("document.querySelector('#shell-dialog footer [data-dialog-close]').click()");
+      assert.equal(await run("document.querySelector('#shell-dialog').open"),false);
+    }else assert.ok(await run("document.body.innerText.includes('示例集合') && document.body.innerText.includes('下一页')"));
+  }
 }
 try{
   await bind();

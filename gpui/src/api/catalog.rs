@@ -92,7 +92,7 @@ impl Api {
                                     .small()
                                     .ghost()
                                     .tooltip(tr("导入集合"))
-                                    .child(glyph("\u{e879}"))
+                                    .child(glyph("\u{e890}"))
                                     .on_click(cx.listener(|v, _, _, cx| {
                                         v.show("导入集合", json!({}));
                                         cx.notify()
@@ -102,44 +102,42 @@ impl Api {
                                 Button::new("collection-menu")
                                     .small()
                                     .ghost()
-                                    .tooltip(tr("更多"))
+                                    .tooltip(tr("更多集合操作"))
                                     .child(glyph("\u{e5d3}"))
                                     .dropdown_menu(move |mut menu, _, _| {
-                                        for label in
-                                            ["导出", "全部展开", "全部折叠", "Protobuf 规范"]
-                                        {
+                                        for label in [
+                                            "集合总览",
+                                            "从剪贴板导入",
+                                            "导入工作区…",
+                                            "导出工作区…",
+                                        ] {
                                             let view = weak.clone();
                                             menu =
                                                 menu.item(PopupMenuItem::new(tr(label)).on_click(
                                                     move |_, w, cx| {
                                                         let _ = view.update(cx, |v, cx| {
                                                             match label {
-                                                            "导出" => v.collection(
-                                                                json!({"type":"export_workspace"}),
-                                                                Pending::Ack,
-                                                            ),
-                                                            "全部展开" => v.collapsed.clear(),
-                                                            "全部折叠" => {
-                                                                v.collapsed =
-                                                                    items(&v.catalog["folders"])
-                                                                        .iter()
-                                                                        .map(|f| {
-                                                                            text(&f["id"])
-                                                                                .to_owned()
-                                                                        })
-                                                                        .collect()
+                                                                "集合总览" => {
+                                                                    v.overview_offset = 0;
+                                                                    v.list();
+                                                                    cx.emit(Navigate(
+                                                                        "collection_overview",
+                                                                        Value::Null,
+                                                                    ));
+                                                                }
+                                                                "从剪贴板导入" => {
+                                                                    v.import_clipboard(w, cx)
+                                                                }
+                                                                _ => v.transfer(
+                                                                    label == "导入工作区…",
+                                                                    w,
+                                                                    cx,
+                                                                ),
                                                             }
-                                                            _ => v.open(
-                                                                "protobuf",
-                                                                Value::Null,
-                                                                w,
-                                                                cx,
-                                                            ),
-                                                        };
-                                                            cx.notify()
+                                                            cx.notify();
                                                         });
                                                     },
-                                                ))
+                                                ));
                                         }
                                         menu
                                     }),
@@ -459,15 +457,19 @@ impl Api {
             }
             "导入集合" => {
                 body = body
-                    .child(self.check("workspace", "导入工作区", false, cx))
                     .child(action("选择文件", cx, |this| {
-                        this.collection(
-                            json!({"type":"import","workspace":this.data()["workspace"]==true}),
-                            Pending::Refresh,
-                        )
+                        this.collection(json!({"type":"import"}), Pending::Refresh)
                     }))
                     .child(self.field("source", "粘贴集合内容", 14, window, cx));
-                bar=bar.child(action("导入",cx,|this|this.collection(json!({"type":"import","text":this.data()["source"],"workspace":this.data()["workspace"]==true}),Pending::Refresh)).primary());
+                bar = bar.child(
+                    action("导入", cx, |this| {
+                        this.collection(
+                            json!({"type":"import","text":this.data()["source"]}),
+                            Pending::Refresh,
+                        )
+                    })
+                    .primary(),
+                );
             }
             "导入请求" => {
                 body = body

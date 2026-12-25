@@ -165,6 +165,7 @@ const NEW: &[(&str, &str)] = &[
     ("websocket", "WebSocket"),
     ("grpc", "gRPC"),
     ("protobuf", "Protobuf 规范"),
+    ("clipboard", "从剪贴板导入"),
     ("import", "导入 HAR"),
 ];
 const MENUS: &[(&str, &[(&str, &str)])] = &[
@@ -249,6 +250,7 @@ enum Page {
     Live,
     History,
     Api,
+    Collections,
     Request(u64),
     Rules,
     Document(u64),
@@ -260,6 +262,7 @@ impl Page {
         tr(match self {
             Self::Live => "调试",
             Self::History => "全部历史",
+            Self::Collections => "集合",
             Self::Api | Self::Request(_) => "API 请求",
             Self::Rules | Self::Document(_) => "规则",
             Self::Settings => "设置",
@@ -715,7 +718,8 @@ impl Workbench {
                 self.library.update(cx, |v, cx| v.list(cx));
                 Page::Library
             }
-            "protobuf" => {
+            "collection_overview" => Page::Collections,
+            "clipboard" | "protobuf" => {
                 self.api.update(cx, |v, cx| v.open(action, payload, w, cx));
                 return;
             }
@@ -1058,6 +1062,9 @@ impl Workbench {
             Page::Live => self.live.clone().into_any_element(),
             Page::History => self.history.clone().into_any_element(),
             Page::Api => self.api.clone().into_any_element(),
+            Page::Collections => self
+                .api
+                .update(cx, |a, cx| a.overview(c, cx).into_any_element()),
             Page::Request(id) => self.api.update(cx, |a, cx| a.pane(id, w, cx)),
             Page::Document(id) => self.rules.update(cx, |r, cx| r.pane(id, w, cx)),
             Page::Rules => self.rules.clone().into_any_element(),

@@ -557,6 +557,67 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 }
             }
         }
+        view.update_in(cx, |v, w, cx| {
+            v.open("collections", Value::Null, w, cx);
+            v.api.update(cx, |a, cx| a.seed_collection(cx));
+        })
+        .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(620))
+            .await;
+        cx.update(|w, cx| click(w, cx, 279., 94., MouseButton::Left))
+            .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(320))
+            .await;
+        cx.update(|w, cx| {
+            snapshot("collection_more", w, cx);
+            w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        })
+        .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(250))
+            .await;
+        for (scene, y) in [("workspace_import", 179.), ("workspace_export", 206.)] {
+            cx.update(|w, cx| click(w, cx, 279., 94., MouseButton::Left))
+                .unwrap();
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            cx.update(|w, cx| click(w, cx, 301., y, MouseButton::Left))
+                .unwrap();
+            cx.background_executor()
+                .timer(Duration::from_millis(480))
+                .await;
+            cx.update(|w, cx| {
+                assert!(w.has_active_dialog(cx));
+                snapshot(scene, w, cx);
+                w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+            })
+            .unwrap();
+            cx.background_executor()
+                .timer(Duration::from_millis(310))
+                .await;
+            cx.update(|w, cx| assert!(!w.has_active_dialog(cx)))
+                .unwrap();
+        }
+        cx.update(|w, cx| click(w, cx, 279., 94., MouseButton::Left))
+            .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(300))
+            .await;
+        cx.update(|w, cx| click(w, cx, 301., 124., MouseButton::Left))
+            .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(480))
+            .await;
+        cx.update(|w, cx| snapshot("collection_overview", w, cx))
+            .unwrap();
+        view.update_in(cx, |v, _, cx| {
+            assert_eq!(v.tabs.selected[0], Some(Page::Collections));
+            v.api.read(cx).verify_collection();
+        })
+        .unwrap();
         view.update_in(cx, |v, _, _| v.close()).unwrap();
     })
     .detach();

@@ -21,6 +21,7 @@ mod drag;
 mod editor;
 mod fields;
 mod menus;
+mod overview;
 mod performance;
 mod proto;
 use fields::*;
@@ -122,6 +123,8 @@ enum Pending {
     Preview,
     Capture(Value),
     Import,
+    Clipboard,
+    Transfer(bool),
     Reset(u64),
     ParseCurl(u64),
     PreviewScript(String),
@@ -153,6 +156,8 @@ pub(crate) struct Api {
     pending: HashMap<u64, (String, Pending)>,
     sheet: Option<Sheet>,
     catalog: Value,
+    overview_offset: usize,
+    recent_api: Value,
     proto: Option<WeakEntity<proto::Proto>>,
     sidebar: &'static str,
     folder: String,
@@ -202,7 +207,7 @@ impl Api {
 
     pub fn new(client: Client, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let catalog_search =
-            cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索集合、文件夹和请求名称")));
+            cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索集合、文件夹和请求")));
         cx.subscribe(&catalog_search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         cx.observe_self(|this, cx| {
@@ -220,6 +225,8 @@ impl Api {
             pending: HashMap::new(),
             sheet: None,
             catalog: Value::Null,
+            overview_offset: 0,
+            recent_api: Value::Null,
             proto: None,
             sidebar: "集合",
             folder: String::new(),
@@ -236,6 +243,7 @@ impl Api {
     pub fn open(&mut self, page: &str, payload: Value, w: &mut Window, cx: &mut Context<Self>) {
         match page {
             "protobuf" => self.open_proto(w, cx),
+            "clipboard" => self.import_clipboard(w, cx),
             "replay" => {
                 let mut draft = self.client.draft("http");
                 if let Some(source) = payload.as_object() {
@@ -635,6 +643,9 @@ impl Api {
                 }
             }
             Pending::Saved(version) | Pending::SaveSpec(version) => {
+                if data["draft"]["collectionEntryID"].is_string() {
+                    self.recent_api = data["draft"]["collectionEntryID"].clone();
+                }
                 if let Some(i) = i {
                     let r = &mut self.requests[i];
                     let edited = r.version != version;
@@ -719,6 +730,20 @@ impl Api {
                 if let Some(note) = source["notice"].as_str() {
                     self.status(note, true);
                 }
+            }
+            Pending::Clipboard => self.push(data["draft"].clone(), false),
+            Pending::Transfer(importing) => {
+                if importing {
+                    self.reload();
+                }
+                self.status(
+                    if importing {
+                        tr("已导入")
+                    } else {
+                        tr("已导出")
+                    },
+                    false,
+                );
             }
             Pending::Import => {
                 if self.sheet.as_ref().is_some_and(|s| s.title == "导入请求") {
