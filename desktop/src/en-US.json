@@ -1,4 +1,5 @@
 {
+  "系统代理已被其他程序修改，已暂停自动接管": "System proxy settings changed externally. Automatic takeover is paused.",
   "工作台": "Workbench",
   "集合": "Collections",
   "环境变量": "Environments",

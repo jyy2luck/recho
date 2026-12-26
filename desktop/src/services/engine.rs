@@ -275,22 +275,36 @@ pub(super) enum BodyAction {
 }
 
 #[derive(Serialize)]
-pub(super) struct BodyPreview {
-    body: String,
-    body_kind: &'static str,
-    byte_count: usize,
-    byte_offset: usize,
-    byte_end: usize,
-    notice: Option<String>,
-    limited: bool,
+pub struct BodyPreview {
+    pub body: String,
+    pub body_kind: &'static str,
+    pub byte_count: usize,
+    pub byte_offset: usize,
+    pub byte_end: usize,
+    pub notice: Option<String>,
+    pub limited: bool,
 }
 
 #[derive(Serialize)]
-pub(super) struct OriginalMessage {
-    start_line: Option<String>,
-    headers: Option<String>,
-    preview: Option<BodyPreview>,
-    raw_head: String,
+pub struct OriginalMessage {
+    pub start_line: Option<String>,
+    pub headers: Option<String>,
+    pub preview: Option<BodyPreview>,
+    pub raw_head: String,
+}
+
+#[derive(Serialize)]
+pub struct CaptureDetail {
+    pub request: u64,
+    pub headers: String,
+    pub trailers: String,
+    pub raw_head: String,
+    #[serde(flatten)]
+    pub preview: BodyPreview,
+    pub original: OriginalMessage,
+    pub transmitted: Option<OriginalMessage>,
+    pub rule_changes: Vec<RuleChange>,
+    pub rule_sources: Vec<RuleSource>,
 }
 
 #[derive(Deserialize)]
@@ -382,6 +396,8 @@ pub(super) enum Message {
         error: Option<String>,
     },
     Rows {
+        #[serde(skip)]
+        consumed: Option<tokio::sync::oneshot::Sender<()>>,
         group: String,
         replace: bool,
         rows: Vec<Row>,
@@ -510,18 +526,7 @@ pub(super) enum Message {
     RepeatState {
         running: bool,
     },
-    Detail {
-        request: u64,
-        headers: String,
-        trailers: String,
-        raw_head: String,
-        #[serde(flatten)]
-        preview: BodyPreview,
-        original: OriginalMessage,
-        transmitted: Option<OriginalMessage>,
-        rule_changes: Vec<RuleChange>,
-        rule_sources: Vec<RuleSource>,
-    },
+    Detail(Box<CaptureDetail>),
     ProtocolMessages {
         request: u64,
         data: Option<recho_core::native::ProtocolMessages>,
@@ -571,6 +576,63 @@ pub(super) fn start_session(
         // The command loop polls several engine futures on this thread.
         .stack_size(4 * 1024 * 1024)
         .spawn(move || runtime.block_on(run(directory, port, loopback, commands, publish)))
+}
+
+struct CaptureFeed {
+    group: Option<String>,
+    changed: std::sync::Arc<tokio::sync::Notify>,
+    pending: Option<tokio::sync::oneshot::Receiver<()>>,
+    next: tokio::time::Instant,
+}
+impl CaptureFeed {
+    fn new(engine: &DesktopEngine) -> Self {
+        Self {
+            group: None,
+            changed: engine.capture_changes(),
+            pending: None,
+            next: tokio::time::Instant::now(),
+        }
+    }
+    async fn ready(&mut self) {
+        if let Some(pending) = &mut self.pending {
+            let _ = pending.await;
+            self.pending = None;
+        }
+        if self.next > tokio::time::Instant::now() {
+            tokio::time::sleep_until(self.next).await;
+        }
+        if self.group.is_some() {
+            self.changed.notified().await;
+        }
+    }
+    fn flush(
+        &mut self,
+        engine: &DesktopEngine,
+        group: &str,
+        publish: &impl Fn(Message),
+    ) -> Result<(), String> {
+        let switched = self.group.as_deref() != Some(group);
+        self.next = tokio::time::Instant::now() + Duration::from_millis(32);
+        let batch = engine.capture_batch(group, switched).inspect_err(|_| {
+            self.group = None;
+            self.next = tokio::time::Instant::now() + Duration::from_millis(300);
+        })?;
+        if switched {
+            self.group = Some(group.to_owned());
+        }
+        if let Some(batch) = batch {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            self.pending = Some(rx);
+            publish(Message::Rows {
+                consumed: Some(tx),
+                group: batch.group,
+                replace: batch.replace,
+                rows: batch.rows.into_values().collect(),
+                removed: batch.removed,
+            });
+        }
+        Ok(())
+    }
 }
 
 async fn run(
@@ -631,23 +693,24 @@ async fn run(
             request: None,
         });
     }
-    if !loopback && let Err(message) = system_proxy.recover(&engine).await {
-        publish(Message::Error {
-            message,
-            request: None,
-        });
-    }
-    let initial_status = engine.status().await;
-    if !loopback
-        && initial_status.running
-        && let Err(message) = system_proxy
-            .enable_automatically(&engine, initial_status.port)
-            .await
-    {
-        publish(Message::Error {
-            message,
-            request: None,
-        });
+    if !loopback {
+        let initial_status = engine.status().await;
+        let recovery = async {
+            system_proxy.recover(&engine).await?;
+            if initial_status.running {
+                system_proxy
+                    .enable_automatically(&engine, initial_status.port)
+                    .await?;
+            }
+            Ok::<(), String>(())
+        }
+        .await;
+        if let Err(message) = recovery {
+            publish(Message::Error {
+                message,
+                request: None,
+            });
+        }
     }
     let live_details = engine.live_details();
     let mut addresses = engine.proxy_addresses();
@@ -655,7 +718,7 @@ async fn run(
     let mut tick = tokio::time::interval(Duration::from_millis(300));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut previous_status = None;
-    let mut group = None;
+    let mut feed = CaptureFeed::new(&engine);
     let mut previous_error = None;
     let mut file_picker = JoinSet::<(HarAction, Result<Option<PathBuf>, String>)>::new();
     let mut body_save: Option<response::SaveHandle> = None;
@@ -679,7 +742,9 @@ async fn run(
     let mut pending_rule: Option<PendingRule<'_>> = None;
 
     loop {
+        let mut capture_ready = false;
         let result = tokio::select! {
+            _ = feed.ready() => {capture_ready=true;Ok(())}
             Some(message)=details.next()=>{publish(message);Ok(())}
             Ok(()) = rule_changes.changed() => {
                 publish(Message::RuleWorkspaceChanged);
@@ -784,7 +849,7 @@ async fn run(
                     engine.protect_live_captures(BTreeSet::new());
                     previous_status = None;
                     previous_breakpoints = Value::Null;
-                    group = None;
+                    feed.group = None;
                     previous_error = None;
                     Ok(())
                 }
@@ -870,7 +935,7 @@ async fn run(
                     } else {
                         engine.discard_captures(&target, None).map(|_| {
                             if target != active {
-                                publish(Message::Rows { group: target, replace: true, rows: Vec::new(), removed: BTreeSet::new() });
+                                publish(Message::Rows { consumed:None, group: target, replace: true, rows: Vec::new(), removed: BTreeSet::new() });
                             }
                             publish(Message::Notice { message: "捕获已清空".into() });
                         })
@@ -1425,20 +1490,11 @@ async fn run(
             previous_status = Some(current_status);
         }
         let mut error = status.history_error;
-        let switched = group.as_deref() != Some(status.group.as_str());
-        match engine.capture_batch(&status.group, switched) {
-            Ok(batch) => {
-                group = Some(status.group);
-                if let Some(batch) = batch {
-                    publish(Message::Rows {
-                        group: batch.group,
-                        replace: batch.replace,
-                        rows: batch.rows.into_values().collect(),
-                        removed: batch.removed,
-                    });
-                }
-            }
-            Err(message) => error = Some(message),
+        if feed.group.as_deref() != Some(&status.group) {
+            feed.group = None;
+        }
+        if capture_ready && let Err(message) = feed.flush(&engine, &status.group, &publish) {
+            error = Some(message);
         }
         if error != previous_error {
             if let Some(message) = &error {
@@ -1783,7 +1839,7 @@ fn detail_message(
     };
     let original = preview_stage(original);
     let transmitted = transmitted.map(preview_stage);
-    Message::Detail {
+    Message::Detail(Box::new(CaptureDetail {
         request,
         headers,
         trailers,
@@ -1793,7 +1849,7 @@ fn detail_message(
         transmitted,
         rule_changes,
         rule_sources,
-    }
+    }))
 }
 
 fn body_preview(
@@ -2021,11 +2077,12 @@ mod tests {
                 rule_changes: Vec::new(),
                 original: Default::default(),
             };
-            let Message::Detail { preview, .. } =
+            let Message::Detail(detail) =
                 detail_message(7, &Row::default(), detail, false, 0, false, None)
             else {
                 panic!("expected detail message");
             };
+            let preview = detail.preview;
             assert_eq!(preview.body_kind, expected_kind);
             assert_eq!(preview.byte_count, expected_bytes);
             assert!(preview.body.contains(expected_body));

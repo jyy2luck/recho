@@ -901,7 +901,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (client, mut events, worker) =
             Client::start(directory.path().into(), Some(0), true).unwrap();
-        let command = async |events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>,
+        let command = async |events: &mut tokio::sync::mpsc::UnboundedReceiver<
+            recho_desktop::UiEvent,
+        >,
                              kind: &str,
                              action: Value|
                -> Value {
@@ -909,7 +911,9 @@ mod tests {
             client.send(json!({"type":kind,"request":seq,"action":action}));
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
-                    let event = events.recv().await.unwrap();
+                    let recho_desktop::UiEvent::Json(event) = events.recv().await.unwrap() else {
+                        continue;
+                    };
                     assert_ne!(event["type"], "error", "{event}");
                     if event["request"] == seq {
                         assert!(event["error"].is_null(), "{event}");

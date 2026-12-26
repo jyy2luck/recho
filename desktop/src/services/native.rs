@@ -8,7 +8,31 @@ use std::{
     thread,
 };
 
-type Events = mpsc::UnboundedSender<Value>;
+pub enum UiEvent {
+    Json(Value),
+    Detail(Box<CaptureDetail>),
+    Rows {
+        group: String,
+        replace: bool,
+        rows: Vec<recho_core::native::Row>,
+        removed: std::collections::BTreeSet<String>,
+        consumed: Option<tokio::sync::oneshot::Sender<()>>,
+    },
+    Matches {
+        request: u64,
+        visible: Option<Vec<String>>,
+        marked: Vec<String>,
+        error: Option<String>,
+    },
+}
+
+#[derive(Clone)]
+pub(super) struct Events(mpsc::UnboundedSender<UiEvent>);
+impl Events {
+    pub(super) fn send(&self, value: Value) -> Result<(), mpsc::error::SendError<UiEvent>> {
+        self.0.send(UiEvent::Json(value))
+    }
+}
 
 #[derive(Clone)]
 pub struct Client(Rc<Session>);
@@ -35,9 +59,14 @@ impl Client {
         directory: PathBuf,
         port: Option<u16>,
         loopback: bool,
-    ) -> std::io::Result<(Self, mpsc::UnboundedReceiver<Value>, thread::JoinHandle<()>)> {
+    ) -> std::io::Result<(
+        Self,
+        mpsc::UnboundedReceiver<UiEvent>,
+        thread::JoinHandle<()>,
+    )> {
         let (commands, inbox) = mpsc::channel(64);
         let (events, receiver) = mpsc::unbounded_channel();
+        let events = Events(events);
         let theme = Theme::load(&directory.join("desktop-theme.json")).unwrap_or_else(|e| {
             report(&events, e);
             Theme::default()
@@ -61,16 +90,41 @@ impl Client {
         let worker =
             engine::start_session(directory.clone(), port, loopback, inbox, move |message| {
                 let event = match message {
-                    Message::Closed => json!({"type":"closed"}),
+                    Message::Detail(data) => UiEvent::Detail(data),
+                    Message::Rows {
+                        group,
+                        replace,
+                        rows,
+                        removed,
+                        consumed,
+                    } => UiEvent::Rows {
+                        group,
+                        replace,
+                        rows,
+                        removed,
+                        consumed,
+                    },
+                    Message::CaptureMatches {
+                        request,
+                        visible,
+                        marked,
+                        error,
+                    } => UiEvent::Matches {
+                        request,
+                        visible,
+                        marked,
+                        error,
+                    },
+                    Message::Closed => UiEvent::Json(json!({"type":"closed"})),
                     other => match serde_json::to_value(other) {
-                        Ok(value) => value,
+                        Ok(value) => UiEvent::Json(value),
                         Err(e) => {
                             report(&sender, e.to_string());
                             return;
                         }
                     },
                 };
-                let _ = sender.send(event);
+                let _ = sender.0.send(event);
             })?;
         let session = Session {
             updates: (!loopback)
@@ -100,6 +154,46 @@ impl Client {
 
     pub fn draft(&self, kind: &str) -> Value {
         crate::composer::draft(kind)
+    }
+
+    pub fn filter_captures(
+        &self,
+        request: u64,
+        ids: Vec<String>,
+        conditions: recho_core::native::ConditionSet,
+        highlights: recho_core::native::ConditionSet,
+    ) {
+        if let Err(e) = self.0.command(Command::FilterCaptures {
+            request,
+            ids,
+            conditions,
+            highlights,
+            highlight: String::new(),
+        }) {
+            report(&self.0.events, e);
+        }
+    }
+    pub fn detail(
+        &self,
+        request: u64,
+        row: &recho_core::native::Row,
+        phase: recho_core::native::Phase,
+        offset: usize,
+        encoded: bool,
+    ) {
+        if let Err(error) = self.0.command(Command::Detail {
+            request,
+            row: row.clone(),
+            phase,
+            offset,
+            encoded,
+            expanded: true,
+        }) {
+            let _ = self
+                .0
+                .events
+                .send(json!({"type":"error","message":error,"request":request}));
+        }
     }
 
     pub fn send(&self, value: Value) {

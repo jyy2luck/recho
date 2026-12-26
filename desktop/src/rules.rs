@@ -99,7 +99,7 @@ mod tests {
                     std::time::Instant::now() < until,
                     "Timed out waiting for rule command {request}"
                 );
-                if let Ok(message) = events.try_recv() {
+                if let Ok(recho_desktop::UiEvent::Json(message)) = events.try_recv() {
                     if message["type"] == "rule_workspace" && message["request"] == request {
                         break message;
                     }

@@ -149,38 +149,95 @@ fn cell_text(r: &Row, key: &str) -> String {
 #[derive(Default)]
 struct Rows {
     entries: Vec<Row>,
+    positions: HashMap<String, usize>,
     visible: Vec<usize>,
     selected: BTreeSet<String>,
     current: Option<String>,
     anchor: Option<String>,
 }
 impl Rows {
-    fn update(&mut self, msg: &Value) {
-        if msg["replace"] == true {
+    fn merge(
+        &mut self,
+        replace: bool,
+        removed: &BTreeSet<String>,
+        rows: Vec<Row>,
+        filters: Option<&Filters>,
+    ) -> bool {
+        let incremental = filters.filter(|f| {
+            !replace
+                && removed.is_empty()
+                && f.sort == 0
+                && !f.descending
+                && !f.conditions.active()
+                && !f.highlights.active()
+        });
+        let query = incremental
+            .map(|f| f.query.trim().to_lowercase())
+            .unwrap_or_default();
+        if replace {
             self.entries.clear();
+            self.positions.clear();
+        } else if !removed.is_empty() {
+            self.entries.retain(|r| !removed.contains(&r.id));
+            self.positions.clear();
+            self.positions.extend(
+                self.entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (r.id.clone(), i)),
+            );
         }
-        if let Some(removed) = msg["removed"].as_array() {
-            let ids: BTreeSet<_> = removed.iter().filter_map(Value::as_str).collect();
-            self.entries.retain(|r| !ids.contains(r.id.as_str()));
-        }
-        let mut positions: HashMap<_, _> = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.id.clone(), i))
-            .collect();
-        for data in msg["rows"].as_array().into_iter().flatten() {
-            if let Ok(row) = serde_json::from_value::<Row>(data.clone()) {
-                if let Some(&i) = positions.get(&row.id) {
-                    self.entries[i] = row
-                } else {
-                    positions.insert(row.id.clone(), self.entries.len());
-                    self.entries.push(row)
+        for row in rows {
+            let index = self.positions.get(&row.id).copied();
+            let i = index.unwrap_or(self.entries.len());
+            let key = |i: usize| {
+                (
+                    self.entries[i]
+                        .live_id
+                        .or(self.entries[i].history_id)
+                        .unwrap_or_default(),
+                    i,
+                )
+            };
+            let mut insert = None;
+            if let Some(f) = incremental {
+                let next = (row.live_id.or(row.history_id).unwrap_or_default(), i);
+                if index.is_some() {
+                    let old = key(i);
+                    if let Ok(pos) = self.visible.binary_search_by_key(&old, |&j| key(j)) {
+                        self.visible.remove(pos);
+                    }
+                }
+                if f.accepts(&row, &query, false) {
+                    insert = Some(self.visible.partition_point(|&j| key(j) < next));
                 }
             }
+            if let Some(pos) = insert {
+                self.visible.insert(pos, i);
+            }
+            if index.is_some() {
+                self.entries[i] = row;
+            } else {
+                self.positions.insert(row.id.clone(), i);
+                self.entries.push(row);
+            }
         }
-        self.selected.retain(|id| positions.contains_key(id));
-        self.current = self.current.take().filter(|id| positions.contains_key(id));
+        if replace || !removed.is_empty() {
+            self.selected.retain(|id| self.positions.contains_key(id));
+            self.current.take_if(|id| !self.positions.contains_key(id));
+            self.anchor.take_if(|id| !self.positions.contains_key(id));
+        }
+        incremental.is_some()
+    }
+
+    #[cfg(test)]
+    fn update(&mut self, msg: &Value) {
+        self.merge(
+            msg["replace"] == true,
+            &serde_json::from_value(msg["removed"].clone()).unwrap_or_default(),
+            serde_json::from_value(msg["rows"].clone()).unwrap(),
+            None,
+        );
     }
     fn select(&mut self, id: &str, toggle: bool, range: bool) {
         if !toggle {
@@ -215,8 +272,7 @@ impl Rows {
     }
     fn current(&self) -> Option<&Row> {
         self.entries
-            .iter()
-            .find(|r| Some(&r.id) == self.current.as_ref())
+            .get(*self.positions.get(self.current.as_ref()?)?)
     }
 }
 #[derive(Default)]
@@ -230,6 +286,21 @@ struct Filters {
     highlights: ConditionSet,
     sort: usize,
     descending: bool,
+}
+impl Filters {
+    fn accepts(&self, r: &Row, query: &str, history: bool) -> bool {
+        (self.hosts.is_empty() || self.hosts.contains(&r.host) || self.hosts.contains(&r.url))
+            && (self.applications.is_empty() || self.applications.contains(&r.application))
+            && (self.devices.is_empty()
+                || self.devices.contains(r.client_ip.as_deref().unwrap_or("")))
+            && (history
+                || (self.quick.matches(r)
+                    && (query.is_empty()
+                        || r.url.to_lowercase().contains(query)
+                        || r.method.to_lowercase().contains(query)
+                        || r.status.to_string().contains(query)
+                        || r.application.to_lowercase().contains(query))))
+    }
 }
 pub struct Capture {
     history_mode: bool,
@@ -259,7 +330,7 @@ pub struct Capture {
     request_view: Entity<Inspector>,
     stage: &'static str,
     detail: Entity<Inspector>,
-    data: Value,
+    data: Option<Box<recho_desktop::CaptureDetail>>,
     search: Entity<InputState>,
     tree_query: Entity<InputState>,
     collapsed: BTreeSet<&'static str>,
@@ -331,7 +402,7 @@ impl Capture {
             request_view: cx.new(|_| Inspector::default()),
             stage: "",
             detail: cx.new(|_| Inspector::default()),
-            data: Value::Null,
+            data: None,
             search,
             tree_query,
             collapsed: BTreeSet::from(["path"]),
@@ -488,6 +559,7 @@ impl Capture {
         };
         self.show_detail = self.rows.current.is_some();
         self.editor_inputs.clear();
+        self.match_id = 0;
         self.matches = None;
         self.marked.clear();
         self.detail_id = 0;
@@ -509,7 +581,12 @@ impl Capture {
         }
         self.match_id = self.client.id();
         if self.filters.conditions.active() || self.filters.highlights.active() {
-            self.client.send(json!({"type":"filter_captures","request":self.match_id,"ids":self.rows.entries.iter().map(|r|&r.id).collect::<Vec<_>>(),"conditions":self.filters.conditions,"highlights":self.filters.highlights}));
+            self.client.filter_captures(
+                self.match_id,
+                self.rows.entries.iter().map(|r| r.id.clone()).collect(),
+                self.filters.conditions.clone(),
+                self.filters.highlights.clone(),
+            );
         } else {
             self.matches = None;
             self.marked.clear();
@@ -524,26 +601,19 @@ impl Capture {
             .iter()
             .enumerate()
             .filter(|(_, r)| {
-                (f.hosts.is_empty() || f.hosts.contains(&r.host) || f.hosts.contains(&r.url))
-                    && (f.applications.is_empty() || f.applications.contains(&r.application))
-                    && (f.devices.is_empty()
-                        || f.devices.contains(r.client_ip.as_deref().unwrap_or("")))
+                f.accepts(r, &query, self.history_mode)
                     && self.matches.as_ref().is_none_or(|m| m.contains(&r.id))
-                    && (self.history_mode
-                        || (f.quick.matches(r)
-                            && (query.is_empty()
-                                || r.url.to_lowercase().contains(&query)
-                                || r.method.to_lowercase().contains(&query)
-                                || r.status.to_string().contains(&query)
-                                || r.application.to_lowercase().contains(&query))))
             })
             .map(|(i, _)| i)
             .collect();
-        if let Some(&(key, _, _)) = COLS.get(f.sort) {
+        if f.sort == 0 {
+            self.rows
+                .visible
+                .sort_by_key(|&i| items[i].live_id.or(items[i].history_id).unwrap_or_default());
+        } else if let Some(&(key, _, _)) = COLS.get(f.sort) {
             self.rows.visible.sort_by_cached_key(|&n| {
                 let r = &items[n];
                 match key {
-                    "live_id" => format!("{:020}", r.live_id.or(r.history_id).unwrap_or_default()),
                     "duration_ms" => format!("{:020}", r.duration_ms),
                     "total_bytes" => format!("{:020}", r.total_bytes.unwrap_or_default()),
                     _ => cell_text(r, key),
@@ -553,11 +623,16 @@ impl Capture {
         if f.descending {
             self.rows.visible.reverse()
         }
-        if !self
-            .rows
-            .visible
-            .iter()
-            .any(|&i| Some(&items[i].id) == self.rows.current.as_ref())
+        self.finish_filter(cx)
+    }
+    fn finish_filter(&mut self, cx: &mut Context<Self>) {
+        let items = &self.rows.entries;
+        if self.rows.current.is_none()
+            || !self
+                .rows
+                .visible
+                .iter()
+                .any(|&i| Some(&items[i].id) == self.rows.current.as_ref())
         {
             self.rows.current = None;
             self.detail_id = 0;
@@ -575,7 +650,13 @@ impl Capture {
             d.load(String::new(), vec![], tr("正在读取…").into());
             cx.notify()
         });
-        self.client.send(json!({"type":"detail","request":self.request_id,"row":row,"phase":"request","encoded":self.request_tab=="Raw2","offset":0,"expanded":true}));
+        self.client.detail(
+            self.request_id,
+            row,
+            recho_core::native::Phase::Request,
+            0,
+            self.request_tab == "Raw2",
+        );
     }
     fn detail(&mut self, offset: usize, cx: &mut Context<Self>) {
         if offset == 0 && matches!(self.request_tab, "原始" | "Raw2" | "请求体") {
@@ -586,7 +667,17 @@ impl Capture {
             if self.phase == "protocol" {
                 self.client.send(json!({"type":"protocol_messages","request":self.detail_id,"id":row.id,"offset":offset}));
             } else {
-                self.client.send(json!({"type":"detail","request":self.detail_id,"row":row,"phase":self.phase,"encoded":self.response_tab=="Raw2"||(self.response_tab=="响应体"&&self.hex),"offset":offset,"expanded":true}));
+                self.client.detail(
+                    self.detail_id,
+                    row,
+                    if self.phase == "request" {
+                        recho_core::native::Phase::Request
+                    } else {
+                        recho_core::native::Phase::Response
+                    },
+                    offset,
+                    self.response_tab == "Raw2" || (self.response_tab == "响应体" && self.hex),
+                );
             }
             self.detail.update(cx, |d, cx| {
                 d.url = row.url.clone();
@@ -597,32 +688,77 @@ impl Capture {
         }
         cx.notify()
     }
+    pub fn expects_detail(&self, id: u64) -> bool {
+        id != 0 && (self.request_id == id || self.detail_id == id)
+    }
+    pub fn apply_detail(
+        &mut self,
+        data: Box<recho_desktop::CaptureDetail>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.expects_detail(data.request) {
+            return;
+        }
+        if data.request == self.request_id {
+            self.request_view.update(cx, |d, cx| {
+                d.load(
+                    data.raw_head,
+                    data.preview.body.into_bytes(),
+                    data.preview.notice.unwrap_or_default(),
+                );
+                cx.notify()
+            });
+        } else {
+            self.data = Some(data);
+            self.present(cx);
+        }
+        cx.notify()
+    }
+    fn stage_data(&self) -> Option<&recho_desktop::OriginalMessage> {
+        let data = self.data.as_ref()?;
+        match self.stage {
+            "original" => Some(&data.original),
+            "transmitted" => data.transmitted.as_ref(),
+            _ => None,
+        }
+    }
+    fn preview(&self) -> Option<&recho_desktop::BodyPreview> {
+        match self.stage_data() {
+            Some(stage) => stage.preview.as_ref(),
+            None => Some(&self.data.as_ref()?.preview),
+        }
+    }
     fn present(&mut self, cx: &mut Context<Self>) {
-        let data = &self.data;
-        let (head, preview) = if self.stage.is_empty() {
-            (data, data)
-        } else {
-            (&data[self.stage], &data[self.stage]["preview"])
+        let Some(data) = self.data.as_ref() else {
+            return;
         };
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let mut headers = text(&head["raw_head"]);
-        if headers.is_empty() {
-            headers = text(&head["headers"]);
-        }
-        if let Some(t) = data["trailers"].as_str().filter(|s| !s.is_empty()) {
-            headers.push_str(&format!("\n{t}"));
-        }
-        let body = if self.phase == "protocol" {
-            serde_json::to_string_pretty(&data["data"]).unwrap_or_default()
-        } else {
-            text(&preview["body"])
+        let (raw, headers) = match self.stage_data() {
+            Some(stage) => (
+                &stage.raw_head,
+                stage.headers.as_deref().unwrap_or_default(),
+            ),
+            None => (&data.raw_head, data.headers.as_str()),
         };
+        let mut headers = if raw.is_empty() {
+            headers.to_owned()
+        } else {
+            raw.clone()
+        };
+        if !data.trailers.is_empty() {
+            headers.push_str(&format!("\n{}", data.trailers));
+        }
+        let preview = self.preview();
+        let body = preview
+            .map(|v| v.body.as_bytes().to_vec())
+            .unwrap_or_default();
+        let notice = preview.and_then(|v| v.notice.clone()).unwrap_or_default();
         self.detail.update(cx, |d, cx| {
-            d.load(headers, body.into_bytes(), text(&preview["notice"]));
+            d.load(headers, body, notice);
             cx.notify()
         });
     }
     fn select(&mut self, id: &str, toggle: bool, range: bool, cx: &mut Context<Self>) {
+        self.request_id = 0;
         self.rows.select(id, toggle, range);
 
         self.stage = "";
@@ -630,7 +766,7 @@ impl Capture {
             self.phase = "response";
             self.response_tab = "响应体"
         }
-        self.data = Value::Null;
+        self.data = None;
         self.detail(0, cx);
         self.persist();
         if !self.history_mode {
@@ -638,6 +774,57 @@ impl Capture {
                 .send(json!({"type":"protect_live_captures","ids":self.rows.selected}));
         }
     }
+    pub fn apply_matches(
+        &mut self,
+        request: u64,
+        visible: Option<Vec<String>>,
+        marked: Vec<String>,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if request != self.match_id {
+            return;
+        }
+        if let Some(e) = error {
+            self.message = e.into();
+            cx.notify();
+            return;
+        }
+        self.matches = visible.map(|ids| ids.into_iter().collect());
+        self.marked = marked.into_iter().collect();
+        self.filter(cx)
+    }
+    pub fn apply_batch(
+        &mut self,
+        group: String,
+        replace: bool,
+        rows: Vec<Row>,
+        removed: BTreeSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if group != self.group {
+            return;
+        }
+        let changed = replace
+            || self
+                .rows
+                .current
+                .as_ref()
+                .is_some_and(|id| rows.iter().any(|r| &r.id == id));
+        if self
+            .rows
+            .merge(replace, &removed, rows, Some(&self.filters))
+        {
+            self.finish_filter(cx)
+        } else {
+            self.refresh(cx)
+        }
+        if changed && self.rows.current.is_some() {
+            self.detail(0, cx)
+        }
+        cx.notify();
+    }
+
     pub fn receive(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
         let req = msg["request"].as_u64();
         let live = !self.history_mode;
@@ -691,25 +878,18 @@ impl Capture {
                     self.client.send(json!({"type":"capture_group","group":g}));
                 }
             }
-            "rows" if live && msg["group"] == self.group => {
-                let changed = msg["replace"] == true
-                    || msg["rows"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|r| r["id"].as_str() == self.rows.current.as_deref());
-                self.rows.update(msg);
-                self.refresh(cx);
-                if changed && self.rows.current.is_some() {
-                    self.detail(0, cx)
-                }
-            }
             "history" if !live && req == Some(self.history_id) => {
                 if msg["error"].is_null() {
-                    if !self.append {
-                        self.rows.entries.clear()
+                    match serde_json::from_value(msg["rows"].clone()) {
+                        Ok(rows) => {
+                            self.rows.merge(!self.append, &BTreeSet::new(), rows, None);
+                        }
+                        Err(e) => {
+                            self.message = e.to_string().into();
+                            cx.notify();
+                            return;
+                        }
                     }
-                    self.rows.update(msg);
                     self.dates = msg["days"].as_array().cloned().unwrap_or_default();
                     self.more = msg["has_more"] == true;
                     self.filter(cx)
@@ -717,23 +897,16 @@ impl Capture {
             }
             "history_delete_plan" if !live => self.delete = Some(msg.clone()),
             "history_deleted" if !live => self.history(false, cx),
-            "capture_matches" if live && req == Some(self.match_id) => {
-                if msg["error"].is_null() {
-                    self.matches = serde_json::from_value(msg["visible"].clone()).ok();
-                    self.marked = serde_json::from_value(msg["marked"].clone()).unwrap_or_default();
-                    self.filter(cx);
-                }
-            }
-            "detail" if req == Some(self.request_id) && self.request_id != 0 => {
-                self.request_view.update(cx, |d, cx| {
-                    let val = |k: &str| msg[k].as_str().unwrap_or_default().to_string();
-                    d.load(val("raw_head"), val("body").into_bytes(), val("notice"));
+            "protocol_messages" if req == Some(self.detail_id) && self.detail_id != 0 => {
+                self.data = None;
+                self.detail.update(cx, |d, cx| {
+                    d.load(
+                        String::new(),
+                        serde_json::to_vec_pretty(&msg["data"]).unwrap_or_default(),
+                        String::new(),
+                    );
                     cx.notify()
                 });
-            }
-            "detail" | "protocol_messages" if req == Some(self.detail_id) => {
-                self.data = msg.clone();
-                self.present(cx);
             }
             "repeat_state" => self.repeating = msg["running"] == true,
             "error" if req == Some(self.detail_id) => {
@@ -1242,7 +1415,7 @@ impl Capture {
                                 {
                                     v.phase = phase;
                                     v.stage = "";
-                                    v.data = Value::Null;
+                                    v.data = None;
                                     v.detail(0, cx)
                                 }
                                 cx.notify()
@@ -1293,12 +1466,14 @@ impl Capture {
             }
         }
         panel = panel.child(actions);
-        if self.data["original"]["preview"].is_object() || self.data["transmitted"].is_object() {
+        if let Some(data) = &self.data
+            && (data.original.preview.is_some() || data.transmitted.is_some())
+        {
             panel = panel.child(
                 strip(c).h(px(32.)).children(
                     [("", "当前"), ("original", "原始"), ("transmitted", "传输")]
                         .into_iter()
-                        .filter(|(k, _)| k.is_empty() || self.data[*k].is_object())
+                        .filter(|(k, _)| *k != "transmitted" || data.transmitted.is_some())
                         .map(|(k, l)| {
                             tab(l, self.stage == k, c).on_click(cx.listener(move |v, _, _, cx| {
                                 v.stage = k;
@@ -1309,31 +1484,22 @@ impl Capture {
                 ),
             );
         }
-        let preview = if self.stage.is_empty() {
-            &self.data
-        } else {
-            &self.data[self.stage]["preview"]
-        };
-        if preview["limited"] == true {
-            let start = preview["byte_offset"].as_u64().unwrap_or_default() as usize;
-            let end = preview["byte_end"].as_u64().unwrap_or_default() as usize;
+        if let Some(preview) = self.preview().filter(|p| p.limited) {
+            let start = preview.byte_offset;
+            let end = preview.byte_end;
             panel = panel.child(
                 strip(c).children(
                     [
                         (
                             "上一页",
-                            start.saturating_sub(if preview["body_kind"] == "hex" {
+                            start.saturating_sub(if preview.body_kind == "hex" {
                                 524288
                             } else {
                                 8388608
                             }),
                             start == 0,
                         ),
-                        (
-                            "下一页",
-                            end,
-                            end >= preview["byte_count"].as_u64().unwrap_or_default() as usize,
-                        ),
+                        ("下一页", end, end >= preview.byte_count),
                     ]
                     .map(|(label, pos, disabled)| {
                         Button::new(label)
@@ -1740,6 +1906,56 @@ mod tests {
         assert_eq!(COLS.len(), 30);
     }
 
+    #[test]
+    fn incremental_view_matches_full_filter_and_stable_sort() {
+        let mut rows = Rows::default();
+        let filters = super::Filters {
+            query: "ok".into(),
+            ..Default::default()
+        };
+        for n in 0..100 {
+            let changed = (n..n + 7)
+                .map(|i| Row {
+                    id: (i % 31).to_string(),
+                    live_id: Some(i % 5),
+                    url: if i % 3 == 0 { "skip" } else { "OK" }.into(),
+                    ..Default::default()
+                })
+                .collect();
+            assert!(rows.merge(false, &Default::default(), changed, Some(&filters)));
+            let mut expected = (0..rows.entries.len())
+                .filter(|&i| rows.entries[i].url == "OK")
+                .collect::<Vec<_>>();
+            expected.sort_by_key(|&i| rows.entries[i].live_id);
+            assert_eq!(rows.visible, expected);
+            for (i, row) in rows.entries.iter().enumerate() {
+                assert_eq!(rows.positions[&row.id], i);
+            }
+        }
+    }
+
+    #[test]
+    fn capture_batch_cost() {
+        for size in [500, 3000] {
+            let mut rows = Rows::default();
+            let row = |i: usize| Row {
+                id: i.to_string(),
+                live_id: Some(i as _),
+                ..Default::default()
+            };
+            rows.update(&json!({"rows":(0..size).map(row).collect::<Vec<_>>() }));
+            let batch = json!({"rows":(size-5..size+5).map(row).collect::<Vec<_>>() });
+            let start = std::time::Instant::now();
+            for _ in 0..100 {
+                rows.update(&batch);
+            }
+            eprintln!("{size}: {:?}", start.elapsed());
+            assert_eq!(rows.entries.len(), size + 5);
+            rows.update(&json!({"removed":["0","2"],"rows":[{"id":"1","status":201}]}));
+            assert_eq!(rows.entries[0].status, 201);
+            assert_eq!(rows.entries.len(), size + 3);
+        }
+    }
     #[test]
     fn selection_and_private_actions() {
         let rows = (1..=4)

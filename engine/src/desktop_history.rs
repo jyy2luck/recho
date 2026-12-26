@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(crate) struct CaptureUpdates {
+    changed: Arc<tokio::sync::Notify>,
     reload: bool,
     rows: BTreeMap<String, Row>,
     removed: BTreeMap<String, String>,
@@ -132,6 +133,7 @@ impl History {
             row.live_id = self.live_ids.get(&session.id).map(|(_, number)| *number);
             updates.removed.remove(&session.id);
             updates.rows.insert(session.id.clone(), row);
+            updates.changed.notify_one();
         }
     }
 
@@ -141,6 +143,7 @@ impl History {
         {
             updates.rows.remove(&id);
             updates.removed.insert(id, group);
+            updates.changed.notify_one();
         }
     }
 
@@ -149,7 +152,16 @@ impl History {
             updates.rows.clear();
             updates.removed.clear();
             updates.reload = true;
+            updates.changed.notify_one();
         }
+    }
+
+    pub(crate) fn capture_changes(&self) -> Arc<tokio::sync::Notify> {
+        self.desktop_updates
+            .as_ref()
+            .expect("desktop capture enabled")
+            .changed
+            .clone()
     }
 
     pub(crate) fn take_capture_batch(
@@ -567,6 +579,40 @@ mod tests {
             capture_group: group.into(),
             started_at: started_at.into(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    #[ignore = "large local history fixture"]
+    fn large_history_page_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::open(dir.path(), 200).unwrap();
+        for start in (0..100_000).step_by(1000) {
+            history
+                .import_records(
+                    (start..start + 1000)
+                        .map(|i| {
+                            (
+                                capture(&i.to_string(), "default", "2026-11-25T12:00:00.000Z"),
+                                None,
+                                None,
+                            )
+                        })
+                        .collect(),
+                )
+                .unwrap();
+            let count = start + 1000;
+            if !matches!(count, 10_000 | 50_000 | 100_000) {
+                continue;
+            }
+            for offset in [0, 100, count - 100] {
+                let page = history.desktop_history_page(None, offset, "").unwrap();
+                assert_eq!(page.has_more, offset + 100 < count);
+                assert_eq!(page.rows.len(), 100);
+                for (index, row) in page.rows.iter().enumerate() {
+                    assert_eq!(row.id, (count - offset - index - 1).to_string());
+                }
+            }
         }
     }
 

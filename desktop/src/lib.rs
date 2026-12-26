@@ -60,6 +60,6 @@ pub fn options() -> Result<(PathBuf, Option<u16>), String> {
 }
 
 pub use services::{
-    apply_pending_update,
-    native::{Client, reset},
+    BodyPreview, CaptureDetail, OriginalMessage, apply_pending_update,
+    native::{Client, UiEvent, reset},
 };

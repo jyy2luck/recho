@@ -37,23 +37,85 @@ mod tests {
     use serde_json::{Value, json};
 
     #[tokio::test]
+    async fn paused_capture_consumer_does_not_block_proxy_or_queue_batches() {
+        use recho_desktop::UiEvent;
+        let profile = tempfile::tempdir().unwrap();
+        let (client, mut events, worker) =
+            Client::start(profile.path().into(), Some(0), true).unwrap();
+        timeout(Duration::from_secs(15), async {
+            let mut port = None;
+            let initial = loop {
+                match events.recv().await.unwrap() {
+                    UiEvent::Json(v) if v["type"] == "status" => port = v["port"].as_u64(),
+                    UiEvent::Rows {
+                        consumed: Some(ack),
+                        replace: true,
+                        ..
+                    } => break ack,
+                    _ => {}
+                }
+            };
+            for _ in 0..12 {
+                local_request(port.unwrap() as u16).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            while let Ok(event) = events.try_recv() {
+                assert!(!matches!(event, UiEvent::Rows { .. }));
+            }
+            drop(initial);
+            let mut ids = std::collections::BTreeSet::new();
+            while ids.len() < 12 {
+                if let UiEvent::Rows { rows, .. } = events.recv().await.unwrap() {
+                    ids.extend(
+                        rows.into_iter()
+                            .filter(|row| row.status == 200)
+                            .map(|row| row.id),
+                    );
+                }
+            }
+            assert_eq!(ids.len(), 12);
+            client.send(json!({"type":"window_close"}));
+            while let Some(event) = events.recv().await {
+                if matches!(event,UiEvent::Json(ref v) if v["type"]=="closed") {
+                    return;
+                }
+            }
+            panic!("engine exited without closed event");
+        })
+        .await
+        .unwrap();
+        worker.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn local_capture_and_clean_exit() {
         let profile = tempfile::tempdir().unwrap();
         let (client, mut events, worker) =
             Client::start(profile.path().to_owned(), Some(0), true).unwrap();
         let next =
-            async |events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, kind: &str| -> Value {
+            async |events: &mut tokio::sync::mpsc::UnboundedReceiver<recho_desktop::UiEvent>,
+                   kind: &str|
+                   -> Value {
                 timeout(Duration::from_secs(10), async {
-                    loop {
-                        let event = events.recv().await.unwrap();
-                        assert_ne!(event["type"], "error", "{event}");
-                        if event["type"] == kind {
-                            return event;
+                loop {
+                    let event = match events.recv().await.unwrap() {
+                        recho_desktop::UiEvent::Json(value) => value,
+                        recho_desktop::UiEvent::Detail(data) => {
+                            json!({"type":"detail","request":data.request,"body":data.preview.body})
                         }
+                        recho_desktop::UiEvent::Rows { rows, .. } => {
+                            json!({"type":"rows","rows":rows})
+                        }
+                        _ => continue,
+                    };
+                    assert_ne!(event["type"], "error", "{event}");
+                    if event["type"] == kind {
+                        return event;
                     }
-                })
-                .await
-                .unwrap()
+                }
+            })
+            .await
+            .unwrap()
             };
         let status = next(&mut events, "status").await;
         assert_eq!(status["system_proxy"], false);

@@ -189,6 +189,7 @@ impl ProxyProtocol {
 pub(super) struct ProxyOwner {
     journal: Option<Value>,
     active: bool,
+    externally_changed: bool,
     lock: Option<File>,
     preferences: ProxyPreferences,
     #[cfg(target_os = "macos")]
@@ -200,6 +201,7 @@ impl ProxyOwner {
         Self {
             journal: None,
             active: false,
+            externally_changed: false,
             lock: None,
             preferences: ProxyPreferences::default(),
             #[cfg(target_os = "macos")]
@@ -250,6 +252,9 @@ impl ProxyOwner {
         port: u16,
     ) -> Result<(), String> {
         if self.preferences.auto && !self.active() && !self.pending() {
+            if self.externally_changed {
+                return Err("系统代理已被其他程序修改，已暂停自动接管".into());
+            }
             self.set(engine, true, port).await?;
         }
         Ok(())
@@ -317,6 +322,7 @@ impl ProxyOwner {
         match self.apply(engine, changes, true).await {
             Ok(()) => {
                 self.active = true;
+                self.externally_changed = false;
                 Ok(())
             }
             Err(error) => match self.restore(engine).await {
@@ -348,7 +354,8 @@ impl ProxyOwner {
             .map(|entry| entry["id"].as_str().unwrap_or_default().to_string())
             .collect();
         let services = read(engine, ids).await?;
-        let (changes, unavailable) = restoration(recorded, &services, cfg!(windows));
+        let (changes, unavailable, changed) = restoration(recorded, &services, cfg!(windows));
+        self.externally_changed |= changed;
         self.apply(engine, changes, interactive).await?;
         self.active = false;
         self.save(engine, unavailable).await?;
@@ -501,7 +508,12 @@ fn target(original: &Value, port: u16, windows: bool, preferences: ProxyPreferen
     desired
 }
 
-fn restoration(recorded: &[Value], services: &[Value], windows: bool) -> (Vec<Value>, Vec<Value>) {
+fn restoration(
+    recorded: &[Value],
+    services: &[Value],
+    windows: bool,
+) -> (Vec<Value>, Vec<Value>, bool) {
+    let mut changed = false;
     let mut changes = Vec::new();
     let mut unavailable = Vec::new();
     for entry in recorded {
@@ -512,6 +524,7 @@ fn restoration(recorded: &[Value], services: &[Value], windows: bool) -> (Vec<Va
         let current = &service["values"];
         let original = &entry["original"];
         let applied = &entry["applied"];
+        changed |= current != applied;
         let desired = if windows {
             if current != applied {
                 continue;
@@ -540,7 +553,7 @@ fn restoration(recorded: &[Value], services: &[Value], windows: bool) -> (Vec<Va
             changes.push(json!({"id": entry["id"], "expected": current, "desired": desired}));
         }
     }
-    (changes, unavailable)
+    (changes, unavailable, changed)
 }
 
 #[cfg(test)]
@@ -552,13 +565,16 @@ mod tests {
         let original = json!({"_ProtocolEnabled": 0, "HTTPEnable": false, "SOCKSProxy": "prior"});
         let applied = target(&original, 7000, false, ProxyPreferences::default());
         let recorded = [json!({"id":"wifi", "original":original, "applied":applied})];
-        let (changes, unavailable) =
+        let (changes, unavailable, changed) =
             restoration(&recorded, &[json!({"id":"wifi", "values":applied})], false);
+        assert!(!changed);
         assert!(unavailable.is_empty());
         assert_eq!(changes[0]["desired"], original);
         let mut changed = applied.clone();
         changed["HTTPProxy"] = json!("another-proxy");
-        let (changes, _) = restoration(&recorded, &[json!({"id":"wifi", "values":changed})], false);
+        let (changes, _, external) =
+            restoration(&recorded, &[json!({"id":"wifi", "values":changed})], false);
+        assert!(external);
         let desired = &changes[0]["desired"];
         assert_eq!(desired["HTTPProxy"], "another-proxy");
         assert_eq!(desired["HTTPPort"], 7000);
@@ -574,7 +590,7 @@ mod tests {
             json!({"flags": 13, "server": "prior:8080", "pac": "https://example.test/proxy.pac"});
         let applied = target(&original, 7000, true, ProxyPreferences::default());
         let recorded = [json!({"id":"default", "original":original, "applied":applied})];
-        let (changes, _) = restoration(
+        let (changes, _, _) = restoration(
             &recorded,
             &[json!({"id":"default", "values":applied})],
             true,
@@ -582,15 +598,10 @@ mod tests {
         assert_eq!(changes[0]["desired"], original);
         let mut changed = applied;
         changed["flags"] = json!(1);
-        assert!(
-            restoration(
-                &recorded,
-                &[json!({"id":"default", "values":changed})],
-                true
-            )
-            .0
-            .is_empty()
-        );
+        let (changes, _, external) =
+            restoration(&recorded, &[json!({"id":"default","values":changed})], true);
+        assert!(changes.is_empty());
+        assert!(external);
     }
 
     #[test]
@@ -608,7 +619,7 @@ mod tests {
         assert_eq!(applied["SOCKSEnable"], 1);
         assert_eq!(applied["SOCKSProxy"], "127.0.0.1");
         let recorded = [json!({"id":"wifi", "original":original, "applied":applied})];
-        let (changes, _) =
+        let (changes, _, _) =
             restoration(&recorded, &[json!({"id":"wifi", "values": applied})], false);
         assert_eq!(changes[0]["desired"], original);
     }

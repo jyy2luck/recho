@@ -377,7 +377,7 @@ struct Workbench {
 impl Workbench {
     fn new(
         client: Client,
-        mut rx: tokio::sync::mpsc::UnboundedReceiver<Value>,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<recho_desktop::UiEvent>,
         reset: std::rc::Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -439,7 +439,41 @@ impl Workbench {
         cx.spawn_in(window, async move |view, cx| {
             while let Some(msg) = rx.recv().await {
                 if view
-                    .update_in(cx, |this, w, cx| this.receive(&msg, w, cx))
+                    .update_in(cx, |this, w, cx| match msg {
+                        recho_desktop::UiEvent::Json(value) => this.receive(&value, w, cx),
+                        recho_desktop::UiEvent::Detail(data) => {
+                            let target = if this.live.read(cx).expects_detail(data.request) {
+                                &this.live
+                            } else {
+                                &this.history
+                            };
+                            target.update(cx, |v, cx| v.apply_detail(data, cx));
+                        }
+                        recho_desktop::UiEvent::Rows {
+                            group,
+                            replace,
+                            rows,
+                            removed,
+                            consumed,
+                        } => {
+                            this.live.update(cx, |v, cx| {
+                                v.apply_batch(group, replace, rows, removed, cx)
+                            });
+                            drop(consumed);
+                            cx.notify();
+                        }
+                        recho_desktop::UiEvent::Matches {
+                            request,
+                            visible,
+                            marked,
+                            error,
+                        } => {
+                            this.live.update(cx, |v, cx| {
+                                v.apply_matches(request, visible, marked, error, cx)
+                            });
+                            cx.notify();
+                        }
+                    })
                     .is_err()
                 {
                     break;

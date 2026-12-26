@@ -1,7 +1,7 @@
+use super::native::Events;
 use super::{HostCommand, Source, engine::Command, update, update_install};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-type Events = mpsc::UnboundedSender<Value>;
 
 pub(super) enum Event {
     Checking(Source),

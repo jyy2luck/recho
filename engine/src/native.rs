@@ -833,6 +833,15 @@ impl DesktopEngine {
             .discard_captures(Some(group), ids))
     }
 
+    pub fn capture_changes(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        self.running
+            .engine
+            .history
+            .lock()
+            .unwrap()
+            .capture_changes()
+    }
+
     pub fn capture_batch(
         &self,
         group: &str,

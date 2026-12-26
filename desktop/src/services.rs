@@ -19,6 +19,7 @@ use crate::{
     search_presets::{SearchPresets, WebPresetAction},
     theme::Theme,
 };
+pub use engine::{BodyPreview, CaptureDetail, OriginalMessage};
 use engine::{Command, Message};
 use serde::{Deserialize, Serialize};
 use std::{
