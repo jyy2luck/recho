@@ -1,6 +1,6 @@
 use super::*;
 use gpui_kit::component::{Disableable, Selectable};
-use recho_core::native::{Condition, ConditionSet, Field, Operator, QuickFilters};
+use recho_core::native::{Condition, ConditionSet, Field, Operator, QuickFilters, RulePart};
 use std::collections::{BTreeMap, BTreeSet};
 mod advanced;
 mod list;
@@ -79,41 +79,138 @@ fn allowed(key: &str, row: &Row, rows: &[&Row]) -> bool {
         _ => true,
     }
 }
+fn capture_icon(r: &Row) -> (&'static str, &'static str) {
+    if r.tls_decrypted == Some(false) {
+        return ("\u{e897}", tr("SSL 流量未解密"));
+    }
+    if r.error.is_some() {
+        return ("\u{e000}", tr("请求失败"));
+    }
+    if r.pending && r.status == 0 && r.content_type.is_empty() {
+        return ("\u{e8b5}", tr("请求进行中"));
+    }
+    if r.websocket {
+        return ("\u{e8d4}", "WebSocket");
+    }
+    let mime = r.content_type.split(';').next().unwrap_or_default();
+    let kind = mime.rsplit(['/', '+']).next().unwrap_or_default();
+    match mime {
+        "text/event-stream" => ("\u{e0e5}", "SSE"),
+        "application/pkix-cert" | "application/pkcs7-mime" | "application/x-pem-file" => {
+            ("\u{e8e8}", tr("证书"))
+        }
+        _ if mime.starts_with("application/x-x509-") => ("\u{e8e8}", tr("证书")),
+        _ if mime.starts_with("application/grpc") || mime.ends_with("protobuf") => {
+            ("\u{e30d}", "Protobuf / gRPC")
+        }
+        _ if mime.ends_with("mpegurl") || mime == "application/dash+xml" => {
+            ("\u{e639}", tr("流媒体"))
+        }
+        _ if mime.starts_with("image/") => ("\u{e3f4}", tr("图片")),
+        _ if mime.starts_with("audio/") => ("\u{e405}", tr("音频")),
+        _ if mime.starts_with("video/") => ("\u{e038}", tr("视频")),
+        _ if kind == "json" => ("\u{ead3}", "JSON"),
+        "text/html" | "application/xhtml+xml" => ("\u{eb7e}", "HTML"),
+        _ if kind == "xml" => ("\u{e86f}", "XML"),
+        _ if mime.contains("javascript") || mime.contains("ecmascript") => {
+            ("\u{eb7c}", "JavaScript")
+        }
+        "text/css" => ("\u{eb93}", "CSS"),
+        _ if mime.starts_with("text/") => ("\u{e873}", tr("文本")),
+        _ if matches!(
+            kind,
+            "zip"
+                | "gzip"
+                | "zstd"
+                | "vnd.rar"
+                | "java-archive"
+                | "x-zip-compressed"
+                | "x-gzip"
+                | "x-rar-compressed"
+                | "x-7z-compressed"
+                | "x-tar"
+                | "x-bzip2"
+                | "x-xz"
+        ) =>
+        {
+            ("\u{e149}", tr("压缩包"))
+        }
+        "application/octet-stream" => ("\u{e322}", tr("二进制数据")),
+        _ if r.response_bytes > 0 || r.binary => ("\u{e24d}", tr("普通响应")),
+        _ => ("\u{e835}", tr("空响应")),
+    }
+}
+
+fn application_icon(name: &str) -> &'static str {
+    match name.to_ascii_lowercase().as_str() {
+        "android" => "\u{e859}",
+        "harmonyos" => "\u{e32b}",
+        "ios" => "\u{e32c}",
+        "ipados" => "\u{e32f}",
+        "windows" => "\u{e30c}",
+        "macos" | "linux" => "\u{e30a}",
+        "chrome" | "google chrome" | "chromium" | "edge" | "msedge" | "firefox" | "brave"
+        | "opera" | "safari" | "uc 浏览器" | "三星浏览器" => "\u{e894}",
+        "微信" | "qq" | "企业微信" | "钉钉" | "微博" => "\u{e0b7}",
+        "淘宝" | "天猫" | "京东" | "拼多多" => "\u{e8cc}",
+        "支付宝" | "中金财富" => "\u{e8a1}",
+        "高德地图" => "\u{e55b}",
+        "百度" => "\u{e8b6}",
+        "cfnetwork" | "okhttp" | "cronet" => "\u{e157}",
+        "curl" | "postman" | "python" => "\u{e86f}",
+        _ => "\u{e069}",
+    }
+}
+
+fn display_url(value: &str) -> String {
+    let mut parts = value.split('%');
+    let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        let Some(byte) = part
+            .get(..2)
+            .filter(|s| s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .and_then(|s| u8::from_str_radix(s, 16).ok())
+        else {
+            return value.into();
+        };
+        bytes.push(byte);
+        bytes.extend_from_slice(&part.as_bytes()[2..]);
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| value.into())
+}
+
 fn cell_text(r: &Row, key: &str) -> String {
-    match key {
+    let value = match key {
         "live_id" => r.live_id.or(r.history_id).unwrap_or_default().to_string(),
         "duration_ms" => format!("{} ms", r.duration_ms),
-        "icon" => if r.pending {
-            "…"
-        } else if r.error.is_some() {
-            "!"
-        } else if r.websocket {
-            "WS"
-        } else if r.content_type.contains("json") {
-            "{}"
-        } else {
-            "↗"
+        "icon" => capture_icon(r).1.into(),
+        "total_bytes" | "request_bytes" | "response_wire_bytes" => {
+            let size = match key {
+                "request_bytes" => r.request_bytes,
+                "response_wire_bytes" => r.response_wire_bytes,
+                _ => r.total_bytes,
+            };
+            match size {
+                Some(n) if n >= 1_000_000_000 => format!("{:.1} GB", n as f64 / 1e9),
+                Some(n) if n >= 1_000_000 => format!("{:.1} MB", n as f64 / 1e6),
+                Some(n) if n >= 1000 => format!("{:.1} KB", n as f64 / 1e3),
+                Some(n) => format!("{n} B"),
+                None => "—".into(),
+            }
         }
-        .into(),
-        "total_bytes" => r.total_bytes.map_or_else(
-            || "—".into(),
-            |n| {
-                if n >= 1000 {
-                    format!("{:.1} KB", n as f64 / 1000.)
+        "device" => r.client_ip.clone().unwrap_or_default(),
+        "name" | "path" => url::Url::parse(&r.url)
+            .map(|url| {
+                display_url(if key == "name" {
+                    url.path().rsplit('/').next().unwrap_or_default()
                 } else {
-                    format!("{n} B")
-                }
-            },
-        ),
-        "name" => r.url.rsplit('/').next().unwrap_or_default().to_string(),
-        "path" => r
-            .url
-            .split_once("://")
-            .and_then(|(_, s)| s.split_once('/'))
-            .map_or_else(|| "/".into(), |(_, p)| format!("/{p}")),
+                    url.path()
+                })
+            })
+            .unwrap_or_default(),
         "status" => {
             if r.status == 0 {
-                "—".into()
+                if r.pending { "…" } else { "—" }.into()
             } else {
                 r.status.to_string()
             }
@@ -133,7 +230,7 @@ fn cell_text(r: &Row, key: &str) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         }
-        "url" => r.url.clone(),
+        "url" => display_url(&r.url),
         "method" => r.method.clone(),
         "application" => r.application.clone(),
         "server_ip" => r.server_ip.clone(),
@@ -144,6 +241,11 @@ fn cell_text(r: &Row, key: &str) -> String {
             Value::String(s) => s.clone(),
             v => v.to_string(),
         },
+    };
+    if value.is_empty() {
+        "—".into()
+    } else {
+        value
     }
 }
 #[derive(Default)]
@@ -261,7 +363,11 @@ impl Rows {
                 self.selected.insert(id.into());
             }
         }
-        self.current = Some(id.into());
+        self.current = if self.selected.contains(id) {
+            Some(id.into())
+        } else {
+            self.selected.first().cloned()
+        };
     }
     fn selection(&self) -> Vec<&Row> {
         self.visible
@@ -280,6 +386,7 @@ struct Filters {
     query: String,
     quick: QuickFilters,
     hosts: BTreeSet<String>,
+    paths: BTreeMap<String, bool>,
     devices: BTreeSet<String>,
     applications: BTreeSet<String>,
     conditions: ConditionSet,
@@ -288,11 +395,37 @@ struct Filters {
     descending: bool,
 }
 impl Filters {
-    fn accepts(&self, r: &Row, query: &str, history: bool) -> bool {
+    fn path_checked(&self, mut path: &str) -> bool {
+        loop {
+            if let Some(&value) = self.paths.get(path) {
+                return value;
+            }
+            let Some((parent, _)) = path.rsplit_once('/') else {
+                return false;
+            };
+            path = parent;
+        }
+    }
+
+    fn set_path(&mut self, path: String, checked: bool) {
+        let prefix = format!("{path}/");
+        self.paths
+            .retain(|other, _| *other != path && !other.starts_with(&prefix));
+        if self.path_checked(&path) != checked {
+            self.paths.insert(path, checked);
+        }
+    }
+
+    fn facets_match(&self, r: &Row) -> bool {
         (self.hosts.is_empty() || self.hosts.contains(&r.host) || self.hosts.contains(&r.url))
             && (self.applications.is_empty() || self.applications.contains(&r.application))
             && (self.devices.is_empty()
                 || self.devices.contains(r.client_ip.as_deref().unwrap_or("")))
+    }
+
+    fn accepts(&self, r: &Row, query: &str, history: bool) -> bool {
+        self.facets_match(r)
+            && (self.paths.is_empty() || self.path_checked(&path_key(r)))
             && (history
                 || (self.quick.matches(r)
                     && (query.is_empty()
@@ -301,6 +434,60 @@ impl Filters {
                         || r.status.to_string().contains(query)
                         || r.application.to_lowercase().contains(query))))
     }
+}
+fn path_key(row: &Row) -> String {
+    url::Url::parse(&row.url)
+        .ok()
+        .filter(url::Url::has_host)
+        .map(|url| {
+            url[url::Position::BeforeHost..url::Position::AfterPath]
+                .trim_end_matches('/')
+                .to_owned()
+        })
+        .unwrap_or_else(|| row.host.clone())
+}
+
+fn url_highlights(url: &str, c: Colors) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    static PARTS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?s)^(?:([^/:?#]+)://)?([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$")
+            .unwrap()
+    });
+    let Some(parts) = PARTS.captures(url) else {
+        return Vec::new();
+    };
+    let mut highlights = Vec::new();
+    let mut paint = |range: std::ops::Range<usize>, color| {
+        if !range.is_empty() {
+            highlights.push((
+                range,
+                HighlightStyle {
+                    color: Some(color),
+                    ..Default::default()
+                },
+            ));
+        }
+    };
+    for (part, color) in [(1, c.ok), (2, c.focus), (3, c.key)] {
+        if let Some(value) = parts.get(part) {
+            paint(value.range(), color);
+        }
+    }
+    if let Some(query) = parts.get(4) {
+        let mut offset = query.start();
+        for parameter in query.as_str().split('&') {
+            let key_end = offset + parameter.find('=').unwrap_or(parameter.len());
+            let end = offset + parameter.len();
+            paint(offset..key_end, c.bad);
+            if key_end < end {
+                paint(key_end + 1..end, c.warning);
+            }
+            offset = end + 1;
+        }
+    }
+    if let Some(fragment) = parts.get(5) {
+        paint(fragment.range(), c.muted);
+    }
+    highlights
 }
 pub struct Capture {
     history_mode: bool,
@@ -317,8 +504,10 @@ pub struct Capture {
     date: Option<String>,
     history_id: u64,
     more: bool,
-    append: bool,
-    delete: Option<Value>,
+    history_offset: usize,
+    history_sort: bool,
+    selected_dates: BTreeSet<String>,
+    date_anchor: Option<usize>,
     match_id: u64,
     matches: Option<BTreeSet<String>>,
     marked: BTreeSet<String>,
@@ -334,10 +523,13 @@ pub struct Capture {
     search: Entity<InputState>,
     tree_query: Entity<InputState>,
     collapsed: BTreeSet<&'static str>,
+    expanded_paths: BTreeSet<String>,
     bottom: bool,
     show_detail: bool,
+    toggle_detail: bool,
     detail_size: [Option<f32>; 2],
     filter_height: Option<f32>,
+    filter_scroll: ScrollHandle,
     picker: Option<Point<Pixels>>,
     header_name: Entity<InputState>,
     response_header: bool,
@@ -346,6 +538,7 @@ pub struct Capture {
     hex: bool,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    header_bounds: ScrollHandle,
     modal: &'static str,
     fields: Vec<Entity<InputState>>,
     message: String,
@@ -374,6 +567,22 @@ impl Capture {
         let fields = (0..3)
             .map(|_| cx.new(|cx| InputState::new(w, cx)))
             .collect();
+        let request_view = cx.new(|_| Inspector::default());
+        let detail = cx.new(|_| Inspector::default());
+        for (entity, phase) in [(&request_view, "request"), (&detail, "response")] {
+            cx.subscribe(
+                entity,
+                move |v, _, action: &crate::inspector::BodyAction, cx| {
+                    if action.0 == "hex" {
+                        v.hex = !v.hex;
+                        v.detail(0, cx)
+                    } else {
+                        v.body_action(action.0, phase);
+                    }
+                },
+            )
+            .detach();
+        }
         Self {
             history_mode,
             client,
@@ -389,8 +598,10 @@ impl Capture {
             date: None,
             history_id: 0,
             more: false,
-            append: false,
-            delete: None,
+            history_offset: 0,
+            history_sort: false,
+            selected_dates: BTreeSet::new(),
+            date_anchor: None,
             match_id: 0,
             matches: None,
             marked: Default::default(),
@@ -399,17 +610,20 @@ impl Capture {
             request_tab: "总览",
             response_tab: "响应体",
             request_id: 0,
-            request_view: cx.new(|_| Inspector::default()),
+            request_view,
             stage: "",
-            detail: cx.new(|_| Inspector::default()),
+            detail,
             data: None,
             search,
             tree_query,
             collapsed: BTreeSet::from(["path"]),
+            expanded_paths: BTreeSet::new(),
             bottom: false,
             show_detail: false,
+            toggle_detail: false,
             detail_size: [None, None],
             filter_height: None,
+            filter_scroll: ScrollHandle::new(),
             picker: None,
             header_name: cx.new(|cx| InputState::new(w, cx).placeholder("Content-Type")),
             response_header: false,
@@ -418,6 +632,7 @@ impl Capture {
             hex: false,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            header_bounds: ScrollHandle::new(),
             modal: "",
             fields,
             message: String::new(),
@@ -500,6 +715,24 @@ impl Capture {
     pub fn len(&self) -> usize {
         self.rows.entries.len()
     }
+    pub fn selected_ids(&self) -> Vec<String> {
+        let rows = self.rows.selection();
+        if rows.iter().any(|r| r.incognito) {
+            return vec![];
+        }
+        rows.into_iter().map(|r| r.id.clone()).collect()
+    }
+    pub fn selected_urls(&self) -> String {
+        self.rows
+            .selection()
+            .into_iter()
+            .map(|r| r.url.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    pub fn clear(&self) {
+        self.client.send(json!({"type":"clear","group":self.group}))
+    }
     pub fn new_group(&mut self, cx: &mut Context<Self>) {
         let id = uuid::Uuid::new_v4().to_string();
         self.spaces[&id] = json!({"name":format!("{} {}",tr("调试"),self.spaces.as_object().map_or(0,|o|o.len())+1)});
@@ -514,6 +747,7 @@ impl Capture {
         let f = &self.filters;
         for (name, value) in [
             ("hosts", json!(f.hosts)),
+            ("paths", json!(f.paths)),
             ("devices", json!(f.devices)),
             ("applications", json!(f.applications)),
             ("conditions", json!(f.conditions)),
@@ -538,6 +772,7 @@ impl Capture {
         let set = |key: &str| serde_json::from_value(v[key].clone()).unwrap_or_default();
         self.filters = Filters {
             hosts: set("hosts"),
+            paths: serde_json::from_value(v["paths"].clone()).unwrap_or_default(),
             devices: set("devices"),
             applications: set("applications"),
             conditions: serde_json::from_value(v["conditions"].clone()).unwrap_or_default(),
@@ -558,6 +793,14 @@ impl Capture {
             ..Default::default()
         };
         self.show_detail = self.rows.current.is_some();
+        self.expanded_paths.clear();
+        if !self.filters.paths.is_empty() {
+            self.collapsed.remove("path");
+            for path in self.filters.paths.keys() {
+                self.expanded_paths
+                    .extend(path.match_indices('/').map(|(i, _)| path[..i].to_owned()));
+            }
+        }
         self.editor_inputs.clear();
         self.match_id = 0;
         self.matches = None;
@@ -566,11 +809,13 @@ impl Capture {
         self.request_id = 0;
         self.search.update(cx, |q, cx| q.set_value("", w, cx));
     }
-    pub fn history(&mut self, append: bool, cx: &mut Context<Self>) {
+    pub fn history(&mut self, keep_page: bool, cx: &mut Context<Self>) {
         self.history_id = self.client.id();
-        self.append = append;
+        if !keep_page {
+            self.history_offset = 0;
+        }
         let q = &self.filters.quick;
-        self.client.send(json!({"type":"history","request":self.history_id,"date":self.date,"offset":if append{self.len()}else{0},"query":self.filters.query,"conditions":self.filters.conditions,
+        self.client.send(json!({"type":"history","request":self.history_id,"date":self.date,"offset":self.history_offset,"query":self.filters.query,"conditions":self.filters.conditions,
             "quick":{"protocol":q.protocol,"status":q.status,"version":q.version,"content_type":q.content_type}}));
         cx.notify()
     }
@@ -606,7 +851,14 @@ impl Capture {
             })
             .map(|(i, _)| i)
             .collect();
-        if f.sort == 0 {
+        if self.history_mode && !self.history_sort {
+            return self.finish_filter(cx);
+        }
+        if self.history_mode && f.sort == 0 {
+            self.rows
+                .visible
+                .sort_by_key(|&i| (&items[i].history_date, items[i].history_id));
+        } else if f.sort == 0 {
             self.rows
                 .visible
                 .sort_by_key(|&i| items[i].live_id.or(items[i].history_id).unwrap_or_default());
@@ -616,6 +868,14 @@ impl Capture {
                 match key {
                     "duration_ms" => format!("{:020}", r.duration_ms),
                     "total_bytes" => format!("{:020}", r.total_bytes.unwrap_or_default()),
+                    "request_bytes" => format!("{:020}", r.request_bytes.unwrap_or_default()),
+                    "response_wire_bytes" => {
+                        format!("{:020}", r.response_wire_bytes.unwrap_or_default())
+                    }
+                    "server_port" => format!("{:05}", r.server_port.unwrap_or_default()),
+                    "client_port" => format!("{:05}", r.client_port.unwrap_or_default()),
+                    "stream_id" => format!("{:020}", r.stream_id.unwrap_or_default()),
+                    "connection_id" => format!("{:020}", r.connection_id.unwrap_or_default()),
                     _ => cell_text(r, key),
                 }
             });
@@ -682,6 +942,7 @@ impl Capture {
             self.detail.update(cx, |d, cx| {
                 d.url = row.url.clone();
                 d.response = self.phase == "response";
+                d.hex = self.hex && self.response_tab == "响应体";
                 d.load(String::new(), vec![], tr("正在读取…").into());
                 cx.notify()
             });
@@ -768,11 +1029,15 @@ impl Capture {
         }
         self.data = None;
         self.detail(0, cx);
+        self.save_selection(cx)
+    }
+    fn save_selection(&mut self, cx: &mut Context<Self>) {
         self.persist();
         if !self.history_mode {
             self.client
                 .send(json!({"type":"protect_live_captures","ids":self.rows.selected}));
         }
+        cx.notify()
     }
     pub fn apply_matches(
         &mut self,
@@ -882,7 +1147,7 @@ impl Capture {
                 if msg["error"].is_null() {
                     match serde_json::from_value(msg["rows"].clone()) {
                         Ok(rows) => {
-                            self.rows.merge(!self.append, &BTreeSet::new(), rows, None);
+                            self.rows.merge(true, &BTreeSet::new(), rows, None);
                         }
                         Err(e) => {
                             self.message = e.to_string().into();
@@ -891,11 +1156,19 @@ impl Capture {
                         }
                     }
                     self.dates = msg["days"].as_array().cloned().unwrap_or_default();
+                    self.selected_dates
+                        .retain(|date| self.dates.iter().any(|day| day["date"] == *date));
                     self.more = msg["has_more"] == true;
+                    if self.rows.entries.is_empty() && self.history_offset >= 100 {
+                        self.history_offset -= 100;
+                        self.history(true, cx);
+                        return;
+                    }
+                    self.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
                     self.filter(cx)
                 }
             }
-            "history_delete_plan" if !live => self.delete = Some(msg.clone()),
+            "history_delete_plan" if !live => self.confirm_deletion(msg, w, cx),
             "history_deleted" if !live => self.history(false, cx),
             "protocol_messages" if req == Some(self.detail_id) && self.detail_id != 0 => {
                 self.data = None;
@@ -945,24 +1218,23 @@ impl Capture {
                     })),
             );
         }
-        bar = bar
-            .child(
-                div().flex_1().min_w_0().max_w(px(340.)).child(
-                    Input::new(&self.search)
-                        .small()
-                        .min_h(px(30.))
-                        .cleanable(true),
-                ),
-            )
-            .child(div().flex_1());
-        if self.history_mode {
-            bar=bar.child(Button::new("refresh").small().label(tr("刷新")).on_click(cx.listener(|v,_,_,cx|v.history(false,cx))))
-                .child(Button::new("delete").small().label(tr("删除所选")).disabled(self.rows.selection().is_empty()).on_click(cx.listener(|v,_,_,_|v.client.send(json!({"type":"prepare_history_delete","ids":v.rows.selection().iter().map(|r|&r.id).collect::<Vec<_>>()})))));
-        } else {
+        bar = bar.child(
+            div().flex_1().min_w(px(36.)).child(
+                Input::new(&self.search)
+                    .bg(c.surface)
+                    .small()
+                    .min_h(px(29.))
+                    .cleanable(true),
+            ),
+        );
+        if !self.history_mode {
             bar=bar
             .when(self.repeating,|e|e.child(Button::new("cancel-repeat").small().label(tr("停止重放")).on_click(cx.listener(|v,_,_,_|v.client.send(json!({"type":"cancel_repeat"}))))))
             .child(Button::new("private").small().ghost().h(px(30.)).child(tr("无痕模式")).child(div().flex().items_center().w(px(28.)).h(px(16.)).p(px(2.)).rounded_full().bg(if private{c.focus}else{c.muted}).when(private,|e|e.justify_end()).child(div().size(px(12.)).rounded_full().bg(c.surface))).on_click(cx.listener(move|v,_,_,_|v.client.send(json!({"type":"capture_settings","mode":if private{"automatic"}else{"incognito"},"limit":v.status["live_capture_limit"],"interval":v.status["archive_interval"]})))))
-            .child(Button::new("clear").small().h(px(30.)).w(px(32.)).child(glyph("\u{e92e}")).tooltip(tr("清空捕获")).on_click(cx.listener(|v,_,_,_|v.client.send(json!({"type":"clear","group":v.group})))));
+            .child(Button::new("clear").small().h(px(30.)).w(px(32.)).child(glyph("\u{e92e}"))
+                .accessibility_label(tr("清空捕获"))
+                .tooltip(format!("{} ({})", tr("清空捕获"), if cfg!(target_os = "macos") {"⇧⌘R"} else {"Ctrl+Shift+R"}))
+                .on_click(cx.listener(|v,_,_,_|v.clear())));
         }
         bar
     }
@@ -973,7 +1245,7 @@ impl Capture {
             .min_w_0()
             .flex_wrap()
             .items_center()
-            .gap(px(4.));
+            .gap(px(3.));
         let q = &self.filters.quick;
         for (index, group) in [
             &["All", "HTTP", "HTTPS", "WebSocket", "SSE"][..],
@@ -1031,11 +1303,11 @@ impl Capture {
                 block = block.child(
                     Button::new(label)
                         .small()
-                        .px(px(6.))
+                        .px(px(5.75))
                         .h(px(24.))
                         .ghost()
                         .label(tr(label))
-                        .selected(active)
+                        .when(active, |e| e.bg(c.selected))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             let q = &mut v.filters.quick;
                             let val = if active {
@@ -1061,11 +1333,12 @@ impl Capture {
             .flex()
             .flex_none()
             .items_start()
-            .gap(px(4.))
+            .gap(px(3.))
             .px(px(8.))
             .py(px(4.))
-            .border_b_1()
-            .border_color(c.line)
+            .when(self.advanced && !self.highlight, |e| {
+                e.border_b_1().border_color(c.line)
+            })
             .child(bar)
             .children([false, true].map(|bottom| {
                 let label = if bottom {
@@ -1077,6 +1350,7 @@ impl Capture {
                     .small()
                     .h(px(26.))
                     .w(px(34.))
+                    .mt(px(1.))
                     .tooltip(tr(label))
                     .when(self.bottom == bottom, |e| e.bg(c.selected))
                     .child(
@@ -1111,11 +1385,18 @@ impl Capture {
             .child(
                 Button::new("columns")
                     .small()
+                    .w(px(35.))
                     .h(px(26.))
+                    .mt(px(1.))
+                    .when(self.picker.is_some(), |b| {
+                        b.bg(c.selected).border_color(c.focus)
+                    })
                     .child(glyph("\u{e8ec}"))
                     .tooltip(tr("列选项"))
                     .on_click(cx.listener(|v, _, w, cx| {
-                        v.picker = Some(w.mouse_position());
+                        let pos = w.mouse_position();
+                        v.picker = Some(point(pos.x - px(312.), pos.y + px(17.)));
+                        w.focus(&v.focus, cx);
                         cx.notify()
                     })),
             )
@@ -1123,6 +1404,8 @@ impl Capture {
             .child(
                 Button::new("advanced")
                     .small()
+                    .mt(px(1.))
+                    .when(!ENGLISH.get(), |b| b.w(px(68.)).px(px(4.)))
                     .h(px(26.))
                     .when(self.advanced, |e| e.bg(c.selected))
                     .label(tr("条件筛选"))
@@ -1132,14 +1415,14 @@ impl Capture {
                     })),
             )
     }
-    fn table(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+    fn table(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> Div {
         let len = self.rows.visible.len();
         let mut area = div()
             .relative()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .track_focus(&self.focus)
+            .when(self.rows.current.is_none(), |e| e.track_focus(&self.focus))
             .on_key_down(cx.listener(Self::keys));
         if len == 0 {
             let reset = self.len() > 0;
@@ -1150,13 +1433,12 @@ impl Capture {
                     .gap(px(8.))
                     .text_color(c.muted)
                     .when(reset || self.history_mode, |e| {
-                        e.child(tr(if reset {
-                            "没有匹配的请求"
-                        } else if self.history_mode {
-                            "暂无历史记录"
-                        } else {
-                            "暂无历史记录"
-                        }))
+                        e.font_weight(FontWeight::SEMIBOLD)
+                            .child(tr(if self.history_mode {
+                                "没有匹配的历史记录"
+                            } else {
+                                "没有符合当前筛选条件的请求"
+                            }))
                     })
                     .when(reset, |e| {
                         e.child(Button::new("reset").small().label(tr("清除筛选")).on_click(
@@ -1172,7 +1454,6 @@ impl Capture {
                     .when(!self.history_mode && !reset, |e| {
                         let running = self.status["running"] == true;
                         e.gap(px(4.))
-                            .text_color(c.text)
                             .children(
                                 [
                                     (
@@ -1180,7 +1461,7 @@ impl Capture {
                                         if running {
                                             "停止调试"
                                         } else {
-                                            "开始调试"
+                                            "启动调试"
                                         },
                                         "G",
                                     ),
@@ -1194,7 +1475,8 @@ impl Capture {
                                         .child(
                                             div()
                                                 .flex()
-                                                .w(px(140.))
+                                                .w(px(if ENGLISH.get() { 184. } else { 134. }))
+                                                .text_color(c.muted)
                                                 .justify_between()
                                                 .child(tr(label))
                                                 .child(div().text_color(c.key).child(format!(
@@ -1216,6 +1498,7 @@ impl Capture {
                                 Button::new("connection")
                                     .small()
                                     .h(px(26.))
+                                    .px(px(6.))
                                     .label(tr("连接设置"))
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(Navigate("connection", Value::Null))
@@ -1241,16 +1524,17 @@ impl Capture {
         let width = self
             .visible_columns
             .iter()
-            .map(|k| self.width(k).max(64.))
+            .map(|k| self.width(k).max(if k == "url" { 64. } else { 0. }))
             .sum::<f32>();
-        column()
-            .child(
-                div()
-                    .id("horizontal")
-                    .size_full()
-                    .overflow_x_scroll()
-                    .child(
-                        column().min_w(px(width)).child(self.header(c, cx)).child(
+        column().child(
+            div()
+                .id("horizontal")
+                .size_full()
+                .child(
+                    column()
+                        .min_w(px(width))
+                        .child(self.header(c, w, cx))
+                        .child(
                             div()
                                 .flex_1()
                                 .min_h_0()
@@ -1262,25 +1546,14 @@ impl Capture {
                                 )
                                 .child(div().relative().size_full().flex().flex_col().child(area)),
                         ),
-                    ),
-            )
-            .when(self.history_mode && self.more, |e| {
-                e.child(strip(c).h(px(28.)).border_t_1().text_color(c.muted).when(
-                    self.history_mode && self.more,
-                    |e| {
-                        e.child(
-                            Button::new("more")
-                                .small()
-                                .label(tr("加载更多"))
-                                .on_click(cx.listener(|v, _, _, cx| v.history(true, cx))),
-                        )
-                    },
-                ))
-            })
+                )
+                .overflow_x_scrollbar(),
+        )
     }
     fn inspector(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let r = self.rows.current().unwrap();
         let url = r.url.clone();
+        let url_text = StyledText::new(url.clone()).with_highlights(url_highlights(&url, c));
         let heading = |s| {
             strip(c).h(px(26.)).px(px(6.)).border_b_0().child(
                 div()
@@ -1296,13 +1569,19 @@ impl Capture {
                 .min_h(px(23.))
                 .items_center()
                 .when(i % 2 == 1, |e| e.bg(c.side))
-                .child(div().w(relative(0.53)).flex_none().child(tr(k)))
+                .child(div().w(relative(0.56)).flex_none().child(tr(k)))
                 .child(div().flex_1().min_w_0().child(v))
+        };
+        let endpoint = |ip: &str, port: Option<u16>| match port {
+            None => ip.to_string(),
+            Some(port) if ip.contains(':') => format!("[{ip}]:{port}"),
+            Some(port) if !ip.is_empty() => format!("{ip}:{port}"),
+            _ => "—".to_owned(),
         };
         let overview = div()
             .id("overview")
             .size_full()
-            .overflow_y_scroll()
+            .pt(px(4.))
             .px(px(8.))
             .children(
                 [
@@ -1314,8 +1593,11 @@ impl Capture {
                     ),
                     ("应用程序", r.application.clone()),
                     ("状态", cell_text(r, "status")),
-                    ("客户端", r.client_ip.clone().unwrap_or_default()),
-                    ("服务器", r.server_ip.clone()),
+                    (
+                        "客户端",
+                        endpoint(r.client_ip.as_deref().unwrap_or_default(), r.client_port),
+                    ),
+                    ("服务器", endpoint(&r.server_ip, r.server_port)),
                     ("连接 ID", cell_text(r, "connection_id")),
                     ("流 ID", cell_text(r, "stream_id")),
                     ("代理", r.proxy.clone().unwrap_or_default()),
@@ -1325,11 +1607,13 @@ impl Capture {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (k, v))| info(k, v, i)),
-            );
+            )
+            .overflow_y_scrollbar();
         let mut req = column().child(heading("请求")).child(
             strip(c)
                 .px(px(4.))
-                .gap_0()
+                .gap(px(2.))
+                .pt(px(3.))
                 .h(px(29.))
                 .bg(c.chrome)
                 .children(
@@ -1385,19 +1669,112 @@ impl Capture {
         {
             tabs.push("消息")
         }
+        let status = list::status_color(r, c);
+        let status_rules = self
+            .data
+            .iter()
+            .flat_map(|data| &data.rule_changes)
+            .filter(|change| change.response && change.parts.contains(&RulePart::StartLine))
+            .map(|change| change.name.as_str())
+            .collect::<BTreeSet<_>>();
+        let status_changed = !status_rules.is_empty();
+        let status_tip = if status_changed {
+            status_rules.into_iter().collect::<Vec<_>>().join("\n")
+        } else {
+            tr("HTTP 状态码").to_owned()
+        };
+        let weak = cx.weak_entity();
         let mut panel = column()
             .child(
-                heading("响应").child(r.protocol.clone()).child(
-                    div()
-                        .text_color(if r.status >= 400 { c.bad } else { c.ok })
-                        .child(cell_text(r, "status")),
-                ),
+                heading("响应")
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .rounded(px(8.))
+                            .bg(c.hover)
+                            .px(px(6.))
+                            .text_color(c.muted)
+                            .child(r.protocol.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("response-status")
+                            .rounded(px(8.))
+                            .bg(status.opacity(0.13))
+                            .px(px(6.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(status)
+                            .child(cell_text(r, "status"))
+                            .tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(status_tip.clone())
+                                    .build(w, cx)
+                            }),
+                    )
+                    .when(status_changed, |heading| {
+                        heading.child(div().text_color(c.focus).child("*"))
+                    })
+                    .child(
+                        Button::new("response-actions")
+                            .small()
+                            .size(px(26.))
+                            .ghost()
+                            .tooltip(tr("更多响应操作"))
+                            .accessibility_label(tr("更多响应操作"))
+                            .child(glyph("\u{e5d3}"))
+                            .dropdown_menu(move |mut menu, _, cx| {
+                                let Some(view) = weak.upgrade() else {
+                                    return menu;
+                                };
+                                let capture = view.read(cx);
+                                let headers = capture
+                                    .stage_data()
+                                    .and_then(|s| s.headers.clone())
+                                    .or_else(|| capture.data.as_ref().map(|d| d.headers.clone()))
+                                    .unwrap_or_default();
+                                menu = menu.item(
+                                    PopupMenuItem::new(tr("复制响应头"))
+                                        .disabled(headers.is_empty())
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                headers.clone(),
+                                            ))
+                                        }),
+                                );
+                                for (key, label) in [
+                                    ("copy_response", "复制响应头和正文"),
+                                    ("copy_json", "复制 JSON"),
+                                ] {
+                                    if key == "copy_json"
+                                        && !capture
+                                            .detail
+                                            .read(cx)
+                                            .body
+                                            .trim_start()
+                                            .starts_with(['{', '['])
+                                    {
+                                        continue;
+                                    }
+                                    let weak = weak.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(tr(label))
+                                            .disabled(capture.data.is_none())
+                                            .on_click(move |_, _, cx| {
+                                                if let Some(view) = weak.upgrade() {
+                                                    view.read(cx).body_action(key, "response")
+                                                }
+                                            }),
+                                    );
+                                }
+                                menu
+                            }),
+                    ),
             )
             .child(
                 strip(c)
                     .h(px(29.))
                     .px(px(4.))
-                    .gap_0()
+                    .gap(px(2.))
+                    .pt(px(3.))
                     .bg(c.chrome)
                     .children(tabs.into_iter().map(|label| {
                         tab(label, self.response_tab == label, c).on_click(cx.listener(
@@ -1423,49 +1800,20 @@ impl Capture {
                         ))
                     })),
             );
-        let mut actions = strip(c)
-            .px(px(6.))
-            .gap(px(4.))
-            .h(px(26.))
-            .text_color(c.muted)
-            .child(format!(
-                "{} ms  |  {} bytes",
-                r.duration_ms, r.response_bytes
-            ))
-            .child(div().flex_1());
-        if self.phase != "protocol" {
-            actions = actions.child(
-                Button::new("hex")
-                    .xsmall()
-                    .ghost()
-                    .selected(self.hex)
-                    .label("Hex")
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.hex = !v.hex;
-                        v.detail(0, cx)
-                    })),
-            );
-            for (key, label, icon) in [("copy", "复制", "\u{e14d}"), ("save", "下载", "\u{e2c4}")]
-            {
-                actions = actions.child(self.body_button(key, label, icon, "response", cx))
-            }
-            if self
-                .detail
-                .read(cx)
-                .body
-                .trim_start()
-                .starts_with(['{', '['])
-            {
-                actions = actions.child(self.body_button(
-                    "copy_json",
-                    "复制 JSON",
-                    "\u{e86f}",
-                    "response",
-                    cx,
-                ))
-            }
-        }
-        panel = panel.child(actions);
+        panel = panel.child(
+            strip(c)
+                .px(px(8.))
+                .h(px(25.))
+                .text_color(c.muted)
+                .child(format!("{} ms", r.duration_ms))
+                .child(
+                    div()
+                        .pl(px(6.))
+                        .border_l_1()
+                        .border_color(c.line)
+                        .child(format!("{} bytes", r.response_bytes)),
+                ),
+        );
         if let Some(data) = &self.data
             && (data.original.preview.is_some() || data.transmitted.is_some())
         {
@@ -1513,34 +1861,35 @@ impl Capture {
         }
         let response = self.detail.read(cx);
         panel = panel.child(
-            div().flex_1().min_h_0().child(match self.response_tab {
-                "响应头" => raw("resp-head", r.response_headers.clone()).into_any_element(),
-                "原始" | "Raw2" => raw(
-                    "resp-raw",
-                    format!("{}\n\n{}", response.headers, response.body),
-                )
-                .into_any_element(),
-                _ => self.detail.clone().into_any_element(),
-            }),
+            div()
+                .flex_1()
+                .min_h_0()
+                .when(self.response_tab == "响应体", |d| {
+                    d.px(px(8.)).pt(px(4.))
+                })
+                .child(match self.response_tab {
+                    "响应头" => raw("resp-head", r.response_headers.clone()).into_any_element(),
+                    "原始" | "Raw2" => raw(
+                        "resp-raw",
+                        format!("{}\n\n{}", response.headers, response.body),
+                    )
+                    .into_any_element(),
+                    _ => self.detail.clone().into_any_element(),
+                }),
         );
-        if self.request_tab == "请求体" {
-            req = req.child(
-                strip(c)
-                    .h(px(26.))
-                    .justify_end()
-                    .child(self.body_button("copy", "复制", "\u{e14d}", "request", cx))
-                    .child(self.body_button("save", "下载", "\u{e2c4}", "request", cx)),
-            );
-        }
         column()
             .child(
                 strip(c)
                     .h(px(32.))
                     .px(px(8.))
-                    .child(div().flex_1().min_w_0().truncate().child(url.clone()))
+                    .group("detail-url")
+                    .child(div().flex_1().min_w_0().truncate().child(url_text))
                     .child(
                         Button::new("copy-url")
                             .small()
+                            .opacity(0.)
+                            .group_hover("detail-url", |s| s.opacity(1.))
+                            .focus_visible(|s| s.opacity(1.))
                             .ghost()
                             .child(glyph("\u{e14d}"))
                             .tooltip(tr("复制 URL"))
@@ -1551,39 +1900,57 @@ impl Capture {
             )
             .child(
                 div().flex_1().min_h_0().child(
-                    gpui_kit::component::resizable::v_resizable("traffic-inspector")
-                        .child(
-                            resizable_panel()
-                                .size_range(px(90.)..Pixels::MAX)
-                                .child(req),
+                    (if self.bottom {
+                        h_resizable("traffic-inspector-horizontal")
+                    } else {
+                        gpui_kit::component::resizable::v_resizable("traffic-inspector")
+                    })
+                    .with_handle_appearance(std::rc::Rc::new(move |handle, _, _| {
+                        let color = if handle.state() == gpui_kit::base::ResizeHandleState::Idle {
+                            c.line
+                        } else {
+                            c.focus
+                        };
+                        Some(
+                            div()
+                                .flex_none()
+                                .bg(color)
+                                .map(|line| {
+                                    if handle.axis() == Axis::Horizontal {
+                                        line.w(px(1.)).h_full()
+                                    } else {
+                                        line.h(px(1.)).w_full()
+                                    }
+                                })
+                                .into_any_element(),
                         )
-                        .child(
-                            resizable_panel()
-                                .size_range(px(110.)..Pixels::MAX)
-                                .child(panel),
-                        ),
+                    }))
+                    .child(
+                        resizable_panel()
+                            .size_range(px(90.)..Pixels::MAX)
+                            .child(req),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(110.)..Pixels::MAX)
+                            .child(panel),
+                    ),
                 ),
             )
     }
-    fn body_button(
-        &self,
-        key: &'static str,
-        label: &'static str,
-        icon: &'static str,
-        phase: &'static str,
-        cx: &Context<Self>,
-    ) -> Button {
-        Button::new(SharedString::from(format!("{phase}-{key}"))).xsmall().ghost().tooltip(tr(label)).accessibility_label(tr(label)).child(glyph(icon))
-            .on_click(cx.listener(move|v,_,_,_|if let Some(row)=v.rows.current(){
-                let response=phase=="response";
-                v.client.send(json!({"type":"capture_body","row":row,"phase":phase,"original":response&&v.stage=="original","transmitted":response&&v.stage=="transmitted","raw":false,"encoded":response&&v.hex,"action":key}))
-            }))
+    fn body_action(&self, key: &str, phase: &str) {
+        if let Some(row) = self.rows.current() {
+            let response = phase == "response";
+            self.client.send(json!({"type":"capture_body","row":row,"phase":phase,
+                "original":response&&self.stage=="original","transmitted":response&&self.stage=="transmitted",
+                "raw":false,"encoded":response&&self.hex&&key!="copy_response","action":key}))
+        }
     }
 }
 impl Render for Capture {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(w);
-        let table = self.table(c, cx);
+        let table = self.table(c, w, cx);
         let horizontal = self.bottom;
         let mut content = div()
             .size_full()
@@ -1638,7 +2005,9 @@ impl Render for Capture {
         }
         let mut center = column().child(self.toolbar(c, cx)).child(self.quick(c, cx));
         if self.advanced && !self.highlight {
-            center = center.child(self.advanced_panel(c, w, cx));
+            center = center
+                .child(self.advanced_panel(c, w, cx))
+                .child(self.filter_divider(c, cx));
         }
         if !self.message.is_empty() {
             center = center.child(
@@ -1656,10 +2025,8 @@ impl Render for Capture {
                     ),
             );
         }
-        if let Some(plan) = &self.delete {
-            center=center.child(strip(c).child(format!("删除 {} 条历史记录？",plan["count"])).children([(false,"取消"),(true,"删除")].map(|(yes,label)|Button::new(label).small().label(tr(label)).when(yes,|e|e.danger()).on_click(cx.listener(move|v,_,_,cx|{
-                if let Some(plan)=v.delete.take(){v.client.send(json!({"type":"confirm_history_delete","token":plan["token"],"accepted":yes}));}cx.notify()
-            })))));
+        if self.history_mode {
+            center = center.child(self.history_bar(c, cx));
         }
         center = center.child(div().flex_1().min_h_0().child(content));
         let mut root = column().relative();
@@ -1724,18 +2091,33 @@ impl Render for Capture {
         }
         if !self.modal.is_empty() {
             let repeat = self.modal == "重放所选…";
+            let view_url = self.modal == "查看 URL";
             root = root.child(
                 div()
                     .absolute()
                     .inset_0()
                     .bg(black().opacity(0.3))
                     .occlude()
+                    .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                        match e.keystroke.key.as_str() {
+                            "escape" => {
+                                v.modal = "";
+                                v.message.clear();
+                                w.focus(&v.focus, cx);
+                                cx.notify();
+                            }
+                            "enter" if !e.is_held => v.accept(w, cx),
+                            _ => return,
+                        }
+                        cx.stop_propagation()
+                    }))
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(
                         div()
                             .w(px(480.))
+                            .max_w(relative(0.95))
                             .bg(c.surface)
                             .rounded(px(12.))
                             .shadow_lg()
@@ -1743,7 +2125,12 @@ impl Render for Capture {
                             .flex()
                             .flex_col()
                             .gap(px(10.))
-                            .child(tr(self.modal))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tr(self.modal)),
+                            )
                             .children(
                                 self.fields
                                     .iter()
@@ -1758,7 +2145,10 @@ impl Render for Capture {
                                                     "请求间隔（毫秒）",
                                                 ][i]))
                                             })
-                                            .child(Input::new(input))
+                                            .when(view_url, |e| e.child(tr("完整 URL")))
+                                            .child(
+                                                Input::new(input).bg(c.surface).readonly(view_url),
+                                            )
                                     }),
                             )
                             .child(div().text_color(c.bad).child(self.message.clone()))
@@ -1768,8 +2158,10 @@ impl Render for Capture {
                                     .justify_end()
                                     .gap(px(8.))
                                     .child(Button::new("cancel").label(tr("取消")).on_click(
-                                        cx.listener(|v, _, _, cx| {
+                                        cx.listener(|v, _, w, cx| {
                                             v.modal = "";
+                                            v.message.clear();
+                                            w.focus(&v.focus, cx);
                                             cx.notify()
                                         }),
                                     ))
@@ -1877,7 +2269,45 @@ impl Capture {
 
 #[cfg(test)]
 mod tests {
-    use super::{COLS, MENU, Row, Rows, allowed, json};
+    use super::{COLS, Filters, MENU, Row, Rows, allowed, cell_text, display_url, json, path_key};
+
+    #[test]
+    fn paths_group_by_authority_and_inherit_the_closest_override() {
+        let mut row = Row {
+            url: "http://localhost:8123/api/user%20list/?page=1".into(),
+            ..Default::default()
+        };
+        assert_eq!(path_key(&row), "localhost:8123/api/user%20list");
+        let mut f = Filters::default();
+        f.set_path("localhost:8123".into(), true);
+        assert!(f.accepts(&row, "", false));
+        f.set_path("localhost:8123/api".into(), false);
+        assert!(!f.accepts(&row, "", false));
+        row.url = "http://localhost:8123/api2".into();
+        assert!(f.accepts(&row, "", false));
+        f.set_path("localhost:8123".into(), false);
+        assert!(f.paths.is_empty());
+    }
+
+    #[test]
+    fn capture_cells_preserve_raw_urls_and_use_desktop_units() {
+        let row = Row {
+            url: "https://example.org/a%20b/%E5%93%8D%E5%BA%94?q=a+b".into(),
+            content_type: "application/problem+json; charset=utf-8".into(),
+            request_bytes: Some(2_349_000),
+            pending: true,
+            ..Default::default()
+        };
+        assert_eq!(cell_text(&row, "icon"), "JSON");
+        assert_eq!(cell_text(&row, "name"), "响应");
+        assert_eq!(cell_text(&row, "path"), "/a b/响应");
+        assert_eq!(cell_text(&row, "url"), "https://example.org/a b/响应?q=a+b");
+        assert!(row.url.contains("%20"));
+        assert_eq!(display_url("%20%ff"), "%20%ff");
+        assert_eq!(display_url("%2Z"), "%2Z");
+        assert_eq!(cell_text(&row, "request_bytes"), "2.3 MB");
+        assert_eq!(cell_text(&row, "status"), "…");
+    }
 
     #[test]
     fn context_menu_follows_the_desktop_order() {
@@ -1984,5 +2414,33 @@ mod tests {
         assert_eq!(data.entries[0].status, 201);
         assert!(data.current.is_none());
         assert_eq!(data.selected.len(), 1);
+    }
+
+    #[test]
+    fn detail_url_separates_theme_accent_from_other_url_colors() {
+        let url = "https://[::1]:8123/响应?q=一=二&&empty=&flag#尾";
+        for theme in ["monochrome", "green", "blue", "purple", "berry", "orange"] {
+            for dark in [false, true] {
+                let c = super::Colors::palette(theme, dark);
+                let parts = super::url_highlights(url, c)
+                    .into_iter()
+                    .map(|(range, style)| (&url[range], style.color.unwrap()))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    parts,
+                    [
+                        ("https", c.ok),
+                        ("[::1]:8123", c.focus),
+                        ("/响应", c.key),
+                        ("q", c.bad),
+                        ("一=二", c.warning),
+                        ("empty", c.bad),
+                        ("flag", c.bad),
+                        ("尾", c.muted),
+                    ],
+                    "{theme} {dark}",
+                );
+            }
+        }
     }
 }

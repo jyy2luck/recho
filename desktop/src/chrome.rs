@@ -106,18 +106,36 @@ pub(super) fn menu_item(
     disabled: bool,
     shortcut: Option<String>,
 ) -> PopupMenuItem {
-    menu_row(label.into(), disabled, shortcut, false)
+    icon_menu_item("", label, disabled, shortcut)
+}
+
+pub(super) fn icon_menu_item(
+    icon: &'static str,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    shortcut: Option<String>,
+) -> PopupMenuItem {
+    menu_row(label.into(), disabled, shortcut, Some(icon))
+}
+
+pub(super) fn check_menu_item(label: &'static str, checked: bool, disabled: bool) -> PopupMenuItem {
+    icon_menu_item(
+        if checked { "\u{e834}" } else { "\u{e835}" },
+        tr(label),
+        disabled,
+        None,
+    )
 }
 
 pub(super) fn capture_menu_item(label: &'static str, disabled: bool) -> PopupMenuItem {
-    menu_row(label.into(), disabled, None, true)
+    menu_row(label.into(), disabled, None, None)
 }
 
 fn menu_row(
     label: SharedString,
     disabled: bool,
     shortcut: Option<String>,
-    capture: bool,
+    icon: Option<&'static str>,
 ) -> PopupMenuItem {
     let name = label.clone();
     PopupMenuItem::element(move |w, _| {
@@ -127,13 +145,20 @@ fn menu_row(
             .flex_1()
             .items_center()
             // PopupMenu already adds a 2px gap and 8px horizontal padding.
-            .h(px(if capture { 27. } else { 28. }))
-            .when(!capture, |el| el.pl(px(20.)).pr(px(10.)))
-            .gap(px(12.))
-            .opacity(if disabled { 0.5 } else { 1. })
+            .h(px(if icon.is_none() { 27. } else { 28. }))
+            .text_size(px(13.))
+            .when_some(icon, |el, icon| {
+                el.pr(px(10.)).child(
+                    glyph(icon)
+                        .w(px(20.))
+                        .flex_none()
+                        .when(icon == "\u{e834}", |el| el.text_color(c.focus))
+                        .when(icon == "\u{e835}", |el| el.text_color(c.muted)),
+                )
+            })
             .child(div().flex_1().child(label.clone()))
             .when_some(shortcut.clone(), |e, text| {
-                e.child(div().text_color(c.muted).child(text))
+                e.child(div().ml(px(12.)).text_color(c.muted).child(text))
             })
     })
     .accessibility_label(name)
@@ -143,16 +168,20 @@ fn menu_row(
 impl Colors {
     pub(super) fn apply(w: &mut Window, cx: &mut App) {
         let c = Self::new(w);
-        Theme::change(
-            if c.surface.l < 0.5 {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            Some(w),
-            cx,
-        );
-        let theme = Theme::global_mut(cx);
+        let mode = if Self::is_dark(w) {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        if Theme::global(cx).mode != mode {
+            Theme::change(mode, Some(w), cx);
+        }
+        c.apply_to(Theme::global_mut(cx));
+        Theme::sync_base(cx);
+    }
+
+    fn apply_to(self, theme: &mut Theme) {
+        let c = self;
         theme.font_family = "Geist".into();
         theme.radius = px(5.);
         let colors = &mut theme.colors;
@@ -163,18 +192,52 @@ impl Colors {
         colors.input = c.line;
         colors.ring = c.focus;
         colors.primary = c.focus;
-        colors.primary_foreground = c.surface;
+        colors.primary_foreground = c.focus;
         colors.accent = c.hover;
         colors.accent_foreground = c.text;
         colors.button = c.chrome;
         colors.button_hover = c.hover;
         colors.button_active = c.selected;
         colors.button_foreground = c.text;
+        colors.button_primary = c.focus;
+        colors.button_primary_foreground = c.surface;
+        colors.button_primary_hover = c.focus.blend(c.surface.opacity(0.08));
+        colors.button_primary_active = colors.button_primary_hover;
+        colors.button_secondary = c.chrome;
+        colors.button_secondary_foreground = c.text;
+        colors.button_secondary_hover = c.hover;
+        colors.button_secondary_active = c.selected;
+        colors.button_danger = c.bad;
+        colors.button_danger_foreground = c.surface;
+        colors.button_danger_hover = c.bad.blend(c.surface.opacity(0.08));
+        colors.button_danger_active = colors.button_danger_hover;
+        colors.secondary_active = c.selected;
+        colors.secondary_foreground = c.text;
+        colors.selection = c.key.opacity(0.24);
+        colors.caret = c.text;
+        colors.link = c.key;
+        colors.link_hover = c.key;
+        colors.link_active = c.key;
+        colors.list_active = c.selected;
+        colors.list_active_border = c.focus;
         colors.list_hover = c.hover;
+        colors.list_highlight_foreground = c.focus;
         colors.popover = c.side;
+        colors.popover_foreground = c.text;
+        colors.danger = c.bad;
+        colors.success = c.ok;
+        colors.warning = c.warning;
         colors.overlay = black().opacity(0.4);
         theme.tokens = theme.colors.into();
-        Theme::sync_base(cx);
+        // Checkbox fill is the selection color, while the check and border use the accent.
+        theme.tokens.primary.background = c.selected.into();
+
+        let editor = &mut std::sync::Arc::make_mut(&mut theme.highlight_theme).style;
+        editor.editor_background = Some(c.surface);
+        editor.editor_foreground = Some(c.text);
+        editor.editor_line_number = Some(c.muted);
+        editor.editor_active_line_number = Some(c.muted);
+        editor.editor_gutter_background = Some(c.chrome);
     }
 }
 
@@ -269,7 +332,8 @@ pub(super) fn divider<V: 'static>(
     toggle: impl Fn(&mut V) + 'static,
     cx: &mut Context<V>,
 ) -> Div {
-    let backwards = expanded == (id == "sidebar");
+    let compact = id == "catalog-divider";
+    let backwards = expanded == (id == "sidebar" || compact);
     let arrow = match (horizontal, backwards) {
         (false, true) => "\u{e5cb}",
         (false, false) => "\u{e5cc}",
@@ -285,7 +349,9 @@ pub(super) fn divider<V: 'static>(
         .justify_center()
         .bg(c.chrome)
         .map(|el| {
-            if horizontal {
+            if compact {
+                el.w(px(0.)).h_full()
+            } else if horizontal {
                 el.h(px(16.)).w_full().border_y_1()
             } else {
                 el.w(px(16.)).h_full().border_x_1()
@@ -298,6 +364,7 @@ pub(super) fn divider<V: 'static>(
                     .id(id)
                     .absolute()
                     .inset_0()
+                    .when(compact, |el| el.left(px(-3.)).right(px(-3.)))
                     .focusable()
                     .cursor(if horizontal {
                         CursorStyle::ResizeUpDown
@@ -341,11 +408,24 @@ pub(super) fn divider<V: 'static>(
         })
         .child(
             div()
-                .id(("pane-toggle", if id == "sidebar" { 0usize } else { 1 }))
+                .id((
+                    "pane-toggle",
+                    if compact {
+                        2usize
+                    } else if id == "sidebar" {
+                        0usize
+                    } else {
+                        1
+                    },
+                ))
+                .flex_none()
+                .when(compact, |el| el.opacity(0.))
                 .relative()
                 .occlude()
                 .map(|el| {
-                    if horizontal {
+                    if compact {
+                        el.w(px(12.)).h(px(34.))
+                    } else if horizontal {
                         el.w(px(34.)).h_full()
                     } else {
                         el.h(px(34.)).w_full()
@@ -360,9 +440,9 @@ pub(super) fn divider<V: 'static>(
                 .border_1()
                 .border_color(c.line)
                 .bg(c.side)
-                .hover(move |s| s.border_color(c.focus).bg(c.hover))
+                .hover(move |s| s.opacity(1.).border_color(c.focus).bg(c.hover))
                 .active(move |s| s.bg(c.selected))
-                .focus_visible(move |s| s.border_color(c.focus))
+                .focus_visible(move |s| s.opacity(1.).border_color(c.focus))
                 .tooltip(move |w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
                 })
@@ -376,6 +456,18 @@ pub(super) fn divider<V: 'static>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn primary_button_and_checkbox_use_distinct_theme_backgrounds() {
+        let c = super::Colors::palette("purple", true);
+        let mut theme = super::Theme::default();
+        c.apply_to(&mut theme);
+        assert_eq!(theme.tokens.button_primary.background, c.focus.into());
+        assert_eq!(theme.colors.button_primary_foreground, c.surface);
+        assert_eq!(theme.tokens.primary.background, c.selected.into());
+        assert_eq!(theme.colors.primary_foreground, c.focus);
+        assert_eq!(theme.tokens.accent.background, c.hover.into());
+    }
+
     #[test]
     fn terminal_quoting() {
         assert_eq!(super::command_value("A", "a'b", true), "$env:A = 'a''b'");

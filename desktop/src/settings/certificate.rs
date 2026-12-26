@@ -97,6 +97,18 @@ impl Certificate {
 }
 
 impl Settings {
+    pub(crate) fn ca_trust(&self) -> &'static str {
+        let info = &self.ca.data;
+        if info["trusted"] == true {
+            "系统已信任"
+        } else if info["trusted"].is_null() {
+            "信任状态未知"
+        } else if info["installed"] == true {
+            "已安装，尚未信任"
+        } else {
+            "尚未安装"
+        }
+    }
     fn ca_action(&self, title: &'static str, action: &'static str, cx: &Context<Self>) -> Button {
         btn(title)
             .disabled(
@@ -143,6 +155,8 @@ impl Settings {
             Button::new(page)
                 .small()
                 .label(tr(title))
+                .h(px(26.))
+                .px(px(7.))
                 .disabled(state.pending.is_some())
                 .on_click(cx.listener(move |s, _, w, cx| {
                     s.ca.open(page, &s.client);
@@ -157,9 +171,23 @@ impl Settings {
             } else {
                 [("android", "Wi-Fi 下载"), ("usb", "USB / ADB")]
             };
-            body = body.child(row().h(px(30.)).px(px(4.)).bg(c.chrome).children(
-                tabs.map(|(page, title)| link(page, title).selected(page == active).ghost()),
-            ));
+            body = body.child(
+                row()
+                    .h(px(30.))
+                    .px(px(4.))
+                    .gap(px(4.))
+                    .bg(c.chrome)
+                    .children(tabs.map(|(page, title)| {
+                        link(page, title).ghost().when(page == active, |el| {
+                            el.bg(c.surface).border_1().border_color(c.line)
+                        })
+                    })),
+            );
+            if state.first {
+                body = body.child(div().py(px(10.)).child(tr(
+                    "信任 Recho CA 后，调试时默认解密经过 Recho 的 HTTPS 流量。",
+                )));
+            }
         }
         if !matches!(active, "local" | "manual") {
             body = body.child(row().child(link("ca-back", "返回").on_click(cx.listener(
@@ -173,30 +201,35 @@ impl Settings {
         let action = |title, id| self.ca_action(title, id, cx);
         let export = || action("导出 .crt", "export_der");
         let trusted = info["trusted"] == true;
-        let trust = if trusted {
-            "系统已信任"
-        } else if info["trusted"].is_null() {
-            "信任状态未知"
-        } else if info["installed"] == true {
-            "已安装，尚未信任"
-        } else {
-            "尚未安装"
-        };
+        let trust = self.ca_trust();
         let item = |title: &'static str, text: &str| {
             row()
                 .child(label(title).w(px(128.)))
                 .child(div().flex_1().child(text.to_owned()))
                 .child(copy(title, text.to_owned()))
         };
+        let step = |title, description, actions: Div| {
+            stack()
+                .gap(px(4.))
+                .border_1()
+                .border_color(c.line)
+                .rounded(px(6.))
+                .px(px(12.))
+                .py(px(8.))
+                .child(label(title))
+                .child(tr(description))
+                .child(actions)
+        };
         body=match active{
-            "local"=>body.child(label(trust)).when(state.first,|el|el.child(hint("信任 Recho CA 后，调试时默认解密经过 Recho 的 HTTPS 流量。",c)))
+            "local"=>body.child(label(trust))
               .child(row().child(if trusted{action("移除信任","untrust")}else{action("安装并信任","trust")})
                   .child(action("重新检查","check")).child(link("details","查看 CA 证书")))
               .when(!state.first,|el|el.child(row().children([("android","Android"),("ios","iOS"),("firefox","Firefox"),("java","Java VM"),("magisk","Magisk")].map(|(page,title)|link(page,title))))),
-            "manual"=>body.child(export()).child(hint(if cfg!(windows){
+            "manual"=>body.child(step("导出 CA 证书","保存 Recho 的公开根证书。",row().child(export())))
+                .child(step(if cfg!(windows){"将证书导入当前用户"}else{"导入到登录钥匙串"},if cfg!(windows){
                 "打开 .crt，选择「安装证书 → 当前用户」，将证书放入「受信任的根证书颁发机构」。"
-            }else{"在钥匙串访问中打开「登录」，导入 .crt 后打开证书，展开「信任」，将 SSL 设为「始终信任」。"},c))
-              .child(row().child(action(if cfg!(windows){"打开证书管理器"}else{"打开钥匙串访问"},"open_keychain")).child(action("重新检查信任","check")).child(tr(trust))),
+            }else{"在钥匙串访问中打开「登录」，导入 .crt 后打开证书，展开「信任」，将 SSL 设为「始终信任」。"},
+              row().child(action(if cfg!(windows){"打开证书管理器"}else{"打开钥匙串访问"},"open_keychain")).child(action("重新检查信任","check")))),
             "details"|"exports"=>{
                 if active=="details" {
                     body=body.child(label(trust));

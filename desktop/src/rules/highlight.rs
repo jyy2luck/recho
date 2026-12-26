@@ -7,13 +7,13 @@ use std::{ops::Range, rc::Rc};
 
 pub(super) fn syntax(value: &str, language: &str, c: Colors) -> Vec<TextDecoration> {
     static RULES: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)(?P<comment>^\s*#[^\n]*|[ \t]#[^\n]*)|(?P<keyword>\b(?:req\w+|res\w+|after\w+|includeFilter|excludeFilter|lineProps|breakpoint|host|method|delete|headerReplace|statusCode|file|urlParams)://)|(?P<string>\{[^{}\n]+\})").unwrap()
+        Regex::new(r"(?m)(?P<comment>^[ \t]*#[^\n]*|[ \t]#[^\n]*)|(?P<fence>^[ \t]*\x60{3}[^\n]*)|(?P<keyword>\b(?:req\w+|res\w+|after\w+|includeFilter|excludeFilter|lineProps|breakpoint|host|method|delete|headerReplace|statusCode|file|urlParams)://)|(?P<string>\{[^{}\n]+\})").unwrap()
     });
     static JSON: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?P<string>"(?:[^"\\]|\\.)*")|(?P<keyword>\b(?:true|false|null)\b)|(?P<number>-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)"#).unwrap()
     });
     static CODE_TOKENS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?m)(?P<comment>\#[^\n]*|//[^\n]*)|(?P<string>"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(?P<keyword>\b(?:async|await|def|class|function|import|from|as|export|const|let|var|return|if|else|elif|for|while|in|is|of|and|or|not|break|continue|try|catch|except|throw|raise|delete|new|true|false|null|True|False|None)\b)|(?P<number>\b\d+(?:\.\d+)?\b)"#).unwrap()
+        Regex::new(r#"(?m)(?P<comment>\#[^\n]*|//[^\n]*)|(?P<string>"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(?P<declaration>\b(?:def|class|function))[ \t]+\*?[ \t]*(?P<definition>[\p{Alphabetic}_$][\p{Alphabetic}\p{Nd}_$]*)|(?P<keyword>\b(?:async|await|def|class|function|import|from|as|export|const|let|var|return|if|else|elif|for|while|in|is|of|and|or|not|break|continue|try|catch|except|throw|raise|delete|new|true|false|null|True|False|None)\b)|(?P<number>\b\d+(?:\.\d+)?\b)"#).unwrap()
     });
     let regex = match language {
         "rules" => &*RULES,
@@ -21,30 +21,34 @@ pub(super) fn syntax(value: &str, language: &str, c: Colors) -> Vec<TextDecorati
         "python" | "javascript" => &*CODE_TOKENS,
         _ => return vec![],
     };
-    regex
-        .captures_iter(value)
-        .map(|cap| {
-            let span = cap.get(0).unwrap().range();
-            let keyword = cap.name("keyword").is_some();
-            let color = if keyword {
-                c.key
-            } else if cap.name("comment").is_some() {
-                c.muted
-            } else if cap.name("string").is_some() {
-                c.ok
-            } else {
-                c.bad
-            };
-            TextDecoration::new(
-                span,
-                HighlightStyle {
-                    color: Some(color),
-                    font_weight: keyword.then_some(FontWeight::SEMIBOLD),
-                    ..Default::default()
-                },
-            )
-        })
-        .collect()
+    let mark = |range, color| {
+        TextDecoration::new(
+            range,
+            HighlightStyle {
+                color: Some(color),
+                ..Default::default()
+            },
+        )
+    };
+    let mut marks = Vec::new();
+    for cap in regex.captures_iter(value) {
+        if let Some(declaration) = cap.name("declaration") {
+            marks.push(mark(declaration.range(), c.key));
+            marks.push(mark(cap.name("definition").unwrap().range(), c.focus));
+            continue;
+        }
+        let color = if cap.name("keyword").is_some() {
+            c.key
+        } else if cap.name("comment").is_some() {
+            c.muted
+        } else if cap.name("string").is_some() {
+            c.ok
+        } else {
+            c.warning
+        };
+        marks.push(mark(cap.get(0).unwrap().range(), color));
+    }
+    marks
 }
 
 pub(super) fn decorate(
@@ -92,6 +96,7 @@ fn changed_lines(diff: &str) -> [BTreeSet<usize>; 2] {
 pub(super) struct Comparison {
     pub version: Value,
     pub before: Entity<EditorState>,
+    pub syntax: TextDecorationCollection,
     pending: Option<u64>,
     debounce: Option<Task<()>>,
 }
@@ -103,10 +108,11 @@ impl Rules {
         };
         let version = self.stored_entry(doc.part, &doc.key).clone();
         let before = source(text(&version["text"]), text(&version["kind"]), w, cx);
-        decorate(&before, doc.language(), Colors::new(w), cx);
+        let syntax = decorate(&before, doc.language(), Colors::new(w), cx);
         self.compare = Some(Comparison {
             version,
             before,
+            syntax,
             pending: None,
             debounce: None,
         });
@@ -126,7 +132,7 @@ impl Rules {
         }));
     }
 
-    fn send_diff(&mut self) {
+    pub(super) fn send_diff(&mut self) {
         let Some(diff) = self.compare.as_mut() else {
             return;
         };
@@ -187,21 +193,7 @@ mod tests {
     use super::changed_lines;
     #[test]
     fn token_ranges_are_aligned_to_utf8() {
-        let color = gpui_kit::transparent_black();
-        let palette = super::Colors {
-            surface: color,
-            text: color,
-            side: color,
-            chrome: color,
-            line: color,
-            muted: color,
-            focus: color,
-            selected: color,
-            hover: color,
-            key: color,
-            ok: color,
-            bad: color,
-        };
+        let palette = super::Colors::palette("monochrome", false);
         for (language, source) in [
             ("rules", "* reqBody://{正文}"),
             ("python", "def onRequest(context, request): # 说明"),
@@ -214,6 +206,27 @@ mod tests {
                 marks
                     .iter()
                     .all(|mark| source.get(mark.range.clone()).is_some())
+            );
+        }
+    }
+    #[test]
+    fn rule_tokens_follow_theme_color_roles() {
+        for dark in [false, true] {
+            let palette = super::Colors::palette("berry", dark);
+            let source = "def 演示(): return 42";
+            let marks = super::syntax(source, "python", palette);
+            let colors: Vec<_> = marks
+                .iter()
+                .map(|mark| (&source[mark.range.clone()], mark.style.color.unwrap()))
+                .collect();
+            assert_eq!(
+                colors,
+                [
+                    ("def", palette.key),
+                    ("演示", palette.focus),
+                    ("return", palette.key),
+                    ("42", palette.warning)
+                ]
             );
         }
     }

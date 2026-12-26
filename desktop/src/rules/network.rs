@@ -636,6 +636,7 @@ impl Rules {
                     Control::Input(input) => row.child(
                         div().flex_1().min_w(px(155.)).child(
                             Input::new(input)
+                                .bg(c.surface)
                                 .small()
                                 .min_h(px(30.))
                                 .aria_label(label)
@@ -750,42 +751,52 @@ impl Rules {
                 }
                 list = list.child(add);
                 for (i, m) in form.matchers.iter().enumerate() {
-                    list =
-                        list.child(
-                            controls(c)
-                                .child(m.kind.clone())
-                                .child(div().flex_1().min_w(px(160.)).child(
-                                    Input::new(&m.pattern).small().aria_label(tr("匹配条件")),
-                                ))
-                                .child(tr("端口范围（可选）"))
-                                .child(
-                                    div().w(px(142.)).child(
-                                        Input::new(&m.ports)
+                    list = list.child(
+                        controls(c)
+                            .child(m.kind.clone())
+                            .child(
+                                div().flex_1().min_w(px(160.)).child(
+                                    Input::new(&m.pattern)
+                                        .bg(c.surface)
+                                        .small()
+                                        .aria_label(tr("匹配条件")),
+                                ),
+                            )
+                            .child(tr("端口范围（可选）"))
+                            .child(
+                                div().w(px(142.)).child(
+                                    Input::new(&m.ports)
+                                        .bg(c.surface)
+                                        .small()
+                                        .aria_label(tr("端口范围（可选）")),
+                                ),
+                            )
+                            .when(m.kind == "http", |el| {
+                                el.child(tr("请求方法")).child(
+                                    div().w(px(78.)).child(
+                                        Input::new(&m.method)
+                                            .bg(c.surface)
                                             .small()
-                                            .aria_label(tr("端口范围（可选）")),
+                                            .aria_label(tr("请求方法")),
                                     ),
                                 )
-                                .when(m.kind == "http", |el| {
-                                    el.child(tr("请求方法")).child(div().w(px(78.)).child(
-                                        Input::new(&m.method).small().aria_label(tr("请求方法")),
-                                    ))
-                                })
-                                .child(
-                                    Button::new(("remove-matcher", i))
-                                        .small()
-                                        .label(tr("移除"))
-                                        .disabled(busy)
-                                        .on_click(cx.listener(move |r, _, _, cx| {
-                                            if let Some(f) = &mut r.network.editor
-                                                && i < f.matchers.len()
-                                            {
-                                                f.matchers.remove(i);
-                                                f.dirty = true;
-                                                cx.notify();
-                                            }
-                                        })),
-                                ),
-                        );
+                            })
+                            .child(
+                                Button::new(("remove-matcher", i))
+                                    .small()
+                                    .label(tr("移除"))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |r, _, _, cx| {
+                                        if let Some(f) = &mut r.network.editor
+                                            && i < f.matchers.len()
+                                        {
+                                            f.matchers.remove(i);
+                                            f.dirty = true;
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    );
                 }
             }
             let hint = match kind {
@@ -935,6 +946,7 @@ impl Rules {
             bar = bar.child(
                 div().w_full().child(
                     Input::new(search)
+                        .bg(c.surface)
                         .min_h(px(29.))
                         .aria_label(tr("搜索配置名称或地址"))
                         .cleanable(true)

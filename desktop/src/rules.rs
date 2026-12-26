@@ -474,7 +474,18 @@ impl Rules {
             }))
     }
 
-    fn key_down(&mut self, e: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
+    pub fn save_active(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_network() {
+            self.save_network(cx);
+        } else if self.page == "script_runtime" {
+            self.save_runtime(cx);
+        } else if matches!(self.page.as_str(), "rules" | "resources" | "templates") {
+            self.save_doc(false, cx);
+        }
+        cx.notify();
+    }
+
+    fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.key == "escape" {
             self.confirm = None;
             self.tree.prompt = None;
@@ -487,13 +498,7 @@ impl Rules {
             if e.is_held {
                 return;
             }
-            if self.is_network() {
-                self.save_network(cx);
-            } else if self.page == "script_runtime" {
-                self.save_runtime(cx);
-            } else if matches!(self.page.as_str(), "rules" | "resources" | "templates") {
-                self.save_doc(false, cx);
-            }
+            return self.save_active(w, cx);
         } else {
             return;
         }
@@ -519,7 +524,7 @@ impl Render for Rules {
                         .flex_1()
                         .min_h_0()
                         .font_family(CODE)
-                        .child(Editor::new(help).readonly(true).h(relative(1.))),
+                        .child(Editor::new(help).bg(c.code).readonly(true).h(relative(1.))),
                 )
         } else if self.is_network() {
             self.network_view(c, cx)

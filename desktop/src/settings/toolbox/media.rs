@@ -177,7 +177,7 @@ impl Tool {
                 let label = format!("{}{key}", tr("复制 "));
                 row()
                     .my(px(6.))
-                    .child(div().flex_1().min_w_0().child(self.field(key)))
+                    .child(div().flex_1().min_w_0().child(self.field(c, key)))
                     .child(
                         Button::new(key)
                             .small()

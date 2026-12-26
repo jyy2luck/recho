@@ -29,7 +29,7 @@ enum Region {
     After,
 }
 
-fn inside(path: &str, root: &str) -> bool {
+pub(super) fn inside(path: &str, root: &str) -> bool {
     path == root
         || path
             .strip_prefix(root)

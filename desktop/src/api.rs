@@ -53,8 +53,10 @@ struct Request {
     version: u64,
     delayed_save: bool,
     response: Value,
-    history: VecDeque<Value>,
-    sent: Value,
+    inspector: Option<Entity<crate::Inspector>>,
+    narrow: bool,
+    document_no_wrap: bool,
+    private_history: VecDeque<Value>,
     panel: &'static str,
     result: &'static str,
     connected: bool,
@@ -108,6 +110,8 @@ impl Request {
 }
 
 struct Sheet {
+    tab: Option<u64>,
+    fields: HashMap<String, Field>,
     title: &'static str,
     value: Value,
 }
@@ -132,6 +136,8 @@ enum Pending {
     Refresh,
     Moved(Value),
     Detail(&'static str),
+    FolderCreated,
+    CatalogSaved(u64, Value),
     Variables,
     Copy,
     CopyDraft,
@@ -150,9 +156,10 @@ pub(crate) struct Api {
     client: Client,
     rules: Option<Entity<crate::rules::Rules>>,
     requests: Vec<Request>,
+    history: VecDeque<Value>,
     active: usize,
     show_document: bool,
-    fields: HashMap<String, Field>,
+    catalog_documents: HashMap<u64, Sheet>,
     pending: HashMap<u64, (String, Pending)>,
     sheet: Option<Sheet>,
     catalog: Value,
@@ -169,6 +176,14 @@ pub(crate) struct Api {
 
 impl EventEmitter<Navigate> for Api {}
 impl Api {
+    pub fn save_active(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.catalog_tab() {
+            self.save_entry(tab.kind);
+        } else if self.sheet.is_none() && !self.requests.is_empty() {
+            self.save(false);
+            cx.notify();
+        }
+    }
     pub fn bind_rules(&mut self, rules: Entity<crate::rules::Rules>) {
         self.rules = Some(rules);
     }
@@ -219,9 +234,10 @@ impl Api {
         let mut api = Self {
             rules: None,
             requests: vec![],
+            history: VecDeque::new(),
             active: 0,
             show_document: false,
-            fields: HashMap::new(),
+            catalog_documents: HashMap::new(),
             pending: HashMap::new(),
             sheet: None,
             catalog: Value::Null,
@@ -281,10 +297,30 @@ impl Api {
     }
 
     fn fields(&mut self) -> &mut HashMap<String, Field> {
-        if self.sheet.is_some() || self.requests.is_empty() {
-            &mut self.fields
+        match &mut self.sheet {
+            Some(s) => &mut s.fields,
+            None => &mut self.requests[self.active].fields,
+        }
+    }
+    fn active_field(&self, key: &str) -> Option<&Field> {
+        match &self.sheet {
+            Some(sheet) => sheet.fields.get(key),
+            None => self.requests.get(self.active)?.fields.get(key),
+        }
+    }
+
+    fn history(&self) -> &VecDeque<Value> {
+        if self.current().private {
+            &self.current().private_history
         } else {
-            &mut self.edit().fields
+            &self.history
+        }
+    }
+    fn history_mut(&mut self) -> &mut VecDeque<Value> {
+        if self.current().private {
+            &mut self.edit().private_history
+        } else {
+            &mut self.history
         }
     }
     fn current(&self) -> &Request {
@@ -309,14 +345,36 @@ impl Api {
     }
 
     fn show(&mut self, title: &'static str, value: Value) {
+        self.dismiss();
         self.show_document = true;
-        self.sheet = Some(Sheet { title, value });
-        self.fields.clear();
-        self.status("", false);
+        let tab = if matches!(title, "集合设置" | "编辑环境") {
+            let id = &value["entry"]["id"];
+            if id.is_string()
+                && let Some((&tab, _)) = self
+                    .catalog_documents
+                    .iter()
+                    .find(|(_, s)| s.title == title && s.value["entry"]["id"] == *id)
+            {
+                self.sheet = self.catalog_documents.remove(&tab);
+                return;
+            }
+            Some(self.client.id())
+        } else {
+            None
+        };
+        self.sheet = Some(Sheet {
+            title,
+            value,
+            tab,
+            fields: HashMap::new(),
+        });
     }
     fn dismiss(&mut self) {
-        self.sheet = None;
-        self.fields.clear();
+        if let Some(sheet) = self.sheet.take()
+            && let Some(tab) = sheet.tab
+        {
+            self.catalog_documents.insert(tab, sheet);
+        }
         self.status("", false);
     }
     fn activate(&mut self, i: usize) {
@@ -376,7 +434,7 @@ impl Api {
             fields.remove("collectionEntryID");
         }
         let mut request = Request::new(old.tab, draft);
-        request.history = std::mem::take(&mut self.edit().history);
+        request.private_history = std::mem::take(&mut self.edit().private_history);
         request.original = std::mem::take(&mut self.edit().original);
         request.private = self.current().private;
         request.version = self.current().version + 1;
@@ -449,6 +507,7 @@ impl Api {
             );
         }
         if let Some(request) = r.sending {
+            self.history.retain(|record| record["seq"] != request);
             self.client
                 .send(json!({"type":"cancel_request","request":request}));
         }
@@ -525,8 +584,13 @@ impl Api {
                 }else{
                     let request=self.client.id();
                     self.client.send(json!({"type":"send_request","draft":draft,"request":request}));
-                    let entry=self.edit(); entry.sending=Some(request); entry.sent=entry.draft.clone();
+                    let record=json!({"seq":request,"draft":draft,"pending":true});
+                    let history=self.history_mut();
+                    history.push_front(record);
+                    history.truncate(20);
+                    let entry=self.edit(); entry.sending=Some(request);
                     entry.response=Value::Null;
+                    entry.inspector=None;
                     entry.error.clear();
                     entry.result="响应体";
                 }
@@ -567,6 +631,7 @@ impl Api {
         };
         if matches!(kind, "request_result" | "request_progress") {
             if let Some(r) = self.requests.iter_mut().find(|r| r.sending == Some(seq)) {
+                r.inspector = None;
                 if kind == "request_progress" {
                     r.response = msg["progress"].clone();
                     return;
@@ -574,13 +639,15 @@ impl Api {
                 r.sending = None;
                 r.error = text(&msg["error"]).to_owned();
                 r.response = msg["response"].clone();
-                if r.response.is_object() {
-                    if r.history.len() >= 20 {
-                        r.history.pop_back();
-                    }
-                    let mut item = r.response.clone();
-                    item["draft"] = r.sent.take();
-                    r.history.push_front(item);
+                let history = if r.private {
+                    &mut r.private_history
+                } else {
+                    &mut self.history
+                };
+                if let Some(record) = history.iter_mut().find(|record| record["seq"] == seq) {
+                    record["pending"] = json!(false);
+                    record["error"] = json!(r.error);
+                    record["response"] = r.response.clone();
                 }
             }
             return;
@@ -633,9 +700,32 @@ impl Api {
                 self.reload();
                 self.status(tr("已保存"), false);
             }
+            Pending::FolderCreated => {
+                self.list();
+                self.folder = text(&data["id"]).to_owned();
+                self.command(
+                    json!({"type":"catalog_detail","kind":"collections","id":self.folder}),
+                    Pending::Detail("集合设置"),
+                );
+            }
             Pending::Detail(kind) => {
                 let entry = &msg["entry"];
                 self.show(kind, json!({"entry":entry,"expected":entry}));
+            }
+            Pending::CatalogSaved(tab, submitted) => {
+                let current = self.sheet.as_mut().filter(|s| s.tab == Some(tab));
+                if let Some(sheet) = current.or_else(|| self.catalog_documents.get_mut(&tab)) {
+                    let saved = &msg["entry"];
+                    sheet.value["expected"] = saved.clone();
+                    if sheet.value["entry"] == submitted {
+                        sheet.value["entry"] = saved.clone();
+                        sheet.fields.clear();
+                    } else {
+                        sheet.value["entry"]["id"] = saved["id"].clone();
+                    }
+                }
+                self.list();
+                self.status(tr("已保存"), false);
             }
             Pending::Close => {
                 if let Some(i) = i {

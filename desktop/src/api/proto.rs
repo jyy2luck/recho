@@ -99,7 +99,7 @@ impl Proto {
 }
 
 impl Render for Proto {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.pending.is_some();
         let mut options = vec![(String::new(), tr("新建 Protobuf").into())];
         options.extend(
@@ -132,6 +132,7 @@ impl Render for Proto {
             .child(form_row(
                 "名称",
                 Input::new(&self.name)
+                    .bg(Colors::new(w).surface)
                     .small()
                     .h(px(30.))
                     .aria_label(tr("名称"))
@@ -140,6 +141,7 @@ impl Render for Proto {
             .child(form_row(
                 "源码",
                 Textarea::new(&self.source)
+                    .bg(Colors::new(w).surface)
                     .w_full()
                     .h(px(215.))
                     .disabled(busy),

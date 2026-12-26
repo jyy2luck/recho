@@ -229,9 +229,11 @@ impl Rules {
                             .p(px(16.))
                             .child(tr("Python 3 可执行文件"))
                             .child(
-                                div()
-                                    .w(px(360.))
-                                    .child(Input::new(field).aria_label(tr("Python 3 可执行文件"))),
+                                div().w(px(360.)).child(
+                                    Input::new(field)
+                                        .bg(c.surface)
+                                        .aria_label(tr("Python 3 可执行文件")),
+                                ),
                             )
                             .child(
                                 button(cx, "保存", |r, _, cx| r.save_runtime(cx))
@@ -413,11 +415,14 @@ impl Rules {
                         .child(
                             div()
                                 .w(px(110.))
-                                .child(Input::new(&b.primary).aria_label(primary)),
+                                .child(Input::new(&b.primary).bg(c.surface).aria_label(primary)),
                         )
                         .when(request, |el| {
-                            el.child("URL")
-                                .child(div().flex_1().child(Input::new(&b.url).aria_label("URL")))
+                            el.child("URL").child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&b.url).bg(c.surface).aria_label("URL")),
+                            )
                         }),
                 )
                 .child(tr("消息头"))

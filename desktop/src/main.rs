@@ -4,6 +4,8 @@ mod api;
 mod capture;
 mod chrome;
 use chrome::{Sidebar, divider, menu_item, nav_icon};
+mod colors;
+use colors::Colors;
 mod inspector;
 mod library;
 #[cfg(feature = "parity")]
@@ -52,61 +54,6 @@ fn tr(label: &'static str) -> &'static str {
 
 const CODE: &str = if cfg!(windows) { "Consolas" } else { "Menlo" };
 
-#[derive(Clone, Copy)]
-struct Colors {
-    surface: Hsla,
-    text: Hsla,
-    side: Hsla,
-    chrome: Hsla,
-    line: Hsla,
-    muted: Hsla,
-    focus: Hsla,
-    selected: Hsla,
-    hover: Hsla,
-    key: Hsla,
-    ok: Hsla,
-    bad: Hsla,
-}
-impl Colors {
-    fn new(window: &Window) -> Self {
-        let dark = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        let (dark, accent) = THEME.with_borrow(|t| {
-            let dark = match t["appearance"].as_str() {
-                Some("dark") => true,
-                Some("light") => false,
-                _ => dark,
-            };
-            let accent = match t["color"].as_str() {
-                Some("green") => (0x17704d, 0x7edcb4),
-                Some("blue") => (0x1d5fc2, 0x87b9ff),
-                Some("purple") => (0x7642ba, 0xcba2ff),
-                Some("berry") => (0xad3065, 0xff9bc7),
-                Some("orange") => (0xb55313, 0xffb782),
-                _ => (0x121212, 0xf9f9f9),
-            };
-            (dark, accent)
-        });
-        let color = |a, b| Hsla::from(rgb(if dark { b } else { a }));
-        Self {
-            surface: color(0xfcfcfc, 0x121212),
-            text: color(0x262626, 0xe8e8e8),
-            side: color(0xf4f4f4, 0x191919),
-            chrome: color(0xeeeeee, 0x212121),
-            line: color(0xd5d5d5, 0x383838),
-            muted: color(0x575757, 0xb5b5b5),
-            focus: color(accent.0, accent.1),
-            hover: color(0xececec, 0x252525),
-            selected: color(0xe2e2e2, 0x323232),
-            key: color(0x31578b, 0xadcbf5),
-            ok: color(0x216648, 0x98d8ae),
-            bad: color(0xa52c37, 0xff9498),
-        }
-    }
-}
-
 fn column() -> Div {
     div()
         .size_full()
@@ -141,7 +88,7 @@ fn tab(label: &'static str, active: bool, c: Colors) -> Stateful<Div> {
         .rounded_t(px(5.))
         .border_color(transparent_black())
         .when(active, |s| s.border_color(c.line).bg(c.surface))
-        .when(!active, |s| s.hover(move |s| s.bg(c.surface.opacity(0.4))))
+        .when(!active, |s| s.hover(move |s| s.bg(c.tab_hover)))
         .focus_visible(move |s| s.border_color(c.focus))
         .child(tr(label))
 }
@@ -157,21 +104,30 @@ const NAV: &[(&str, &str, &str)] = &[
     ("toolbox", "工具箱", "\u{e869}"),
 ];
 const NEW: &[(&str, &str)] = &[
-    ("new_group", "调试"),
-    ("http", "HTTP"),
-    ("rawHTTP", "HTTP 报文"),
-    ("websocket", "WebSocket"),
-    ("grpc", "gRPC"),
+    ("http", "新建 HTTP"),
+    ("rawHTTP", "新建 HTTP 报文"),
+    ("websocket", "新建 WebSocket"),
+    ("grpc", "新建 gRPC"),
     ("protobuf", "Protobuf 规范"),
+    ("new_group", "新建临时捕获"),
     ("clipboard", "从剪贴板导入"),
-    ("import", "导入 HAR"),
 ];
 const MENUS: &[(&str, &[(&str, &str)])] = &[
-    ("新建", NEW),
+    (
+        "文件",
+        &[
+            ("import", "导入 HAR / Charles…"),
+            ("export", "导出所选 HAR…"),
+            ("save", "保存"),
+            ("close", "关闭标签"),
+            ("exit", "退出"),
+        ],
+    ),
+    ("编辑", &[("copy_urls", "复制所选 URL")]),
     (
         "视图",
         &[
-            ("live", "工作台"),
+            ("live", "工作区"),
             ("collections", "集合"),
             ("environments", "环境变量"),
             ("history", "全部历史"),
@@ -179,58 +135,72 @@ const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("resources", "规则资源"),
             ("templates", "模板管理"),
             ("toolbox", "工具箱"),
-        ],
-    ),
-    (
-        "调试",
-        &[
-            ("capture", "开始 / 暂停调试"),
-            ("highlights", "自动高亮"),
-            ("breakpoints", "断点"),
-            ("script_logs", "脚本日志"),
-            ("script_runtime", "脚本运行时"),
-            ("report_server", "报告服务器"),
-        ],
-    ),
-    (
-        "代理",
-        &[
-            ("connection", "连接"),
-            ("port", "修改端口"),
-            ("ssl", "SSL 代理"),
-            ("upstream_tls", "上游 TLS"),
-            ("access", "访问控制"),
-            ("upstream", "上游代理"),
-            ("gateway", "网关"),
-            ("mirror", "镜像"),
-            ("reverse", "反向代理"),
-            ("network_condition", "网络调节"),
-        ],
-    ),
-    (
-        "证书",
-        &[
-            ("certificate", "本机证书"),
-            ("android", "Android"),
-            ("ios", "iOS"),
+            ("settings", "设置"),
+            ("toggle_sidebar", "显示侧边栏"),
         ],
     ),
     (
         "工具",
         &[
+            ("library", "书签与对比池"),
             ("terminal", "代理终端"),
-            ("toolbox", "工具箱"),
+            ("toolbox", "编码与格式化"),
             ("mcp", "MCP"),
             ("tokens", "访问令牌"),
-            ("library", "书签与对比池"),
+        ],
+    ),
+    (
+        "调试",
+        &[
+            ("capture", "启动调试"),
+            ("clear", "清空捕获"),
+            ("storage", "抓包与存储"),
+            ("highlights", "自动高亮"),
+            ("breakpoints", "断点"),
+            ("report_server", "报告服务器"),
+            ("script_logs", "脚本日志"),
+            ("script_runtime", "脚本运行时"),
+        ],
+    ),
+    (
+        "代理",
+        &[
+            ("connection", "连接设置"),
+            ("system_proxy", "系统代理"),
+            ("restore", "恢复系统代理"),
+            ("proxy_http", "HTTP"),
+            ("proxy_https", "HTTPS"),
+            ("proxy_socks", "SOCKS5"),
+            ("proxy_auto", "随调试启动启用系统代理"),
+            ("ssl", "SSL 配置"),
+            ("upstream_tls", "上游 TLS 证书"),
+            ("access", "访问控制"),
+            ("upstream", "二级代理"),
+            ("gateway", "网关"),
+            ("mirror", "镜像"),
+            ("reverse", "反向代理"),
+            ("network_condition", "网络环境"),
+        ],
+    ),
+    (
+        "证书",
+        &[
+            ("details", "查看 CA 证书"),
+            ("certificate", "安装 CA 证书到本机"),
+            ("android", "安装 CA 证书到 Android 设备"),
+            ("ios", "安装 CA 证书到 iOS 设备"),
+            ("firefox", "安装 CA 证书到 Firefox"),
+            ("java", "安装 CA 证书到 Java VM"),
+            ("magisk", "使用 Magisk 安装 CA 证书"),
+            ("exports", "导出 CA 证书"),
         ],
     ),
     (
         "帮助",
         &[
+            ("about", "关于 recho"),
             ("rewrite_help", "规则帮助"),
             ("script_help", "脚本帮助"),
-            ("about", "关于 recho"),
         ],
     ),
 ];
@@ -362,6 +332,8 @@ struct Workbench {
     status: Value,
     notice: String,
     error: bool,
+    app_menu: Option<Entity<PopupMenu>>,
+    preferred_host: String,
     expanded: bool,
     active: &'static str,
     hidden: bool,
@@ -399,6 +371,15 @@ impl Workbench {
         let network = cx.new(|cx| rules::Rules::new(client.clone(), window, cx));
         api.update(cx, |api, _| api.bind_rules(rules.clone()));
         let settings = cx.new(|cx| settings::Settings::new(client.clone(), window, cx));
+        cx.observe_window_appearance(window, |_, window, cx| {
+            if THEME.with_borrow(|theme| {
+                !matches!(theme["appearance"].as_str(), Some("dark" | "light"))
+            }) {
+                Colors::apply(window, cx);
+                cx.refresh_windows();
+            }
+        })
+        .detach();
         let library = cx.new(|cx| library::Library::new(client.clone(), window, cx));
         cx.subscribe_in(&library, window, |this, _, nav: &Navigate, w, cx| {
             this.open(nav.0, nav.1.clone(), w, cx)
@@ -497,6 +478,8 @@ impl Workbench {
             status: Value::Null,
             notice: String::new(),
             error: false,
+            app_menu: None,
+            preferred_host: String::new(),
             expanded: false,
             active: "live",
             hidden: false,
@@ -653,7 +636,62 @@ impl Workbench {
             return;
         }
         let payload_kind = payload["action"].as_str().map(str::to_owned);
+        let selected = self.tabs.selected[self.tabs.side];
         let page = match action {
+            "toolbox" => return,
+            "save" => {
+                match selected {
+                    Some(Page::Request(_)) => self.api.update(cx, |api, cx| api.save_active(w, cx)),
+                    Some(Page::Document(_)) => {
+                        self.rules.update(cx, |rules, cx| rules.save_active(w, cx))
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            "exit" => return self.exit(cx),
+            "close" => {
+                if let Some(p) = selected {
+                    self.activate_tab(p, true, false, cx)
+                }
+                return;
+            }
+            "export" => {
+                let ids = self.traffic(cx).selected_ids();
+                if !ids.is_empty() {
+                    self.client.send(json!({"type":"export_har","ids":ids}))
+                }
+                return;
+            }
+            "copy_urls" => {
+                let urls = self.traffic(cx).selected_urls();
+                if !urls.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(urls));
+                }
+                return;
+            }
+            "clear" => return self.live.read(cx).clear(),
+            "system_proxy" | "restore" | "proxy_http" | "proxy_https" | "proxy_socks"
+            | "proxy_auto" => {
+                return self
+                    .settings
+                    .update(cx, |s, cx| s.toggle_proxy(action, w, cx));
+            }
+            "android" | "ios" | "details" | "exports" | "firefox" | "java" | "magisk" => {
+                return self
+                    .settings
+                    .update(cx, |s, cx| s.open("certificate", json!(action), w, cx));
+            }
+            "mcp_service" => {
+                return self
+                    .settings
+                    .update(cx, |s, cx| s.open("mcp", json!("service"), w, cx));
+            }
+            "toggle_mcp" => {
+                return self.client.send(
+                    json!({"type":"mcp_enabled","enabled":self.status["mcp_enabled"]!=true}),
+                );
+            }
             "beside_capture" => {
                 let doc = self.rules.read(cx).current_tab();
                 if self.tabs.find(Page::Live) == Some(1) {
@@ -760,14 +798,10 @@ impl Workbench {
                 self.api.update(cx, |v, cx| v.open(action, payload, w, cx));
                 self.api.read(cx).current_tab()
             }
-            "settings" | "connection" | "certificate" | "tokens" | "mcp" | "toolbox" | "about"
-            | "port" | "ios" | "android" => {
-                let (page, data) = if matches!(action, "ios" | "android") {
-                    ("certificate", json!(action))
-                } else {
-                    (action, payload)
-                };
-                self.settings.update(cx, |v, cx| v.open(page, data, w, cx));
+            "settings" | "connection" | "certificate" | "tokens" | "mcp" | "about" | "storage"
+            | "port" => {
+                self.settings
+                    .update(cx, |v, cx| v.open(action, payload, w, cx));
                 Page::Settings
             }
             _ => {
@@ -776,27 +810,26 @@ impl Workbench {
                 Page::Rules
             }
         };
-        if side_only
-            || matches!(
-                action,
-                "mcp" | "tokens" | "certificate" | "port" | "ios" | "android"
-            )
-        {
+        if side_only || matches!(action, "mcp" | "tokens" | "certificate" | "port") {
             return;
         }
-        if matches!(
-            action,
-            "http"
-                | "rawHTTP"
-                | "grpc"
-                | "websocket"
-                | "edit_request"
-                | "replay"
-                | "settings"
-                | "about"
-                | "connection"
-                | "library"
-        ) {
+        if matches!(action, "http" | "rawHTTP" | "grpc" | "websocket") {
+            self.api
+                .update(cx, |v, cx| v.open("collections", Value::Null, w, cx));
+            self.active = "collections";
+            self.hidden = false;
+        } else if self.active == "live"
+            && matches!(
+                action,
+                "edit_request"
+                    | "replay"
+                    | "settings"
+                    | "storage"
+                    | "connection"
+                    | "about"
+                    | "library"
+            )
+        {
             self.hidden = true;
         }
         if action == "edit_request" {
@@ -809,18 +842,204 @@ impl Workbench {
         }
         self.open_tab(page, cx);
     }
+    fn traffic<'a>(&'a self, cx: &'a App) -> &'a capture::Capture {
+        if self.tabs.selected[self.tabs.side] == Some(Page::History) {
+            self.history.read(cx)
+        } else {
+            self.live.read(cx)
+        }
+    }
+    fn action_item(
+        key: &'static str,
+        item: PopupMenuItem,
+        weak: &WeakEntity<Self>,
+    ) -> PopupMenuItem {
+        let view = weak.clone();
+        item.on_click(move |_, w, cx| {
+            let _ = view.update(cx, |v, cx| v.open(key, Value::Null, w, cx));
+        })
+    }
     fn menu(
         mut menu: PopupMenu,
         entries: &'static [(&str, &str)],
         weak: &WeakEntity<Self>,
     ) -> PopupMenu {
+        menu = menu.min_w(px(180.));
         for &(key, title) in entries {
-            let view = weak.clone();
-            menu = menu.item(PopupMenuItem::new(tr(title)).on_click(move |_, w, cx| {
-                let _ = view.update(cx, |v, cx| v.open(key, Value::Null, w, cx));
-            }));
+            menu = menu.item(Self::action_item(
+                key,
+                menu_item(tr(title), false, None),
+                weak,
+            ));
         }
         menu
+    }
+    fn show_app_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.app_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let weak = cx.weak_entity();
+        let m = PopupMenu::build(w, cx, |mut menu, w, cx| {
+            for &(name, items) in MENUS {
+                let submenu = PopupMenu::build(w, cx, |mut m, _, cx| {
+                    m = m.min_w(px(180.));
+                    if name == "文件" {
+                        m = Self::menu(m, NEW, &weak)
+                    }
+                    for &(key, title) in items {
+                        let item = match key {
+                            "toggle_sidebar" => chrome::check_menu_item(title, !self.hidden, false),
+                            "system_proxy" | "restore" | "proxy_http" | "proxy_https"
+                            | "proxy_socks" | "proxy_auto" => {
+                                self.settings.read(cx).proxy_item(key, title)
+                            }
+                            "export" => menu_item(
+                                tr(title),
+                                self.traffic(cx).selected_ids().is_empty(),
+                                None,
+                            ),
+                            "copy_urls" => menu_item(
+                                tr(title),
+                                self.traffic(cx).selected_urls().is_empty(),
+                                None,
+                            ),
+                            "capture" => menu_item(
+                                tr(if self.status["running"] == true {
+                                    "停止调试"
+                                } else {
+                                    title
+                                }),
+                                false,
+                                Some(
+                                    if cfg!(target_os = "macos") {
+                                        "⌘G"
+                                    } else {
+                                        "Ctrl+G"
+                                    }
+                                    .into(),
+                                ),
+                            ),
+                            _ => menu_item(tr(title), false, None),
+                        };
+                        m = m.item(Self::action_item(key, item, &weak));
+                    }
+                    m
+                });
+                menu = menu.item(PopupMenuItem::submenu(tr(name), submenu));
+            }
+            menu.min_w(px(180.))
+        });
+        cx.subscribe(&m, |this, _, _: &DismissEvent, cx| {
+            this.app_menu = None;
+            cx.notify()
+        })
+        .detach();
+        m.focus_handle(cx).focus(w, cx);
+        self.app_menu = Some(m);
+        cx.notify();
+    }
+    fn proxy_hosts(&self) -> Vec<&str> {
+        let mut hosts = Vec::new();
+        for host in self.status["host"]
+            .as_str()
+            .into_iter()
+            .chain(
+                self.status["hosts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
+            .chain(["127.0.0.1"])
+        {
+            if !hosts.contains(&host) {
+                hosts.push(host)
+            }
+        }
+        hosts
+    }
+    fn status_tools(&self, c: Colors, cx: &Context<Self>) -> Div {
+        use gpui_kit::component::Disableable;
+        let port = self.status["port"].as_u64().unwrap_or_default();
+        let conflict = self.status["port_conflict"] == true;
+        let running = self.status["running"] == true;
+        let enabled = self.status["mcp_enabled"] == true;
+        let hosts = self.proxy_hosts();
+        let host = hosts
+            .iter()
+            .find(|h| **h == self.preferred_host)
+            .copied()
+            .unwrap_or(hosts[0]);
+        let addr = format!("{host}:{port}");
+        let proxy_tip = if conflict {
+            tr("代理端口被占用")
+        } else if running {
+            tr("抓包运行中")
+        } else {
+            tr("抓包已停止")
+        };
+        let mcp_tip = tr(if enabled {
+            "MCP 服务运行中"
+        } else {
+            "MCP 服务已暂停"
+        });
+        let trust = self.settings.read(cx).ca_trust();
+        let ca_tip = format!("{}{}", tr("CA 证书 · "), tr(trust));
+        let dot = |on| {
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(if on { c.ok } else { c.muted })
+        };
+        let button = |key| Button::new(key).small().ghost().h(px(26.)).px(px(4.));
+        let proxy = cx.weak_entity();
+        let ca = proxy.clone();
+        let mcp = proxy.clone();
+        let hosts = hosts.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let address = addr.clone();
+        let endpoint = format!("http://127.0.0.1:{port}/mcp");
+        div().flex().items_center().gap(px(2.))
+            .child(button("proxy").disabled(port==0).tooltip(proxy_tip).accessibility_label(addr.clone())
+                .child(dot(running).when(conflict,|el|el.bg(c.bad))).child(addr.clone())
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu,_,_|{
+                    for host in &hosts {
+                        let label=format!("{host}:{port}");
+                        let icon=if label==address {"\u{e5ca}"}else{""};
+                        let view=proxy.clone();
+                        let host=host.clone();
+                        menu=menu.item(chrome::icon_menu_item(icon,label,false,None).on_click(move |_,_,cx|{
+                            let _=view.update(cx,|v,cx|{v.preferred_host=host.clone();cx.notify()});
+                        }));
+                    }
+                    let addr=address.clone();
+                    menu=menu.separator().item(menu_item(tr("复制代理地址"),conflict,None)
+                        .on_click(move |_,_,cx|cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()))));
+                    Self::menu(menu,&[("port","修改端口"),("connection","代理设置")],&proxy)
+                }))
+            .child(button("copy-addr").disabled(conflict || port==0).tooltip(tr("复制代理地址")).accessibility_label(tr("复制代理地址"))
+                .child(glyph("\u{e14d}")).on_click(move|_,_,cx|cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()))))
+            .child(button("certificate").tooltip(ca_tip.clone()).accessibility_label(ca_tip.clone())
+                .child(if trust=="系统已信任" {glyph("\u{e8e8}").text_color(c.ok)}else{glyph("\u{e002}").text_color(c.bad)})
+                .child(tr("证书")).dropdown_menu_with_anchor(Anchor::BottomLeft,move|menu,w,cx|{
+                    let menu=menu.item(menu_item(ca_tip.clone(),true,None)).separator();
+                    let menu=Self::menu(menu,&[("certificate","安装到本机"),("android","安装到 Android 设备"),("ios","安装到 iOS 设备")],&ca);
+                    let view=ca.clone();
+                    let menu=menu.submenu(tr("更多安装方式"),w,cx,move|m,_,_|Self::menu(m,&[("firefox","Firefox"),("java","Java VM"),("magisk","Magisk")],&view));
+                    Self::menu(menu.separator(),&[("details","查看 CA 证书"),("exports","导出 CA 证书")],&ca)
+                }))
+            .child(button("mcp").disabled(port==0||conflict).tooltip(mcp_tip).accessibility_label(mcp_tip)
+                .child(dot(enabled)).child("MCP").dropdown_menu_with_anchor(Anchor::BottomRight,move|menu,_,_|{
+                    let url=endpoint.clone();
+                    let config=json!({"mcpServers":{"recho":{"url":format!("{url}?scope=minimal"),"headers":{"Authorization":"Bearer <ACCESS_TOKEN>"}}}});
+                    let menu=menu.item(menu_item(mcp_tip,true,None)).separator()
+                        .item(menu_item(tr("复制服务地址"),false,None).on_click(move|_,_,cx|cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))))
+                        .item(menu_item(tr("复制 MCP 配置（不含令牌）"),false,None).on_click(move|_,_,cx|cx.write_to_clipboard(ClipboardItem::new_string(format!("{config:#}")))))
+                        .item(Self::action_item("mcp",menu_item(tr("配置 MCP 客户端"),false,None),&mcp))
+                        .separator()
+                        .item(Self::action_item("toggle_mcp",menu_item(tr(if enabled {"暂停服务（本次运行）"}else{"启动服务"}),false,None),&mcp));
+                    Self::menu(menu,&[("mcp_service","MCP 设置")],&mcp)
+                }))
     }
     fn rail(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let button = |(key, title, icon): (&'static str, &'static str, &'static str)| {
@@ -830,6 +1049,7 @@ impl Workbench {
                 .h(px(34.))
                 .w_full()
                 .tooltip(tr(title))
+                .accessibility_label(tr(title))
                 .child(
                     div()
                         .flex()
@@ -849,7 +1069,11 @@ impl Workbench {
                                             .size(px(7.))
                                             .rounded_full()
                                             .border_1()
-                                            .border_color(c.muted)
+                                            .border_color(if self.status["running"] == true {
+                                                c.focus
+                                            } else {
+                                                c.muted
+                                            })
                                             .bg(if self.status["running"] == true {
                                                 c.focus
                                             } else {
@@ -864,15 +1088,10 @@ impl Workbench {
                     b.bg(c.selected).border_color(c.focus).border_1()
                 });
             if key == "menu" {
-                let weak = cx.weak_entity();
-                b.dropdown_menu(move |mut menu, w, cx| {
-                    for &(name, items) in MENUS {
-                        let weak = weak.clone();
-                        menu = menu
-                            .submenu(tr(name), w, cx, move |m, _, _| Self::menu(m, items, &weak));
-                    }
-                    menu
+                b.when(self.app_menu.is_some(), |el| {
+                    el.bg(c.selected).border_1().border_color(c.focus)
                 })
+                .on_click(cx.listener(|this, _, w, cx| this.show_app_menu(w, cx)))
                 .into_any_element()
             } else {
                 b.on_click(cx.listener(move |this, _, w, cx| this.open(key, Value::Null, w, cx)))
@@ -1010,7 +1229,7 @@ impl Workbench {
                 .centered()
                 .width(px(480.))
                 .title(tr("所有标签"))
-                .child(Input::new(&query).aria_label(tr("搜索标签")))
+                .child(Input::new(&query).bg(c.surface).aria_label(tr("搜索标签")))
                 .child(body)
         });
         focus.update(cx, |s, cx| s.focus(w, cx));
@@ -1103,7 +1322,22 @@ impl Workbench {
             Page::Settings => self.settings.clone().into_any_element(),
             Page::Library => self.library.clone().into_any_element(),
         };
-        let content = if (side == 0 || self.tabs.selected[0].is_none())
+        let split_catalog = self.active == "collections"
+            && self.tabs.selected.contains(&Some(Page::Live))
+            && self
+                .tabs
+                .selected
+                .iter()
+                .flatten()
+                .any(|p| matches!(p, Page::Request(_) | Page::Collections));
+        let panel_key = if split_catalog && active == Page::Live {
+            "live"
+        } else {
+            self.active
+        };
+        let compact =
+            panel_key == "collections" && matches!(active, Page::Request(_) | Page::Collections);
+        let content = if (side == 0 || self.tabs.selected[0].is_none() || split_catalog)
             && (!self.hidden
                 || matches!(
                     active,
@@ -1114,11 +1348,11 @@ impl Workbench {
                         active,
                         Page::Settings | Page::Library | Page::Api | Page::Request(_)
                     )) {
-            let panel = &self.panels[self.active];
+            let panel = &self.panels[panel_key];
             let scroll = &panel.scroll;
-            let mut row = div().size_full().flex().min_w_0();
+            let mut row = div().relative().size_full().flex().min_w_0();
             if !self.hidden {
-                let rail = match self.active {
+                let rail = match panel_key {
                     "collections" | "environments" => {
                         self.api.update(cx, |v, cx| v.rail(scroll, w, cx))
                     }
@@ -1131,7 +1365,7 @@ impl Workbench {
                 };
                 row = row.child(
                     div()
-                        .id(self.active)
+                        .id(panel_key)
                         .flex_none()
                         .w(px(panel.width()))
                         .max_w(relative(0.4))
@@ -1142,10 +1376,14 @@ impl Workbench {
             }
             let name = NAV
                 .iter()
-                .find(|(key, _, _)| *key == self.active)
+                .find(|(key, _, _)| *key == panel_key)
                 .map_or("侧边栏", |v| if v.0 == "live" { "侧边栏" } else { v.1 });
-            row.child(divider(
-                "sidebar",
+            let divider = divider(
+                if compact {
+                    "catalog-divider"
+                } else {
+                    "sidebar"
+                },
                 false,
                 !self.hidden,
                 format!(
@@ -1154,12 +1392,13 @@ impl Workbench {
                     tr(name)
                 ),
                 c,
-                |v: &mut Workbench, delta| v.panels.get_mut(v.active).unwrap().resize(delta),
+                move |v: &mut Workbench, delta| v.panels.get_mut(panel_key).unwrap().resize(delta),
                 |v| v.hidden = !v.hidden,
                 cx,
-            ))
-            .child(div().flex_1().min_w_0().h_full().child(content))
-            .into_any_element()
+            );
+            row.child(divider)
+                .child(div().flex_1().min_w_0().h_full().child(content))
+                .into_any_element()
         } else {
             content
         };
@@ -1200,7 +1439,7 @@ impl Workbench {
                     .relative()
                     .gap(px(6.))
                     .min_w(px(120.))
-                    .pl(px(10.))
+                    .pl(px(11.))
                     .pr(px(2.))
                     .border_x_1()
                     .border_t_1()
@@ -1214,9 +1453,7 @@ impl Workbench {
                             .border_x_1()
                             .border_color(c.line)
                     })
-                    .when(!selected, |el| {
-                        el.hover(move |s| s.bg(c.surface.opacity(0.4)))
-                    })
+                    .when(!selected, |el| el.hover(move |s| s.bg(c.tab_hover)))
                     .focus_visible(move |s| s.border_2().border_color(c.focus))
                     .when(p == Page::Live, |e| e.child(glyph("\u{e1b8}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
@@ -1274,7 +1511,7 @@ impl Workbench {
                             }
                         }),
                     )
-                    .when(doc.dirty, |e| {
+                    .when(doc.dirty && !matches!(p, Page::Request(_)), |e| {
                         e.child(
                             div()
                                 .absolute()
@@ -1306,7 +1543,32 @@ impl Workbench {
                                     }
                                 })
                                 .hover(move |s| s.bg(c.hover))
-                                .child(glyph("\u{e5cd}").text_size(px(10.)))
+                                .map(|b| {
+                                    if doc.dirty && matches!(p, Page::Request(_)) {
+                                        b.group("dirty-request")
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .top(px(1.))
+                                                    .right(px(4.))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .child("*")
+                                                    .group_hover("dirty-request", |el| {
+                                                        el.invisible()
+                                                    })
+                                                    .in_focus(|el| el.invisible()),
+                                            )
+                                            .child(
+                                                glyph("\u{e5cd}")
+                                                    .text_size(px(10.))
+                                                    .invisible()
+                                                    .group_hover("dirty-request", |el| el.visible())
+                                                    .in_focus(|el| el.visible()),
+                                            )
+                                    } else {
+                                        b.child(glyph("\u{e5cd}").text_size(px(10.)))
+                                    }
+                                })
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     cx.stop_propagation();
                                     v.activate_tab(p, true, false, cx)
@@ -1485,9 +1747,15 @@ impl Workbench {
                         Button::new("new")
                             .small()
                             .ghost()
+                            .w(px(30.))
+                            .h(px(30.))
+                            .mb(px(4.))
                             .label("+")
+                            .accessibility_label(tr("新建"))
                             .tooltip(tr("新建"))
-                            .dropdown_menu(move |m, _, _| Self::menu(m, NEW, &weak)),
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |m, _, _| {
+                                Self::menu(m, NEW, &weak)
+                            }),
                     ),
             )
             .child(div().flex_1().min_h_0().child(content))
@@ -1546,23 +1814,11 @@ impl Render for Workbench {
                 .label(tr(label))
                 .on_click(cx.listener(move |this, _, w, cx| this.open(id, Value::Null, w, cx)))
         };
-        let running = self.status["running"] == true;
-        let addr = format!(
-            "{}:{}",
-            self.status["host"].as_str().unwrap_or("127.0.0.1"),
-            self.status["port"].as_u64().unwrap_or_default()
-        );
         let selected = self.tabs.selected[self.tabs.side];
         let counts = match selected {
             Some(Page::Live) => self.live.read(cx).counts(),
             Some(Page::History) => self.history.read(cx).counts(),
             _ => String::new(),
-        };
-        let dot = |on| {
-            div()
-                .size(px(7.))
-                .rounded_full()
-                .bg(if on { c.ok } else { c.muted })
         };
         let footer = strip(c)
             .h(px(33.))
@@ -1575,6 +1831,7 @@ impl Render for Workbench {
                 Button::new("toggle-sidebar")
                     .small()
                     .h(px(26.))
+                    .w(px(30.))
                     .tooltip(tr("展开或收起侧边栏"))
                     .child(glyph("\u{e8f4}"))
                     .when(!self.hidden, |e| e.bg(c.selected))
@@ -1624,33 +1881,12 @@ impl Render for Workbench {
                         })),
                 )
             })
-            .child(dot(running).when(self.status["port_conflict"] == true, |e| e.bg(c.bad)))
-            .child(
-                Button::new("proxy")
-                    .small()
-                    .ghost()
-                    .label(addr.clone())
-                    .on_click(cx.listener(|v, _, w, cx| v.open("connection", Value::Null, w, cx))),
-            )
-            .child(
-                Button::new("copy-addr")
-                    .small()
-                    .ghost()
-                    .tooltip(tr("复制代理地址"))
-                    .child(glyph("\u{e14d}"))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()))
-                    }),
-            )
-            .child(action("certificate", "证书").child(glyph("\u{e8e8}")))
-            .child(dot(self.status["mcp_enabled"] == true))
-            .child(action("mcp", "MCP"))
-            .child(
-                div()
-                    .mr(px(16.))
-                    .text_color(c.muted)
-                    .child(env!("CARGO_PKG_VERSION")),
-            );
+            .child(self.status_tools(c, cx))
+            .child(div().mr(px(16.)).text_color(c.muted).child(format!(
+                "{} · {}",
+                env!("CARGO_PKG_VERSION"),
+                tr("本地")
+            )));
         column().bg(c.surface).text_color(c.text).font_family("Geist").text_size(px(13.)).track_focus(&self.focus)
             .capture_key_down(cx.listener(|_,event:&KeyDownEvent,w,cx|{
                 if event.keystroke.key=="escape" && cx.stop_active_drag(w) {cx.stop_propagation();w.refresh()}
@@ -1672,10 +1908,11 @@ impl Render for Workbench {
                 cx.stop_propagation()
             }))
             .child(gpui_kit::component::TitleBar::new().h(px(32.)).bg(c.chrome).border_b_1().border_color(c.line)
-                .child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Png,include_bytes!("../assets/icons/recho.png").to_vec()))).size(px(18.)).ml(px(12.)))
-                .child(div().absolute().inset_0().flex().items_center().justify_center().child("recho")))
+                .child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Png,include_bytes!("../assets/icons/recho.png").to_vec()))).size(px(18.)).ml(px(1.)))
+                .child(div().absolute().inset_0().mr(px(46.)).flex().items_center().justify_center().child("recho")))
             .child(div().flex().flex_1().min_h_0().child(self.rail(c,cx)).child(div().flex_1().min_w_0().child(body)))
             .child(footer)
+            .when_some(self.app_menu.clone(),|e,m|e.child(div().absolute().left(px(if self.expanded {144.}else{44.})).bottom(px(113.)).child(m)))
             .when_some(self.confirm,|e,text|e.child(div().absolute().inset_0().bg(black().opacity(0.4)).occlude().flex().items_center().justify_center()
                 .child(div().w(px(400.)).p(px(24.)).rounded(px(12.)).shadow_lg().bg(c.surface).child(tr(text))
                     .child(div().mt(px(24.)).flex().justify_end().gap(px(8.))

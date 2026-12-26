@@ -271,12 +271,33 @@ impl Api {
                 let state = cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(masked)
-                        .placeholder(tr(hint))
+                        .placeholder(
+                            if let Some(index) = key
+                                .strip_prefix("/entry/variables/")
+                                .and_then(|rest| rest.split_once('/'))
+                                .and_then(|(n, _)| n.parse::<usize>().ok())
+                            {
+                                format!("{} {}", tr(hint), index + 1)
+                            } else {
+                                tr(hint).to_owned()
+                            },
+                        )
                         .default_value(val)
                 });
                 cx.subscribe(&state, move |this, f, e: &InputEvent, cx| {
+                    if k == "url"
+                        && matches!(e, InputEvent::PressEnter { .. })
+                        && this.sheet.is_none()
+                        && matches!(this.active_field(&k),Some(Field::Line(s)) if *s==f)
+                        && matches!(text(&this.current().draft["kind"]), "http" | "rawHTTP")
+                        && this.current().sending.is_none()
+                    {
+                        this.dispatch("send");
+                        cx.notify();
+                        return;
+                    }
                     if matches!(e, InputEvent::Change)
-                        && matches!(this.fields().get(&k),Some(Field::Line(s)) if *s==f)
+                        && matches!(this.active_field(&k),Some(Field::Line(s)) if *s==f)
                     {
                         let s = f.read(cx).value().to_string();
                         let value = match k.as_str() {
@@ -318,7 +339,7 @@ impl Api {
                 });
                 cx.subscribe(&state, move |this, f, e: &InputEvent, cx| {
                     if matches!(e, InputEvent::Change)
-                        && matches!(this.fields().get(&k), Some(Field::Code(s)) if *s==f)
+                        && matches!(this.active_field(&k), Some(Field::Code(s)) if *s==f)
                     {
                         this.set(&k, Value::String(f.read(cx).value().to_string()), cx);
                     }
@@ -334,7 +355,7 @@ impl Api {
                 });
                 cx.subscribe(&state, move |this, f, e: &InputEvent, cx| {
                     if matches!(e, InputEvent::Change)
-                        && matches!(this.fields().get(&k),Some(Field::Multi(s)) if *s==f)
+                        && matches!(this.active_field(&k),Some(Field::Multi(s)) if *s==f)
                     {
                         let s = f.read(cx).value().to_string();
                         this.set(&k, Value::String(s), cx);
@@ -347,16 +368,29 @@ impl Api {
         }
         let fill = key == "body" && self.get("kind") == "rawHTTP" || key == "description";
         let el = div().flex_1().min_w_0();
+        let surface = Colors::new(window).surface;
+        let raw_http = self.get("kind") == "rawHTTP";
         match &self.fields()[key] {
             Field::Line(state) => el.child(
                 Input::new(state)
                     .small()
+                    .bg(surface)
                     .when(protocol || matches!(key, "name" | "url"), |input| {
-                        input.min_h(px(30.))
+                        input.min_h(px(29.))
                     })
-                    .aria_label(tr(hint))
+                    .aria_label(tr(if key == "url" {
+                        if raw_http {
+                            "服务器 URL"
+                        } else {
+                            "请求 URL"
+                        }
+                    } else {
+                        hint
+                    }))
                     .when(
-                        key.starts_with("/queryFields/") || key.starts_with("/headerFields/"),
+                        key.starts_with("/queryFields/")
+                            || key.starts_with("/headerFields/")
+                            || key.starts_with("/entry/variables/"),
                         |e| e.appearance(false).bordered(false).focus_bordered(true),
                     ),
             ),
@@ -376,11 +410,13 @@ impl Api {
                 ),
             Field::Multi(state) if protocol => el.child(
                 Textarea::new(state)
+                    .bg(surface)
                     .w_full()
                     .h(px(lines as f32 * 17. + 12.)),
             ),
             Field::Multi(state) => el.font_family(CODE).child(
                 Textarea::new(state)
+                    .bg(surface)
                     .w_full()
                     .h(px(lines as f32 * 20. + 16.)),
             ),
@@ -457,7 +493,11 @@ impl Api {
         let mut table = stack();
         let c = Colors::new(window);
         let count = items(self.get(key)).len();
+        let env = key == "/entry/variables";
         let inline = matches!(key, "queryFields" | "headerFields");
+        if env {
+            table = table.gap_0();
+        }
         if inline {
             table = table.gap_0();
             if key == "headerFields" {
@@ -504,7 +544,7 @@ impl Api {
                             line.child(
                                 div()
                                     .id(("variable-drag", i))
-                                    .w(px(20.))
+                                    .w(px(14.))
                                     .text_color(c.muted)
                                     .cursor_move()
                                     .child("⠿")
@@ -539,10 +579,10 @@ impl Api {
                             ))
                         })
                         .map(|e| {
-                            if inline {
+                            if inline || env {
                                 let enabled = format!("{base}/enabled");
                                 let checked = self.get(&enabled) != false;
-                                e.h(px(27.))
+                                e.h(px(if env { 36. } else { 27. }))
                                     .border_b_1()
                                     .border_color(c.line)
                                     .hover(move |s| s.bg(c.hover))
@@ -590,7 +630,7 @@ impl Api {
                                         }
                                     }
                                 }));
-                            if inline {
+                            if inline || env {
                                 el.child(div().w(px(40.)).flex().justify_center().child(
                                     remove.tooltip(tr("删除")).child(crate::glyph("\u{e872}")),
                                 ))
@@ -600,7 +640,7 @@ impl Api {
                         }),
                 );
         }
-        if inline {
+        if inline || env {
             return table;
         }
         table.child(row().child(button(

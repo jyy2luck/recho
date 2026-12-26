@@ -4,6 +4,7 @@ use gpui_kit::component::{checkbox::Checkbox, tooltip::Tooltip};
 use std::rc::Rc;
 
 const MAX_ROWS: usize = 32;
+struct ResizeFilter(EntityId);
 #[derive(Clone, Copy, PartialEq)]
 enum Zone {
     Before,
@@ -168,7 +169,7 @@ fn group_button(add: bool, c: Colors) -> Button {
         .children((0..2).map(|_| div().w(px(6.)).h(px(1.)).bg(c.text)));
     Button::new(title)
         .small()
-        .w(px(26.))
+        .w(px(28.))
         .h(px(26.))
         .px_0()
         .tooltip(title)
@@ -205,7 +206,7 @@ fn group_button(add: bool, c: Colors) -> Button {
 fn icon(id: &'static str, g: &'static str) -> Button {
     Button::new(id)
         .small()
-        .w(px(26.))
+        .w(px(28.))
         .h(px(26.))
         .px_0()
         .tooltip(tr(id))
@@ -246,7 +247,7 @@ impl Editor {
             .id("grip")
             .track_focus(&handle)
             .h(px(26.))
-            .w(px(22.))
+            .w(px(18.))
             .flex_none()
             .flex()
             .items_center()
@@ -359,7 +360,7 @@ impl Capture {
     pub(super) fn preset_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let weak = cx.weak_entity();
         let entries = self.presets.clone();
-        Button::new("presets").small().h(px(26.)).child(glyph("\u{e867}")).tooltip(tr("已保存搜索")).dropdown_menu(move|mut menu,w,cx|{
+        Button::new("presets").small().mt(px(1.)).w(px(35.)).h(px(26.)).child(glyph("\u{e867}")).tooltip(tr("已保存搜索")).dropdown_menu(move|mut menu,w,cx|{
             for label in ["保存搜索","导入搜索"]{
                 let view=weak.clone();
                 menu=menu.item(PopupMenuItem::new(tr(label)).on_click(move|_,w,cx|{
@@ -393,6 +394,50 @@ impl Capture {
             menu
         })
     }
+    fn resize_filter(&mut self, delta: f32, w: &Window, cx: &mut Context<Self>) {
+        let bounds = self.filter_scroll.bounds();
+        let available = w.viewport_size().height - bounds.top() - px(140.);
+        let max = (bounds.size.height + self.filter_scroll.max_offset().y).min(available);
+        self.filter_height =
+            Some(f32::from(bounds.size.height + px(delta)).clamp(56., f32::from(max).max(56.)));
+        cx.notify()
+    }
+    pub(super) fn filter_divider(&self, c: Colors, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id("filter-resize")
+            .h(px(8.))
+            .flex_none()
+            .focusable()
+            .cursor(CursorStyle::ResizeUpDown)
+            .bg(c.chrome)
+            .hover(move |s| s.bg(c.selected))
+            .focus_visible(move |s| s.border_1().border_color(c.focus))
+            .tooltip(|w, cx| Tooltip::new(tr("拖动或用上下方向键调整高度")).build(w, cx))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().absolute().w_full().h(px(1.)).bg(c.line))
+            .child(div().w(px(24.)).h(px(2.)).bg(c.muted))
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                let delta = match e.keystroke.key.as_str() {
+                    "up" => -12.,
+                    "down" => 12.,
+                    _ => return,
+                };
+                v.resize_filter(delta, w, cx);
+                cx.stop_propagation()
+            }))
+            .on_drag(ResizeFilter(cx.entity_id()), |_, _, _, cx| {
+                cx.new(|_| crate::chrome::Empty)
+            })
+            .on_drag_move::<ResizeFilter>(cx.listener(
+                |v, e: &DragMoveEvent<ResizeFilter>, w, cx| {
+                    if e.drag(cx).0 == cx.entity_id() {
+                        v.resize_filter((e.event.position.y - e.bounds.center().y).into(), w, cx)
+                    }
+                },
+            ))
+    }
     pub(super) fn advanced_panel(
         &mut self,
         c: Colors,
@@ -402,12 +447,15 @@ impl Capture {
         let panel = div()
             .id("filter")
             .w_full()
-            .max_h(px(self.filter_height.unwrap_or(220.)))
-            .flex_none()
+            .max_h(px(self.filter_height.unwrap_or(
+                (f32::from(w.viewport_size().height) * 0.35).min(240.) - 8.,
+            )))
+            .min_h(px(56.))
+            .track_scroll(&self.filter_scroll)
             .overflow_y_scroll()
             .bg(c.side)
             .px(px(10.))
-            .py(px(4.));
+            .py(px(7.));
         let mut group = self.conditions().clone();
         if group.items.is_empty() {
             group.items.push(Condition::default());
@@ -501,7 +549,7 @@ impl Capture {
             .flex()
             .items_center()
             .gap(px(5.))
-            .h(px(34.))
+            .h(px(26.))
             .flex_none()
             .when(nested, |row| {
                 row.child(
@@ -521,7 +569,7 @@ impl Capture {
             })
             .child(
                 div()
-                    .w(px(if ENGLISH.get() { 160. } else { 124. }))
+                    .w(px(if ENGLISH.get() { 164. } else { 136. }))
                     .child(mode),
             )
             .child(add)
@@ -548,6 +596,7 @@ impl Capture {
         let mut parent = div()
             .flex()
             .flex_col()
+            .gap(px(4.))
             .flex_none()
             .when(nested, |row| {
                 row.pl(px(12.)).border_l_1().border_color(c.line)
@@ -622,7 +671,7 @@ impl Capture {
             let field = item.field;
             let fields = Button::new("field")
                 .small()
-                .min_w(px(98.))
+                .min_w(px(112.))
                 .h(px(26.))
                 .dropdown_caret(true)
                 .label(tr(field.label()))
@@ -654,7 +703,7 @@ impl Capture {
             let view = cx.weak_entity();
             let operators = Button::new("op")
                 .small()
-                .min_w(px(112.))
+                .min_w(px(132.))
                 .h(px(26.))
                 .dropdown_caret(true)
                 .label(tr(item.operator.label()))
@@ -716,7 +765,7 @@ impl Capture {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&input).small().min_h(px(29.))),
+                    .child(Input::new(&input).bg(c.surface).small().min_h(px(29.))),
             );
             if !field.choices().is_empty() {
                 let current = item
@@ -767,11 +816,11 @@ impl Capture {
             let row = div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(5.))
                 .flex_wrap()
-                .min_h(px(34.))
+                .min_h(px(29.))
                 .ml(px(4.))
-                .pl(px(8.))
+                .pl(px(12.))
                 .border_l_1()
                 .border_color(c.line)
                 .flex_none()

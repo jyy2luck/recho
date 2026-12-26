@@ -166,10 +166,11 @@ impl Library {
                 )
         });
         let view = cx.weak_entity();
-        window.open_alert_dialog(cx,move|alert,_,_|{
+        window.open_alert_dialog(cx,move|alert,w,_|{
+            let c=Colors::new(w);
             let title=if id.is_some(){"编辑书签"}else{"新建文件夹"};
-            let body=div().flex().flex_col().gap(px(8.)).child(tr("名称")).child(Input::new(&name))
-                .when(id.is_some(),|el|el.child(tr("文件夹")).child(Input::new(&folder)));
+            let body=div().flex().flex_col().gap(px(8.)).child(tr("名称")).child(Input::new(&name).bg(c.surface))
+                .when(id.is_some(),|el|el.child(tr("文件夹")).child(Input::new(&folder).bg(c.surface)));
             let (view,name,folder,id)=(view.clone(),name.clone(),folder.clone(),id.clone());
             alert.centered().confirm().width(px(480.)).title(tr(title)).description(body)
               .cancel_text(tr("取消")).ok_text(tr("保存")).on_ok(move|_,window,cx|{
@@ -236,21 +237,23 @@ impl Library {
             if key == "remove" {
                 menu = menu.separator();
             }
-            menu = menu.item(PopupMenuItem::new(tr(title)).disabled(disabled).on_click(
-                move |_, w, cx| {
-                    let _ = view.update(cx, |s, cx| {
-                        let msg = json!({"type":key,"id":item["id"],"compare":compare});
-                        match key {
-                            "edit" => s.edit(Some(&item), w, cx),
-                            "remove" => {
-                                s.remove(title, text(&item["name"]).to_string(), msg, w, cx)
+            menu = menu
+                .min_w(px(180.))
+                .item(
+                    menu_item(tr(title), disabled, None).on_click(move |_, w, cx| {
+                        let _ = view.update(cx, |s, cx| {
+                            let msg = json!({"type":key,"id":item["id"],"compare":compare});
+                            match key {
+                                "edit" => s.edit(Some(&item), w, cx),
+                                "remove" => {
+                                    s.remove(title, text(&item["name"]).to_string(), msg, w, cx)
+                                }
+                                "replay" => s.action(msg, Pending::Replay, cx),
+                                _ => s.action(msg, Pending::Action, cx),
                             }
-                            "replay" => s.action(msg, Pending::Replay, cx),
-                            _ => s.action(msg, Pending::Action, cx),
-                        }
-                    });
-                },
-            ));
+                        });
+                    }),
+                );
         }
         menu
     }
@@ -277,7 +280,7 @@ impl Library {
             .px(px(8.))
             .min_h(px(36.))
             .when(selected, |el| el.bg(c.selected))
-            .when(!selected, |el| el.hover(move |s| s.bg(c.chrome)));
+            .when(!selected, |el| el.hover(move |s| s.bg(c.hover)));
         if compare {
             let id = id.clone();
             row = row.child(
@@ -384,7 +387,7 @@ impl Library {
         if out["partial"] == true {
             pane = pane.child(
                 strip(c)
-                    .text_color(c.bad)
+                    .text_color(c.warning)
                     .child(tr("包含不完整正文，仅显示已保存内容。")),
             );
         }

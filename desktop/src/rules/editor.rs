@@ -44,6 +44,28 @@ impl Document {
             _ => text(&self.entry["kind"]),
         }
     }
+
+    fn color_link(&self, c: Colors, cx: &mut App) {
+        if let Some((range, _)) = &self.hover {
+            self.link.set(
+                vec![TextDecoration::new(
+                    range.clone(),
+                    HighlightStyle {
+                        color: Some(c.key),
+                        underline: Some(UnderlineStyle {
+                            color: Some(c.key),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
+                        ..Default::default()
+                    },
+                )],
+                cx,
+            );
+        } else {
+            self.link.clear(cx);
+        }
+    }
 }
 
 pub(super) fn identity(part: &str, entry: &Value) -> String {
@@ -217,13 +239,25 @@ pub(crate) fn format_json(value: &str, pretty: bool) -> Result<String, serde_jso
 }
 
 impl Rules {
-    pub(super) fn update_palette(&self, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn update_palette(&mut self, w: &Window, cx: &mut Context<Self>) {
         let c = Colors::new(w);
         for doc in &self.docs {
             doc.syntax.set(
                 highlight::syntax(&doc.body.read(cx).value(), doc.language(), c),
                 cx,
             );
+            if doc.hover.is_some() {
+                doc.color_link(c, cx);
+            }
+        }
+        if let Some(compare) = &self.compare
+            && let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active)
+        {
+            compare.syntax.set(
+                highlight::syntax(&compare.before.read(cx).value(), doc.language(), c),
+                cx,
+            );
+            self.send_diff();
         }
     }
     pub(super) fn stored(&self, part: &str) -> &[Value] {
@@ -685,12 +719,28 @@ impl Rules {
         });
     }
 
-    fn apply_template(&mut self) {
-        let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) else {
+    pub(super) fn apply_template(&mut self, template: Option<&str>) {
+        let entry = if let Some(id) = template {
+            self.stored_entry("templates", id)
+        } else if let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) {
+            &doc.entry
+        } else {
             return;
         };
-        let names: Vec<_> = self.docs.iter().map(|doc| &doc.entry["name"]).collect();
-        self.request(json!({"type":"use_script_template","name":doc.entry["name"],"content":doc.entry["content"],"reserved":names}),|r,data,w,cx|{
+        if entry.is_null() {
+            return;
+        }
+        let names = self.workspace["drafts"]
+            .as_object()
+            .into_iter()
+            .flat_map(|drafts| drafts.values())
+            .filter(|d| {
+                matches!(text(&d["part"]), "files" | "values")
+                    && text(&d["entry"]["group"]).is_empty()
+            })
+            .map(|d| &d["entry"]["name"])
+            .collect::<Vec<_>>();
+        self.request(json!({"type":"use_script_template","name":entry["name"],"content":entry["content"],"reserved":names}),|r,data,w,cx|{
             r.new_entry("files",data["file"].clone(),data["script"].clone(),w,cx);
         });
     }
@@ -757,18 +807,26 @@ impl Rules {
         let stored = self.stored_entry(doc.part, &doc.key);
         let conflict = !doc.previous.is_null() && stored != &doc.previous;
         let mut tools = controls(c)
+            .pt(px(8.))
             .gap(px(4.))
             .justify_end()
-            .child(button(cx, "撤销", |r, w, cx| {
-                r.edit_action(Box::new(Undo), w, cx)
-            }))
-            .child(button(cx, "重做", |r, w, cx| {
-                r.edit_action(Box::new(Redo), w, cx)
-            }))
+            .child(
+                button(cx, "撤销", |r, w, cx| {
+                    r.edit_action(Box::new(Undo), w, cx)
+                })
+                .px(px(6.)),
+            )
+            .child(
+                button(cx, "重做", |r, w, cx| {
+                    r.edit_action(Box::new(Redo), w, cx)
+                })
+                .px(px(6.)),
+            )
             .child(
                 button(cx, "放弃修改", |r, _, _| {
                     r.confirm = Some(Confirm::Discard)
                 })
+                .px(px(5.))
                 .disabled(locked || !self.unsaved(doc)),
             )
             .child(
@@ -781,17 +839,20 @@ impl Rules {
                     },
                     |r, _, cx| r.save_doc(false, cx),
                 )
+                .px(px(6.))
                 .disabled(locked || !self.unsaved(doc) || (conflict && self.compare.is_none())),
             );
         match doc.part {
             "files" => {
                 tools = tools
-                    .child(self.templates_menu(cx))
+                    .child(self.templates_menu(doc.part, cx))
                     .child(self.rule_menu(cx))
             }
             "templates" => {
                 tools = tools
-                    .child(button(cx, "使用模板", |r, _, _| r.apply_template()).disabled(locked))
+                    .child(
+                        button(cx, "使用模板", |r, _, _| r.apply_template(None)).disabled(locked),
+                    )
                     .when(builtin, |row| {
                         row.child(button(cx, "创建副本", |r, w, cx| {
                             if let Some(doc) = r.docs.iter().find(|doc| doc.key == r.active) {
@@ -810,7 +871,7 @@ impl Rules {
             tools = controls(c)
                 .gap(px(4.))
                 .justify_end()
-                .child(self.templates_menu(cx))
+                .child(self.templates_menu(doc.part, cx))
                 .child(self.rule_menu(cx))
         }
         if doc.legacy() {
@@ -845,8 +906,18 @@ impl Rules {
             } else if doc.part == "templates" {
                 root = root.child(
                     controls(c)
-                        .child(Input::new(&doc.group).aria_label(tr("存放路径")).small())
-                        .child(Input::new(&doc.name).aria_label(tr("名称")).small()),
+                        .child(
+                            Input::new(&doc.group)
+                                .bg(c.surface)
+                                .aria_label(tr("存放路径"))
+                                .small(),
+                        )
+                        .child(
+                            Input::new(&doc.name)
+                                .bg(c.surface)
+                                .aria_label(tr("名称"))
+                                .small(),
+                        ),
                 );
             } else {
                 root = root.child(controls(c).h(px(36.)).child(path));
@@ -915,7 +986,8 @@ impl Rules {
                                 .child(text(&doc.entry["name"]).to_owned()),
                         )
                         .child(
-                            button(cx, "使用模板", |r, _, _| r.apply_template()).disabled(locked),
+                            button(cx, "使用模板", |r, _, _| r.apply_template(None))
+                                .disabled(locked),
                         ),
                 )
                 .child(div().px(px(12.)).child(tr("规则")))
@@ -961,6 +1033,7 @@ impl Rules {
                 controls(c).child(tr("规则")).child(
                     div().flex_1().child(
                         Input::new(&doc.line)
+                            .bg(c.surface)
                             .aria_label(tr("规则"))
                             .readonly(builtin || doc.legacy())
                             .small(),
@@ -1191,27 +1264,8 @@ impl Rules {
         if next == doc.hover {
             return;
         }
-        if let Some((range, _)) = &next {
-            let color = Colors::new(w).key;
-            doc.link.set(
-                vec![TextDecoration::new(
-                    range.clone(),
-                    HighlightStyle {
-                        color: Some(color),
-                        underline: Some(UnderlineStyle {
-                            color: Some(color),
-                            thickness: px(1.),
-                            wavy: false,
-                        }),
-                        ..Default::default()
-                    },
-                )],
-                cx,
-            );
-        } else {
-            doc.link.clear(cx);
-        }
         doc.hover = next;
+        doc.color_link(Colors::new(w), cx);
         cx.notify();
     }
 
@@ -1284,13 +1338,14 @@ impl Rules {
         for &(label, snippet) in controls {
             if !snippet.is_empty() {
                 toolbar = toolbar.child(
-                    button(cx, label, move |r, w, cx| r.insert(snippet, w, cx)).tooltip(
-                        if snippet.starts_with("after") {
+                    button(cx, label, move |r, w, cx| r.insert(snippet, w, cx))
+                        .px(px(4.))
+                        .h(px(25.))
+                        .tooltip(if snippet.starts_with("after") {
                             tr("仅修改抓包展示内容，不影响实际通信")
                         } else {
                             snippet
-                        },
-                    ),
+                        }),
                 );
                 continue;
             }
@@ -1298,12 +1353,15 @@ impl Rules {
             toolbar = toolbar.child(
                 Button::new(label)
                     .small()
+                    .px(px(4.))
+                    .h(px(25.))
                     .label(format!("{} ▾", tr(label)))
-                    .dropdown_menu(move |mut menu, w, cx| {
+                    .dropdown_menu(move |menu, w, cx| {
+                        let mut menu = menu.min_w(px(180.));
                         let weak = view.clone();
                         let item = move |label: &'static str, text: String| {
                             let weak = weak.clone();
-                            PopupMenuItem::new(tr(label)).on_click(move |_, w, cx| {
+                            menu_item(tr(label), false, None).on_click(move |_, w, cx| {
                                 let _ = weak.update(cx, |r, cx| {
                                     r.insert(&text, w, cx);
                                     cx.notify();

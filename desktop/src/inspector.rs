@@ -3,13 +3,16 @@ use gpui_kit::{
     component::{
         Sizable,
         button::{Button, ButtonVariants},
-        input::{Editor, EditorState, Input, InputEvent, InputState},
+        input::{
+            Editor, EditorState, Input, InputEvent, InputState, TextDecoration,
+            TextDecorationCollection,
+        },
         scroll::ScrollableElement,
     },
     prelude::FluentBuilder,
     *,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
 #[derive(Clone, Copy, PartialEq, Default)]
 enum View {
@@ -23,6 +26,7 @@ enum View {
 #[derive(Default)]
 pub struct Inspector {
     pub response: bool,
+    pub hex: bool,
     pub url: String,
     pub headers: String,
     pub body: String,
@@ -30,6 +34,7 @@ pub struct Inspector {
     view: View,
     valid_json: bool,
     editor: Option<Entity<EditorState>>,
+    editor_colors: Option<([Hsla; 4], TextDecorationCollection)>,
     lines: Vec<Line>,
     visible: Vec<usize>,
     collapsed: HashSet<usize>,
@@ -38,6 +43,9 @@ pub struct Inspector {
     matches: Vec<usize>,
     current: usize,
 }
+
+pub struct BodyAction(pub &'static str);
+impl EventEmitter<BodyAction> for Inspector {}
 
 impl Inspector {
     pub fn load(&mut self, headers: String, bytes: Vec<u8>, notice: String) {
@@ -52,6 +60,7 @@ impl Inspector {
         self.scroll = UniformListScrollHandle::new();
         self.collapsed.clear();
         self.editor = None;
+        self.editor_colors = None;
         self.lines = vec![];
         self.visible = vec![];
         self.find = None;
@@ -143,6 +152,17 @@ impl Inspector {
         } else {
             ""
         };
+        let text = if branch {
+            format!("{}{summary}", &value[..value.len() - 1])
+        } else {
+            value.to_string()
+        };
+        let highlights = line
+            .highlights(&self.body, json_colors(c))
+            .map(|(range, style)| {
+                let start = line.start as usize;
+                (range.start - start..range.end - start, style)
+            });
         div()
             .id(("json-line", i))
             .h(px(26.))
@@ -174,12 +194,7 @@ impl Inspector {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_color(if branch { c.key } else { c.text })
-                    .child(if branch {
-                        format!("{}{summary}", &value[..value.len() - 1])
-                    } else {
-                        value.to_string()
-                    }),
+                    .child(StyledText::new(text).with_highlights(highlights)),
             )
             .child(
                 Button::new(("copy-node", i))
@@ -208,6 +223,14 @@ struct Line {
     open: u8,
     depth: u16,
 }
+fn json_colors(c: Colors) -> [Hsla; 4] {
+    let literal = if c.surface.l < 0.5 {
+        0xc7b4f2
+    } else {
+        0x6542a4
+    };
+    [c.key, c.ok, c.warning, rgb(literal).into()]
+}
 impl Line {
     fn text<'a>(&self, source: &'a str) -> &'a str {
         let end = if self.open == 0 {
@@ -216,6 +239,41 @@ impl Line {
             self.value + 1
         };
         &source[self.start as usize..end as usize]
+    }
+
+    fn highlights(
+        &self,
+        source: &str,
+        [key, string, number, literal]: [Hsla; 4],
+    ) -> impl Iterator<Item = (Range<usize>, HighlightStyle)> + use<> {
+        let start = self.start as usize;
+        let value = self.value as usize;
+        let style = |range, color| {
+            (
+                range,
+                HighlightStyle {
+                    color: Some(color),
+                    ..Default::default()
+                },
+            )
+        };
+        let key = (start < value).then(|| {
+            let key_end = source[start..value]
+                .trim_end()
+                .trim_end_matches(':')
+                .trim_end()
+                .len();
+            style(start..start + key_end, key)
+        });
+        let value = (self.open == 0).then(|| {
+            let color = match source.as_bytes()[value] {
+                b'"' => string,
+                b't' | b'f' | b'n' => literal,
+                _ => number,
+            };
+            style(value..self.end as usize, color)
+        });
+        [key, value].into_iter().flatten()
     }
 }
 fn tree(source: &str) -> Vec<Line> {
@@ -319,7 +377,12 @@ impl Render for Inspector {
                         cx.stop_propagation();
                     }
                 }));
-        let mut bar = strip(c).px(px(4.)).gap(px(4.)).h(px(30.)).bg(c.chrome);
+        let mut bar = strip(c)
+            .px(px(4.))
+            .pt(px(3.))
+            .gap(px(4.))
+            .h(px(30.))
+            .bg(c.chrome);
         let options = if self.response {
             [
                 (View::Json, "JSON"),
@@ -335,27 +398,54 @@ impl Render for Inspector {
         };
         for (view, title) in options {
             if view == View::Raw || self.valid_json {
-                bar = bar.child(tab(title, active == view, c).on_click(cx.listener(
-                    move |s, _, _, cx| {
-                        if s.active() != view {
-                            s.reset_body();
-                            s.view = view;
-                            cx.notify();
-                        }
-                    },
-                )));
+                bar = bar.child(
+                    tab(title, !self.hex && active == view, c).on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            if s.hex || s.active() != view {
+                                s.reset_body();
+                                s.view = view;
+                                if s.hex {
+                                    cx.emit(BodyAction("hex"));
+                                }
+                                cx.notify();
+                            }
+                        },
+                    )),
+                );
             }
         }
+        if self.response {
+            bar = bar.child(tab("Hex", self.hex, c).on_click(cx.listener(|s, _, _, cx| {
+                if !s.hex {
+                    cx.emit(BodyAction("hex"));
+                }
+            })));
+        }
+        bar = bar.child(div().flex_1());
         if !self.body.is_empty() {
             bar = bar.child(
                 Button::new("find-body")
                     .small()
+                    .w(px(26.))
                     .ghost()
                     .child(super::glyph("\u{e8b6}"))
                     .tooltip(tr("搜索正文"))
                     .accessibility_label(tr("搜索正文"))
                     .on_click(cx.listener(|s, _, w, cx| s.find(w, cx))),
             );
+            for (key, label, icon) in [("copy", "复制", "\u{e14d}"), ("save", "下载", "\u{e2c4}")]
+            {
+                bar = bar.child(
+                    Button::new(key)
+                        .small()
+                        .ghost()
+                        .size(px(26.))
+                        .child(super::glyph(icon))
+                        .tooltip(tr(label))
+                        .accessibility_label(tr(label))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(BodyAction(key)))),
+                );
+            }
         }
         panel = panel.child(bar);
         if !self.notice.is_empty() {
@@ -382,17 +472,46 @@ impl Render for Inspector {
                 };
                 cx.new(|cx| {
                     EditorState::new(w, cx)
-                        .line_number(true)
+                        .language(if active == View::Json { "json" } else { "text" })
+                        .searchable(true)
+                        .line_number(false)
+                        .active_line_only_when_focused(true)
                         .soft_wrap(active == View::Json)
                         .default_value(value)
                 })
             });
+            let colors = json_colors(c);
+            if active == View::Json
+                && self
+                    .editor_colors
+                    .as_ref()
+                    .is_none_or(|(applied, _)| *applied != colors)
+            {
+                let value = editor.read(cx).value();
+                let decorations = tree(&value)
+                    .iter()
+                    .flat_map(|line| line.highlights(&value, colors))
+                    .map(|(range, style)| TextDecoration::new(range, style))
+                    .collect();
+                if let Some((applied, collection)) = &mut self.editor_colors {
+                    collection.set(decorations, cx);
+                    *applied = colors;
+                } else {
+                    let collection = editor.update(cx, |editor, cx| {
+                        editor.create_decorations_collection(decorations, cx)
+                    });
+                    self.editor_colors = Some((colors, collection));
+                }
+            }
             return panel
                 .child(
                     div().font_family(CODE).flex_1().min_h_0().child(
                         Editor::new(editor)
                             .readonly(true)
                             .bordered(false)
+                            .bg(c.surface)
+                            .px_0()
+                            .line_height(px(20.))
                             .h(relative(1.)),
                     ),
                 )
@@ -410,7 +529,7 @@ impl Render for Inspector {
             };
             panel = panel.child(
                 strip(c)
-                    .child(div().flex_1().child(Input::new(find)))
+                    .child(div().flex_1().child(Input::new(find).bg(c.surface)))
                     .child(count)
                     .children([(-1, "上一处"), (1, "下一处")].map(|(step, label)| {
                         Button::new(label)
@@ -481,5 +600,26 @@ mod tests {
         assert_eq!(inspector.body, text);
         assert!(inspector.active() == View::Raw);
         assert!(inspector.notice.is_empty());
+    }
+    #[test]
+    fn json_colors_keep_duplicate_key_and_value_ranges() {
+        let text = r#"{"响应" : [null, true, 123], "响应" : "引号\""}"#;
+        let palette = super::json_colors(super::Colors::palette("blue", true));
+        let actual = tree(text)
+            .iter()
+            .flat_map(|line| line.highlights(text, palette))
+            .map(|(range, style)| (&text[range], style.color.unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            [
+                (r#""响应""#, palette[0]),
+                ("null", palette[3]),
+                ("true", palette[3]),
+                ("123", palette[2]),
+                (r#""响应""#, palette[0]),
+                (r#""引号\"""#, palette[1]),
+            ]
+        );
     }
 }

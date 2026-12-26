@@ -14,6 +14,7 @@ pub struct Space {
     pub applications: BTreeSet<String>,
     #[serde(alias = "host", deserialize_with = "deserialize_selection")]
     pub hosts: BTreeSet<String>,
+    pub paths: BTreeMap<String, bool>,
     pub devices: BTreeSet<String>,
     pub protocol: String,
     pub version: String,

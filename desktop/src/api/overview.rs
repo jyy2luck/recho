@@ -111,7 +111,12 @@ impl Api {
                 .centered()
                 .width(px(600.))
                 .title(tr("从剪贴板导入"))
-                .child(Textarea::new(&input).w_full().h(px(150.)))
+                .child(
+                    Textarea::new(&input)
+                        .bg(Colors::new(w).surface)
+                        .w_full()
+                        .h(px(150.)),
+                )
                 .footer(
                     row()
                         .justify_end()

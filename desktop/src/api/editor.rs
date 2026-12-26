@@ -1,6 +1,25 @@
 use super::*;
 use crate::chrome::form_row;
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::component::{WindowExt, menu::DropdownMenu};
+
+fn authorization_range(body: &str) -> std::ops::Range<usize> {
+    let start = body.find('\n').map_or(0, |i| i + 1);
+    let mut pos = start;
+    for line in body[start..].split_inclusive('\n') {
+        let header = line.trim_end_matches(['\r', '\n']);
+        if header.is_empty() {
+            break;
+        }
+        if header
+            .split_once(':')
+            .is_some_and(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+        {
+            return pos..pos + header.len();
+        }
+        pos += line.len();
+    }
+    start..start
+}
 
 fn readable(value: &Value) -> String {
     if value.is_null() {
@@ -13,12 +32,46 @@ fn readable(value: &Value) -> String {
 }
 
 impl Api {
+    pub(crate) fn catalog_tab(&self) -> Option<crate::DocTab> {
+        Self::sheet_tab(self.sheet.as_ref()?)
+    }
+    fn sheet_tab(sheet: &Sheet) -> Option<crate::DocTab> {
+        let entry = &sheet.value["entry"];
+        let kind = match sheet.title {
+            "集合设置" => "collections",
+            "编辑环境" => "environments",
+            _ => return None,
+        };
+        let label = if !entry["id"].is_string() {
+            tr("新建环境")
+        } else {
+            text(&entry["name"])
+        };
+        Some(crate::DocTab {
+            label: label.to_owned(),
+            kind,
+            dirty: entry != &sheet.value["expected"]
+                && (!text(&entry["name"]).is_empty() || entry["id"].is_string()),
+            ..Default::default()
+        })
+    }
     pub(crate) fn current_tab(&self) -> crate::Page {
+        if let Some(tab) = self.sheet.as_ref().and_then(|s| s.tab) {
+            return crate::Page::Request(tab);
+        }
         self.requests
             .get(self.active)
             .map_or(crate::Page::Api, |r| crate::Page::Request(r.tab))
     }
     pub(crate) fn tab_item(&self, tab: u64) -> Option<crate::DocTab> {
+        if let Some(sheet) = self
+            .sheet
+            .as_ref()
+            .filter(|s| s.tab == Some(tab))
+            .or_else(|| self.catalog_documents.get(&tab))
+        {
+            return Self::sheet_tab(sheet);
+        }
         let r = self.requests.iter().find(|r| r.tab == tab)?;
         let name = text(&r.draft["name"]);
         let url = text(&r.draft["url"])
@@ -47,10 +100,25 @@ impl Api {
         })
     }
     pub(crate) fn tab_action(&mut self, tab: u64, close: bool, pin: bool, cx: &mut Context<Self>) {
+        if self.sheet.as_ref().is_some_and(|s| s.tab == Some(tab))
+            || self.catalog_documents.contains_key(&tab)
+        {
+            if close {
+                if self.sheet.as_ref().is_some_and(|s| s.tab == Some(tab)) {
+                    self.sheet = None;
+                }
+                self.catalog_documents.remove(&tab);
+            } else if let Some(sheet) = self.catalog_documents.remove(&tab) {
+                self.dismiss();
+                self.sheet = Some(sheet);
+            }
+            cx.notify();
+            return;
+        }
         let Some(i) = self.requests.iter().position(|r| r.tab == tab) else {
             return;
         };
-        if self.active != i {
+        if self.active != i || self.catalog_tab().is_some() {
             self.dismiss();
             self.active = i;
         }
@@ -67,10 +135,20 @@ impl Api {
         cx.notify();
     }
     pub(crate) fn pane(&mut self, tab: u64, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.sheet.as_ref().is_some_and(|s| s.tab == Some(tab)) {
+            return self.render(w, cx).into_any_element();
+        }
+        if let Some(sheet) = self.catalog_documents.remove(&tab) {
+            let prev = self.sheet.replace(sheet);
+            let pane = self.sheet_view(w, cx);
+            let sheet = std::mem::replace(&mut self.sheet, prev);
+            self.catalog_documents.insert(tab, sheet.unwrap());
+            return pane.into_any_element();
+        }
         let Some(i) = self.requests.iter().position(|r| r.tab == tab) else {
             return div().into_any_element();
         };
-        if i == self.active {
+        if i == self.active && self.catalog_tab().is_none() {
             return self.render(w, cx).into_any_element();
         }
         // An unfocused split keeps its own editor entities, without the focused pane's sheet.
@@ -82,28 +160,70 @@ impl Api {
         view.into_any_element()
     }
     fn request_bar(&mut self, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut bar = strip(c).h(px(38.)).border_b_0();
+        let mut bar = strip(c).h(px(29.)).border_b_0();
         if self.current().draft["kind"] == "http" {
+            const METHODS: [&str; 9] = [
+                "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE",
+            ];
             let weak = cx.weak_entity();
+            let selected = text(&self.current().draft["method"]).to_owned();
             bar = bar.child(
                 Button::new("method")
                     .small()
                     .w(px(85.))
                     .h(px(26.))
-                    .label(text(&self.current().draft["method"]).to_owned())
+                    .px(px(6.))
+                    .accessibility_label(tr("方法"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(selected.clone()),
+                    )
                     .child(crate::glyph("\u{e5c5}"))
                     .dropdown_menu(move |mut m, _, _| {
-                        for method in [
-                            "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE",
-                            "CONNECT",
-                        ] {
+                        m = m.min_w(px(124.));
+                        for method in METHODS.iter().copied().chain(
+                            (!METHODS.contains(&selected.as_str())).then_some(selected.as_str()),
+                        ) {
                             let v = weak.clone();
-                            m = m.item(PopupMenuItem::new(method).on_click(move |_, _, cx| {
-                                let _ =
-                                    v.update(cx, |this, cx| this.set("method", json!(method), cx));
-                            }));
+                            let method = method.to_owned();
+                            m = m.item(
+                                crate::chrome::icon_menu_item(
+                                    if method == selected {
+                                        "\u{e834}"
+                                    } else {
+                                        "\u{e835}"
+                                    },
+                                    method.clone(),
+                                    false,
+                                    None,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let _ = v.update(cx, |this, cx| {
+                                        this.set("method", json!(method), cx)
+                                    });
+                                }),
+                            );
                         }
-                        m
+                        let v = weak.clone();
+                        let selected = selected.clone();
+                        m.item(
+                            crate::chrome::check_menu_item("自定义", false, false).on_click(
+                                move |_, w, cx| {
+                                    let _ = v.update(cx, |this, cx| {
+                                        this.edit_name(
+                                            "自定义方法",
+                                            &selected,
+                                            json!({"type":"method"}),
+                                            w,
+                                            cx,
+                                        )
+                                    });
+                                },
+                            ),
+                        )
                     }),
             );
         }
@@ -111,13 +231,15 @@ impl Api {
             .child(
                 action(
                     if self.current().sending.is_some() {
-                        "取消"
+                        "取消发送"
                     } else {
                         "发送"
                     },
                     cx,
                     |this| this.dispatch("send"),
                 )
+                .h(px(26.))
+                .px(px(6.))
                 .primary(),
             )
     }
@@ -137,22 +259,37 @@ impl Api {
             .find(|(id, _)| id == &self.catalog["active"])
             .map_or(tr("无环境"), |(_, name)| name.as_str())
             .to_owned();
+        let active_env = self.catalog["active"].clone();
         let env = Button::new("env")
             .small()
+            .h(px(26.))
+            .px(px(5.))
             .dropdown_caret(true)
             .label(selected)
             .dropdown_menu(move |mut m, _, _| {
                 for (id, label) in &envs {
                     let v = weak.clone();
                     let id = id.clone();
-                    m = m.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
-                        let _ = v.update(cx, |this, _| {
-                            this.collection(
-                                json!({"type":"select_environment","id":id}),
-                                Pending::Refresh,
-                            )
-                        });
-                    }));
+                    m = m.item(
+                        crate::chrome::icon_menu_item(
+                            if id == active_env {
+                                "\u{e834}"
+                            } else {
+                                "\u{e835}"
+                            },
+                            label.clone(),
+                            false,
+                            None,
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = v.update(cx, |this, _| {
+                                this.collection(
+                                    json!({"type":"select_environment","id":id}),
+                                    Pending::Refresh,
+                                )
+                            });
+                        }),
+                    );
                 }
                 m
             });
@@ -162,31 +299,32 @@ impl Api {
             || request.connected
             || request.connecting
             || request.call.is_some();
-        let dirty = request.draft["unsavedChanges"] == true;
+        let dirty = request.draft != request.original;
         let empty = text(&request.draft["url"]).trim().is_empty();
         let no_export = request.draft["kind"] != "http" || empty;
         let downloadable = request.response["downloadable"] == true;
         let actions = Button::new("request-actions")
             .small()
-            .label(tr("请求操作"))
+            .label(tr("请求操作")).h(px(26.)).px(px(6.))
             .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.min_w(px(180.));
                 let mut titles = vec![];
                 if http {
-                    titles.extend(["下载","重置","清除","导入报文","导入 cURL","导出 cURL","生成代码","管理 Cookie",""]);
+                    titles.extend([("下载","\u{e2c4}"),("重置","\u{e5d5}"),("清除","\u{e16c}"),("导入报文","\u{e2c3}"),("导入 cURL","\u{e890}"),("导出 cURL","\u{e89e}"),("生成代码","\u{e86f}"),("管理 Cookie","\u{ea15}"),("","")]);
                 }
-                titles.extend(["复制请求 JSON","导入请求 JSON","另存 API","","关闭"]);
-                for title in titles {
+                titles.extend([("复制请求 JSON","\u{e14d}"),("导入请求 JSON","\u{e2c6}"),("另存 API","\u{e161}")]);
+                for (title,icon) in titles {
                     if title.is_empty() { menu = menu.separator(); continue; }
                     let disabled = match title {
                         "下载" => busy || !downloadable,
                         "重置" => busy || !dirty,
                         "导出 cURL" | "生成代码" => busy || no_export,
                         "管理 Cookie" => empty,
-                        "复制请求 JSON" | "关闭" => false,
+                        "复制请求 JSON" => false,
                         _ => busy,
                     };
                     let v = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(tr(title)).disabled(disabled).on_click(move |_, _, cx| {
+                    menu = menu.item(crate::chrome::icon_menu_item(icon,tr(title),disabled,None).on_click(move |_, _, cx| {
                         let _ = v.update(cx, |this, cx| {
                             match title {
                                 "另存 API" => this.save(true),
@@ -201,13 +339,6 @@ impl Api {
                                 "复制请求 JSON" => cx.write_to_clipboard(ClipboardItem::new_string(pretty(&this.current().draft))),
                                 "导出 cURL" => this.workspace(json!({"type":"copy_curl","draft":this.current().draft}),Pending::Copy),
                                 "生成代码" => this.workspace(json!({"type":"request_code_formats"}),Pending::CodeFormats),
-                                "关闭" => {
-                                    if this.current().draft["unsavedChanges"] == true || this.current().private {
-                                        this.show("关闭请求", json!({}));
-                                    } else {
-                                        this.close();
-                                    }
-                                }
                                 _ => {}
                             }
                             cx.notify();
@@ -216,41 +347,48 @@ impl Api {
                 }
                 menu
             });
-        let name = self.field("name", "名称", 1, w, cx);
+        let name = self.field("name", "请求名称", 1, w, cx);
         strip(c)
+            .h_auto()
+            .min_h(px(29.))
+            .flex_wrap()
+            .mt(px(8.))
+            .mb(px(8.))
             .border_b_0()
             .child(if http {
-                name
+                name.min_w(px(120.))
             } else {
                 div().w(px(205.)).child(name)
             })
             .when(http, |el| {
+                let view = cx.weak_entity();
                 el.child(
                     Button::new("request-history")
                         .small()
                         .ghost()
                         .tooltip(tr("请求记录"))
                         .child(crate::glyph("\u{e889}"))
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.edit().result = "历史";
-                            cx.notify()
-                        })),
+                        .size(px(26.))
+                        .accessibility_label(tr("请求记录"))
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, w, cx| {
+                            Self::history_list(menu, w, cx, &view)
+                        }),
                 )
             })
-            .child(tr("环境"))
+            .child(div().ml(px(-1.)).mr(px(-2.)).child(tr("环境")))
             .child(env)
-            .when(http, |el| {
-                el.child(action("请求变量", cx, |this| {
-                    this.workspace(
-                        json!({"type":"inspect_variables","draft":this.current().draft}),
-                        Pending::Variables,
-                    )
-                }))
-            })
-            .child(button("env-manager", "管理环境", cx, |_, _, cx| {
-                cx.emit(Navigate("environments", Value::Null))
-            }))
-            .child(action("保存", cx, |this| this.save(false)))
+            .child(
+                button("env-manager", "管理环境", cx, |_, _, cx| {
+                    cx.emit(Navigate("environments", Value::Null))
+                })
+                .h(px(26.))
+                .px(px(6.)),
+            )
+            .child(
+                button("save-request", "保存", cx, Self::save_active)
+                    .h(px(26.))
+                    .px(px(6.)),
+            )
             .child(actions)
     }
 
@@ -422,11 +560,14 @@ impl Api {
         };
         let selected = self.current().panel;
         let tabs = strip(c)
-            .h(px(30.))
+            .h(px(29.))
+            .border_b_0()
             .pt(px(3.))
             .bg(c.chrome)
             .px(px(4.))
             .gap(px(4.))
+            .id("api-request-tabs")
+            .overflow_x_scroll()
             .children(panels.iter().map(|&title| {
                 let count = match title {
                     "参数" => text(&self.current().draft["url"])
@@ -453,6 +594,8 @@ impl Api {
                     selected == title,
                     c,
                 )
+                .px(px(7.))
+                .flex_none()
                 .when(count > 0, |e| e.child(format!(" ({count})")))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit().panel = title;
@@ -460,24 +603,67 @@ impl Api {
                 }))
             }));
         let editor = match selected {
-            "文档" => stack().h_full()
-                .child(row().flex_wrap()
-                    .child("Markdown")
-                    .child(action("预览 Markdown",cx,|this|this.show("预览 Markdown",this.data()["description"].clone())))
-                    .child(button("copy-document","复制 Markdown",cx,|this,_,cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text(&this.data()["description"]).to_owned()));
-                    }))
-                    .child(action("下载 Markdown",cx,|this|this.workspace(json!({"type":"save_documentation","source":text(&this.data()["description"])}),Pending::Ack))))
-                .child(self.field("description","使用 Markdown 编写 API 文档",16,w,cx)),
+            "文档" => {
+                let empty = text(&self.data()["description"]).is_empty();
+                let source = self.field("description", "使用 Markdown 编写 API 文档", 16, w, cx);
+                let tools = [
+                    ("搜索文档", "\u{e8b6}"),
+                    ("自动换行", "\u{e25b}"),
+                    ("预览 Markdown", "\u{e8f4}"),
+                    ("Markdown 帮助", "\u{e887}"),
+                    ("复制 Markdown", "\u{e14d}"),
+                    ("下载 Markdown", "\u{e2c4}"),
+                ];
+                stack().h_full().child(row().flex_wrap().child(div().flex_1().text_color(c.muted).child("Markdown"))
+                    .children(tools.map(|(title,icon)|{
+                        Button::new(title).small().ghost().size(px(26.)).tooltip(tr(title)).accessibility_label(tr(title))
+                        .child(crate::glyph(icon))
+                        .disabled(empty && matches!(title,"预览 Markdown"|"复制 Markdown"|"下载 Markdown"))
+                        .when(title=="自动换行"&&!self.current().document_no_wrap,|b|b.bg(c.selected))
+                        .on_click(cx.listener(move|this,_,w,cx|{
+                            match title {
+                                "搜索文档" | "自动换行" => {
+                                    if title=="自动换行" {this.edit().document_no_wrap^=true;}
+                                    let wrap=!this.current().document_no_wrap;
+                                    if let Some(Field::Code(state))=this.fields().get("description") {
+                                        state.update(cx,|s,cx|if title=="自动换行" {s.set_soft_wrap(wrap,w,cx)}else{s.focus(w,cx);s.open_search(false,cx);})
+                                    }
+                                }
+                                "预览 Markdown"=>this.show("预览 Markdown",this.data()["description"].clone()),
+                                "Markdown 帮助"=>{w.open_dialog(cx,|d,w,cx|crate::chrome::workspace_dialog(d,"Markdown 帮助",w,cx)
+                                    .child(stack().p(px(16.)).child(tr("用 # 写标题，用 - 写列表，用 **粗体** 强调文字。")).child(tr("在代码上下各放一行三个反引号即可插入代码块。"))));},
+                                "复制 Markdown"=>cx.write_to_clipboard(ClipboardItem::new_string(text(&this.data()["description"]).to_owned())),
+                                _=>this.workspace(json!({"type":"save_documentation","source":text(&this.data()["description"])}),Pending::Ack),
+                            }
+                            cx.notify();
+                        }))
+                    }))).child(source)
+            }
             "参数" => self.pairs("queryFields", false, w, cx),
-            "请求头" => self.pairs("headerFields",false,w,cx),
+            "请求头" => self.pairs("headerFields", false, w, cx),
             "元数据" => stack().child(self.field("headers", "名称: 值", 9, w, cx)),
+            "授权" if kind == "rawHTTP" => stack().child(row().child(button(
+                "edit-authorization",
+                "编辑 Authorization 请求头",
+                cx,
+                |this, w, cx| {
+                    let range = authorization_range(text(&this.data()["body"]));
+                    this.edit().panel = "正文";
+                    if let Some(Field::Code(state)) = this.fields().get("body") {
+                        state.update(cx, |s, cx| {
+                            s.focus(w, cx);
+                            s.set_selected_range(range, cx);
+                        });
+                    }
+                },
+            ))),
             "授权" => self.auth("", w, cx),
             "脚本" => self.scripts(c, w, cx),
             "设置" => self.options(&kind, c, w, cx),
-            "正文" if kind == "rawHTTP" => {
-                stack().h_full().child(tr("HTTP/1.1 报文")).child(self.field("body", "HTTP 报文", 10, w, cx))
-            }
+            "正文" if kind == "rawHTTP" => stack()
+                .h_full()
+                .child(tr("HTTP/1.1 报文"))
+                .child(self.field("body", "HTTP 报文", 10, w, cx)),
             _ => self.body(c, w, cx),
         };
         column().child(tabs).child(
@@ -486,8 +672,7 @@ impl Api {
                 .min_h_0()
                 .flex_1()
                 .overflow_y_scroll()
-                .p(px(12.))
-                .when(matches!(selected, "参数" | "请求头"), |e| e.p(px(8.)))
+                .p(px(8.))
                 .child(editor),
         )
     }
@@ -646,7 +831,14 @@ impl Api {
     }
 
     fn options(&mut self, kind: &str, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut panel = stack().child(self.check("verifyTLS", "校验 TLS 证书", true, cx));
+        let mut panel = stack()
+            .child(self.check("verifyTLS", "校验 TLS 证书", true, cx))
+            .child(row().child(action("请求变量", cx, |this| {
+                this.workspace(
+                    json!({"type":"inspect_variables","draft":this.current().draft}),
+                    Pending::Variables,
+                )
+            })));
         if kind == "rawHTTP" {
             return panel
                 .child(self.check("autoSaveHistory", "自动存储到历史", true, cx))
@@ -702,20 +894,36 @@ impl Api {
             )
     }
 
-    fn result_view(&self, c: Colors, cx: &Context<Self>) -> Div {
+    fn result_view(&mut self, c: Colors, cx: &mut Context<Self>) -> Div {
+        let r = self.edit();
+        if r.result == "响应体" && r.response.is_object() && r.inspector.is_none() {
+            let mut inspector = crate::Inspector::default();
+            inspector.response = true;
+            inspector.url = text(&r.draft["url"]).to_owned();
+            let notice = if r.response["body_truncated"] == true || r.response["truncated"] == true
+            {
+                tr("仅显示预览")
+            } else {
+                ""
+            };
+            inspector.load(
+                String::new(),
+                text(&r.response["body"]).as_bytes().to_owned(),
+                notice.into(),
+            );
+            r.inspector = Some(cx.new(|_| inspector));
+        }
         let r = self.current();
         let response = &r.response;
         let protocol = matches!(text(&r.draft["kind"]), "grpc" | "websocket");
-        if !protocol
-            && response.is_null()
-            && r.error.is_empty()
-            && r.result != "历史"
-            && r.sending.is_none()
-        {
-            return column()
-                .p(px(8.))
-                .text_color(c.muted)
-                .child(tr("尚未收到响应"));
+        if !protocol && response.is_null() && r.error.is_empty() {
+            return column().py(px(8.)).px(px(4.)).text_color(c.muted).child(tr(
+                if r.sending.is_some() {
+                    "正在等待响应…"
+                } else {
+                    "尚未收到响应"
+                },
+            ));
         }
         let mut panel = strip(c).px(px(6.)).gap(px(4.));
         let mut content = stack().p(px(12.));
@@ -735,26 +943,36 @@ impl Api {
         } else {
             let status = response["status"].as_u64().unwrap_or_default();
             panel = panel
-                .children(
-                    ["响应头", "响应体", "请求", "性能", "测试", "日志", "历史"].map(|label| {
-                        tab(label, r.result == label, c).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.edit().result = label;
-                                cx.notify();
+                .h(px(30.))
+                .pt(px(3.))
+                .bg(c.chrome)
+                .px(px(4.))
+                .child(
+                    row()
+                        .id("api-response-tabs")
+                        .flex_1()
+                        .h_full()
+                        .overflow_x_scroll()
+                        .gap(px(4.))
+                        .children(["响应头", "响应体", "测试", "性能", "控制台", "请求"].map(
+                            |label| {
+                                tab(label, r.result == label, c)
+                                    .flex_none()
+                                    .px(px(7.))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.edit().result = label;
+                                        cx.notify();
+                                    }))
                             },
-                        ))
-                    }),
+                        )),
                 )
-                .child(div().flex_1())
                 .when(status != 0, |el| {
-                    el.child(
-                        div()
-                            .text_color(if status >= 400 { c.bad } else { c.ok })
-                            .child(format!(
-                                "{status}  {} ms",
-                                response["duration"].as_u64().unwrap_or(0)
-                            )),
-                    )
+                    el.child(div().text_color(c.muted).child(format!(
+                        "{}  {status}  {} ms  {}",
+                        text(&response["protocol"]),
+                        response["duration"].as_u64().unwrap_or(0),
+                        super::performance::size(response["body_bytes"].as_u64())
+                    )))
                 });
             if !r.error.is_empty() {
                 content = content.child(div().text_color(c.bad).child(r.error.clone()));
@@ -762,48 +980,7 @@ impl Api {
             if let Some(err) = response["error"].as_str() {
                 content = content.child(div().text_color(c.bad).child(err.to_owned()));
             }
-            if r.result == "历史" {
-                for (index, record) in r.history.iter().enumerate() {
-                    let req = &record["request"];
-                    let view = cx.weak_entity();
-                    content = content.child(
-                        row()
-                            .child(div().flex_1().truncate().child(format!(
-                                "{}   {}   {}",
-                                record["status"],
-                                text(&req["method"]),
-                                text(&req["url"])
-                            )))
-                            .child(
-                                button(("response", index), "查看", cx, move |this, _, _| {
-                                    let current = this.edit();
-                                    current.response = current.history[index].clone();
-                                    current.result = "响应体";
-                                    if index != 0 {
-                                        current.response["downloadable"] = json!(false);
-                                    }
-                                })
-                                .disabled(r.sending.is_some()),
-                            )
-                            .child(button(
-                                ("restore", index),
-                                "新建请求",
-                                cx,
-                                move |this, _, _| {
-                                    let source = this.current().history[index]["request"].clone();
-                                    let mut draft = this.client.draft("http");
-                                    for key in ["url", "method", "headers", "body"] {
-                                        draft[key] = source[key].clone();
-                                    }
-                                    draft["bodyIncomplete"] = json!(source["complete"] != true);
-                                    this.push(draft, this.current().private);
-                                },
-                            ))
-                            .id(("history-row", index))
-                            .context_menu(move |menu, _, _| Self::history_menu(menu, &view, index)),
-                    );
-                }
-            } else if r.result == "性能" && response.is_object() {
+            if r.result == "性能" && response.is_object() {
                 content = content.child(super::performance::performance(response, c, cx));
             } else if response.is_object() {
                 let value = match r.result {
@@ -815,7 +992,7 @@ impl Api {
                         text(&response["request"]["headers"]),
                         text(&response["request"]["body"])
                     ),
-                    "日志" => readable(&response["logs"]),
+                    "控制台" => readable(&response["logs"]),
                     "测试" => readable(&response["tests"]),
                     _ => text(&response["body"]).to_owned(),
                 };
@@ -825,23 +1002,39 @@ impl Api {
                 let copy = value.clone();
                 panel = panel
                     .child(
-                        button("copy-response", "复制", cx, move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                        })
-                        .ghost(),
+                        Button::new("copy-response")
+                            .small()
+                            .ghost()
+                            .size(px(26.))
+                            .tooltip(tr("复制"))
+                            .accessibility_label(tr("复制"))
+                            .child(crate::glyph("\u{e14d}"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                            }),
                     )
                     .when(response["downloadable"] == true, |el| {
-                        el.child(action("下载", cx, Self::download).ghost())
+                        el.child(
+                            Button::new("download-response")
+                                .small()
+                                .ghost()
+                                .size(px(26.))
+                                .tooltip(tr("下载"))
+                                .accessibility_label(tr("下载"))
+                                .child(crate::glyph("\u{e2c4}"))
+                                .on_click(cx.listener(|v, _, _, _| v.download())),
+                        )
                     });
-                let display = if r.result == "响应体" {
-                    serde_json::from_str::<Value>(&value)
-                        .map(|v| pretty(&v))
-                        .unwrap_or(value)
-                } else {
-                    value
-                };
-                content =
-                    content.child(div().font_family(CODE).line_height(px(20.)).child(display));
+                if r.result == "响应体"
+                    && r.error.is_empty()
+                    && !response["error"].is_string()
+                    && let Some(inspector) = &r.inspector
+                {
+                    return column()
+                        .child(panel)
+                        .child(div().flex_1().min_h_0().child(inspector.clone()));
+                }
+                content = content.child(div().font_family(CODE).line_height(px(20.)).child(value));
             } else if r.error.is_empty() {
                 content = content.child(div().text_color(c.muted).child(if r.sending.is_some() {
                     tr("发送中…")
@@ -894,14 +1087,34 @@ impl Api {
         main = main.child(self.request_bar(c, window, cx));
         let request = self.request_view(c, window, cx);
         let result = self.result_view(c, cx);
-        let stacked = crate::THEME.with_borrow(|t| t["request_layout"] == "stacked");
+        let narrow = self.current().narrow;
+        let tab = self.current().tab;
+        let view = cx.weak_entity();
+        let stacked = narrow || crate::THEME.with_borrow(|t| t["request_layout"] == "stacked");
         main.child(
             div()
                 .min_h_0()
                 .flex_1()
                 .mx(px(12.))
                 .mb(px(8.))
-                .mt(px(2.))
+                .mt(px(8.))
+                .on_children_prepainted(move |children, w, _| {
+                    let Some(bounds) = children.first() else {
+                        return;
+                    };
+                    let next = bounds.size.width < px(658.);
+                    if next != narrow {
+                        let view = view.clone();
+                        w.on_next_frame(move |_, cx| {
+                            let _ = view.update(cx, |api, cx| {
+                                if let Some(r) = api.requests.iter_mut().find(|r| r.tab == tab) {
+                                    r.narrow = next;
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    }
+                })
                 .border_1()
                 .border_color(c.line)
                 .rounded(px(6.))
@@ -951,7 +1164,12 @@ impl Render for Api {
         );
         main.on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
             let key = &event.keystroke;
-            if key.key == "escape" && this.sheet.is_some() {
+            if key.key == "s"
+                && (key.modifiers.control || key.modifiers.platform)
+                && let Some(meta) = this.catalog_tab()
+            {
+                this.save_entry(meta.kind);
+            } else if key.key == "escape" && this.sheet.is_some() && this.catalog_tab().is_none() {
                 this.dismiss();
             } else if this.sheet.is_none()
                 && !this.requests.is_empty()
@@ -983,5 +1201,40 @@ impl Render for Api {
         .text_size(px(13.))
         .text_color(c.text)
         .bg(c.surface)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn catalog_tab_tracks_unsaved_changes_independently() {
+        let saved = serde_json::json!({"id":"development","name":"Development","variables":[]});
+        let mut sheet = super::Sheet {
+            title: "编辑环境",
+            value: serde_json::json!({"entry":saved,"expected":saved}),
+            fields: Default::default(),
+            tab: Some(12),
+        };
+        let tab = super::Api::sheet_tab(&sheet).unwrap();
+        assert_eq!(tab.kind, "environments");
+        assert!(!tab.dirty);
+        sheet.value["entry"]["name"] = serde_json::json!("Staging");
+        let tab = super::Api::sheet_tab(&sheet).unwrap();
+        assert!(tab.dirty);
+        assert_eq!(tab.label, "Staging");
+    }
+
+    #[test]
+    fn raw_authorization_selection_stops_at_body() {
+        let raw =
+            "GET / HTTP/1.1\r\nX: 中文\r\naUthoriZation: Bearer demo\r\n\r\nAuthorization: body";
+        assert_eq!(
+            &raw[super::authorization_range(raw)],
+            "aUthoriZation: Bearer demo"
+        );
+        assert_eq!(
+            super::authorization_range("GET /\n\nAuthorization: body"),
+            6..6
+        );
     }
 }

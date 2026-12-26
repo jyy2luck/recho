@@ -57,7 +57,8 @@ pub(crate) fn btn(s: &'static str) -> Button {
     Button::new(s)
         .small()
         .label(tr(s))
-        .h(px(30.))
+        .px(px(7.))
+        .h(px(26.))
         .accessibility_label(tr(s))
 }
 fn copy(id: impl Into<ElementId>, value: String) -> Button {
@@ -227,12 +228,14 @@ impl Settings {
         self.error.clear();
         self.notice.clear();
         match page {
-            "settings" | "connection" | "about" => {
+            "settings" | "storage" | "connection" | "about" => {
                 self.client
                     .send(json!({"type":"history_storage","release":false}));
                 self.settings_scroll = ScrollHandle::new();
                 if page == "about" {
                     self.settings_scroll.scroll_to_bottom();
+                } else if page == "storage" {
+                    self.settings_scroll.scroll_to_top_of_item(3);
                 }
                 cx.notify();
                 return;
@@ -240,7 +243,14 @@ impl Settings {
             "port" if !self.isolated => {
                 self.set_port(self.status["port"].as_u64().unwrap_or_default(), window, cx)
             }
-            "mcp" | "tokens" => self.mcp.open(page, &self.client),
+            "mcp" | "tokens" => self.mcp.open(
+                if page == "mcp" && payload == "service" {
+                    "service"
+                } else {
+                    page
+                },
+                &self.client,
+            ),
             "certificate" => self.ca.open(
                 if self.ca.first {
                     "local"
@@ -271,7 +281,7 @@ impl Settings {
                         locked = s.port_pending;
                         (
                             "修改端口号",
-                            s.port_view(cx).when(!s.error.is_empty(), |el| {
+                            s.port_view(c, cx).when(!s.error.is_empty(), |el| {
                                 el.child(div().text_color(c.bad).child(s.error.clone()))
                             }),
                         )
@@ -446,6 +456,64 @@ impl Settings {
             cx.listener(move |this, _, window, cx| this.open(page, Value::Null, window, cx)),
         )
     }
+    fn proxy_enabled(&self) -> bool {
+        self.status["system_proxy"] == true || self.status["system_proxy_pending"] == true
+    }
+    fn proxy_disabled(&self, key: &str) -> bool {
+        self.isolated
+            || self.proxy_pending
+            || match key {
+                "system_proxy" => {
+                    !self.proxy_enabled()
+                        && (self.status["running"] != true
+                            || self.status["port"].as_u64().unwrap_or_default() == 0)
+                }
+                "restore" => !self.proxy_enabled(),
+                _ => {
+                    !self.status["proxy_preferences"].is_object()
+                        || (key == "socks" && self.status["socks_supported"] != true)
+                }
+            }
+    }
+    pub(super) fn proxy_item(&self, key: &'static str, title: &'static str) -> PopupMenuItem {
+        let key = key.strip_prefix("proxy_").unwrap_or(key);
+        let disabled = self.proxy_disabled(key);
+        if key == "restore" {
+            return menu_item(tr(title), disabled, None);
+        }
+        let checked = if key == "system_proxy" {
+            self.status["system_proxy"] == true
+        } else {
+            self.status["proxy_preferences"][key] == true
+        };
+        chrome::check_menu_item(title, checked, disabled)
+    }
+    pub(super) fn toggle_proxy(
+        &mut self,
+        key: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = key.strip_prefix("proxy_").unwrap_or(key);
+        if self.proxy_disabled(key) {
+            return;
+        }
+        if matches!(key, "system_proxy" | "restore") {
+            self.error.clear();
+            self.proxy_pending = true;
+            self.client.send(json!({"type":"system_proxy","enabled":key=="system_proxy" && !self.proxy_enabled()}));
+            cx.notify();
+            return;
+        }
+        let enable = self.status["proxy_preferences"][key] != true;
+        if key == "auto" && enable {
+            let view = cx.weak_entity();
+            confirm("随调试启动启用系统代理",tr("下次启动 recho 或恢复调试时，recho 会将选中的协议指向本机监听端口。暂停、退出或手动恢复时会恢复原设置。").into(),"启用",false,window,cx,
+                move |_,cx|{let _=view.update(cx,|s,cx|s.preference("auto",true,cx));});
+        } else {
+            self.preference(key, enable, cx)
+        }
+    }
     fn preference(&mut self, key: &str, value: bool, cx: &mut Context<Self>) {
         let mut prefs = self.status["proxy_preferences"].clone();
         if !prefs.is_object() || self.proxy_pending {
@@ -462,7 +530,7 @@ impl Settings {
         let s = &self.status;
         let ready = s["port"].as_u64().is_some_and(|v| v > 0);
         let address = format!("{}:{}", string(&s["host"]), s["port"]);
-        let enabled = s["system_proxy"] == true || s["system_proxy_pending"] == true;
+        let enabled = self.proxy_enabled();
         let mut prefs = row();
         let mut auto = row();
         for (key, title) in [
@@ -472,19 +540,17 @@ impl Settings {
             ("auto", "随调试启动启用系统代理"),
         ] {
             let active = s["proxy_preferences"][key] == true;
-            let disabled = self.isolated
-                || !s["proxy_preferences"].is_object()
-                || self.proxy_pending
-                || (key == "socks" && s["socks_supported"] != true);
-            let check=gpui_kit::component::checkbox::Checkbox::new(key).checked(active).label(tr(title)).disabled(disabled)
-                .when(key=="socks" && s["socks_supported"]!=true,|el|el.tooltip(tr("此平台的系统代理不支持 SOCKS5")))
-                .on_click(cx.listener(move|this,_,window,cx| {
-                    if key=="auto" && !active {
-                        let view=cx.weak_entity();
-                        confirm(title,tr("下次启动 recho 或恢复调试时，recho 会将选中的协议指向本机监听端口。暂停、退出或手动恢复时会恢复原设置。").into(),"启用",false,window,cx,
-                            move |_,cx|{let _=view.update(cx,|s,cx|s.preference("auto",true,cx));});
-                    } else { this.preference(key,!active,cx); }
-                }));
+            let disabled = self.proxy_disabled(key);
+            let check = gpui_kit::component::checkbox::Checkbox::new(key)
+                .checked(active)
+                .label(tr(title))
+                .disabled(disabled)
+                .when(key == "socks" && s["socks_supported"] != true, |el| {
+                    el.tooltip(tr("此平台的系统代理不支持 SOCKS5"))
+                })
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.toggle_proxy(key, window, cx)),
+                );
             if key == "auto" {
                 auto = auto.child(check);
             } else {
@@ -525,19 +591,10 @@ impl Settings {
                         } else {
                             "启用系统代理"
                         })
-                        .disabled(
-                            self.isolated
-                                || !ready
-                                || self.proxy_pending
-                                || !(enabled || s["running"] == true),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.error.clear();
-                            this.proxy_pending = true;
-                            this.client
-                                .send(json!({"type":"system_proxy","enabled":!enabled}));
-                            cx.notify();
-                        })),
+                        .disabled(self.proxy_disabled("system_proxy"))
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.toggle_proxy("system_proxy", w, cx)),
+                        ),
                     )
                     .child(if s["system_proxy"] == true {
                         tr("已启用")
@@ -578,7 +635,7 @@ impl Settings {
         self.port_pending = true;
         cx.notify();
     }
-    fn port_view(&self, cx: &Context<Self>) -> Div {
+    fn port_view(&self, c: Colors, cx: &Context<Self>) -> Div {
         let pending = self.port_pending;
         stack()
             .max_w(px(480.))
@@ -588,7 +645,7 @@ impl Settings {
                     .child(
                         div()
                             .w(px(120.))
-                            .child(Input::new(&self.port).disabled(pending)),
+                            .child(Input::new(&self.port).bg(c.surface).disabled(pending)),
                     )
                     .child(
                         btn("换一个可用端口")
@@ -638,7 +695,7 @@ impl Settings {
         }
         cx.notify();
     }
-    fn appearance(&self, cx: &Context<Self>) -> Div {
+    fn appearance(&self, c: Colors, dark: bool, cx: &Context<Self>) -> Div {
         let mut mode = row();
         for (name, text, icon) in [
             ("system", "跟随系统", "\u{e30c}"),
@@ -648,6 +705,7 @@ impl Settings {
             mode = mode.child(
                 Button::new(name)
                     .small()
+                    .ghost()
                     .w(px(32.))
                     .h(px(28.))
                     .selected(self.theme["appearance"] == name)
@@ -665,23 +723,34 @@ impl Settings {
             );
         }
         let mut palette = row();
-        for (name, text, color) in [
-            ("monochrome", "黑白", 0x363636),
-            ("green", "绿", 0x218562),
-            ("blue", "蓝", 0x2468d8),
-            ("purple", "紫色", 0x7854c6),
-            ("berry", "莓红", 0xb53d66),
-            ("orange", "橙", 0xd86b24),
+        for (name, text) in [
+            ("monochrome", "黑白"),
+            ("green", "绿"),
+            ("blue", "蓝"),
+            ("purple", "紫色"),
+            ("berry", "莓红"),
+            ("orange", "橙"),
         ] {
+            let swatch = div().size(px(14.)).rounded_full();
+            let swatch = if name == "monochrome" {
+                swatch.overflow_hidden().flex().children(
+                    [0x222222, 0xeeeeee].map(|color| div().flex_1().h_full().bg(rgb(color))),
+                )
+            } else {
+                swatch.bg(Colors::palette(name, dark).focus)
+            };
+            let selected = self.theme["color"] == name;
             palette = palette.child(
                 Button::new(name)
                     .small()
                     .h(px(30.))
                     .w(px(30.))
+                    .p_0()
                     .tooltip(tr(text))
                     .accessibility_label(tr(text))
-                    .selected(self.theme["color"] == name)
-                    .child(div().size(px(14.)).rounded_full().bg(rgb(color)))
+                    .selected(selected)
+                    .when(selected, |button| button.border_color(c.focus))
+                    .child(swatch)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_theme("color", name, cx))),
             );
         }
@@ -995,11 +1064,14 @@ impl Settings {
             .when(!notes.is_empty(), |el| el.child(notes.to_string()))
     }
 
-    fn settings(&self, c: Colors, cx: &Context<Self>) -> Div {
-        let mut panel = stack().gap(px(0.));
+    fn settings(&self, c: Colors, dark: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let mut panel = column()
+            .id("settings-page")
+            .overflow_y_scroll()
+            .track_scroll(&self.settings_scroll);
         for (name, body) in [
             ("连接与代理", self.connection(c, cx)),
-            ("主题", self.appearance(cx)),
+            ("主题", self.appearance(c, dark, cx)),
             (
                 "视图与交互",
                 stack()
@@ -1039,6 +1111,7 @@ impl Settings {
                 div()
                     .flex()
                     .flex_wrap()
+                    .flex_none()
                     .gap(px(24.))
                     .p(px(24.))
                     .border_b_1()
@@ -1064,15 +1137,7 @@ impl Render for Settings {
         column()
             .bg(c.surface)
             .text_color(c.text)
-            .child(
-                div()
-                    .id("settings-page")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.settings_scroll)
-                    .child(self.settings(c, cx)),
-            )
+            .child(self.settings(c, Colors::is_dark(window), cx))
             .when(
                 self.page != "port" && (!self.error.is_empty() || !self.notice.is_empty()),
                 |el| {

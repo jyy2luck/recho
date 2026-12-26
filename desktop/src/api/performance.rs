@@ -7,7 +7,7 @@ fn measured(timestamps: &[Option<i64>; 4], index: usize) -> Option<(i64, i64)> {
     let to = timestamps[index + 1]?;
     (from >= start && to >= from).then_some((from - start, to - from))
 }
-fn size(bytes: Option<u64>) -> String {
+pub(super) fn size(bytes: Option<u64>) -> String {
     match bytes {
         None => "—".to_owned(),
         Some(n) if n < 1024 => format!("{n} B"),
@@ -114,7 +114,7 @@ pub(super) fn performance(r: &Value, c: Colors, cx: &Context<Api>) -> Div {
                         .w(relative((duration as f32 / total).min(1.)))
                         .min_w(px(1.))
                         .rounded(px(4.))
-                        .bg(c.focus),
+                        .bg(c.key),
                 )
             });
         pane = pane.child(

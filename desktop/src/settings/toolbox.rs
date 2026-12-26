@@ -70,20 +70,25 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = Colors::new(w);
-        let mut content = stack().gap(px(10.)).px(px(8.));
+        let mut content = stack().gap_0().px(px(8.));
         for (index, &(title, items)) in GROUPS.iter().enumerate() {
             let folded = self.folded[index];
             let toggle = div()
                 .id(("tools-group", index))
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .h(px(26.))
+                .px(px(4.))
+                .gap(px(5.))
+                .h(px(25.))
                 .hover(move |s| s.bg(c.chrome))
                 .cursor_pointer()
                 .focusable()
-                .child(if folded { "▸" } else { "▾" })
-                .child(label(title))
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .child(if folded { "▶" } else { "▼" }),
+                )
+                .child(tr(title))
                 .on_click(cx.listener(move |s, _, w, cx| {
                     s.folded[index] = !folded;
                     cx.notify();
@@ -111,8 +116,10 @@ impl Settings {
                     .child(
                         stack()
                             .items_center()
+                            .text_size(px(13.))
+                            .line_height(px(17.))
                             .gap(px(4.))
-                            .child(glyph(icon))
+                            .child(glyph(icon).line_height(px(16.)))
                             .child(div().truncate().child(tr(title))),
                     )
                     .on_click(
@@ -127,14 +134,18 @@ impl Settings {
             .child(
                 row()
                     .px(px(8.))
-                    .h(px(40.))
+                    .pt(px(14.))
+                    .pb(px(6.))
                     .flex_none()
                     .child(label("工具箱").flex_1().text_size(px(14.)))
                     .child(
                         Button::new("close-tools")
                             .ghost()
                             .small()
-                            .label("×")
+                            .w(px(25.))
+                            .h(px(25.))
+                            .px_0()
+                            .child(glyph("\u{e5cd}"))
                             .tooltip(tr("收起工具箱"))
                             .accessibility_label(tr("收起工具箱"))
                             .on_click(cx.listener(|_, _, _, cx| {
@@ -544,10 +555,11 @@ impl Tool {
         }
         cx.notify();
     }
-    fn field(&self, title: &'static str) -> Div {
+    fn field(&self, c: Colors, title: &'static str) -> Div {
         form_row(
             title,
             Input::new(&self.fields[title])
+                .bg(c.surface)
                 .small()
                 .min_h(px(29.))
                 .aria_label(tr(title))
@@ -579,7 +591,7 @@ impl Tool {
             ),
         )
     }
-    fn crypto(&self, cx: &Context<Self>) -> Div {
+    fn crypto(&self, c: Colors, cx: &Context<Self>) -> Div {
         let aes = self.kind == "aes";
         let values: &'static [(&str, &str)] = if aes {
             &[
@@ -621,11 +633,11 @@ impl Tool {
             ))
             .when(aes, |el| el.child(self.operation(cx)))
             .when(self.kind != "hash", |el| {
-                el.child(self.field("密钥"))
+                el.child(self.field(c, "密钥"))
                     .child(self.encoding("密钥格式", 2, cx))
             })
             .when(aes && self.algo != "ecb", |el| {
-                el.child(self.field("IV / Nonce"))
+                el.child(self.field(c, "IV / Nonce"))
                     .child(self.encoding("IV / Nonce 格式", 3, cx))
             })
             .child(self.encoding("输入格式", 0, cx))
@@ -670,8 +682,8 @@ impl Render for Tool {
             ui = ui.child(self.operation(cx));
         }
         ui = match self.kind {
-            "hash" | "hmac" | "aes" => ui.child(self.crypto(cx)),
-            "uuid" => ui.child(self.field("数量")).children(
+            "hash" | "hmac" | "aes" => ui.child(self.crypto(c, cx)),
+            "uuid" => ui.child(self.field(c, "数量")).children(
                 [("使用大写", self.uppercase), ("显示连字符", self.hyphens)].map(
                     |(label, enabled)| {
                         form_row(
@@ -693,10 +705,10 @@ impl Render for Tool {
                 ),
             ),
             "regex" => ui
-                .child(self.field("表达式"))
-                .child(self.field("标志"))
-                .when(self.mode == 1, |el| el.child(self.field("替换文本"))),
-            "ip" => ui.child(self.field("IP 地址")).child(hint(
+                .child(self.field(c, "表达式"))
+                .child(self.field(c, "标志"))
+                .when(self.mode == 1, |el| el.child(self.field(c, "替换文本"))),
+            "ip" => ui.child(self.field(c, "IP 地址")).child(hint(
                 "查询由 IPWHO.IS 提供。点击查询后会发送输入的 IP 地址。",
                 c,
             )),

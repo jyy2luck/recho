@@ -270,7 +270,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     click(
                         w,
                         cx,
-                        if page == "headers_blank" { 190. } else { 76. },
+                        if page == "headers_blank" { 450. } else { 336. },
                         165.,
                         MouseButton::Left,
                     )
@@ -279,10 +279,10 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             }
             if page == "headers_edited" {
                 for (x, y, text) in [
-                    (138., 229., "X-Tag"),
-                    (435., 229., "first"),
-                    (138., 259., "X-Tag"),
-                    (435., 259., "v:2"),
+                    (398., 229., "X-Tag"),
+                    (645., 229., "first"),
+                    (398., 259., "X-Tag"),
+                    (645., 259., "v:2"),
                 ] {
                     cx.update(|w, cx| click(w, cx, x, y, MouseButton::Left))
                         .unwrap();
@@ -304,7 +304,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         .timer(Duration::from_millis(130))
                         .await;
                 }
-                cx.update(|w, cx| click(w, cx, 85., 229., MouseButton::Left))
+                cx.update(|w, cx| click(w, cx, 345., 229., MouseButton::Left))
                     .unwrap();
             }
             let port = view
@@ -335,6 +335,8 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         v.hidden = false;
                         v.rules.update(cx, |r, cx| r.fixture(page, w, cx));
                     } else if page.ends_with("_seeded") {
+                        // Creating a request may already have opened the collection sidebar.
+                        v.hidden = true;
                         v.open(
                             if page == "collections_seeded" {
                                 "collections"
@@ -470,11 +472,19 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     cx.update(|w, cx| snapshot(name, w, cx)).unwrap();
                     if name == "tab_drag_split" {
                         for (side, x, url) in [
-                            (0, 300., "http://left.test/a"),
+                            (0, 530., "http://left.test/a"),
                             (1, 946., "http://right.test/b"),
                         ] {
-                            cx.update(|w, cx| click(w, cx, x, 134., MouseButton::Left))
-                                .unwrap();
+                            cx.update(|w, cx| {
+                                click(
+                                    w,
+                                    cx,
+                                    x,
+                                    if side == 0 { 165. } else { 134. },
+                                    MouseButton::Left,
+                                )
+                            })
+                            .unwrap();
                             cx.background_executor()
                                 .timer(Duration::from_millis(130))
                                 .await;
@@ -538,7 +548,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             }
             if page == "websocket" {
                 for scene in ["websocket_proxy", "websocket_direct"] {
-                    cx.update(|w, cx| click(w, cx, 555., 327., MouseButton::Left))
+                    cx.update(|w, cx| click(w, cx, 725., 324., MouseButton::Left))
                         .unwrap();
                     cx.background_executor()
                         .timer(Duration::from_millis(280))
@@ -600,7 +610,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                             .await;
                         &[(739., 282.), (714., 346.)]
                     } else {
-                        &[(103., 575.), (676., 354.), (604., 416.), (739., 538.)]
+                        &[(363., 575.), (841., 354.), (767., 415.), (739., 538.)]
                     };
                     for &(x, y) in points {
                         cx.update(|w, cx| click(w, cx, x, y, MouseButton::Left))
@@ -733,7 +743,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         .save(dest.join(format!("{name}.png")))
                         .unwrap();
                     if name == "column_context" {
-                        click(w, cx, x + 40., y + 320., MouseButton::Left);
+                        click(w, cx, x + 40., y + 334., MouseButton::Left);
                         w.refresh();
                         w.draw(cx).clear(cx);
                         view.upgrade()
@@ -743,7 +753,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                             .read(cx)
                             .check_address_column(false);
                         for enabled in [true, false] {
-                            click(w, cx, x + 16., y + 346., MouseButton::Left);
+                            click(w, cx, x + 16., y + 361., MouseButton::Left);
                             w.refresh();
                             w.draw(cx).clear(cx);
                             view.upgrade()
@@ -756,7 +766,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                                 snapshot("column_address", w, cx)
                             }
                         }
-                        click(w, cx, x + 40., y + 320., MouseButton::Left);
+                        click(w, cx, x + 40., y + 334., MouseButton::Left);
                     }
                     if name == "rule_context" {
                         click(w, cx, x + 40., y + 168., MouseButton::Left);

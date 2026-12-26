@@ -71,8 +71,8 @@ impl Mcp {
     pub(super) fn open(&mut self, page: &str, client: &Client) {
         self.data = Value::Null;
         self.pending = None;
-        if page == "mcp" {
-            self.service = false;
+        if matches!(page, "mcp" | "service") {
+            self.service = page == "service";
             self.client = "";
         }
         self.error.clear();
@@ -226,7 +226,7 @@ impl Settings {
                         .child(
                             div()
                                 .w(px(280.))
-                                .child(Input::new(&m.name).disabled(m.busy())),
+                                .child(Input::new(&m.name).bg(c.surface).disabled(m.busy())),
                         )
                         .child(btn("取消").disabled(m.busy()).on_click(cx.listener(
                             |s, _, _, cx| {
