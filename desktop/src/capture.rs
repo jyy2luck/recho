@@ -526,6 +526,7 @@ pub struct Capture {
     tree_query: Entity<InputState>,
     collapsed: BTreeSet<&'static str>,
     expanded_paths: BTreeSet<String>,
+    path_tree: Entity<crate::TreeState>,
     bottom: bool,
     show_detail: bool,
     toggle_detail: bool,
@@ -555,6 +556,20 @@ pub struct Capture {
 impl EventEmitter<Navigate> for Capture {}
 impl Capture {
     pub fn new(history_mode: bool, client: Client, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        use gpui_kit::component::tree::TreeEvent;
+        let path_tree = cx.new(|cx| crate::TreeState::new(cx));
+        cx.subscribe(&path_tree, |v, _, event: &TreeEvent, cx| {
+            match event {
+                TreeEvent::Expanded(key) => {
+                    v.expanded_paths.insert(key.to_string());
+                }
+                TreeEvent::Collapsed(key) => {
+                    v.expanded_paths.remove(key.as_ref());
+                }
+            }
+            cx.notify();
+        })
+        .detach();
         let search = cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索请求、方法、状态")));
         cx.subscribe(&search, |this, s, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -621,6 +636,7 @@ impl Capture {
             tree_query,
             collapsed: BTreeSet::from(["path"]),
             expanded_paths: BTreeSet::new(),
+            path_tree,
             bottom: false,
             show_detail: false,
             toggle_detail: false,

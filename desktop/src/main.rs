@@ -71,8 +71,7 @@ fn directory(
         s.set_selected_indices(selected, cx);
     });
     gpui_kit::component::tree::tree(state, move |i, entry, _, _, cx| {
-        ListItem::new(i)
-            .h(px(28.))
+        list_row(i)
             .p_0()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(render(i, entry.depth(), cx))
@@ -88,6 +87,39 @@ fn directory_items(rows: Vec<(usize, TreeItem)>) -> Vec<TreeItem> {
         stack.push((depth, item));
     }
     stack.into_iter().rev().map(|(_, item)| item).collect()
+}
+
+fn folder_icon(open: bool) -> gpui_kit::component::Icon {
+    use gpui_kit::component::{Icon, IconName};
+    Icon::new(if open {
+        IconName::FolderOpen
+    } else {
+        IconName::Folder
+    })
+    .with_size(px(16.))
+}
+
+fn disclosure_icon(open: bool) -> gpui_kit::component::Icon {
+    use gpui_kit::component::{Icon, IconName};
+    Icon::new(if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    })
+    .with_size(px(14.))
+}
+
+fn list_row(id: impl Into<ElementId>) -> ListItem {
+    ListItem::new(id).text_size(px(13.)).h(px(28.))
+}
+
+fn list_item(id: impl Into<ElementId>) -> ListItem {
+    list_row(id)
+        .px(px(8.))
+        .py_0()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .focusable()
 }
 
 fn column() -> Div {
@@ -1107,7 +1139,7 @@ impl Workbench {
                     Self::menu(menu,&[("mcp_service","MCP 设置")],&mcp)
                 }))
     }
-    fn rail(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+    fn rail(&self, c: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |(key, title, icon): (&'static str, &'static str, &'static str)| {
             let b = Button::new(key)
                 .small()
@@ -1164,17 +1196,17 @@ impl Workbench {
                     .into_any_element()
             }
         };
-        column()
-            .w(px(if self.expanded { 144. } else { 44. }))
-            .flex_none()
-            .bg(c.chrome)
-            .border_r_1()
-            .border_color(c.line)
-            .p(px(4.))
-            .gap(px(4.))
-            .children(NAV.iter().copied().map(button))
-            .child(div().flex_1())
-            .children(
+        let section = || div().flex().flex_col().flex_1().min_w_0().gap(px(4.));
+        gpui_kit::component::sidebar::Sidebar::<gpui_kit::component::sidebar::SidebarMenu>::new(
+            "navigation",
+        )
+        .w(px(144.))
+        .collapsed(!self.expanded)
+        .bg(c.chrome)
+        .border_color(c.line)
+        .header(section().children(NAV.iter().copied().map(button)))
+        .footer(
+            section().children(
                 [
                     ("connection", "连接", "\u{e157}"),
                     ("menu", "菜单", "\u{e5d2}"),
@@ -1190,7 +1222,8 @@ impl Workbench {
                     ),
                 ]
                 .map(button),
-            )
+            ),
+        )
     }
     fn document(&self, p: Page, cx: &App) -> Option<DocTab> {
         match p {
@@ -1257,26 +1290,11 @@ impl Workbench {
                             .flex_none()
                             .gap(px(8.))
                             .child(
-                                div()
-                                    .id(("choose", index))
+                                list_item(("choose", index))
                                     .flex_1()
-                                    .truncate()
                                     .min_w_0()
-                                    .h(px(30.))
-                                    .line_height(px(28.))
-                                    .px(px(8.))
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(c.line)
-                                    .bg(if v.tabs.selected.contains(&Some(page)) {
-                                        c.selected
-                                    } else {
-                                        c.chrome
-                                    })
-                                    .hover(move |s| s.bg(c.hover).border_color(c.focus))
-                                    .focusable()
-                                    .cursor_pointer()
-                                    .child(label)
+                                    .selected(v.tabs.selected.contains(&Some(page)))
+                                    .child(div().truncate().child(label))
                                     .on_click(choose(false)),
                             )
                             .when(page != Page::Live, |e| {

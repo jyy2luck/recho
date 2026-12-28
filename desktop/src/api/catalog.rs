@@ -314,11 +314,8 @@ impl Api {
                     list = list.child(
                         row().id(("env-row",index)).pr(px(6.)).gap(px(3.))
                           .when(open,|el|el.bg(c.selected))
-                          .child(div().id(("env",index)).flex_1().h(px(30.)).px(px(8.)).truncate().cursor_pointer().focusable()
-                            .flex().items_center().gap(px(6.)).rounded(px(5.)).border_1().border_color(transparent_black())
-                            .child(glyph(if global{"\u{e80b}"}else{"\u{e1db}"})).child(text(&env["name"]).to_owned())
-                            .hover(move|s|s.bg(c.hover).border_color(c.focus))
-                            .focus_visible(move|s|s.border_color(c.focus))
+                          .child(crate::list_item(("env",index)).flex_1().selected(open)
+                            .child(row().gap(px(6.)).child(glyph(if global{"\u{e80b}"}else{"\u{e1db}"})).child(div().truncate().child(text(&env["name"]).to_owned())))
                             .draggable("environment",env,"",c,cx)
                             .on_click(cx.listener({let id=id.clone();move|this,_,_,cx|{
                                 this.command(json!({"type":"catalog_detail","kind":"environments","id":id}),Pending::Detail("编辑环境"));cx.notify();
@@ -400,18 +397,12 @@ impl Api {
                         .small()
                         .ghost()
                         .size(px(26.))
+                        .p_0()
                         .disabled(!expandable || !q.is_empty())
+                        .child(crate::folder_icon(expandable && !hidden))
                         .when(expandable, |b| {
-                            b.child(div().text_size(px(10.)).child(if hidden {
-                                "▶"
-                            } else {
-                                "▼"
-                            }))
-                            .tooltip(tr(if hidden {
-                                "展开"
-                            } else {
-                                "折叠"
-                            }))
+                            let action = tr(if hidden { "展开" } else { "折叠" });
+                            b.accessibility_label(action).tooltip(action)
                         })
                         .on_click(cx.listener({
                             let id = id.clone();
@@ -439,13 +430,6 @@ impl Api {
                         .border_1()
                         .border_color(transparent_black())
                         .hover(move |s| s.bg(c.hover).border_color(c.focus))
-                        .child(div().flex_none().w(px(52.)).child(glyph(
-                            if hidden || !expandable {
-                                "\u{e2c7}"
-                            } else {
-                                "\u{e2c8}"
-                            },
-                        )))
                         .child(
                             div()
                                 .min_w_0()
@@ -1025,7 +1009,6 @@ impl Api {
                             ("raw", "HTTP 报文"),
                             ("json", "Recho JSON"),
                         ],
-                        c,
                         cx,
                     ))
                     .child(self.field("source", "粘贴请求内容", 12, window, cx));

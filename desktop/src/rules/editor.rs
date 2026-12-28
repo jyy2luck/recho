@@ -933,7 +933,8 @@ impl Rules {
                             .child(
                                 Button::new("resource-type")
                                     .small()
-                                    .label(if is_json { "JSON    ▾" } else { "TXT    ▾" })
+                                    .label(if is_json { "JSON" } else { "TXT" })
+                                    .dropdown_caret(true)
                                     .dropdown_menu(move |mut menu, _, _| {
                                         for (label, kind) in [("TXT", "text"), ("JSON", "json")] {
                                             let weak = weak.clone();
@@ -1355,7 +1356,8 @@ impl Rules {
                     .small()
                     .px(px(4.))
                     .h(px(25.))
-                    .label(format!("{} ▾", tr(label)))
+                    .label(tr(label))
+                    .dropdown_caret(true)
                     .dropdown_menu(move |menu, w, cx| {
                         let mut menu = menu.min_w(px(180.));
                         let weak = view.clone();

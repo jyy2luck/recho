@@ -197,7 +197,8 @@ impl Rules {
             .small()
             .px(px(5.))
             .h(px(26.))
-            .label(tr("脚本模板 ▾"))
+            .label(tr("脚本模板"))
+            .dropdown_caret(true)
             .disabled(self.pending.is_some())
             .dropdown_menu(move |menu, _, cx| {
                 let Some(rules) = view.upgrade() else {
@@ -253,7 +254,8 @@ impl Rules {
             .small()
             .px(px(5.))
             .h(px(26.))
-            .label(format!("{} ▾", tr("规则工具")))
+            .label(tr("规则工具"))
+            .dropdown_caret(true)
             .disabled(self.pending.is_some())
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu.min_w(px(180.));
@@ -1209,7 +1211,8 @@ impl Rules {
                         .small()
                         .h(px(26.))
                         .px(px(5.))
-                        .label(format!("{} ▾", tr("导入")))
+                        .label(tr("导入"))
+                        .dropdown_caret(true)
                         .disabled(busy)
                         .dropdown_menu(move |menu, _, _| {
                             let view = view.clone();
@@ -1303,7 +1306,8 @@ impl Rules {
             .small()
             .px(px(5.))
             .h(px(26.))
-            .label(format!("{} ▾", tr("新建")))
+            .label(tr("新建"))
+            .dropdown_caret(true)
             .disabled(busy)
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu.min_w(px(180.));
@@ -1322,7 +1326,8 @@ impl Rules {
                 }
                 menu
             });
-        let sort = button(cx, "排序 ▾", |r, w, cx| r.prompt("sort", w, cx))
+        let sort = button(cx, "排序", |r, w, cx| r.prompt("sort", w, cx))
+            .dropdown_caret(true)
             .px(px(5.))
             .disabled(busy || self.data[part].is_null());
         sidebar = if part == "templates" {
@@ -1559,6 +1564,7 @@ impl Rules {
         if part == "templates" {
             let heading = |title| {
                 div()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.muted)
                     .py(px(6.))
                     .px(px(4.))
@@ -1576,20 +1582,8 @@ impl Rules {
                     found = true;
                 }
                 prefix = prefix.child(
-                    div()
-                        .id(("builtin", i))
-                        .h(px(26.))
-                        .flex()
-                        .items_center()
-                        .pl(px(11.))
-                        .cursor_pointer()
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .focusable()
-                        .when(self.active == key(part, entry), |d| d.bg(c.selected))
-                        .hover(move |d| d.bg(c.hover).border_color(c.focus))
-                        .focus_visible(move |s| s.border_color(c.focus))
+                    crate::list_item(("builtin", i))
+                        .selected(self.active == key(part, entry))
                         .child(name.to_owned())
                         .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
                             r.open_builtin(i, e.click_count() == 1, w, cx)
@@ -1633,14 +1627,7 @@ impl Rules {
                 }
                 let id = id.clone();
                 prefix = prefix.child(
-                    div()
-                        .id(("legacy", i))
-                        .h(px(28.))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .px(px(8.))
-                        .hover(move |d| d.bg(c.chrome))
+                    crate::list_item(("legacy", i))
                         .child(div().truncate().child(label))
                         .on_click(cx.listener(move |r, _, w, cx| r.open_legacy(part, &id, w, cx))),
                 );
@@ -1722,7 +1709,7 @@ impl Rules {
         let mut row = div()
             .id(("rule", i))
             .group("rule-row")
-            .h(px(if part == "templates" { 26. } else { 28. }))
+            .h(px(28.))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -1747,14 +1734,7 @@ impl Rules {
         if n.folder {
             let closed = self.tree.query[part].read(cx).value().trim().is_empty()
                 && self.tree.folded.contains(&path(&n.group, &n.name));
-            row = row.child(
-                div()
-                    .w(px(16.))
-                    .text_size(px(10.))
-                    .flex()
-                    .justify_center()
-                    .child(if closed { "▶" } else { "▼" }),
-            );
+            row = row.child(crate::folder_icon(!closed));
         } else if part == "files" {
             row = row.child(
                 Button::new(("enable-rule", i))

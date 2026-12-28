@@ -402,41 +402,47 @@ impl Capture {
             Some(f32::from(bounds.size.height + px(delta)).clamp(56., f32::from(max).max(56.)));
         cx.notify()
     }
-    pub(super) fn filter_divider(&self, c: Colors, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn filter_divider(&self, c: Colors, cx: &Context<Self>) -> impl IntoElement + use<> {
         div()
-            .id("filter-resize")
             .h(px(8.))
             .flex_none()
-            .focusable()
-            .cursor(CursorStyle::ResizeUpDown)
             .bg(c.chrome)
-            .hover(move |s| s.bg(c.selected))
-            .focus_visible(move |s| s.border_1().border_color(c.focus))
-            .tooltip(|w, cx| Tooltip::new(tr("拖动或用上下方向键调整高度")).build(w, cx))
             .flex()
             .items_center()
-            .justify_center()
-            .child(div().absolute().w_full().h(px(1.)).bg(c.line))
-            .child(div().w(px(24.)).h(px(2.)).bg(c.muted))
-            .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
-                let delta = match e.keystroke.key.as_str() {
-                    "up" => -12.,
-                    "down" => 12.,
-                    _ => return,
-                };
-                v.resize_filter(delta, w, cx);
-                cx.stop_propagation()
-            }))
-            .on_drag(ResizeFilter(cx.entity_id()), |_, _, _, cx| {
-                cx.new(|_| crate::chrome::Empty)
-            })
-            .on_drag_move::<ResizeFilter>(cx.listener(
-                |v, e: &DragMoveEvent<ResizeFilter>, w, cx| {
-                    if e.drag(cx).0 == cx.entity_id() {
-                        v.resize_filter((e.event.position.y - e.bounds.center().y).into(), w, cx)
-                    }
-                },
-            ))
+            .relative()
+            .child(div().w_full().h(px(1.)).bg(c.line))
+            .child(
+                div().absolute().inset_0().top(relative(0.5)).child(
+                    gpui_kit::component::resizable::resize_handle("filter-resize", Axis::Vertical)
+                        .focusable()
+                        .tooltip(|w, cx| {
+                            Tooltip::new(tr("拖动或用上下方向键调整高度")).build(w, cx)
+                        })
+                        .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                            let delta = match e.keystroke.key.as_str() {
+                                "up" => -12.,
+                                "down" => 12.,
+                                _ => return,
+                            };
+                            v.resize_filter(delta, w, cx);
+                            cx.stop_propagation()
+                        }))
+                        .on_drag(ResizeFilter(cx.entity_id()), |_, _, _, cx| {
+                            cx.new(|_| crate::chrome::Empty)
+                        })
+                        .on_drag_move::<ResizeFilter>(cx.listener(
+                            |v, e: &DragMoveEvent<ResizeFilter>, w, cx| {
+                                if e.drag(cx).0 == cx.entity_id() {
+                                    v.resize_filter(
+                                        (e.event.position.y - e.bounds.center().y).into(),
+                                        w,
+                                        cx,
+                                    )
+                                }
+                            },
+                        )),
+                ),
+            )
     }
     pub(super) fn advanced_panel(
         &mut self,

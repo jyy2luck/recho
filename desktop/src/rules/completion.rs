@@ -277,15 +277,11 @@ impl Rules {
             .track_scroll(&popup.scroll);
         for (i, choice) in popup.choices.iter().enumerate() {
             menu = menu.child(
-                div()
-                    .id(("suggest", i))
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
+                crate::list_row(("suggest", i))
                     .px(px(8.))
+                    .py_0()
                     .cursor_pointer()
-                    .when(i == popup.index, |el| el.bg(c.selected))
-                    .hover(move |d| d.bg(c.chrome))
+                    .selected(i == popup.index)
                     .child(div().truncate().child(choice.clone()))
                     .on_mouse_down(
                         MouseButton::Left,

@@ -77,13 +77,13 @@ impl Settings {
                 .small()
                 .ghost()
                 .w_full()
-                .h(px(26.))
+                .h(px(28.))
                 .accessibility_label(tr(title))
                 .child(
                     row()
                         .w_full()
                         .gap(px(4.))
-                        .child(if folded { "▶" } else { "▼" })
+                        .child(crate::disclosure_icon(!folded))
                         .child(label(title)),
                 )
                 .on_click(cx.listener(move |s, _, w, cx| {

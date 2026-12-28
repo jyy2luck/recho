@@ -656,13 +656,13 @@ impl Api {
                 },
             ))),
             "授权" => self.auth("", w, cx),
-            "脚本" => self.scripts(c, w, cx),
-            "设置" => self.options(&kind, c, w, cx),
+            "脚本" => self.scripts(w, cx),
+            "设置" => self.options(&kind, w, cx),
             "正文" if kind == "rawHTTP" => stack()
                 .h_full()
                 .child(tr("HTTP/1.1 报文"))
                 .child(self.field("body", "HTTP 报文", 10, w, cx)),
-            _ => self.body(c, w, cx),
+            _ => self.body(w, cx),
         };
         column().child(tabs).child(
             div()
@@ -675,7 +675,7 @@ impl Api {
         )
     }
 
-    fn scripts(&mut self, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn scripts(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let python = self.data()["scriptLanguage"] != "javascript";
         let field = if python {
             "pythonScript"
@@ -688,7 +688,6 @@ impl Api {
             .child(self.choices(
                 "scriptLanguage",
                 &[("python", "Python"), ("javascript", "JavaScript")],
-                c,
                 cx,
             ));
         if !python {
@@ -789,7 +788,7 @@ impl Api {
         .detach();
     }
 
-    fn body(&mut self, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn body(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut panel = stack().child(self.choices(
             "bodyMode",
             &[
@@ -801,7 +800,6 @@ impl Api {
                 ("Multipart", "Multipart"),
                 ("文件", "文件"),
             ],
-            c,
             cx,
         ));
         match text(&self.data()["bodyMode"]) {
@@ -828,7 +826,7 @@ impl Api {
         panel
     }
 
-    fn options(&mut self, kind: &str, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn options(&mut self, kind: &str, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut panel = stack()
             .child(self.check("verifyTLS", "校验 TLS 证书", true, cx))
             .child(row().child(action("请求变量", cx, |this| {
@@ -852,7 +850,6 @@ impl Api {
                         ("HTTP/2", "HTTP/2"),
                         ("HTTP/3", "HTTP/3"),
                     ],
-                    c,
                     cx,
                 ))
                 .child(self.labeled("requestTimeout", "总超时（秒）", w, cx))
@@ -872,7 +869,6 @@ impl Api {
                 ("direct", "直连"),
                 ("custom", "自定义"),
             ],
-            c,
             cx,
         ));
         if self.data()["proxyMode"] == "custom" {

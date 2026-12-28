@@ -453,33 +453,22 @@ impl Api {
     pub(super) fn choices(
         &self,
         key: &str,
-        options: &[(&'static str, &'static str)],
-        c: Colors,
+        options: &'static [(&str, &str)],
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> impl IntoElement + use<> {
+        use gpui_kit::component::radio::{Radio, RadioGroup};
         let value = self.get(key).as_str().unwrap_or(options[0].0);
-        row()
-            .flex_wrap()
-            .children(options.iter().map(|&(id, label)| {
-                let k = key.to_owned();
-                div()
-                    .id(SharedString::from(format!("{key}-{id}")))
-                    .px(px(8.))
-                    .h(px(26.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .focusable()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(c.chrome))
-                    .focus_visible(move |s| s.bg(c.selected))
-                    .when(value == id, |el| {
-                        el.bg(c.selected).font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .child(tr(label))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set(&k, json!(id), cx);
-                    }))
+        let key = key.to_owned();
+        RadioGroup::horizontal(key.clone())
+            .gap(px(8.))
+            .selected_index(options.iter().position(|&(id, _)| id == value))
+            .children(
+                options
+                    .iter()
+                    .map(|&(id, label)| Radio::new(id).small().label(tr(label))),
+            )
+            .on_change(cx.listener(move |this, i: &usize, _, cx| {
+                this.set(&key, json!(options[*i].0), cx);
             }))
     }
 
@@ -672,7 +661,6 @@ impl Api {
                 ("Bearer", "Bearer"),
                 ("API Key", "API Key"),
             ],
-            Colors::new(window),
             cx,
         ));
         let auth = text(self.get(&kind)).to_owned();
@@ -707,7 +695,6 @@ impl Api {
             panel = panel.child(self.choices(
                 &format!("{prefix}authorizationLocation"),
                 &[("header", "请求头"), ("query", "查询参数")],
-                Colors::new(window),
                 cx,
             ));
         }

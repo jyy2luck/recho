@@ -152,6 +152,7 @@ pub(crate) struct Rules {
     compare: Option<highlight::Comparison>,
     diff_colors: Vec<gpui_kit::component::input::LineDecorationCollection>,
     network: network::Network,
+    profiles: Entity<gpui_kit::component::table::TableState<network::Profiles>>,
     debug: debug::DebugPanel,
     help: Option<Entity<EditorState>>,
 }
@@ -229,6 +230,7 @@ impl Rules {
             compare: None,
             diff_colors: Vec::new(),
             network: network::Network::default(),
+            profiles: network::Profiles::new(window, cx),
             debug: debug::DebugPanel::default(),
             help: None,
         }

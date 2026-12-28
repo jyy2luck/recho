@@ -621,11 +621,7 @@ impl Capture {
                                     .flex()
                                     .gap(px(5.))
                                     .items_center()
-                                    .child(div().text_size(px(10.)).child(if open {
-                                        "▼"
-                                    } else {
-                                        "▶"
-                                    }))
+                                    .child(crate::disclosure_icon(open))
                                     .child(tr(title)),
                             )
                             .accessibility_label(tr(title))
@@ -923,125 +919,111 @@ impl Capture {
         cx.stop_propagation();
     }
 
-    fn paths(&self, c: Colors, cx: &Context<Self>) -> Div {
-        let mut groups = BTreeMap::<String, Vec<&Row>>::new();
-        for row in self
-            .rows
-            .entries
-            .iter()
-            .filter(|r| !r.host.is_empty() && self.filters.facets_match(r))
-        {
-            let path = path_key(row);
-            for end in path.match_indices('/').map(|(i, _)| i).chain([path.len()]) {
-                let key = &path[..end];
-                groups.entry(key.to_owned()).or_default().push(row);
-                if !self.expanded_paths.contains(key) {
-                    break;
-                }
-            }
-        }
-        let mut tree = div()
+    fn paths(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+        let (nodes, members) = path_nodes(&self.rows.entries, &self.filters, &self.expanded_paths);
+        let height = px(nodes.len() as f32 * 28.);
+        self.path_tree.update(cx, |tree, cx| {
+            tree.set_items(crate::directory_items(nodes), cx)
+        });
+        let view = cx.weak_entity();
+        let menu_view = view.clone();
+        let members = std::rc::Rc::new(members);
+        let menu_members = members.clone();
+        let tree = gpui_kit::component::tree::tree(&self.path_tree, move |i, entry, _, _, cx| {
+            let key = entry.item().id.to_string();
+            let item = crate::list_row(i)
+                .py_0()
+                .pl(px(4. + entry.depth() as f32 * 16.))
+                .pr(px(4.))
+                .cursor_pointer();
+            let label = div().flex_1().truncate().child(entry.item().label.clone());
+            let Some(ids) = members.get(&key) else {
+                let id = key.trim_start_matches('#').to_owned();
+                let weak = view.clone();
+                let url = view
+                    .upgrade()
+                    .and_then(|v| {
+                        let rows = &v.read(cx).rows;
+                        rows.positions
+                            .get(&id)
+                            .map(|&i| rows.entries[i].url.clone())
+                    })
+                    .unwrap_or_default();
+                return item
+                    .child(label)
+                    .tooltip(move |w, cx| Tooltip::new(url.clone()).build(w, cx))
+                    .on_click(move |_, w, cx| {
+                        let _ = weak.update(cx, |v, cx| v.open_path(&id, w, cx));
+                    });
+            };
+            let v = view.upgrade().unwrap();
+            let filters = &v.read(cx).filters;
+            let prefix = format!("{key}/");
+            let mixed = filters.paths.keys().any(|p| p.starts_with(&prefix));
+            let tip = display_url(&key);
+            let weak = view.clone();
+            let check = Checkbox::new(("path-check", i))
+                .small()
+                .checked(filters.path_checked(&key))
+                .accessibility_label(tip.clone())
+                .indeterminate(mixed)
+                .on_change(move |on, _, cx| {
+                    cx.stop_propagation();
+                    let _ = weak.update(cx, |v, cx| {
+                        v.filters.set_path(key.clone(), *on);
+                        v.filter(cx);
+                        v.persist();
+                    });
+                });
+            item.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(entry.is_folder(), |row| {
+                        row.child(crate::folder_icon(entry.is_expanded()))
+                    })
+                    .child(label)
+                    .child(check),
+            )
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .when(!entry.is_folder(), |item| {
+                let id = ids[0].clone();
+                let weak = view.clone();
+                item.on_click(move |_, w, cx| {
+                    let _ = weak.update(cx, |v, cx| v.open_path(&id, w, cx));
+                })
+            })
+        })
+        .context_menu(move |_, entry, m, w, cx| {
+            let Some(ids) = menu_members.get(entry.item().id.as_ref()) else {
+                return m;
+            };
+            let m = m.max_h((w.viewport_size().height - px(20.)).max(px(30.)));
+            menu_view
+                .update(cx, |v, cx| {
+                    let Some(first) = ids.iter().find(|id| v.rows.positions.contains_key(*id))
+                    else {
+                        return m;
+                    };
+                    v.select(first, false, false, cx);
+                    v.rows.selected.extend(
+                        ids.iter()
+                            .filter(|id| v.rows.positions.contains_key(*id))
+                            .cloned(),
+                    );
+                    v.save_selection(cx);
+                    v.menu(m, first, cx)
+                })
+                .expect("path menu")
+        });
+        div()
             .ml(px(8.))
             .pl(px(8.))
             .border_l_1()
-            .border_color(c.line);
-        for (i, (key, rows)) in groups.into_iter().enumerate() {
-            let depth = key.matches('/').count();
-            let leaf = depth > 0 && rows.len() == 1 && path_key(rows[0]) == key;
-            let expanded = self.expanded_paths.contains(&key);
-            let prefix = format!("{key}/");
-            let mixed = self.filters.paths.keys().any(|p| p.starts_with(&prefix));
-            let label = display_url(key.rsplit('/').next().unwrap_or_default());
-            let branch = key.clone();
-            let filter = key.clone();
-            let ids = rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
-            let id = ids[0].clone();
-            let weak = cx.weak_entity();
-            let tip = display_url(&key);
-            let node = div()
-                .id(("path", i))
-                .focusable()
-                .ml(px(depth as f32 * 16.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(25.))
-                .px(px(4.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(transparent_black())
-                .cursor_pointer()
-                .hover(move |s| s.bg(c.hover).border_color(c.focus))
-                .focus_visible(move |s| s.border_color(c.focus))
-                .when(!leaf, |e| {
-                    e.font_weight(FontWeight::SEMIBOLD).child(
-                        div()
-                            .text_size(px(10.))
-                            .child(if expanded { "▼" } else { "▶" }),
-                    )
-                })
-                .child(div().flex_1().truncate().child(label))
-                .child(
-                    Checkbox::new(("path-check", i))
-                        .small()
-                        .checked(self.filters.path_checked(&key))
-                        .accessibility_label(tip.clone())
-                        .indeterminate(mixed)
-                        .on_change(cx.listener(move |v, on: &bool, _, cx| {
-                            v.filters.set_path(filter.clone(), *on);
-                            v.filter(cx);
-                            v.persist();
-                            cx.stop_propagation()
-                        })),
-                )
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    if leaf {
-                        v.open_path(&id, w, cx);
-                    } else if !v.expanded_paths.remove(&branch) {
-                        v.expanded_paths.insert(branch.clone());
-                    }
-                    cx.notify()
-                }))
-                .context_menu(move |m, w, cx| {
-                    let m = m.max_h((w.viewport_size().height - px(20.)).max(px(30.)));
-                    weak.update(cx, |v, cx| {
-                        let Some(first) = ids.iter().find(|id| v.rows.positions.contains_key(*id))
-                        else {
-                            return m;
-                        };
-                        v.select(first, false, false, cx);
-                        v.rows.selected.extend(
-                            ids.iter()
-                                .filter(|id| v.rows.positions.contains_key(*id))
-                                .cloned(),
-                        );
-                        v.save_selection(cx);
-                        v.menu(m, first, cx)
-                    })
-                    .expect("path menu")
-                });
-            tree = tree.child(node);
-            if expanded && !leaf {
-                for row in rows.into_iter().filter(|r| path_key(r) == key) {
-                    let id = row.id.clone();
-                    tree = tree.child(
-                        Button::new(SharedString::from(id.clone()))
-                            .small()
-                            .ghost()
-                            .ml(px((depth + 1) as f32 * 16.))
-                            .label(format!(
-                                "{} #{}",
-                                row.method,
-                                row.live_id.unwrap_or_default()
-                            ))
-                            .tooltip(row.url.clone())
-                            .on_click(cx.listener(move |v, _, w, cx| v.open_path(&id, w, cx))),
-                    );
-                }
-            }
-        }
-        tree
+            .border_color(c.line)
+            .h(height.min(px(420.)))
+            .child(tree)
     }
     fn open_path(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self
@@ -1292,58 +1274,55 @@ impl Capture {
                 } else {
                     set.len()
                 };
-                items = items.child(
-                    div()
-                        .id(("group", index))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .px(px(4.))
-                        .h(px(25.))
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(c.hover).border_color(c.focus))
-                        .child(div().w(px(11.)).text_size(px(10.)).child(if collapsed {
-                            "▶"
-                        } else {
-                            "▼"
-                        }))
-                        .child(div().flex_1().child(tr(label)))
-                        .when(count > 0, |e| {
-                            e.child(
-                                Button::new(("clear-facet", index))
-                                    .xsmall()
-                                    .bg(c.selected)
-                                    .label(count.to_string())
-                                    .tooltip(format!("{}{}", tr("清空"), tr(label)))
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        match part {
-                                            "application" => v.filters.applications.clear(),
-                                            "device" => v.filters.devices.clear(),
-                                            "path" => v.filters.paths.clear(),
-                                            _ => v.filters.hosts.clear(),
-                                        }
-                                        v.filter(cx);
-                                        v.persist();
-                                        cx.stop_propagation()
-                                    })),
+                let group = gpui_kit::component::collapsible::Collapsible::new()
+                    .open(!collapsed)
+                    .child(
+                        crate::list_item(("group", index))
+                            .px(px(4.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(crate::disclosure_icon(!collapsed))
+                                    .child(div().flex_1().child(tr(label)))
+                                    .when(count > 0, |e| {
+                                        e.child(
+                                            Button::new(("clear-facet", index))
+                                                .xsmall()
+                                                .bg(c.selected)
+                                                .label(count.to_string())
+                                                .tooltip(format!("{}{}", tr("清空"), tr(label)))
+                                                .on_click(cx.listener(move |v, _, _, cx| {
+                                                    match part {
+                                                        "application" => {
+                                                            v.filters.applications.clear()
+                                                        }
+                                                        "device" => v.filters.devices.clear(),
+                                                        "path" => v.filters.paths.clear(),
+                                                        _ => v.filters.hosts.clear(),
+                                                    }
+                                                    v.filter(cx);
+                                                    v.persist();
+                                                    cx.stop_propagation()
+                                                })),
+                                        )
+                                    }),
                             )
-                        })
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            if !v.collapsed.remove(part) {
-                                v.collapsed.insert(part);
-                            }
-                            cx.notify()
-                        })),
-                );
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if !v.collapsed.remove(part) {
+                                    v.collapsed.insert(part);
+                                }
+                                cx.notify()
+                            })),
+                    );
                 if collapsed {
+                    items = items.child(group);
                     continue;
                 }
                 if part == "path" {
-                    items = items.child(self.paths(c, cx));
+                    items = items.child(group.content(self.paths(c, cx)));
                     continue;
                 }
                 let mut values = set.clone();
@@ -1417,36 +1396,83 @@ impl Capture {
                     };
                     let click = toggle.clone();
                     options = options.child(
-                        div()
-                            .id((part, i))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
+                        crate::list_item((part, i))
                             .pl(px(7.))
                             .pr(px(5.))
-                            .h(px(28.))
-                            .rounded(px(5.))
-                            .border_1()
-                            .border_color(transparent_black())
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(c.hover).border_color(c.focus))
-                            .child(div().flex_1().truncate().child(display.clone()))
                             .child(
-                                Checkbox::new("check")
-                                    .small()
-                                    .checked(checked)
-                                    .accessibility_label(display)
-                                    .on_change(cx.listener(move |v, _, _, cx| toggle(v, cx))),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(div().flex_1().truncate().child(display.clone()))
+                                    .child(
+                                        Checkbox::new("check")
+                                            .small()
+                                            .checked(checked)
+                                            .accessibility_label(display)
+                                            .on_change(
+                                                cx.listener(move |v, _, _, cx| toggle(v, cx)),
+                                            ),
+                                    ),
                             )
                             .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
                             .on_click(cx.listener(move |v, _, _, cx| click(v, cx))),
                     );
                 }
-                items = items.child(options);
+                items = items.child(group.content(options));
             }
         }
         side.child(items)
     }
+}
+
+fn path_nodes(
+    entries: &[Row],
+    filters: &Filters,
+    expanded_paths: &BTreeSet<String>,
+) -> (Vec<(usize, crate::TreeItem)>, HashMap<String, Vec<String>>) {
+    let mut groups = HashMap::<String, Vec<&Row>>::new();
+    for row in entries
+        .iter()
+        .filter(|r| !r.host.is_empty() && filters.facets_match(r))
+    {
+        let path = path_key(row);
+        for end in path.match_indices('/').map(|(i, _)| i).chain([path.len()]) {
+            let key = &path[..end];
+            groups.entry(key.to_owned()).or_default().push(row);
+            if !expanded_paths.contains(key) {
+                break;
+            }
+        }
+    }
+    // A sibling such as /a-b must follow the entire /a subtree.
+    let mut groups = groups.into_iter().collect::<Vec<_>>();
+    groups.sort_by(|(a, _), (b, _)| a.split('/').cmp(b.split('/')));
+    let mut nodes = Vec::new();
+    let mut members = HashMap::new();
+    for (key, rows) in groups {
+        let depth = key.matches('/').count();
+        let leaf = depth > 0 && rows.len() == 1 && path_key(rows[0]) == key;
+        let expanded = expanded_paths.contains(&key);
+        let label = display_url(key.rsplit('/').next().unwrap_or_default());
+        nodes.push((
+            depth,
+            crate::TreeItem::new(key.clone(), label)
+                .folder(!leaf)
+                .expanded(expanded),
+        ));
+        if expanded && !leaf {
+            for row in rows.iter().filter(|r| path_key(r) == key) {
+                let label = format!("{} #{}", row.method, row.live_id.unwrap_or_default());
+                nodes.push((
+                    depth + 1,
+                    crate::TreeItem::new(format!("#{}", row.id), label),
+                ));
+            }
+        }
+        members.insert(key, rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
+    }
+    (nodes, members)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -1457,7 +1483,29 @@ fn valid_name(name: &str) -> bool {
 }
 #[cfg(test)]
 mod tests {
-    use super::valid_name;
+    use super::{Filters, Row, path_nodes, valid_name};
+    #[test]
+    fn path_tree_keeps_siblings_separate_and_duplicate_requests_reachable() {
+        let entries = ["a-b", "a/item", "a/item"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| Row {
+                id: i.to_string(),
+                host: "example.test".into(),
+                url: format!("https://example.test/{path}"),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let expanded = ["example.test", "example.test/a", "example.test/a/item"]
+            .map(String::from)
+            .into();
+        let (nodes, members) = path_nodes(&entries, &Filters::default(), &expanded);
+        let tree = crate::directory_items(nodes);
+        assert_eq!(tree[0].children.len(), 2);
+        assert_eq!(tree[0].children[0].children[0].children.len(), 2);
+        assert_eq!(members["example.test/a"], ["1", "2"]);
+        assert_eq!(members["example.test/a-b"], ["0"]);
+    }
     #[test]
     fn header_names() {
         assert!(valid_name("X-Request-ID"));

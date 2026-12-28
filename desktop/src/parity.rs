@@ -78,6 +78,11 @@ fn drag_tab(w: &mut Window, cx: &mut App, x: f32, target: (f32, f32), cancel: bo
 }
 
 pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
+    const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
     let dest =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../app/build/parity/native");
     std::fs::create_dir_all(&dest).unwrap();
@@ -429,7 +434,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         .read(cx)
                         .check_condition("*");
                     click(w, cx, 820., 331., MouseButton::Left);
-                    w.dispatch_keystroke(Keystroke::parse("ctrl-a").unwrap(), cx);
+                    w.dispatch_keystroke(Keystroke::parse(SELECT_ALL).unwrap(), cx);
                     for c in sample.chars() {
                         assert!(w.dispatch_keystroke(
                             Keystroke {
@@ -667,7 +672,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                                 _ => 406.,
                             };
                             click(w, cx, 780., y, MouseButton::Left);
-                            w.dispatch_keystroke(Keystroke::parse("ctrl-a").unwrap(), cx);
+                            w.dispatch_keystroke(Keystroke::parse(SELECT_ALL).unwrap(), cx);
                         }
                         for c in input.chars() {
                             assert!(

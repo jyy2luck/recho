@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 
 const TOOLS: [(&str, &str, &str, &str, &str); 9] = [
     ("ssl", "SSL 配置", "sslProfiles", "", "activeSSLProfile"),
@@ -542,7 +543,7 @@ impl Rules {
         self.patch_network(patch);
     }
 
-    pub(super) fn network_view(&self, c: Colors, cx: &Context<Self>) -> Div {
+    pub(super) fn network_view(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let network = &self.network;
         let kind = network.kind;
         let (page, title, key, enable, active) = TOOLS[kind];
@@ -961,46 +962,30 @@ impl Rules {
             5 => ["原始地址", "镜像地址"],
             _ => ["地址或匹配条件", "模式"],
         };
-        let table_row = || {
-            div()
-                .flex()
-                .items_center()
-                .w_full()
-                .min_h(px(27.))
-                .border_b_1()
-                .border_color(c.line)
-        };
-        let cell = |width: f32| {
-            div()
-                .px(px(7.))
-                .min_w_0()
-                .truncate()
-                .when(width > 0., |el| el.w(relative(width)))
-                .when(width == 0., |el| el.flex_1())
-        };
-        let narrow = if rule { 0.145 } else { 0.18 };
-        let last_width = if rule {
-            0.33
-        } else if kind == 1 {
-            0.30
-        } else {
-            0.18
-        };
-        list = list.child(
-            table_row()
-                .bg(c.chrome)
-                .text_color(c.muted)
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(cell(narrow).child(tr(if active.is_empty() {
+        let mut columns = vec![
+            Column::new(
+                "enabled",
+                tr(if active.is_empty() {
                     "启用"
                 } else {
                     "当前"
-                })))
-                .child(cell(narrow).child(tr("名称")))
-                .when(rule, |row| row.child(cell(narrow).child(tr("分组"))))
-                .child(cell(0.).child(tr(headings[0])))
-                .child(cell(last_width).child(tr(headings[1]))),
+                }),
+            )
+            .width(px(76.)),
+            Column::new("name", tr("名称")).width(px(130.)),
+        ];
+        if rule {
+            columns.push(Column::new("folder", tr("分组")).width(px(110.)));
+        }
+        columns.push(Column::new("address", tr(headings[0])).width(px(160.)));
+        columns.push(
+            Column::new("mode", tr(headings[1])).width(px(if rule || kind == 1 {
+                220.
+            } else {
+                130.
+            })),
         );
+        let mut rows = Vec::new();
         let labels = [
             if rule { "新建规则" } else { "新建配置" },
             "编辑",
@@ -1079,38 +1064,112 @@ impl Rules {
             } else {
                 network.settings[active] == entry["id"]
             };
-            let weak = cx.weak_entity();
-            let last = i + 1 == entries.len();
-            list = list.child(
-                table_row()
+            rows.push(Profile {
+                index: i,
+                enabled: on,
+                name: text(&entry["name"]).to_owned(),
+                folder: text(&entry["folder"]).to_owned(),
+                address: if kind == 5 {
+                    text(&entry["host"]).to_owned()
+                } else {
+                    summary
+                },
+                mode: profile_mode(kind, entry),
+            });
+        }
+        self.profiles.update(cx, |table, cx| {
+            let data = table.delegate_mut();
+            let refresh = data
+                .columns
+                .iter()
+                .map(|c| &c.name)
+                .ne(columns.iter().map(|c| &c.name));
+            data.columns = columns;
+            data.rows = rows;
+            data.labels = labels;
+            data.busy = busy;
+            data.count = entries.len();
+            if refresh {
+                table.refresh(cx);
+            }
+        });
+        layout.child(
+            root.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(DataTable::new(&self.profiles).small()),
+            )
+            .child(actions),
+        )
+    }
+}
+
+struct Profile {
+    index: usize,
+    enabled: bool,
+    name: String,
+    folder: String,
+    address: String,
+    mode: String,
+}
+
+pub(super) struct Profiles {
+    view: WeakEntity<Rules>,
+    columns: Vec<Column>,
+    rows: Vec<Profile>,
+    count: usize,
+    labels: [&'static str; 6],
+    busy: bool,
+}
+impl Profiles {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Rules>) -> Entity<TableState<Self>> {
+        let view = cx.weak_entity();
+        cx.new(|cx| {
+            TableState::new(
+                Self {
+                    view,
+                    columns: vec![],
+                    rows: vec![],
+                    count: 0,
+                    labels: [""; 6],
+                    busy: false,
+                },
+                w,
+                cx,
+            )
+            .row_selectable(false)
+            .col_selectable(false)
+        })
+    }
+}
+impl TableDelegate for Profiles {
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows.len()
+    }
+    fn columns_count(&self, _: &App) -> usize {
+        self.columns.len()
+    }
+    fn column(&self, i: usize, _: &App) -> Column {
+        self.columns[i].clone()
+    }
+    fn fill_column(&self, i: usize, _: &App) -> bool {
+        self.columns[i].key == "address"
+    }
+    fn render_tr(
+        &mut self,
+        row: usize,
+        w: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let i = self.rows[row].index;
+        let c = Colors::new(w);
+        self.view
+            .update(cx, |r, cx| {
+                div()
                     .id(("profile", i))
-                    .when(selected == Some(i), |row| row.bg(c.selected))
-                    .hover(move |s| s.bg(c.chrome))
                     .cursor_pointer()
-                    .child(
-                        cell(narrow).child(
-                            Checkbox::new(("profile-toggle", i))
-                                .small()
-                                .checked(on)
-                                .accessibility_label(text(&entry["name"]).to_owned())
-                                .disabled(busy)
-                                .on_change(cx.listener(move |r, _, w, cx| {
-                                    cx.stop_propagation();
-                                    r.profile_action(Some(i), "启用", w, cx);
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .child(cell(narrow).child(text(&entry["name"]).to_owned()))
-                    .when(rule, |row| {
-                        row.child(cell(narrow).child(text(&entry["folder"]).to_owned()))
-                    })
-                    .child(cell(0.).child(if kind == 5 {
-                        text(&entry["host"]).to_owned()
-                    } else {
-                        summary
-                    }))
-                    .child(cell(last_width).child(profile_mode(kind, entry)))
+                    .when(r.network.selected == Some(i), |el| el.bg(c.selected))
                     .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
                         r.network.selected = Some(i);
                         if e.click_count() > 1 {
@@ -1118,32 +1177,76 @@ impl Rules {
                         }
                         cx.notify();
                     }))
-                    .context_menu(move |mut menu, _, cx| {
+            })
+            .unwrap()
+    }
+    fn render_td(
+        &mut self,
+        row: usize,
+        col: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let p = &self.rows[row];
+        let i = p.index;
+        let value = match self.columns[col].key.as_ref() {
+            "enabled" => {
+                let weak = self.view.clone();
+                return Checkbox::new(("profile-toggle", i))
+                    .small()
+                    .checked(p.enabled)
+                    .accessibility_label(p.name.clone())
+                    .disabled(self.busy)
+                    .on_change(move |_, w, cx| {
+                        cx.stop_propagation();
                         let _ = weak.update(cx, |r, cx| {
-                            r.network.selected = Some(i);
+                            r.profile_action(Some(i), "启用", w, cx);
                             cx.notify()
                         });
-                        for label in labels.into_iter().skip(usize::from(!rule)) {
-                            let weak = weak.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(tr(label))
-                                    .disabled(
-                                        busy || label == "上移" && i == 0
-                                            || label == "下移" && last,
-                                    )
-                                    .on_click(move |_, w, cx| {
-                                        let _ = weak.update(cx, |r, cx| {
-                                            r.profile_action(Some(i), label, w, cx);
-                                            cx.notify();
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
+                    })
+                    .into_any_element();
+            }
+            "name" => &p.name,
+            "folder" => &p.folder,
+            "address" => &p.address,
+            _ => &p.mode,
+        };
+        div().truncate().child(value.clone()).into_any_element()
+    }
+    fn context_menu(
+        &mut self,
+        row: usize,
+        mut menu: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        let Some(profile) = self.rows.get(row) else {
+            return menu;
+        };
+        let i = profile.index;
+        let weak = &self.view;
+        let _ = weak.update(cx, |r, cx| {
+            r.network.selected = Some(i);
+            cx.notify()
+        });
+        let busy = self.busy;
+        let last = i + 1 == self.count;
+        let labels = self.labels;
+        let rule = labels[0] == "新建规则";
+        for label in labels.into_iter().skip(usize::from(!rule)) {
+            let weak = weak.clone();
+            menu = menu.item(
+                PopupMenuItem::new(tr(label))
+                    .disabled(busy || label == "上移" && i == 0 || label == "下移" && last)
+                    .on_click(move |_, w, cx| {
+                        let _ = weak.update(cx, |r, cx| {
+                            r.profile_action(Some(i), label, w, cx);
+                            cx.notify();
+                        });
                     }),
             );
         }
-        layout.child(root.child(list.child(actions)))
+        menu
     }
 }
 

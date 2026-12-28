@@ -97,7 +97,7 @@ pub(super) trait DragRow {
     ) -> Self;
 }
 
-impl DragRow for Stateful<Div> {
+impl<T: StatefulInteractiveElement> DragRow for T {
     fn draggable(
         self,
         kind: &'static str,
