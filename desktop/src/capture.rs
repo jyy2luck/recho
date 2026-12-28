@@ -1105,8 +1105,7 @@ impl Capture {
                 ))
             })
     }
-    fn inspector(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        let r = self.rows.current().unwrap();
+    fn inspector(&self, r: &Row, c: Colors, cx: &mut Context<Self>) -> Div {
         let url = r.url.clone();
         let heading = |s| {
             strip(c).h(px(26.)).px(px(6.)).border_b_0().child(
@@ -1449,8 +1448,8 @@ impl Render for Capture {
             ));
         if self.show_detail {
             let dim = self.detail_size[horizontal as usize];
-            let detail = if self.rows.current.is_some() {
-                self.inspector(c, cx)
+            let detail = if let Some(row) = self.rows.current() {
+                self.inspector(row, c, cx)
             } else {
                 column()
                     .items_center()
