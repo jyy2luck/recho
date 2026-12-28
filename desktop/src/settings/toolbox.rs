@@ -73,17 +73,19 @@ impl Settings {
         let mut content = stack().gap(px(10.)).px(px(8.));
         for (index, &(title, items)) in GROUPS.iter().enumerate() {
             let folded = self.folded[index];
-            let toggle = div()
-                .id(("tools-group", index))
-                .flex()
-                .items_center()
-                .gap(px(4.))
+            let toggle = Button::new(("tools-group", index))
+                .small()
+                .ghost()
+                .w_full()
                 .h(px(26.))
-                .hover(move |s| s.bg(c.chrome))
-                .cursor_pointer()
-                .focusable()
-                .child(if folded { "▸" } else { "▾" })
-                .child(label(title))
+                .accessibility_label(tr(title))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(px(4.))
+                        .child(if folded { "▸" } else { "▾" })
+                        .child(label(title)),
+                )
                 .on_click(cx.listener(move |s, _, w, cx| {
                     s.folded[index] = !folded;
                     cx.notify();

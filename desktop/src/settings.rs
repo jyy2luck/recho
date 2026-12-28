@@ -4,9 +4,9 @@ mod toolbox;
 
 use crate::*;
 use gpui_kit::component::{
-    Disableable, Selectable, WindowExt,
+    Disableable, IndexPath, Selectable, WindowExt,
     button::{ButtonVariant, ButtonVariants},
-    menu::{DropdownMenu, PopupMenuItem},
+    select::{Select, SelectEvent, SelectItem, SelectState},
 };
 use std::rc::Rc;
 
@@ -102,6 +102,90 @@ pub(crate) fn confirm(
     });
 }
 
+#[derive(Clone, PartialEq)]
+struct ChoiceItem(String, String);
+
+impl SelectItem for ChoiceItem {
+    type Value = String;
+    fn title(&self) -> SharedString {
+        self.1.clone().into()
+    }
+    fn value(&self) -> &String {
+        &self.0
+    }
+}
+
+struct ChoiceState {
+    items: Vec<ChoiceItem>,
+    select: Entity<SelectState<Vec<ChoiceItem>>>,
+    _subscription: Subscription,
+}
+
+#[derive(IntoElement)]
+struct Choice {
+    id: &'static str,
+    items: Vec<ChoiceItem>,
+    selected: String,
+    width: Option<f32>,
+    disabled: bool,
+    change: Box<dyn Fn(&str, &mut Window, &mut App)>,
+}
+
+impl RenderOnce for Choice {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let index = self
+            .items
+            .iter()
+            .position(|item| item.0 == self.selected)
+            .map(|row| IndexPath::default().row(row));
+        let state = window.with_global_id(self.id.into(), |id, window| {
+            window.with_element_state(id, |old: Option<ChoiceState>, window| {
+                let select = if let Some(old) = old {
+                    let select = old.select;
+                    let changed = old.items != self.items;
+                    if changed
+                        || select.read(cx).selected_value() != index.map(|i| &self.items[i.row].0)
+                    {
+                        select.update(cx, |state, cx| {
+                            if changed {
+                                state.set_items(self.items.clone(), window, cx);
+                            }
+                            state.set_selected_index(index, window, cx);
+                        });
+                    }
+                    select
+                } else {
+                    cx.new(|cx| SelectState::new(self.items.clone(), index, window, cx))
+                };
+                // Keep the handler bound to the current request when a pane is reused.
+                let subscription = window.subscribe(&select, cx, move |_, event, w, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        (self.change)(value, w, cx);
+                    }
+                });
+                (
+                    select.clone(),
+                    ChoiceState {
+                        items: self.items,
+                        select,
+                        _subscription: subscription,
+                    },
+                )
+            })
+        });
+        Select::new(&state)
+            .id(self.id)
+            .small()
+            .disabled(self.disabled)
+            .accessibility_label(tr(self.id))
+            .placeholder(tr("未选择"))
+            .map(|select| match self.width {
+                Some(width) => select.h(px(30.)).w(px(width)),
+                None => select.w_full().h(px(26.)),
+            })
+    }
+}
+
 pub(crate) fn choice<T: 'static>(
     id: &'static str,
     selected: &str,
@@ -112,42 +196,23 @@ pub(crate) fn choice<T: 'static>(
     select: impl Fn(&mut T, &str, &mut Window, &mut Context<T>) + 'static,
 ) -> AnyElement {
     let view = cx.weak_entity();
-    let text = items
-        .iter()
-        .find(|(v, _)| v == selected)
-        .map(|(_, s)| s.clone())
-        .unwrap_or_else(|| tr("未选择").into());
-    let selected = selected.to_owned();
-    let select = Rc::new(select);
-    Button::new(id)
-        .small()
-        .map(|button| match width.into() {
-            Some(width) => button.h(px(30.)).w(px(width)),
-            None => button.w_full().h(px(26.)),
-        })
-        .label(text)
-        .dropdown_caret(true)
-        .accessibility_label(tr(id))
-        .disabled(disabled)
-        .dropdown_menu(move |mut menu, _, _| {
-            for (v, name) in &items {
-                let view = view.clone();
-                let v = v.clone();
-                let select = select.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(name.clone())
-                        .checked(v == selected)
-                        .on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                select(this, &v, window, cx);
-                                cx.notify();
-                            });
-                        }),
-                );
-            }
-            menu
-        })
-        .into_any_element()
+    Choice {
+        id,
+        items: items
+            .into_iter()
+            .map(|(value, label)| ChoiceItem(value, label))
+            .collect(),
+        selected: selected.into(),
+        width: width.into(),
+        disabled,
+        change: Box::new(move |value, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                select(this, value, window, cx);
+                cx.notify();
+            });
+        }),
+    }
+    .into_any_element()
 }
 fn parse_port(text: &str) -> Option<u16> {
     let value = text.trim();
@@ -1098,6 +1163,15 @@ impl Render for Settings {
 mod tests {
     use super::{first_capture, parse_port, retention_shrinks};
     use serde_json::json;
+    #[test]
+    fn choice_keeps_business_value_when_label_changes() {
+        use super::{ChoiceItem, SelectItem};
+        let zh = ChoiceItem("system".into(), "跟随系统".into());
+        let en = ChoiceItem("system".into(), "System".into());
+        assert_eq!(zh.value(), en.value());
+        assert_ne!(zh.title(), en.title());
+        assert!(zh != en);
+    }
     #[test]
     fn setup_only_appears_when_new_capture_starts() {
         let running = json!({"running":true,"intercept_tls_configured":false});

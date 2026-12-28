@@ -1158,9 +1158,10 @@ impl Capture {
                 .gap_0()
                 .h(px(29.))
                 .bg(c.chrome)
-                .children(
+                .child(crate::tab_bar(
+                    "request-tabs",
                     ["总览", "原始", "Raw2", "查询参数", "请求头", "请求体"].map(|title| {
-                        tab(title, self.request_tab == title, c).on_click(cx.listener(
+                        tab(title, self.request_tab == title).on_click(cx.listener(
                             move |v, _, _, cx| {
                                 v.request_tab = title;
                                 if matches!(title, "原始" | "Raw2" | "请求体") {
@@ -1170,7 +1171,7 @@ impl Capture {
                             },
                         ))
                     }),
-                ),
+                )),
         );
         let raw = |id: &'static str, value: String| {
             div()
@@ -1225,29 +1226,32 @@ impl Capture {
                     .px(px(4.))
                     .gap_0()
                     .bg(c.chrome)
-                    .children(tabs.into_iter().map(|label| {
-                        tab(label, self.response_tab == label, c).on_click(cx.listener(
-                            move |v, _, _, cx| {
-                                let previous = v.response_tab;
-                                v.response_tab = label;
-                                let phase = if label == "消息" {
-                                    "protocol"
-                                } else {
-                                    "response"
-                                };
-                                if v.phase != phase
-                                    || previous != label
-                                        && (label == "Raw2" || previous == "Raw2" || v.hex)
-                                {
-                                    v.phase = phase;
-                                    v.stage = "";
-                                    v.data = Value::Null;
-                                    v.detail(0, cx)
-                                }
-                                cx.notify()
-                            },
-                        ))
-                    })),
+                    .child(crate::tab_bar(
+                        "response-tabs",
+                        tabs.into_iter().map(|label| {
+                            tab(label, self.response_tab == label).on_click(cx.listener(
+                                move |v, _, _, cx| {
+                                    let previous = v.response_tab;
+                                    v.response_tab = label;
+                                    let phase = if label == "消息" {
+                                        "protocol"
+                                    } else {
+                                        "response"
+                                    };
+                                    if v.phase != phase
+                                        || previous != label
+                                            && (label == "Raw2" || previous == "Raw2" || v.hex)
+                                    {
+                                        v.phase = phase;
+                                        v.stage = "";
+                                        v.data = Value::Null;
+                                        v.detail(0, cx)
+                                    }
+                                    cx.notify()
+                                },
+                            ))
+                        }),
+                    )),
             );
         let mut actions = strip(c)
             .px(px(6.))
@@ -1294,18 +1298,19 @@ impl Capture {
         panel = panel.child(actions);
         if self.data["original"]["preview"].is_object() || self.data["transmitted"].is_object() {
             panel = panel.child(
-                strip(c).h(px(32.)).children(
+                strip(c).h(px(32.)).child(crate::tab_bar(
+                    "stage-tabs",
                     [("", "当前"), ("original", "原始"), ("transmitted", "传输")]
                         .into_iter()
                         .filter(|(k, _)| k.is_empty() || self.data[*k].is_object())
                         .map(|(k, l)| {
-                            tab(l, self.stage == k, c).on_click(cx.listener(move |v, _, _, cx| {
+                            tab(l, self.stage == k).on_click(cx.listener(move |v, _, _, cx| {
                                 v.stage = k;
                                 v.present(cx);
                                 cx.notify()
                             }))
                         }),
-                ),
+                )),
             );
         }
         let preview = if self.stage.is_empty() {

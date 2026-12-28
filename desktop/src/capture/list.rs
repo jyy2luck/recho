@@ -339,20 +339,19 @@ impl Capture {
                             }))
                     })
                     .child(
-                        div()
-                            .id(("resize-column", index))
-                            .absolute()
-                            .right_0()
-                            .top_0()
-                            .h_full()
-                            .w(px(5.))
-                            .cursor(CursorStyle::ResizeLeftRight)
-                            .hover(move |s| s.bg(c.focus.opacity(0.45)))
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .on_drag(ColumnResize(key.clone()), |_, _, _, cx| {
+                        gpui_kit::component::resizable::resize_handle(
+                            ("resize-column", index),
+                            Axis::Horizontal,
+                        )
+                        .inside(gpui_kit::component::resizable::HandleEdge::Trailing)
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .on_drag(
+                            ColumnResize(key.clone()),
+                            |_, _, _, cx| {
                                 cx.stop_propagation();
                                 cx.new(|_| crate::chrome::Empty)
-                            }),
+                            },
+                        ),
                     )
                     .on_drag_move::<ColumnResize>(cx.listener(
                         move |v, e: &DragMoveEvent<ColumnResize>, _, cx| {
@@ -791,23 +790,22 @@ impl Capture {
             {
                 let collapsed = self.collapsed.contains(part) && query.is_empty();
                 items = items.child(
-                    div()
-                        .id(("group", index))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
+                    Button::new(("group", index))
+                        .small()
+                        .ghost()
+                        .w_full()
                         .h(px(26.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(c.chrome))
+                        .accessibility_label(tr(label))
                         .child(
                             div()
-                                .w(px(12.))
-                                .text_center()
-                                .text_size(px(10.))
-                                .child(if collapsed { "▶" } else { "▼" }),
+                                .flex()
+                                .items_center()
+                                .w_full()
+                                .gap(px(6.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(if collapsed { "▶" } else { "▼" })
+                                .child(tr(label)),
                         )
-                        .child(tr(label))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if !v.collapsed.remove(part) {
                                 v.collapsed.insert(part);
@@ -857,25 +855,18 @@ impl Capture {
                     } else {
                         key.clone()
                     };
-                    let item = div()
-                        .id((part, i))
-                        .flex()
-                        .items_center()
+                    let item = Checkbox::new((part, i))
+                        .small()
+                        .checked(checked)
+                        .accessibility_label(display.clone())
                         .ml(px(8.))
                         .pl(px(8.))
                         .pr(px(6.))
                         .border_l_1()
                         .border_color(c.line)
                         .h(px(26.))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(c.chrome))
-                        .gap(px(6.))
                         .child(div().flex_1().truncate().child(display))
-                        .child(
-                            glyph(if checked { "\u{e834}" } else { "\u{e835}" })
-                                .text_color(c.muted),
-                        )
-                        .on_click(cx.listener(move |v, _, _, cx| {
+                        .on_change(cx.listener(move |v, _, _, cx| {
                             let set = match part {
                                 "application" => &mut v.filters.applications,
                                 "device" => &mut v.filters.devices,

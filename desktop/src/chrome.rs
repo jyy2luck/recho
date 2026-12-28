@@ -295,77 +295,73 @@ pub(super) fn divider<V: 'static>(
         .when(expanded, |el| {
             el.child(
                 div()
-                    .id(id)
                     .absolute()
                     .inset_0()
-                    .focusable()
-                    .cursor(if horizontal {
-                        CursorStyle::ResizeUpDown
-                    } else {
-                        CursorStyle::ResizeLeftRight
+                    .map(|el| {
+                        if horizontal {
+                            el.top(relative(0.5))
+                        } else {
+                            el.left(relative(0.5))
+                        }
                     })
-                    .hover(move |s| s.bg(c.selected))
-                    .focus_visible(move |s| s.bg(c.selected).border_1().border_color(c.focus))
-                    .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
-                        let delta = match (horizontal, e.keystroke.key.as_str()) {
-                            (true, "up") | (false, "left") => -12.,
-                            (true, "down") | (false, "right") => 12.,
-                            _ => return,
-                        };
-                        resize(v, delta);
-                        cx.stop_propagation();
-                        cx.notify()
-                    }))
-                    .on_drag(
-                        Resize {
+                    .child(
+                        gpui_kit::component::resizable::resize_handle(
                             id,
-                            last: Cell::new(px(0.)),
-                        },
-                        move |drag, _, w, cx| {
-                            drag.last.set(coordinate(w.mouse_position()));
-                            cx.new(|_| Empty)
-                        },
-                    )
-                    .on_drag_move::<Resize>(cx.listener(
-                        move |v, e: &DragMoveEvent<Resize>, _, cx| {
-                            let drag = e.drag(cx);
-                            if drag.id != id {
-                                return;
-                            }
-                            let pos = coordinate(e.event.position);
-                            resize(v, (pos - drag.last.replace(pos)).into());
+                            if horizontal {
+                                Axis::Vertical
+                            } else {
+                                Axis::Horizontal
+                            },
+                        )
+                        .focusable()
+                        .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
+                            let delta = match (horizontal, e.keystroke.key.as_str()) {
+                                (true, "up") | (false, "left") => -12.,
+                                (true, "down") | (false, "right") => 12.,
+                                _ => return,
+                            };
+                            resize(v, delta);
+                            cx.stop_propagation();
                             cx.notify()
-                        },
-                    )),
+                        }))
+                        .on_drag(
+                            Resize {
+                                id,
+                                last: Cell::new(px(0.)),
+                            },
+                            move |drag, _, w, cx| {
+                                drag.last.set(coordinate(w.mouse_position()));
+                                cx.new(|_| Empty)
+                            },
+                        )
+                        .on_drag_move::<Resize>(cx.listener(
+                            move |v, e: &DragMoveEvent<Resize>, _, cx| {
+                                let drag = e.drag(cx);
+                                if drag.id != id {
+                                    return;
+                                }
+                                let pos = coordinate(e.event.position);
+                                resize(v, (pos - drag.last.replace(pos)).into());
+                                cx.notify()
+                            },
+                        )),
+                    ),
             )
         })
         .child(
-            div()
-                .id(("pane-toggle", if id == "sidebar" { 0usize } else { 1 }))
-                .relative()
+            Button::new(("pane-toggle", if id == "sidebar" { 0usize } else { 1 }))
+                .xsmall()
                 .occlude()
-                .map(|el| {
+                .map(|button| {
                     if horizontal {
-                        el.w(px(34.)).h_full()
+                        button.w(px(34.)).h_full()
                     } else {
-                        el.h(px(34.)).w_full()
+                        button.h(px(34.)).w_full()
                     }
                 })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .focusable()
-                .rounded(px(5.))
-                .border_1()
-                .border_color(c.line)
-                .bg(c.side)
-                .hover(move |s| s.border_color(c.focus).bg(c.hover))
-                .active(move |s| s.bg(c.selected))
-                .focus_visible(move |s| s.border_color(c.focus))
-                .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
-                })
+                .p_0()
+                .accessibility_label(label.clone())
+                .tooltip(label)
                 .child(glyph(arrow).text_size(px(12.)).line_height(px(12.)))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     toggle(v);

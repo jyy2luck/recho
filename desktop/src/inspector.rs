@@ -333,19 +333,21 @@ impl Render for Inspector {
                 (View::Tree, "Tree"),
             ]
         };
+        let mut tabs = Vec::new();
         for (view, title) in options {
             if view == View::Raw || self.valid_json {
-                bar = bar.child(tab(title, active == view, c).on_click(cx.listener(
-                    move |s, _, _, cx| {
+                tabs.push(
+                    tab(title, active == view).on_click(cx.listener(move |s, _, _, cx| {
                         if s.active() != view {
                             s.reset_body();
                             s.view = view;
                             cx.notify();
                         }
-                    },
-                )));
+                    })),
+                );
             }
         }
+        bar = bar.child(crate::tab_bar("body-tabs", tabs));
         if !self.body.is_empty() {
             bar = bar.child(
                 Button::new("find-body")

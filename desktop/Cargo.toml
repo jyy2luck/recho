@@ -16,12 +16,12 @@ path = "src/main.rs"
 parity = ["dep:gpui-fast", "dep:gpui-fast-platform"]
 
 [dependencies]
-gpui-fast = { version = "0.1.24", features = ["test-support"], optional = true, default-features=false }
-gpui-fast-platform = { version = "0.1.24", features = ["test-support"], optional = true, default-features=false }
+gpui-fast = { version = "0.1.25", features = ["test-support"], optional = true, default-features=false }
+gpui-fast-platform = { version = "0.1.25", features = ["test-support"], optional = true, default-features=false }
 chrono = "0.4"
 regex = "1"
 image = { version="0.25", default-features=false, features=["png","jpeg","gif","webp","bmp","ico"] }
-gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
+gpui-kit = { version = "1.2.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 recho-engine = { path = "../engine" }

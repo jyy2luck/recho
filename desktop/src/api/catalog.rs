@@ -33,19 +33,14 @@ impl Api {
                     .enumerate()
                     .map(|(index, f)| {
                         let path = text(&f["id"]).to_owned();
-                        div()
-                            .id(("pick-folder", index))
-                            .flex_none()
+                        Button::new(("pick-folder", index))
+                            .small()
+                            .ghost()
                             .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .px(px(8.))
-                            .rounded(px(6.))
+                            .w_full()
                             .when(current == path, |el| el.bg(c.selected))
-                            .cursor_pointer()
-                            .focusable()
-                            .hover(move |s| s.bg(c.chrome))
-                            .child(path.clone())
+                            .accessibility_label(path.clone())
+                            .child(div().w_full().truncate().child(path.clone()))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.set(field, json!(path), cx)),
                             )

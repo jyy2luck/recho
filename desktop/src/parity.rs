@@ -5,6 +5,14 @@ use gpui_kit::component::WindowExt;
 fn click(w: &mut Window, cx: &mut App, x: f32, y: f32, button: MouseButton) {
     let position = point(px(x), px(y));
     w.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            ..Default::default()
+        }),
+        cx,
+    );
+    w.draw(cx).clear(cx);
+    w.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
             button,
             position,
@@ -23,6 +31,7 @@ fn click(w: &mut Window, cx: &mut App, x: f32, y: f32, button: MouseButton) {
         }),
         cx,
     );
+    w.draw(cx).clear(cx);
 }
 use std::time::Duration;
 
@@ -223,8 +232,11 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 cx.background_executor()
                     .timer(Duration::from_millis(230))
                     .await;
-                cx.update(|w, cx| click(w, cx, x + 40., 70., MouseButton::Left))
-                    .unwrap();
+                cx.update(|w, cx| {
+                    snapshot("split_menu", w, cx);
+                    click(w, cx, x + 40., 70., MouseButton::Left)
+                })
+                .unwrap();
                 cx.background_executor()
                     .timer(Duration::from_millis(260))
                     .await;
@@ -346,7 +358,6 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                             cx,
                         );
                     } else if let Some(kind) = page.strip_prefix("toolbox_") {
-                        v.confirm = None;
                         v.hidden = false;
                         v.active = "toolbox";
                         v.settings.update(cx, |s, cx| s.fixture(kind, w, cx));
@@ -853,7 +864,31 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             v.api.read(cx).verify_collection();
         })
         .unwrap();
-        view.update_in(cx, |v, _, _| v.close()).unwrap();
+        view.update_in(cx, |v, w, cx| v.confirm_close(false, true, w, cx))
+            .unwrap();
+        cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(310))
+            .await;
+        cx.update(|w, cx| {
+            assert!(w.has_active_dialog(cx));
+            snapshot("exit_confirm", w, cx);
+            w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        })
+        .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(310))
+            .await;
+        view.update_in(cx, |v, w, cx| {
+            assert!(!w.has_active_dialog(cx));
+            assert!(!v.confirming && !v.closing && !v.reset.get());
+            v.close(false);
+        })
+        .unwrap();
     })
     .detach();
 }

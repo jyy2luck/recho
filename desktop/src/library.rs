@@ -389,24 +389,24 @@ impl Library {
             );
         }
         let highlight = self.compare && out["text"].is_string();
-        let value =
-            if self.compare && !highlight {
-                pane =
-                    pane.child(strip(c).child(tr("报文超过逐行对比上限，可分别查看两份报文。")))
-                        .child(strip(c).children(
-                            [(false, "第一份报文"), (true, "第二份报文")].map(|(second, name)| {
-                                tab(name, second == self.second, c).on_click(cx.listener(
-                                    move |s, _, _, cx| {
-                                        s.second = second;
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
-                        ));
-                text(&out[if self.second { "after" } else { "before" }])
-            } else {
-                text(&out["text"])
-            };
+        let value = if self.compare && !highlight {
+            pane = pane
+                .child(strip(c).child(tr("报文超过逐行对比上限，可分别查看两份报文。")))
+                .child(strip(c).child(crate::tab_bar(
+                    "compare-tabs",
+                    [(false, "第一份报文"), (true, "第二份报文")].map(|(second, name)| {
+                        tab(name, second == self.second).on_click(cx.listener(
+                            move |s, _, _, cx| {
+                                s.second = second;
+                                cx.notify();
+                            },
+                        ))
+                    }),
+                )));
+            text(&out[if self.second { "after" } else { "before" }])
+        } else {
+            text(&out["text"])
+        };
         let mut content = div()
             .id("saved-body")
             .flex_1()
@@ -475,12 +475,15 @@ impl Render for Library {
             .bg(c.chrome)
             .gap(px(4.))
             .border_b_0()
-            .children([(false, "书签"), (true, "对比池")].map(|(pool, title)| {
-                tab(title, pool == self.compare, c).on_click(cx.listener(move |s, _, _, cx| {
-                    s.compare = pool;
-                    cx.notify();
-                }))
-            }));
+            .child(crate::tab_bar(
+                "library-tabs",
+                [(false, "书签"), (true, "对比池")].map(|(pool, title)| {
+                    tab(title, pool == self.compare).on_click(cx.listener(move |s, _, _, cx| {
+                        s.compare = pool;
+                        cx.notify();
+                    }))
+                }),
+            ));
         if !self.compare {
             let mut choices = vec![(String::new(), tr("全部文件夹").to_owned())];
             for folder in entries(&self.data["folders"])
