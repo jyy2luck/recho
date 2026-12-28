@@ -392,8 +392,15 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 cx.background_executor()
                     .timer(Duration::from_millis(700))
                     .await;
-                view.update_in(cx, |v, _, cx| v.live.update(cx, |v, cx| v.fixture(cx)))
-                    .unwrap();
+                cx.update(|w, cx| {
+                    let live = view.upgrade().unwrap().read(cx).live.clone();
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                    let point = live.read(cx).fixture_row();
+                    click(w, cx, point.x.into(), point.y.into(), MouseButton::Left);
+                    assert_eq!(live.read(cx).record()["status"], 200);
+                })
+                .unwrap();
             }
             cx.update(|w, cx| {
                 w.refresh();

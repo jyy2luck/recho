@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{Disableable, Selectable};
 use recho_core::native::{Condition, ConditionSet, Field, Operator, QuickFilters};
 use std::collections::{BTreeMap, BTreeSet};
@@ -274,7 +275,9 @@ pub struct Capture {
     header_error: bool,
     hex: bool,
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
+    grid: Entity<TableState<list::Grid>>,
+    #[cfg(feature = "parity")]
+    grid_bounds: ScrollHandle,
     modal: &'static str,
     fields: Vec<Entity<InputState>>,
     message: String,
@@ -346,7 +349,9 @@ impl Capture {
             header_error: false,
             hex: false,
             focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
+            grid: Self::new_grid(w, cx),
+            #[cfg(feature = "parity")]
+            grid_bounds: ScrollHandle::new(),
             modal: "",
             fields,
             message: String::new(),
@@ -960,18 +965,33 @@ impl Capture {
             )
     }
     fn table(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+        self.sync_grid(c, cx);
         let len = self.rows.visible.len();
         let mut area = div()
+            .id("capture-area")
             .relative()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::keys));
+            .on_key_down(cx.listener(Self::keys))
+            .child(
+                DataTable::new(&self.grid)
+                    .xsmall()
+                    .bordered(false)
+                    .header_row_height(px(30.)),
+            );
+        #[cfg(feature = "parity")]
+        {
+            area = area.track_scroll(&self.grid_bounds);
+        }
         if len == 0 {
             let reset = self.len() > 0;
             area = area.child(
                 column()
+                    .absolute()
+                    .inset_0()
+                    .pt(px(30.))
                     .items_center()
                     .justify_center()
                     .gap(px(8.))
@@ -1050,47 +1070,9 @@ impl Capture {
                             )
                     }),
             );
-        } else {
-            area = area
-                .child(
-                    uniform_list(
-                        "captures",
-                        len,
-                        cx.processor(move |v, range: std::ops::Range<usize>, w, cx| {
-                            range.map(|i| v.list_row(i, c, w, cx)).collect()
-                        }),
-                    )
-                    .track_scroll(&self.scroll)
-                    .size_full(),
-                )
-                .vertical_scrollbar(&self.scroll);
         }
-        let width = self
-            .visible_columns
-            .iter()
-            .map(|k| self.width(k).max(64.))
-            .sum::<f32>();
         column()
-            .child(
-                div()
-                    .id("horizontal")
-                    .size_full()
-                    .overflow_x_scroll()
-                    .child(
-                        column().min_w(px(width)).child(self.header(c, cx)).child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .relative()
-                                .child(
-                                    div().absolute().inset_0().flex().children(
-                                        self.visible_columns.iter().map(|k| self.cell(k, c)),
-                                    ),
-                                )
-                                .child(div().relative().size_full().flex().flex_col().child(area)),
-                        ),
-                    ),
-            )
+            .child(area)
             .when(self.history_mode && self.more, |e| {
                 e.child(strip(c).h(px(28.)).border_t_1().text_color(c.muted).when(
                     self.history_mode && self.more,
@@ -1457,6 +1439,9 @@ impl Render for Capture {
                 self.inspector(row, c, cx)
             } else {
                 column()
+                    .absolute()
+                    .inset_0()
+                    .pt(px(30.))
                     .items_center()
                     .justify_center()
                     .text_color(c.muted)
@@ -1642,9 +1627,10 @@ impl Capture {
         );
     }
     pub(super) fn fixture_row(&self) -> Point<Pixels> {
+        assert!(self.isolated);
         assert_eq!(self.rows.visible.len(), 1);
-        let bounds = self.scroll.0.borrow().base_handle.bounds();
-        point(bounds.center().x, bounds.top() + px(13.))
+        let bounds = self.grid_bounds.bounds();
+        point(bounds.center().x, bounds.top() + px(43.))
     }
     pub(super) fn record(&self) -> Value {
         json!(self.rows.current().unwrap())
@@ -1652,18 +1638,6 @@ impl Capture {
     pub(super) fn open_fixture(&mut self, cx: &mut Context<Self>) {
         self.show_detail = true;
         cx.notify()
-    }
-    pub(super) fn fixture(&mut self, cx: &mut Context<Self>) {
-        assert!(self.isolated);
-        let id = self
-            .rows
-            .entries
-            .iter()
-            .find(|r| r.status == 200)
-            .expect("local HTTP response")
-            .id
-            .clone();
-        self.select(&id, false, false, cx);
     }
 }
 

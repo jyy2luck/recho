@@ -149,7 +149,6 @@ impl Capture {
             })
     }
     pub(super) fn cell(&self, key: &str, c: Colors) -> Div {
-        let width = self.width(key);
         div()
             .px(px(6.))
             .h_full()
@@ -158,8 +157,7 @@ impl Capture {
             .border_color(c.line)
             .truncate()
             .min_w_0()
-            .when(width == 0., |e| e.flex_1().min_w(px(64.)))
-            .when(width != 0., |e| e.flex_none().w(px(width)))
+            .w_full()
             .when(
                 matches!(
                     key,
@@ -174,20 +172,12 @@ impl Capture {
         c: Colors,
         w: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let row = &self.rows.entries[self.rows.visible[index]];
         let active = self.rows.current.as_ref() == Some(&row.id);
         let checked = self.rows.selected.contains(&row.id);
-        let weak = cx.weak_entity();
-        let id = row.id.clone();
-        let record = id.clone();
-        let state = if row.error.is_some() || row.status >= 400 {
-            c.bad
-        } else if row.pending {
-            c.muted
-        } else {
-            c.ok
-        };
+        let record = row.id.clone();
+        let state = status_color(row, c);
         div()
             .id(("row", index))
             .group("capture-row")
@@ -207,7 +197,6 @@ impl Capture {
             } else {
                 c.surface
             })
-            .hover(move |s| s.bg(if checked { c.selected } else { c.chrome }))
             .child(
                 div()
                     .absolute()
@@ -239,19 +228,6 @@ impl Capture {
                     cx.notify()
                 }
             }))
-            .children(self.visible_columns.iter().map(|key| {
-                self.cell(key, c)
-                    .when(matches!(key.as_str(), "live_id" | "icon" | "status"), |e| {
-                        e.text_center()
-                    })
-                    .when(key == "status", |e| e.text_color(state))
-                    .child(cell_text(row, key))
-            }))
-            .context_menu(move |m, _, cx| {
-                weak.update(cx, |v, cx| v.menu(m, &id, cx))
-                    .expect("capture view")
-            })
-            .into_any_element()
     }
     fn save_columns(&mut self) {
         self.columns["visible"] = json!(self.visible_columns);
@@ -288,98 +264,112 @@ impl Capture {
             name
         )
     }
-    pub(super) fn header(&self, c: Colors, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("column-header")
-            .h(px(30.))
-            .flex_none()
+    fn heading(&self, index: usize, c: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let key = &self.visible_columns[index];
+        let order = COLS.iter().position(|col| col.0 == key);
+        self.cell(key, c)
+            .id(("column", index))
+            .relative()
             .flex()
             .items_center()
-            .bg(c.surface)
-            .border_b_1()
-            .border_color(c.line)
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|v, e: &MouseDownEvent, _, cx| {
-                    v.picker = Some(e.position);
-                    cx.notify()
-                }),
+            .gap(px(2.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(matches!(key.as_str(), "live_id" | "icon" | "status"), |e| {
+                e.justify_center()
+            })
+            .when(matches!(key.as_str(), "duration_ms" | "total_bytes"), |e| {
+                e.justify_end()
+            })
+            .child(self.column_title(key))
+            .when_some(order, |el, i| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(c.hover))
+                    .when(self.filters.sort == i, |e| {
+                        e.child(if self.filters.descending {
+                            " ▾"
+                        } else {
+                            " ▴"
+                        })
+                    })
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.filters.descending = v.filters.sort == i && !v.filters.descending;
+                        v.filters.sort = i;
+                        v.filter(cx);
+                        v.persist()
+                    }))
+            })
+    }
+
+    pub(super) fn new_grid(w: &mut Window, cx: &mut Context<Self>) -> Entity<TableState<Grid>> {
+        let view = cx.weak_entity();
+        let grid = cx.new(|cx| {
+            TableState::new(
+                Grid {
+                    view,
+                    colors: Colors::new(w),
+                    columns: vec![],
+                    rows: 0,
+                },
+                w,
+                cx,
             )
-            .children(self.visible_columns.iter().enumerate().map(|(index, key)| {
-                let order = COLS.iter().position(|col| col.0 == key);
-                self.cell(key, c)
-                    .id(("column", index))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(matches!(key.as_str(), "live_id" | "icon" | "status"), |e| {
-                        e.justify_center()
+            .row_selectable(false)
+            .col_selectable(false)
+            .col_movable(false)
+        });
+        cx.subscribe(&grid, |v, g, event: &TableEvent, cx| {
+            if let TableEvent::ColumnWidthsChanged(widths) = event {
+                for ((col, fill), width) in g.read(cx).delegate().columns.iter().zip(widths) {
+                    if !fill || *width != col.width {
+                        v.columns["widths"][col.key.as_ref()] =
+                            json!(f32::from(*width).round() as u64);
+                    }
+                }
+                v.save_columns();
+                cx.notify();
+            }
+        })
+        .detach();
+        grid
+    }
+
+    pub(super) fn sync_grid(&self, c: Colors, cx: &mut Context<Self>) {
+        self.grid.update(cx, |g, cx| {
+            let data = g.delegate_mut();
+            data.colors = c;
+            data.rows = self.rows.visible.len();
+            if data.columns.len() != self.visible_columns.len()
+                || data
+                    .columns
+                    .iter()
+                    .zip(&self.visible_columns)
+                    .any(|((col, fill), key)| {
+                        let width = self.width(key);
+                        col.key.as_ref() != key
+                            || *fill != (width == 0.)
+                            || col.width != px(if width == 0. { 64. } else { width })
+                            || col.name.as_ref() != self.column_title(key)
                     })
-                    .when(matches!(key.as_str(), "duration_ms" | "total_bytes"), |e| {
-                        e.justify_end()
-                    })
-                    .child(self.column_title(key))
-                    .when_some(order, |el, i| {
-                        el.cursor_pointer()
-                            .hover(move |s| s.bg(c.hover))
-                            .when(self.filters.sort == i, |e| {
-                                e.child(if self.filters.descending {
-                                    " ▾"
-                                } else {
-                                    " ▴"
-                                })
-                            })
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.filters.descending = v.filters.sort == i && !v.filters.descending;
-                                v.filters.sort = i;
-                                v.filter(cx);
-                                v.persist()
-                            }))
-                    })
-                    .child(
-                        gpui_kit::component::resizable::resize_handle(
-                            ("resize-column", index),
-                            Axis::Horizontal,
+            {
+                data.columns = self
+                    .visible_columns
+                    .iter()
+                    .map(|key| {
+                        let width = self.width(key);
+                        let fill = width == 0.;
+                        (
+                            Column::new(key.clone(), self.column_title(key))
+                                .p_0()
+                                .width(px(if fill { 64. } else { width }))
+                                .min_width(px(40.))
+                                .max_width(px(1600.)),
+                            fill,
                         )
-                        .inside(gpui_kit::component::resizable::HandleEdge::Trailing)
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .on_drag(
-                            ColumnResize(key.clone()),
-                            |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.new(|_| crate::chrome::Empty)
-                            },
-                        ),
-                    )
-                    .on_drag_move::<ColumnResize>(cx.listener(
-                        move |v, e: &DragMoveEvent<ColumnResize>, _, cx| {
-                            let name = &e.drag(cx).0;
-                            if v.visible_columns.get(index) != Some(name) {
-                                return;
-                            }
-                            let width = f32::from(e.event.position.x - e.bounds.origin.x)
-                                .round()
-                                .clamp(40., 1600.) as u64;
-                            v.columns["widths"][name] = json!(width);
-                            cx.notify()
-                        },
-                    ))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|v, _, _, _| v.save_columns()),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(move |v, _, _, cx| {
-                            if index == 0 && cx.has_active_drag() {
-                                v.save_columns()
-                            }
-                        }),
-                    )
-            }))
-            .into_any_element()
+                    })
+                    .collect();
+                g.refresh(cx);
+            }
+        })
     }
     pub(super) fn column_picker(
         &self,
@@ -726,7 +716,19 @@ impl Capture {
         };
         let id = self.rows.entries[self.rows.visible[pos]].id.clone();
         self.select(&id, false, k.modifiers.shift, cx);
-        self.scroll.scroll_to_item(pos, ScrollStrategy::Nearest);
+        self.grid.update(cx, |g, cx| {
+            let visible = g.visible_range().rows();
+            if pos <= visible.start || pos + 1 >= visible.end {
+                g.scroll_to_row(
+                    if pos <= visible.start {
+                        pos
+                    } else {
+                        pos.saturating_sub(visible.len().saturating_sub(2))
+                    },
+                    cx,
+                );
+            }
+        });
     }
     pub(super) fn side_panel(
         &self,
@@ -899,7 +901,6 @@ impl Capture {
     }
 }
 
-struct ColumnResize(String);
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -915,5 +916,114 @@ mod tests {
         for bad in ["", "X:foo", "Foo bar", "X\r\nY"] {
             assert!(!valid_name(bad))
         }
+    }
+}
+
+fn status_color(row: &Row, c: Colors) -> Hsla {
+    if row.error.is_some() || row.status >= 400 {
+        c.bad
+    } else if row.pending {
+        c.muted
+    } else {
+        c.ok
+    }
+}
+
+pub(super) struct Grid {
+    view: WeakEntity<Capture>,
+    colors: Colors,
+    columns: Vec<(Column, bool)>,
+    rows: usize,
+}
+
+impl TableDelegate for Grid {
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows
+    }
+    fn columns_count(&self, _: &App) -> usize {
+        self.columns.len()
+    }
+    fn column(&self, i: usize, _: &App) -> Column {
+        self.columns[i].0.clone()
+    }
+    fn fill_column(&self, i: usize, _: &App) -> bool {
+        self.columns[i].1
+    }
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div()
+    }
+    fn render_header(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let view = self.view.clone();
+        div()
+            .id("column-header")
+            .on_mouse_down(MouseButton::Right, move |e, _, cx| {
+                let _ = view.update(cx, |v, cx| {
+                    v.picker = Some(e.position);
+                    cx.notify()
+                });
+            })
+    }
+    fn render_th(
+        &mut self,
+        i: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        self.view
+            .update(cx, |v, cx| v.heading(i, self.colors, cx))
+            .unwrap()
+    }
+    fn render_tr(
+        &mut self,
+        i: usize,
+        w: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        self.view
+            .update(cx, |v, cx| v.list_row(i, self.colors, w, cx))
+            .unwrap()
+    }
+    fn context_menu(
+        &mut self,
+        i: usize,
+        m: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        self.view
+            .update(cx, |v, cx| {
+                let Some(&index) = v.rows.visible.get(i) else {
+                    return m;
+                };
+                v.menu(m, &v.rows.entries[index].id.clone(), cx)
+            })
+            .unwrap()
+    }
+    fn render_td(
+        &mut self,
+        i: usize,
+        j: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let view = self.view.upgrade().unwrap();
+        let v = view.read(cx);
+        let row = &v.rows.entries[v.rows.visible[i]];
+        let key = self.columns[j].0.key.as_ref();
+        let c = self.colors;
+        v.cell(key, c)
+            .when(matches!(key, "live_id" | "icon" | "status"), |e| {
+                e.text_center()
+            })
+            .when(key == "status", |e| e.text_color(status_color(row, c)))
+            .child(cell_text(row, key))
     }
 }

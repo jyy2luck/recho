@@ -20,9 +20,10 @@ use gpui_kit::{
         Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
+        list::ListItem,
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
-        scroll::ScrollableElement,
+        tree::{TreeItem, TreeState},
     },
     prelude::FluentBuilder,
     *,
@@ -107,6 +108,39 @@ impl Colors {
             bad: color(0xa52c37, 0xff9498),
         }
     }
+}
+
+// Both directories supply visible rows in preorder. Keep the business selection
+// and drop targets keyed by id while Kit owns hierarchy and virtual scrolling.
+fn directory(
+    state: &Entity<TreeState>,
+    rows: Vec<(usize, TreeItem)>,
+    selected: Vec<usize>,
+    cx: &mut App,
+    render: impl Fn(usize, usize, &mut App) -> AnyElement + 'static,
+) -> gpui_kit::component::tree::Tree {
+    state.update(cx, |s, cx| {
+        s.set_items(directory_items(rows), cx);
+        s.set_selected_indices(selected, cx);
+    });
+    gpui_kit::component::tree::tree(state, move |i, entry, _, _, cx| {
+        ListItem::new(i)
+            .h(px(28.))
+            .p_0()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(render(i, entry.depth(), cx))
+    })
+}
+
+fn directory_items(rows: Vec<(usize, TreeItem)>) -> Vec<TreeItem> {
+    let mut stack: Vec<(usize, TreeItem)> = Vec::new();
+    for (depth, mut item) in rows.into_iter().rev() {
+        while stack.last().is_some_and(|(d, _)| *d > depth) {
+            item.children.push(stack.pop().unwrap().1);
+        }
+        stack.push((depth, item));
+    }
+    stack.into_iter().rev().map(|(_, item)| item).collect()
 }
 
 fn column() -> Div {
@@ -1788,7 +1822,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Page, Tabs};
+    use super::{Page, Tabs, TreeItem, directory_items};
+
+    #[test]
+    fn directory_preserves_siblings_and_nested_targets() {
+        let rows = [(0, "a"), (1, "b"), (2, "c"), (1, "d"), (0, "e")];
+        let roots = directory_items(
+            rows.into_iter()
+                .map(|(d, id)| (d, TreeItem::new(id, id)))
+                .collect(),
+        );
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[1].id, "e");
+        assert_eq!(roots[0].children[0].id, "b");
+        assert_eq!(roots[0].children[0].children[0].id, "c");
+        assert_eq!(roots[0].children[1].id, "d");
+    }
+
     #[test]
     fn mixed_order_and_same_kind_split() {
         let mut t = Tabs::default();
