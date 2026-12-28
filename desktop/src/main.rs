@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+extern crate gpui_kit as gpui;
+
 mod api;
 mod capture;
 mod chrome;
@@ -20,9 +22,10 @@ use gpui_kit::{
         Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
+        list::ListItem,
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
-        scroll::ScrollableElement,
+        tree::{TreeItem, TreeState},
     },
     prelude::FluentBuilder,
     *,
@@ -54,6 +57,39 @@ fn tr(label: &'static str) -> &'static str {
 
 const CODE: &str = if cfg!(windows) { "Consolas" } else { "Menlo" };
 
+// Both directories supply visible rows in preorder. Keep the business selection
+// and drop targets keyed by id while Kit owns hierarchy and virtual scrolling.
+fn directory(
+    state: &Entity<TreeState>,
+    rows: Vec<(usize, TreeItem)>,
+    selected: Vec<usize>,
+    cx: &mut App,
+    render: impl Fn(usize, usize, &mut App) -> AnyElement + 'static,
+) -> gpui_kit::component::tree::Tree {
+    state.update(cx, |s, cx| {
+        s.set_items(directory_items(rows), cx);
+        s.set_selected_indices(selected, cx);
+    });
+    gpui_kit::component::tree::tree(state, move |i, entry, _, _, cx| {
+        ListItem::new(i)
+            .h(px(28.))
+            .p_0()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(render(i, entry.depth(), cx))
+    })
+}
+
+fn directory_items(rows: Vec<(usize, TreeItem)>) -> Vec<TreeItem> {
+    let mut stack: Vec<(usize, TreeItem)> = Vec::new();
+    for (depth, mut item) in rows.into_iter().rev() {
+        while stack.last().is_some_and(|(d, _)| *d > depth) {
+            item.children.push(stack.pop().unwrap().1);
+        }
+        stack.push((depth, item));
+    }
+    stack.into_iter().rev().map(|(_, item)| item).collect()
+}
+
 fn column() -> Div {
     div()
         .size_full()
@@ -74,23 +110,22 @@ fn strip(c: Colors) -> Div {
         .border_b_1()
         .border_color(c.line)
 }
-fn tab(label: &'static str, active: bool, c: Colors) -> Stateful<Div> {
-    div()
-        .id(label)
-        .h_full()
-        .flex()
-        .items_center()
-        .px(px(8.))
-        .cursor_pointer()
-        .focusable()
-        .border_t_1()
-        .border_x_1()
-        .rounded_t(px(5.))
-        .border_color(transparent_black())
-        .when(active, |s| s.border_color(c.line).bg(c.surface))
-        .when(!active, |s| s.hover(move |s| s.bg(c.tab_hover)))
-        .focus_visible(move |s| s.border_color(c.focus))
-        .child(tr(label))
+use gpui_kit::component::tab::{Tab, TabBar};
+
+fn tab(label: &'static str, active: bool) -> Tab {
+    use gpui_kit::component::Selectable;
+    Tab::new().label(tr(label)).selected(active)
+}
+
+fn tab_bar(id: &'static str, tabs: impl IntoIterator<Item = Tab>) -> TabBar {
+    use gpui_kit::component::Selectable;
+    let tabs: Vec<_> = tabs.into_iter().collect();
+    let selected = tabs.iter().position(Tab::is_selected);
+    TabBar::new(id)
+        .folder()
+        .small()
+        .when_some(selected, |bar, index| bar.selected_index(index))
+        .children(tabs)
 }
 
 const NAV: &[(&str, &str, &str)] = &[
@@ -341,9 +376,8 @@ struct Workbench {
     panels: HashMap<&'static str, Sidebar>,
     pending: usize,
     closing: bool,
-    install_update: bool,
     reset: std::rc::Rc<Cell<bool>>,
-    confirm: Option<&'static str>,
+    confirming: bool,
     focus: FocusHandle,
 }
 impl Workbench {
@@ -410,9 +444,9 @@ impl Workbench {
         let mut tabs = Tabs::default();
         tabs.open(Page::Live);
         let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |this, cx| {
-                this.exit(cx);
+                this.exit(false, w, cx);
                 false
             })
             .unwrap_or(true)
@@ -490,27 +524,65 @@ impl Workbench {
                 .collect(),
             pending: 0,
             closing: false,
-            install_update: false,
-            confirm: None,
+            confirming: false,
             reset,
             focus,
         }
     }
-    fn exit(&mut self, cx: &mut Context<Self>) {
-        if self.closing {
+    fn exit(&mut self, update: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.closing || self.confirming {
             return;
         }
         self.api.update(cx, |api, _| api.flush());
         if self.rules.read(cx).dirty() || self.network.read(cx).dirty() {
-            self.confirm = Some("仍有未保存的规则草稿，保留草稿并退出？");
+            self.confirm_close(false, update, w, cx);
         } else {
-            self.close();
+            self.close(update);
         }
-        cx.notify();
     }
-    fn close(&mut self) {
+    fn confirm_close(&mut self, reset: bool, update: bool, w: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::{WindowExt, button::ButtonVariant};
+        if self.closing || self.confirming {
+            return;
+        }
+        self.confirming = true;
+        let view = cx.weak_entity();
+        let (action, message) = if reset {
+            (
+                "重置",
+                "重置将清除设置、规则、集合、令牌、历史和 CA 文件，确认重置并重启？",
+            )
+        } else {
+            ("退出", "仍有未保存的规则草稿，保留草稿并退出？")
+        };
+        w.open_alert_dialog(cx, move |alert, _, _| {
+            let accept = view.clone();
+            let dismiss = view.clone();
+            alert
+                .confirm()
+                .centered()
+                .width(px(400.))
+                .title(tr(action))
+                .description(tr(message))
+                .cancel_text(tr("取消"))
+                .ok_text(tr(action))
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let _ = accept.update(cx, |this, _| {
+                        this.reset.set(reset);
+                        this.close(update);
+                    });
+                    true
+                })
+                .on_close(move |_, _, cx| {
+                    let _ = dismiss.update(cx, |this, _| this.confirming = false);
+                })
+        });
+    }
+    fn close(&mut self, update: bool) {
         self.closing = true;
-        self.client.send(json!({"type":"window_close","install_update":std::mem::take(&mut self.install_update)}));
+        self.client
+            .send(json!({"type":"window_close","install_update":update}));
     }
     fn receive(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
         self.network.update(cx, |n, cx| n.receive(msg, w, cx));
@@ -536,14 +608,8 @@ impl Workbench {
                     self.error = false;
                 }
             }
-            "restart_requested" => {
-                self.install_update = true;
-                self.exit(cx);
-            }
-            "reset_requested" => {
-                self.confirm =
-                    Some("重置将清除设置、规则、集合、令牌、历史和 CA 文件，确认重置并重启？")
-            }
+            "restart_requested" => self.exit(true, w, cx),
+            "reset_requested" => self.confirm_close(true, false, w, cx),
             "window_resize" => w.resize(size(
                 px(msg["width"].as_u64().unwrap_or(1450).clamp(1050, 65535) as f32),
                 px(msg["height"].as_u64().unwrap_or(900).clamp(600, 65535) as f32),
@@ -649,7 +715,7 @@ impl Workbench {
                 }
                 return;
             }
-            "exit" => return self.exit(cx),
+            "exit" => return self.exit(false, w, cx),
             "close" => {
                 if let Some(p) = selected {
                     self.activate_tab(p, true, false, cx)
@@ -1887,42 +1953,86 @@ impl Render for Workbench {
                 env!("CARGO_PKG_VERSION"),
                 tr("本地")
             )));
-        column().bg(c.surface).text_color(c.text).font_family("Geist").text_size(px(13.)).track_focus(&self.focus)
-            .capture_key_down(cx.listener(|_,event:&KeyDownEvent,w,cx|{
-                if event.keystroke.key=="escape" && cx.stop_active_drag(w) {cx.stop_propagation();w.refresh()}
+        column()
+            .bg(c.surface)
+            .text_color(c.text)
+            .font_family("Geist")
+            .text_size(px(13.))
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape" && cx.stop_active_drag(w) {
+                    cx.stop_propagation();
+                    w.refresh()
+                }
             }))
-            .on_key_down(cx.listener(|this,event:&KeyDownEvent,w,cx|{
-                let k=&event.keystroke;
-                if k.key=="escape" {this.confirm=None;this.install_update=false;cx.notify();return}
-                if this.confirm.is_some()||!(if cfg!(target_os="macos"){k.modifiers.platform}else{k.modifiers.control}){return}
-                match k.key.as_str(){
-                    "w"=>if let Some(page)=this.tabs.selected[this.tabs.side]{
-                       this.activate_tab(page,true,false,cx)
-                    },
-                    "t"=>this.open("http",Value::Null,w,cx),
-                    "g"=>this.open("capture",Value::Null,w,cx),
-                    ","=>this.open("settings",Value::Null,w,cx),
-                    "q"=>this.exit(cx),
-                    _=>return,
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                let k = &event.keystroke;
+                if this.confirming
+                    || !(if cfg!(target_os = "macos") {
+                        k.modifiers.platform
+                    } else {
+                        k.modifiers.control
+                    })
+                {
+                    return;
+                }
+                match k.key.as_str() {
+                    "w" => {
+                        if let Some(page) = this.tabs.selected[this.tabs.side] {
+                            this.activate_tab(page, true, false, cx)
+                        }
+                    }
+                    "t" => this.open("http", Value::Null, w, cx),
+                    "g" => this.open("capture", Value::Null, w, cx),
+                    "," => this.open("settings", Value::Null, w, cx),
+                    "q" => this.exit(false, w, cx),
+                    _ => return,
                 }
                 cx.stop_propagation()
             }))
-            .child(gpui_kit::component::TitleBar::new().h(px(32.)).bg(c.chrome).border_b_1().border_color(c.line)
-                .child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Png,include_bytes!("../assets/icons/recho.png").to_vec()))).size(px(18.)).ml(px(1.)))
-                .child(div().absolute().inset_0().mr(px(46.)).flex().items_center().justify_center().child("recho")))
-            .child(div().flex().flex_1().min_h_0().child(self.rail(c,cx)).child(div().flex_1().min_w_0().child(body)))
+            .child(
+                gpui_kit::component::TitleBar::new()
+                    .h(px(32.))
+                    .bg(c.chrome)
+                    .border_b_1()
+                    .border_color(c.line)
+                    .child(
+                        img(std::sync::Arc::new(Image::from_bytes(
+                            ImageFormat::Png,
+                            include_bytes!("../assets/icons/recho.png").to_vec(),
+                        )))
+                        .size(px(18.))
+                        .ml(px(1.)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .mr(px(46.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child("recho"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.rail(c, cx))
+                    .child(div().flex_1().min_w_0().child(body)),
+            )
             .child(footer)
-            .when_some(self.app_menu.clone(),|e,m|e.child(div().absolute().left(px(if self.expanded {144.}else{44.})).bottom(px(113.)).child(m)))
-            .when_some(self.confirm,|e,text|e.child(div().absolute().inset_0().bg(black().opacity(0.4)).occlude().flex().items_center().justify_center()
-                .child(div().w(px(400.)).p(px(24.)).rounded(px(12.)).shadow_lg().bg(c.surface).child(tr(text))
-                    .child(div().mt(px(24.)).flex().justify_end().gap(px(8.))
-                        .child(Button::new("cancel").label(tr("取消")).on_click(cx.listener(|this,_,_,cx|{this.confirm=None;this.install_update=false;cx.notify()})))
-                        .child(Button::new("accept").danger().label(tr(if text.starts_with("打开"){"打开"}else if text.starts_with("重置"){"重置"}else{"退出"})).on_click(cx.listener(move|this,_,_,cx|{
-                            this.confirm=None;
-                            if text.starts_with("打开"){this.client.send(json!({"type":"proxy_terminal","port":this.status["port"]}));}
-                            else{this.reset.set(text.starts_with("重置"));this.close();}
-                            cx.notify()
-                        })))))))
+            .when_some(self.app_menu.clone(), |e, m| {
+                e.child(
+                    div()
+                        .absolute()
+                        .left(px(if self.expanded { 144. } else { 44. }))
+                        .bottom(px(113.))
+                        .child(m),
+                )
+            })
     }
 }
 
@@ -1992,7 +2102,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Page, Tabs};
+    use super::{Page, Tabs, TreeItem, directory_items};
+
+    #[test]
+    fn directory_preserves_siblings_and_nested_targets() {
+        let rows = [(0, "a"), (1, "b"), (2, "c"), (1, "d"), (0, "e")];
+        let roots = directory_items(
+            rows.into_iter()
+                .map(|(d, id)| (d, TreeItem::new(id, id)))
+                .collect(),
+        );
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[1].id, "e");
+        assert_eq!(roots[0].children[0].id, "b");
+        assert_eq!(roots[0].children[0].children[0].id, "c");
+        assert_eq!(roots[0].children[1].id, "d");
+    }
+
     #[test]
     fn mixed_order_and_same_kind_split() {
         let mut t = Tabs::default();

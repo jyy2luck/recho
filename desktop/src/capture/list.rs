@@ -172,7 +172,6 @@ impl Capture {
             })
     }
     pub(super) fn cell(&self, key: &str, c: Colors) -> Div {
-        let width = self.width(key);
         div()
             .pl(px(7.))
             .pr(px(6.))
@@ -182,8 +181,7 @@ impl Capture {
             .border_color(c.line)
             .truncate()
             .min_w_0()
-            .when(width == 0., |e| e.flex_1().min_w(px(64.)))
-            .when(width != 0., |e| e.flex_none().w(px(width)))
+            .w_full()
             .when(
                 matches!(
                     key,
@@ -205,20 +203,12 @@ impl Capture {
         c: Colors,
         w: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let row = &self.rows.entries[self.rows.visible[index]];
         let active = self.rows.current.as_ref() == Some(&row.id);
         let checked = self.rows.selected.contains(&row.id);
-        let weak = cx.weak_entity();
-        let id = row.id.clone();
-        let record = id.clone();
-        let state = if row.error.is_some() || row.status >= 400 {
-            c.bad
-        } else if row.pending {
-            c.muted
-        } else {
-            c.ok
-        };
+        let record = row.id.clone();
+        let state = status_color(row, c);
         div()
             .id(("row", index))
             .group("capture-row")
@@ -239,7 +229,6 @@ impl Capture {
             } else {
                 c.surface
             })
-            .hover(move |s| s.bg(if checked { c.selected } else { c.chrome }))
             .child(
                 div()
                     .absolute()
@@ -261,72 +250,6 @@ impl Capture {
                     cx.notify()
                 }
             }))
-            .children(self.visible_columns.iter().enumerate().map(|(i, key)| {
-                let value = if key == "live_id" && self.history_mode {
-                    match (&row.history_date, row.history_id) {
-                        (Some(date), Some(id)) if self.date.is_none() => format!("{date} / {id}"),
-                        (_, Some(id)) => id.to_string(),
-                        _ => "—".into(),
-                    }
-                } else {
-                    cell_text(row, key)
-                };
-                let cell = self
-                    .cell(key, c)
-                    .id(("cell", i))
-                    .when(matches!(key.as_str(), "live_id" | "icon" | "status"), |e| {
-                        e.text_center()
-                    })
-                    .when(key == "status", |e| e.text_color(status_color(row, c)))
-                    .when(key == "live_id" && row.rule_hit, |e| {
-                        e.relative().child(
-                            div()
-                                .absolute()
-                                .left(px(2.))
-                                .top_0()
-                                .text_color(c.focus)
-                                .child("•"),
-                        )
-                    });
-                let cell = match key.as_str() {
-                    "icon" => cell.child(glyph(capture_icon(row).0).text_size(px(15.))),
-                    "application" => cell
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(
-                            glyph(application_icon(&row.application))
-                                .text_size(px(14.))
-                                .text_color(if row.application.eq_ignore_ascii_case("android") {
-                                    c.ok
-                                } else {
-                                    c.muted
-                                }),
-                        )
-                        .child(div().min_w_0().truncate().child(value.clone())),
-                    "interceptors" if !row.interceptors.is_empty() => {
-                        cell.flex().items_center().gap(px(5.)).children(
-                            row.interceptors.iter().map(|s| {
-                                glyph(match s.as_str() {
-                                    "镜像" => "\u{e1e0}",
-                                    "重写" => "\u{e3c9}",
-                                    "断点" => "\u{e047}",
-                                    "脚本" => "\u{e86f}",
-                                    "规则文件" => "\u{e873}",
-                                    "网关" => "\u{e8d4}",
-                                    _ => "\u{e869}",
-                                })
-                                .text_size(px(15.))
-                                .text_color(c.muted)
-                            }),
-                        )
-                    }
-                    _ => cell.child(value.clone()),
-                };
-                cell.when(value != "—", |e| {
-                    e.tooltip(move |w, cx| Tooltip::new(value.clone()).build(w, cx))
-                })
-            }))
             .child(
                 div()
                     .absolute()
@@ -339,12 +262,72 @@ impl Capture {
                         |e| e.border_2(),
                     ),
             )
-            .context_menu(move |m, w, cx| {
-                let m = m.max_h((w.viewport_size().height - px(20.)).max(px(30.)));
-                weak.update(cx, |v, cx| v.menu(m, &id, cx))
-                    .expect("capture view")
+    }
+    fn data_cell(&self, row: &Row, key: &str, i: usize, c: Colors) -> impl IntoElement + use<> {
+        let value = if key == "live_id" && self.history_mode {
+            match (&row.history_date, row.history_id) {
+                (Some(date), Some(id)) if self.date.is_none() => format!("{date} / {id}"),
+                (_, Some(id)) => id.to_string(),
+                _ => "—".into(),
+            }
+        } else {
+            cell_text(row, key)
+        };
+        let cell = self
+            .cell(key, c)
+            .id(("cell", i))
+            .when(matches!(key, "live_id" | "icon" | "status"), |e| {
+                e.text_center()
             })
-            .into_any_element()
+            .when(key == "status", |e| e.text_color(status_color(row, c)))
+            .when(key == "live_id" && row.rule_hit, |e| {
+                e.relative().child(
+                    div()
+                        .absolute()
+                        .left(px(2.))
+                        .top_0()
+                        .text_color(c.focus)
+                        .child("•"),
+                )
+            });
+        let cell = match key {
+            "icon" => cell.child(glyph(capture_icon(row).0).text_size(px(15.))),
+            "application" => cell
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(
+                    glyph(application_icon(&row.application))
+                        .text_size(px(14.))
+                        .text_color(if row.application.eq_ignore_ascii_case("android") {
+                            c.ok
+                        } else {
+                            c.muted
+                        }),
+                )
+                .child(div().min_w_0().truncate().child(value.clone())),
+            "interceptors" if !row.interceptors.is_empty() => cell
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .children(row.interceptors.iter().map(|s| {
+                    glyph(match s.as_str() {
+                        "镜像" => "\u{e1e0}",
+                        "重写" => "\u{e3c9}",
+                        "断点" => "\u{e047}",
+                        "脚本" => "\u{e86f}",
+                        "规则文件" => "\u{e873}",
+                        "网关" => "\u{e8d4}",
+                        _ => "\u{e869}",
+                    })
+                    .text_size(px(15.))
+                    .text_color(c.muted)
+                })),
+            _ => cell.child(value.clone()),
+        };
+        cell.when(value != "—", |e| {
+            e.tooltip(move |w, cx| Tooltip::new(value.clone()).build(w, cx))
+        })
     }
     fn save_columns(&mut self) {
         self.columns["visible"] = json!(self.visible_columns);
@@ -396,193 +379,139 @@ impl Capture {
             name
         )
     }
-    pub(super) fn header(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("column-header")
-            .track_scroll(&self.header_bounds)
+    fn heading(&self, index: usize, c: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let key = &self.visible_columns[index];
+        let order = COLS.iter().position(|col| col.0 == key);
+        self.cell(key, c)
+            .id(("column", index))
+            .focusable()
+            .focus_visible(move |s| s.border_2().border_color(c.focus))
+            .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+                let k = &e.keystroke;
+                match k.key.as_str() {
+                    "left" if k.modifiers.alt => v.move_column(index, index.saturating_sub(1), cx),
+                    "right" if k.modifiers.alt => v.move_column(index, index + 1, cx),
+                    "contextmenu" | "menu" | "f10" if k.key != "f10" || k.modifiers.shift => {
+                        v.picker = Some(w.mouse_position());
+                        w.focus(&v.focus, cx);
+                        cx.notify()
+                    }
+                    "escape" if cx.stop_active_drag(w) => {}
+                    _ => return,
+                }
+                cx.stop_propagation()
+            }))
             .relative()
-            .h(px(28.))
-            .flex_none()
             .flex()
             .items_center()
-            .bg(c.surface)
-            .border_b_1()
-            .border_color(c.line)
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|v, e: &MouseDownEvent, w, cx| {
-                    v.picker = Some(e.position);
-                    w.focus(&v.focus, cx);
-                    cx.notify()
-                }),
-            )
-            .children(self.visible_columns.iter().enumerate().map(|(index, key)| {
-                let order = COLS.iter().position(|col| col.0 == key);
-                let origin = cx.entity_id();
-                let title = self.column_title(key);
-                self.cell(key, c)
-                    .id(SharedString::from(format!("column-{key}")))
-                    .relative()
-                    .focusable()
-                    .focus_visible(move |s| s.border_2().border_color(c.focus))
-                    .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
-                        let k = &e.keystroke;
-                        match k.key.as_str() {
-                            "left" if k.modifiers.alt => {
-                                v.move_column(index, index.saturating_sub(1), cx)
-                            }
-                            "right" if k.modifiers.alt => v.move_column(index, index + 1, cx),
-                            "contextmenu" | "menu" | "f10"
-                                if k.key != "f10" || k.modifiers.shift =>
-                            {
-                                if let Some(bounds) = v.header_bounds.bounds_for_item(index) {
-                                    v.picker = Some(point(bounds.left(), bounds.bottom()));
-                                    w.focus(&v.focus, cx);
-                                    cx.notify()
-                                }
-                            }
-                            "escape" if cx.stop_active_drag(w) => {}
-                            _ => return,
-                        }
-                        cx.stop_propagation()
-                    }))
-                    .on_drag(
-                        ColumnMove(origin, index, title.clone()),
-                        |drag, _, _, cx| cx.new(|_| drag.clone()),
-                    )
-                    .can_drop(move |any, _, _| {
-                        any.downcast_ref::<ColumnMove>()
-                            .is_some_and(|d| d.0 == origin && d.1 != index)
-                    })
-                    .drag_over::<ColumnMove>(move |s, _, _, _| s.border_2().border_color(c.focus))
-                    .on_drop(cx.listener(move |v, drag: &ColumnMove, _, cx| {
-                        v.move_column(drag.1, index, cx)
-                    }))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(matches!(key.as_str(), "live_id" | "icon" | "status"), |e| {
-                        e.justify_center()
-                    })
+            .gap(px(2.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(matches!(key.as_str(), "live_id" | "icon" | "status"), |e| {
+                e.justify_center()
+            })
+            .when(matches!(key.as_str(), "duration_ms" | "total_bytes"), |e| {
+                e.justify_end()
+            })
+            .child(self.column_title(key))
+            .when_some(order, |el, i| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(c.hover))
                     .when(
-                        matches!(
-                            key.as_str(),
-                            "duration_ms"
-                                | "total_bytes"
-                                | "stream_id"
-                                | "connection_id"
-                                | "client_port"
-                                | "server_port"
-                                | "request_bytes"
-                                | "response_wire_bytes"
-                        ),
-                        |e| e.justify_end(),
-                    )
-                    .child(title)
-                    .when_some(order, |el, i| {
-                        el.hover(move |s| s.bg(c.chrome).border_1().border_color(c.focus))
-                            .when(
-                                self.filters.sort == i && (!self.history_mode || self.history_sort),
-                                |e| {
-                                    e.child(if self.filters.descending {
-                                        " ▾"
-                                    } else {
-                                        " ▴"
-                                    })
-                                },
-                            )
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.filters.descending = (!v.history_mode || v.history_sort)
-                                    && v.filters.sort == i
-                                    && !v.filters.descending;
-                                v.history_sort = v.history_mode;
-                                v.filters.sort = i;
-                                v.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
-                                v.filter(cx);
-                                v.persist()
-                            }))
-                    })
-                    .child(
-                        div()
-                            .id(("resize-column", index))
-                            .absolute()
-                            .right_0()
-                            .top_0()
-                            .h_full()
-                            .w(px(7.))
-                            .cursor(CursorStyle::ResizeLeftRight)
-                            .hover(move |s| s.border_r_1().border_color(c.focus))
-                            .active(move |s| s.border_r_1().border_color(c.focus))
-                            .focusable()
-                            .focus_visible(move |s| s.border_r_2().border_color(c.focus))
-                            .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
-                                let delta = match e.keystroke.key.as_str() {
-                                    "left" => -12.,
-                                    "right" => 12.,
-                                    _ => return,
-                                };
-                                if let Some(bounds) = v.header_bounds.bounds_for_item(index) {
-                                    let key = v.width_key(&v.visible_columns[index]);
-                                    v.columns["widths"][key] = json!(
-                                        (f32::from(bounds.size.width) + delta).clamp(40., 1600.)
-                                            as u64
-                                    );
-                                    v.save_columns();
-                                    cx.notify();
-                                }
-                                cx.stop_propagation()
-                            }))
-                            .on_click(cx.listener(move |v, e: &ClickEvent, _, cx| {
-                                if e.click_count() == 2 {
-                                    let key = v.width_key(&v.visible_columns[index]);
-                                    if let Some(widths) = v.columns["widths"].as_object_mut() {
-                                        widths.remove(key);
-                                    }
-                                    v.save_columns();
-                                    cx.notify();
-                                }
-                                cx.stop_propagation()
-                            }))
-                            .on_drag(ColumnResize(key.clone()), |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.new(|_| crate::chrome::Empty)
-                            }),
-                    )
-                    .on_drag_move::<ColumnResize>(cx.listener(
-                        move |v, e: &DragMoveEvent<ColumnResize>, _, cx| {
-                            let name = &e.drag(cx).0;
-                            if v.visible_columns.get(index) != Some(name) {
-                                return;
-                            }
-                            let width = f32::from(e.event.position.x - e.bounds.origin.x)
-                                .round()
-                                .clamp(40., 1600.) as u64;
-                            let key = v.width_key(name);
-                            v.columns["widths"][key] = json!(width);
-                            cx.notify()
+                        self.filters.sort == i && (!self.history_mode || self.history_sort),
+                        |e| {
+                            e.child(if self.filters.descending {
+                                " ▾"
+                            } else {
+                                " ▴"
+                            })
                         },
-                    ))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|v, _, _, _| v.save_columns()),
                     )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(move |v, _, _, cx| {
-                            if index == 0 && cx.has_active_drag() {
-                                v.save_columns()
-                            }
-                        }),
-                    )
-            }))
-            .when(
-                self.rows.current.is_none()
-                    && self.focus.is_focused(w)
-                    && w.last_input_was_keyboard(),
-                |header| header.child(div().absolute().inset_0().border_1().border_color(c.focus)),
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.filters.descending = (!v.history_mode || v.history_sort)
+                            && v.filters.sort == i
+                            && !v.filters.descending;
+                        v.history_sort = v.history_mode;
+                        v.grid.update(cx, |g, cx| g.scroll_to_row(0, cx));
+                        v.filters.sort = i;
+                        v.filter(cx);
+                        v.persist()
+                    }))
+            })
+    }
+
+    pub(super) fn new_grid(w: &mut Window, cx: &mut Context<Self>) -> Entity<TableState<Grid>> {
+        let view = cx.weak_entity();
+        let grid = cx.new(|cx| {
+            TableState::new(
+                Grid {
+                    view,
+                    colors: Colors::new(w),
+                    columns: vec![],
+                    rows: 0,
+                },
+                w,
+                cx,
             )
-            .into_any_element()
+            .row_selectable(false)
+            .col_selectable(false)
+            .col_movable(true)
+        });
+        cx.subscribe(&grid, |v, g, event: &TableEvent, cx| {
+            if let TableEvent::MoveColumn(from, to) = event {
+                v.move_column(*from, *to, cx);
+            } else if let TableEvent::ColumnWidthsChanged(widths) = event {
+                for ((col, fill), width) in g.read(cx).delegate().columns.iter().zip(widths) {
+                    if !fill || *width != col.width {
+                        let key = v.width_key(col.key.as_ref());
+                        v.columns["widths"][key] = json!(f32::from(*width).round() as u64);
+                    }
+                }
+                v.save_columns();
+                cx.notify();
+            }
+        })
+        .detach();
+        grid
+    }
+
+    pub(super) fn sync_grid(&self, c: Colors, cx: &mut Context<Self>) {
+        self.grid.update(cx, |g, cx| {
+            let data = g.delegate_mut();
+            data.colors = c;
+            data.rows = self.rows.visible.len();
+            if data.columns.len() != self.visible_columns.len()
+                || data
+                    .columns
+                    .iter()
+                    .zip(&self.visible_columns)
+                    .any(|((col, fill), key)| {
+                        let width = self.width(key);
+                        col.key.as_ref() != key
+                            || *fill != (width == 0.)
+                            || col.width != px(if width == 0. { 64. } else { width })
+                            || col.name.as_ref() != self.column_title(key)
+                    })
+            {
+                data.columns = self
+                    .visible_columns
+                    .iter()
+                    .map(|key| {
+                        let width = self.width(key);
+                        let fill = width == 0.;
+                        (
+                            Column::new(key.clone(), self.column_title(key))
+                                .p_0()
+                                .movable(true)
+                                .width(px(if fill { 64. } else { width }))
+                                .min_width(px(40.))
+                                .max_width(px(1600.)),
+                            fill,
+                        )
+                    })
+                    .collect();
+                g.refresh(cx);
+            }
+        })
     }
     pub(super) fn column_picker(
         &self,
@@ -958,9 +887,7 @@ impl Capture {
             .visible
             .iter()
             .position(|&n| Some(&self.rows.entries[n].id) == self.rows.current.as_ref());
-        let page =
-            (f32::from(self.scroll.0.borrow().base_handle.bounds().size.height) / 26.) as usize;
-        let page = page.max(1);
+        let page = self.grid.read(cx).visible_range().rows().len().max(1);
         let pos = match k.key.as_str() {
             "up" if k.modifiers.alt => 0,
             "down" if k.modifiers.alt => last,
@@ -980,8 +907,20 @@ impl Capture {
         };
         let id = self.rows.entries[self.rows.visible[pos]].id.clone();
         self.select(&id, false, k.modifiers.shift, cx);
-        self.scroll.scroll_to_item(pos, ScrollStrategy::Nearest);
-        cx.stop_propagation()
+        self.grid.update(cx, |g, cx| {
+            let visible = g.visible_range().rows();
+            if pos <= visible.start || pos + 1 >= visible.end {
+                g.scroll_to_row(
+                    if pos <= visible.start {
+                        pos
+                    } else {
+                        pos.saturating_sub(visible.len().saturating_sub(2))
+                    },
+                    cx,
+                );
+            }
+        });
+        cx.stop_propagation();
     }
 
     fn paths(&self, c: Colors, cx: &Context<Self>) -> Div {
@@ -1113,7 +1052,7 @@ impl Capture {
         {
             self.select(id, false, false, cx);
             self.show_detail = true;
-            self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+            self.grid.update(cx, |g, cx| g.scroll_to_row(i, cx));
             w.focus(&self.focus, cx);
         }
     }
@@ -1510,25 +1449,6 @@ impl Capture {
     }
 }
 
-struct ColumnResize(String);
-#[derive(Clone)]
-struct ColumnMove(EntityId, usize, String);
-impl Render for ColumnMove {
-    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let c = Colors::new(w);
-        div()
-            .rounded(px(4.))
-            .bg(c.chrome)
-            .border_1()
-            .border_color(c.line)
-            .shadow_md()
-            .px(px(8.))
-            .py(px(4.))
-            .opacity(0.76)
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(self.2.clone())
-    }
-}
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -1544,5 +1464,99 @@ mod tests {
         for bad in ["", "X:foo", "Foo bar", "X\r\nY"] {
             assert!(!valid_name(bad))
         }
+    }
+}
+
+pub(super) struct Grid {
+    view: WeakEntity<Capture>,
+    colors: Colors,
+    columns: Vec<(Column, bool)>,
+    rows: usize,
+}
+
+impl TableDelegate for Grid {
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows
+    }
+    fn columns_count(&self, _: &App) -> usize {
+        self.columns.len()
+    }
+    fn column(&self, i: usize, _: &App) -> Column {
+        self.columns[i].0.clone()
+    }
+    fn fill_column(&self, i: usize, _: &App) -> bool {
+        self.columns[i].1
+    }
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div()
+    }
+    fn render_header(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let view = self.view.clone();
+        div()
+            .id("column-header")
+            .on_mouse_down(MouseButton::Right, move |e, _, cx| {
+                let _ = view.update(cx, |v, cx| {
+                    v.picker = Some(e.position);
+                    cx.notify()
+                });
+            })
+    }
+    fn render_th(
+        &mut self,
+        i: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        self.view
+            .update(cx, |v, cx| v.heading(i, self.colors, cx))
+            .unwrap()
+    }
+    fn render_tr(
+        &mut self,
+        i: usize,
+        w: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        self.view
+            .update(cx, |v, cx| v.list_row(i, self.colors, w, cx))
+            .unwrap()
+    }
+    fn context_menu(
+        &mut self,
+        i: usize,
+        m: PopupMenu,
+        w: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        let m = m.max_h((w.viewport_size().height - px(20.)).max(px(30.)));
+        self.view
+            .update(cx, |v, cx| {
+                let Some(&index) = v.rows.visible.get(i) else {
+                    return m;
+                };
+                v.menu(m, &v.rows.entries[index].id.clone(), cx)
+            })
+            .unwrap()
+    }
+    fn render_td(
+        &mut self,
+        i: usize,
+        j: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let view = self.view.upgrade().unwrap();
+        let v = view.read(cx);
+        let row = &v.rows.entries[v.rows.visible[i]];
+        let key = self.columns[j].0.key.as_ref();
+        v.data_cell(row, key, j, self.colors)
     }
 }

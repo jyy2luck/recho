@@ -194,11 +194,10 @@ impl Rules {
     }
     pub fn rail(
         &mut self,
-        scroll: &ScrollHandle,
+        _scroll: &ScrollHandle,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.tree.scroll = scroll.clone();
         self.sidebar(Colors::new(w), cx).into_any_element()
     }
     fn show_doc(&mut self, cx: &mut Context<Self>) {

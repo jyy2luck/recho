@@ -34,19 +34,14 @@ impl Api {
                     .enumerate()
                     .map(|(index, f)| {
                         let path = text(&f["id"]).to_owned();
-                        div()
-                            .id(("pick-folder", index))
-                            .flex_none()
+                        Button::new(("pick-folder", index))
+                            .small()
+                            .ghost()
                             .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .px(px(8.))
-                            .rounded(px(6.))
+                            .w_full()
                             .when(current == path, |el| el.bg(c.selected))
-                            .cursor_pointer()
-                            .focusable()
-                            .hover(move |s| s.bg(c.chrome))
-                            .child(path.clone())
+                            .accessibility_label(path.clone())
+                            .child(div().w_full().truncate().child(path.clone()))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.set(field, json!(path), cx)),
                             )
@@ -54,7 +49,12 @@ impl Api {
             )
     }
 
-    pub(super) fn sidebar_view(&self, c: Colors, scroll: &ScrollHandle, cx: &Context<Self>) -> Div {
+    pub(super) fn sidebar_view(
+        &self,
+        c: Colors,
+        scroll: &ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut pane = column()
             .bg(c.side)
             .border_r_1()
@@ -193,6 +193,9 @@ impl Api {
                             }));
                     }
                 }
+                let mut entries = vec![];
+                let mut locations = vec![];
+                let mut selection = vec![];
                 for (index, folder) in items(&self.catalog["folders"]).iter().enumerate() {
                     let path = text(&folder["id"]);
                     if !matching.iter().any(|id| {
@@ -208,46 +211,24 @@ impl Api {
                     {
                         continue;
                     }
-                    let depth = path.matches('/').count().min(6);
+                    let depth = path.matches('/').count();
                     let hidden = q.is_empty() && self.collapsed.contains(path);
-                    let folders = items(&self.catalog["folders"]);
-                    let count = folders
-                        .iter()
-                        .filter(|f| drag::inside(text(&f["id"]), path))
-                        .map(|f| items(&f["requests"]).len())
-                        .sum::<usize>();
-                    let expandable = count > 0 || folders.iter().any(|f| f["parent"] == path);
-                    let id = path.to_owned();
-                    let node = folder.clone();
-                    let view = cx.weak_entity();
-                    let shortcut_node = node.clone();
-                    let menu_node = node.clone();
-                    let menu_view = view.clone();
-                    list = list.child(
-                        row().id(("collection-row",index)).when(self.sheet.as_ref().is_some_and(|s|s.title=="集合设置" && s.value["entry"]["id"]==path), |el|el.bg(c.selected).rounded(px(6.))).group("folder-row").gap_0().pl(px(16.*depth as f32))
-                        .child(Button::new(("fold",index)).small().ghost().size(px(26.))
-                            .disabled(!expandable || !q.is_empty())
-                            .when(expandable, |b| b.child(div().text_size(px(10.)).child(if hidden{"▶"}else{"▼"})).tooltip(tr(if hidden{"展开"}else{"折叠"})))
-                            .on_click(cx.listener({let id=id.clone();move|this,_,_,cx|{if !this.collapsed.remove(&id){this.collapsed.insert(id.clone());}cx.notify()}})))
-                        .child(div().id(("folder",index)).flex_1().min_w_0().h(px(26.)).flex().items_center().px(px(6.)).gap(px(6.)).cursor_pointer().focusable()
-                            .rounded(px(6.)).border_1().border_color(transparent_black())
-                            .hover(move|s|s.bg(c.hover).border_color(c.focus))
-                            .child(div().flex_none().w(px(52.)).child(glyph(if hidden || !expandable{"\u{e2c7}"}else{"\u{e2c8}"})))
-                            .child(div().min_w_0().truncate().child(text(&folder["name"]).to_owned()))
-                            .child(div().flex_none().text_color(c.muted).child(format!("({count})")))
-                            .draggable("folder",folder,text(&folder["parent"]),c,cx)
-                            .on_key_down(cx.listener(move|this,e,w,cx|this.folder_key(&shortcut_node,e,w,cx)))
-                            .on_click(cx.listener(move|this,_,_,cx|{
-                                this.folder=id.clone();this.command(json!({"type":"catalog_detail","kind":"collections","id":id}),Pending::Detail("集合设置"));cx.notify();
-                            })))
-                        .child(div().invisible().group_hover("folder-row",|s|s.visible()).child(
-                            Button::new(("folder-more",index)).small().size(px(26.)).ghost().tooltip(tr("更多")).child(glyph("\u{e5d3}"))
-                                .dropdown_menu(move|menu,w,cx|Self::catalog_menu(menu,w,cx,&menu_view,"folder",text(&menu_node["parent"]),&menu_node))))
-                        .context_menu(move|menu,w,cx|Self::catalog_menu(menu,w,cx,&view,"folder",text(&node["parent"]),&node)));
+                    let name = format!(
+                        "{} ({})",
+                        text(&folder["name"]),
+                        items(&folder["requests"]).len()
+                    );
+                    entries.push((
+                        depth,
+                        crate::TreeItem::new(format!("folder:{path}"), name)
+                            .folder(true)
+                            .expanded(!hidden),
+                    ));
+                    locations.push((index, None));
                     if hidden {
                         continue;
                     }
-                    for request in items(&folder["requests"]) {
+                    for (j, request) in items(&folder["requests"]).iter().enumerate() {
                         if !path.to_lowercase().contains(&q) && !matches(request) {
                             continue;
                         }
@@ -256,112 +237,42 @@ impl Api {
                             .requests
                             .get(self.active)
                             .is_some_and(|r| r.draft["collectionEntryID"] == id);
-                        let label = match text(&request["kind"]) {
-                            "websocket" => "WS",
-                            "grpc" => "gRPC",
-                            "rawHTTP" => "RAW",
-                            _ => text(&request["method"]),
-                        };
-                        let request = request.clone();
-                        let node = request.clone();
-                        let parent = path.to_owned();
-                        let view = cx.weak_entity();
-                        let menu_node = node.clone();
-                        let menu_view = view.clone();
-                        let menu_parent = parent.clone();
-                        let title = request["name"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| request["url"].as_str().filter(|s| !s.is_empty()))
-                            .unwrap_or(tr("未命名"))
-                            .to_owned();
-                        list = list.child(
-                            row()
-                                .id(SharedString::from(format!("request-row-{id}")))
-                                .group("request-row")
-                                .when(selected, |el| el.bg(c.selected))
-                                .gap_0()
-                                .ml(px(15. + 16. * depth as f32))
-                                .border_l_1()
-                                .border_color(c.line)
-                                .pl(px(26.))
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("open-{id}")))
-                                        .flex_1()
-                                        .cursor_pointer()
-                                        .focusable()
-                                        .truncate()
-                                        .h(px(26.))
-                                        .line_height(px(26.))
-                                        .rounded(px(6.))
-                                        .px(px(6.))
-                                        .gap(px(6.))
-                                        .border_1()
-                                        .border_color(transparent_black())
-                                        .hover(move |s| s.bg(c.hover).border_color(c.focus))
-                                        .flex()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .w(px(52.))
-                                                .truncate()
-                                                .font_family(CODE)
-                                                .text_size(px(12.))
-                                                .text_color(c.muted)
-                                                .child(label.to_owned()),
-                                        )
-                                        .child(div().truncate().child(title))
-                                        .draggable("request", &request, path, c, cx)
-                                        .on_click(cx.listener({
-                                            let id = id.clone();
-                                            move |this, e: &ClickEvent, _, cx| {
-                                                this.collection(
-                                                    json!({"type":"open","id":id}),
-                                                    if e.click_count() > 1 {
-                                                        Pending::Open
-                                                    } else {
-                                                        Pending::Preview
-                                                    },
-                                                );
-                                                cx.notify();
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .invisible()
-                                        .group_hover("request-row", |s| s.visible())
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "request-more-{id}"
-                                            )))
-                                            .small()
-                                            .size(px(26.))
-                                            .ghost()
-                                            .tooltip(tr("更多"))
-                                            .child(glyph("\u{e5d3}"))
-                                            .dropdown_menu(move |menu, w, cx| {
-                                                Self::catalog_menu(
-                                                    menu,
-                                                    w,
-                                                    cx,
-                                                    &menu_view,
-                                                    "request",
-                                                    &menu_parent,
-                                                    &menu_node,
-                                                )
-                                            }),
-                                        ),
-                                )
-                                .context_menu(move |menu, w, cx| {
-                                    Self::catalog_menu(
-                                        menu, w, cx, &view, "request", &parent, &node,
-                                    )
-                                }),
-                        );
+                        if selected {
+                            selection.push(entries.len());
+                        }
+                        entries.push((
+                            depth + 1,
+                            crate::TreeItem::new(
+                                format!("request:{id}"),
+                                text(&request["name"]).to_owned(),
+                            ),
+                        ));
+                        locations.push((index, Some(j)));
                     }
+                }
+                if !entries.is_empty() {
+                    let view = cx.weak_entity();
+                    let tree = crate::directory(
+                        &self.collection_tree,
+                        entries,
+                        selection,
+                        cx,
+                        move |i, depth, cx| {
+                            let (index, request) = locations[i];
+                            view.update(cx, |api, cx| {
+                                api.collection_row(index, request, depth, c, cx)
+                            })
+                            .unwrap()
+                        },
+                    );
+                    return pane.child(
+                        div()
+                            .id("catalog-list")
+                            .flex_1()
+                            .min_h_0()
+                            .on_drop(cx.listener(Self::drop_root))
+                            .child(tree),
+                    );
                 }
             }
             "环境" => {
@@ -430,12 +341,7 @@ impl Api {
                 .min_h_0()
                 .id("catalog-list")
                 .when(self.sidebar == "集合", |list| {
-                    list.on_drop(cx.listener(|api, node: &DragItem, _, cx| {
-                        if node.kind == "folder" && !node.parent.is_empty() {
-                            api.move_item("folder", &node.id, "", None, false);
-                            cx.notify();
-                        }
-                    }))
+                    list.on_drop(cx.listener(Self::drop_root))
                 })
                 .track_scroll(scroll)
                 .overflow_y_scroll()
@@ -443,6 +349,266 @@ impl Api {
         )
     }
 
+    fn drop_root(&mut self, node: &DragItem, _: &mut Window, cx: &mut Context<Self>) {
+        if node.kind == "folder" && !node.parent.is_empty() {
+            self.move_item("folder", &node.id, "", None, false);
+            cx.notify();
+        }
+    }
+    fn collection_row(
+        &self,
+        index: usize,
+        request: Option<usize>,
+        depth: usize,
+        c: Colors,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let folder = &items(&self.catalog["folders"])[index];
+        let path = text(&folder["id"]);
+        let Some(j) = request else {
+            let depth = depth.min(6);
+            let q = self.catalog_search.read(cx).value();
+            let q = q.trim();
+            let hidden = q.is_empty() && self.collapsed.contains(path);
+            let folders = items(&self.catalog["folders"]);
+            let count = folders
+                .iter()
+                .filter(|f| drag::inside(text(&f["id"]), path))
+                .map(|f| items(&f["requests"]).len())
+                .sum::<usize>();
+            let expandable = count > 0 || folders.iter().any(|f| f["parent"] == path);
+            let id = path.to_owned();
+            let node = folder.clone();
+            let view = cx.weak_entity();
+            let shortcut_node = node.clone();
+            let menu_node = node.clone();
+            let menu_view = view.clone();
+            return row()
+                .w_full()
+                .id(("collection-row", index))
+                .when(
+                    self.sheet
+                        .as_ref()
+                        .is_some_and(|s| s.title == "集合设置" && s.value["entry"]["id"] == path),
+                    |el| el.bg(c.selected).rounded(px(6.)),
+                )
+                .group("folder-row")
+                .gap_0()
+                .pl(px(16. * depth as f32))
+                .child(
+                    Button::new(("fold", index))
+                        .small()
+                        .ghost()
+                        .size(px(26.))
+                        .disabled(!expandable || !q.is_empty())
+                        .when(expandable, |b| {
+                            b.child(div().text_size(px(10.)).child(if hidden {
+                                "▶"
+                            } else {
+                                "▼"
+                            }))
+                            .tooltip(tr(if hidden {
+                                "展开"
+                            } else {
+                                "折叠"
+                            }))
+                        })
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |this, _, _, cx| {
+                                if !this.collapsed.remove(&id) {
+                                    this.collapsed.insert(id.clone());
+                                }
+                                cx.notify()
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("folder", index))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(26.))
+                        .flex()
+                        .items_center()
+                        .px(px(6.))
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .focusable()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .hover(move |s| s.bg(c.hover).border_color(c.focus))
+                        .child(div().flex_none().w(px(52.)).child(glyph(
+                            if hidden || !expandable {
+                                "\u{e2c7}"
+                            } else {
+                                "\u{e2c8}"
+                            },
+                        )))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(text(&folder["name"]).to_owned()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(c.muted)
+                                .child(format!("({count})")),
+                        )
+                        .draggable("folder", folder, text(&folder["parent"]), c, cx)
+                        .on_key_down(cx.listener(move |this, e, w, cx| {
+                            this.folder_key(&shortcut_node, e, w, cx)
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.folder = id.clone();
+                            this.command(
+                                json!({"type":"catalog_detail","kind":"collections","id":id}),
+                                Pending::Detail("集合设置"),
+                            );
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .invisible()
+                        .group_hover("folder-row", |s| s.visible())
+                        .child(
+                            Button::new(("folder-more", index))
+                                .small()
+                                .size(px(26.))
+                                .ghost()
+                                .tooltip(tr("更多"))
+                                .child(glyph("\u{e5d3}"))
+                                .dropdown_menu(move |menu, w, cx| {
+                                    Self::catalog_menu(
+                                        menu,
+                                        w,
+                                        cx,
+                                        &menu_view,
+                                        "folder",
+                                        text(&menu_node["parent"]),
+                                        &menu_node,
+                                    )
+                                }),
+                        ),
+                )
+                .context_menu(move |menu, w, cx| {
+                    Self::catalog_menu(menu, w, cx, &view, "folder", text(&node["parent"]), &node)
+                })
+                .into_any_element();
+        };
+        let request = &items(&folder["requests"])[j];
+        let depth = depth.saturating_sub(1).min(6);
+        let id = text(&request["id"]).to_owned();
+        let selected = self
+            .requests
+            .get(self.active)
+            .is_some_and(|r| r.draft["collectionEntryID"] == id);
+        let label = match text(&request["kind"]) {
+            "websocket" => "WS",
+            "grpc" => "gRPC",
+            "rawHTTP" => "RAW",
+            _ => text(&request["method"]),
+        };
+        let request = request.clone();
+        let node = request.clone();
+        let parent = path.to_owned();
+        let view = cx.weak_entity();
+        let menu_node = node.clone();
+        let menu_view = view.clone();
+        let menu_parent = parent.clone();
+        let title = request["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| request["url"].as_str().filter(|s| !s.is_empty()))
+            .unwrap_or(tr("未命名"))
+            .to_owned();
+        row()
+            .w_full()
+            .id(SharedString::from(format!("request-row-{id}")))
+            .group("request-row")
+            .when(selected, |el| el.bg(c.selected))
+            .gap_0()
+            .ml(px(15. + 16. * depth as f32))
+            .border_l_1()
+            .border_color(c.line)
+            .pl(px(26.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("open-{id}")))
+                    .flex_1()
+                    .cursor_pointer()
+                    .focusable()
+                    .truncate()
+                    .h(px(26.))
+                    .line_height(px(26.))
+                    .rounded(px(6.))
+                    .px(px(6.))
+                    .gap(px(6.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .hover(move |s| s.bg(c.hover).border_color(c.focus))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(52.))
+                            .truncate()
+                            .font_family(CODE)
+                            .text_size(px(12.))
+                            .text_color(c.muted)
+                            .child(label.to_owned()),
+                    )
+                    .child(div().truncate().child(title))
+                    .draggable("request", &request, path, c, cx)
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, e: &ClickEvent, _, cx| {
+                            this.collection(
+                                json!({"type":"open","id":id}),
+                                if e.click_count() > 1 {
+                                    Pending::Open
+                                } else {
+                                    Pending::Preview
+                                },
+                            );
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .invisible()
+                    .group_hover("request-row", |s| s.visible())
+                    .child(
+                        Button::new(SharedString::from(format!("request-more-{id}")))
+                            .small()
+                            .size(px(26.))
+                            .ghost()
+                            .tooltip(tr("更多"))
+                            .child(glyph("\u{e5d3}"))
+                            .dropdown_menu(move |menu, w, cx| {
+                                Self::catalog_menu(
+                                    menu,
+                                    w,
+                                    cx,
+                                    &menu_view,
+                                    "request",
+                                    &menu_parent,
+                                    &menu_node,
+                                )
+                            }),
+                    ),
+            )
+            .context_menu(move |menu, w, cx| {
+                Self::catalog_menu(menu, w, cx, &view, "request", &parent, &node)
+            })
+            .into_any_element()
+    }
     pub(super) fn save(&mut self, copy: bool) {
         let active = self.current();
         let d = &active.draft;
@@ -503,11 +669,13 @@ impl Api {
             .pt(px(3.))
             .bg(c.chrome)
             .gap(px(4.))
-            .children(["概览", "参数", "请求头", "脚本", "授权"].map(|label| {
-                tab(label, selected == label, c)
-                    .px(px(7.))
-                    .on_click(cx.listener(move |v, _, _, cx| v.set("panel", json!(label), cx)))
-            }));
+            .child(crate::tab_bar(
+                "folder-panels",
+                ["概览", "参数", "请求头", "脚本", "授权"].map(|label| {
+                    tab(label, selected == label)
+                        .on_click(cx.listener(move |v, _, _, cx| v.set("panel", json!(label), cx)))
+                }),
+            ));
         let content = match selected {
             "参数" => stack().child(tr("公共参数")).child(self.field(
                 "/entry/settings/parameters",

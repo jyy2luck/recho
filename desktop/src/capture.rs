@@ -1,4 +1,6 @@
 use super::*;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{Disableable, Selectable};
 use recho_core::native::{Condition, ConditionSet, Field, Operator, QuickFilters, RulePart};
 use std::collections::{BTreeMap, BTreeSet};
@@ -537,8 +539,9 @@ pub struct Capture {
     header_error: bool,
     hex: bool,
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
-    header_bounds: ScrollHandle,
+    grid: Entity<TableState<list::Grid>>,
+    #[cfg(feature = "parity")]
+    grid_bounds: ScrollHandle,
     modal: &'static str,
     fields: Vec<Entity<InputState>>,
     message: String,
@@ -631,8 +634,9 @@ impl Capture {
             header_error: false,
             hex: false,
             focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
-            header_bounds: ScrollHandle::new(),
+            grid: Self::new_grid(w, cx),
+            #[cfg(feature = "parity")]
+            grid_bounds: ScrollHandle::new(),
             modal: "",
             fields,
             message: String::new(),
@@ -1164,7 +1168,7 @@ impl Capture {
                         self.history(true, cx);
                         return;
                     }
-                    self.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
+                    self.grid.update(cx, |g, cx| g.scroll_to_row(0, cx));
                     self.filter(cx)
                 }
             }
@@ -1415,19 +1419,34 @@ impl Capture {
                     })),
             )
     }
-    fn table(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn table(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+        self.sync_grid(c, cx);
         let len = self.rows.visible.len();
         let mut area = div()
+            .id("capture-area")
             .relative()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .when(self.rows.current.is_none(), |e| e.track_focus(&self.focus))
-            .on_key_down(cx.listener(Self::keys));
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::keys))
+            .child(
+                DataTable::new(&self.grid)
+                    .xsmall()
+                    .bordered(false)
+                    .header_row_height(px(30.)),
+            );
+        #[cfg(feature = "parity")]
+        {
+            area = area.track_scroll(&self.grid_bounds);
+        }
         if len == 0 {
             let reset = self.len() > 0;
             area = area.child(
                 column()
+                    .absolute()
+                    .inset_0()
+                    .pt(px(30.))
                     .items_center()
                     .justify_center()
                     .gap(px(8.))
@@ -1506,52 +1525,10 @@ impl Capture {
                             )
                     }),
             );
-        } else {
-            area = area
-                .child(
-                    uniform_list(
-                        "captures",
-                        len,
-                        cx.processor(move |v, range: std::ops::Range<usize>, w, cx| {
-                            range.map(|i| v.list_row(i, c, w, cx)).collect()
-                        }),
-                    )
-                    .track_scroll(&self.scroll)
-                    .size_full(),
-                )
-                .vertical_scrollbar(&self.scroll);
         }
-        let width = self
-            .visible_columns
-            .iter()
-            .map(|k| self.width(k).max(if k == "url" { 64. } else { 0. }))
-            .sum::<f32>();
-        column().child(
-            div()
-                .id("horizontal")
-                .size_full()
-                .child(
-                    column()
-                        .min_w(px(width))
-                        .child(self.header(c, w, cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .relative()
-                                .child(
-                                    div().absolute().inset_0().flex().children(
-                                        self.visible_columns.iter().map(|k| self.cell(k, c)),
-                                    ),
-                                )
-                                .child(div().relative().size_full().flex().flex_col().child(area)),
-                        ),
-                )
-                .overflow_x_scrollbar(),
-        )
+        column().child(area)
     }
-    fn inspector(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        let r = self.rows.current().unwrap();
+    fn inspector(&self, r: &Row, c: Colors, cx: &mut Context<Self>) -> Div {
         let url = r.url.clone();
         let url_text = StyledText::new(url.clone()).with_highlights(url_highlights(&url, c));
         let heading = |s| {
@@ -1616,9 +1593,10 @@ impl Capture {
                 .pt(px(3.))
                 .h(px(29.))
                 .bg(c.chrome)
-                .children(
+                .child(crate::tab_bar(
+                    "request-tabs",
                     ["总览", "原始", "Raw2", "查询参数", "请求头", "请求体"].map(|title| {
-                        tab(title, self.request_tab == title, c).on_click(cx.listener(
+                        tab(title, self.request_tab == title).on_click(cx.listener(
                             move |v, _, _, cx| {
                                 v.request_tab = title;
                                 if matches!(title, "原始" | "Raw2" | "请求体") {
@@ -1628,7 +1606,7 @@ impl Capture {
                             },
                         ))
                     }),
-                ),
+                )),
         );
         let raw = |id: &'static str, value: String| {
             div()
@@ -1776,29 +1754,32 @@ impl Capture {
                     .gap(px(2.))
                     .pt(px(3.))
                     .bg(c.chrome)
-                    .children(tabs.into_iter().map(|label| {
-                        tab(label, self.response_tab == label, c).on_click(cx.listener(
-                            move |v, _, _, cx| {
-                                let previous = v.response_tab;
-                                v.response_tab = label;
-                                let phase = if label == "消息" {
-                                    "protocol"
-                                } else {
-                                    "response"
-                                };
-                                if v.phase != phase
-                                    || previous != label
-                                        && (label == "Raw2" || previous == "Raw2" || v.hex)
-                                {
-                                    v.phase = phase;
-                                    v.stage = "";
-                                    v.data = None;
-                                    v.detail(0, cx)
-                                }
-                                cx.notify()
-                            },
-                        ))
-                    })),
+                    .child(crate::tab_bar(
+                        "response-tabs",
+                        tabs.into_iter().map(|label| {
+                            tab(label, self.response_tab == label).on_click(cx.listener(
+                                move |v, _, _, cx| {
+                                    let previous = v.response_tab;
+                                    v.response_tab = label;
+                                    let phase = if label == "消息" {
+                                        "protocol"
+                                    } else {
+                                        "response"
+                                    };
+                                    if v.phase != phase
+                                        || previous != label
+                                            && (label == "Raw2" || previous == "Raw2" || v.hex)
+                                    {
+                                        v.phase = phase;
+                                        v.stage = "";
+                                        v.data = None;
+                                        v.detail(0, cx)
+                                    }
+                                    cx.notify()
+                                },
+                            ))
+                        }),
+                    )),
             );
         panel = panel.child(
             strip(c)
@@ -1818,18 +1799,19 @@ impl Capture {
             && (data.original.preview.is_some() || data.transmitted.is_some())
         {
             panel = panel.child(
-                strip(c).h(px(32.)).children(
+                strip(c).h(px(32.)).child(crate::tab_bar(
+                    "stage-tabs",
                     [("", "当前"), ("original", "原始"), ("transmitted", "传输")]
                         .into_iter()
                         .filter(|(k, _)| *k != "transmitted" || data.transmitted.is_some())
                         .map(|(k, l)| {
-                            tab(l, self.stage == k, c).on_click(cx.listener(move |v, _, _, cx| {
+                            tab(l, self.stage == k).on_click(cx.listener(move |v, _, _, cx| {
                                 v.stage = k;
                                 v.present(cx);
                                 cx.notify()
                             }))
                         }),
-                ),
+                )),
             );
         }
         if let Some(preview) = self.preview().filter(|p| p.limited) {
@@ -1950,7 +1932,7 @@ impl Capture {
 impl Render for Capture {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(w);
-        let table = self.table(c, w, cx);
+        let table = self.table(c, cx);
         let horizontal = self.bottom;
         let mut content = div()
             .size_full()
@@ -1982,10 +1964,13 @@ impl Render for Capture {
             ));
         if self.show_detail {
             let dim = self.detail_size[horizontal as usize];
-            let detail = if self.rows.current.is_some() {
-                self.inspector(c, cx)
+            let detail = if let Some(row) = self.rows.current() {
+                self.inspector(row, c, cx)
             } else {
                 column()
+                    .absolute()
+                    .inset_0()
+                    .pt(px(30.))
                     .items_center()
                     .justify_center()
                     .text_color(c.muted)
@@ -2196,9 +2181,10 @@ impl Capture {
         );
     }
     pub(super) fn fixture_row(&self) -> Point<Pixels> {
+        assert!(self.isolated);
         assert_eq!(self.rows.visible.len(), 1);
-        let bounds = self.scroll.0.borrow().base_handle.bounds();
-        point(bounds.center().x, bounds.top() + px(13.))
+        let bounds = self.grid_bounds.bounds();
+        point(bounds.center().x, bounds.top() + px(43.))
     }
     pub(super) fn record(&self) -> Value {
         json!(self.rows.current().unwrap())
@@ -2206,18 +2192,6 @@ impl Capture {
     pub(super) fn open_fixture(&mut self, cx: &mut Context<Self>) {
         self.show_detail = true;
         cx.notify()
-    }
-    pub(super) fn fixture(&mut self, cx: &mut Context<Self>) {
-        assert!(self.isolated);
-        let id = self
-            .rows
-            .entries
-            .iter()
-            .find(|r| r.status == 200)
-            .expect("local HTTP response")
-            .id
-            .clone();
-        self.select(&id, false, false, cx);
     }
 }
 

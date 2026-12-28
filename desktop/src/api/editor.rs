@@ -566,42 +566,40 @@ impl Api {
             .bg(c.chrome)
             .px(px(4.))
             .gap(px(4.))
-            .id("api-request-tabs")
-            .overflow_x_scroll()
-            .children(panels.iter().map(|&title| {
-                let count = match title {
-                    "参数" => text(&self.current().draft["url"])
-                        .split('#')
-                        .next()
-                        .and_then(|s| s.split_once('?'))
-                        .map_or(0, |(_, s)| s.split('&').filter(|s| !s.is_empty()).count()),
-                    "请求头" => text(&self.current().draft["headers"])
-                        .lines()
-                        .filter(|s| !s.is_empty())
-                        .count(),
-                    _ => 0,
-                };
-                tab(
-                    if title == "正文" {
-                        if kind == "rawHTTP" {
-                            "请求"
+            .child(crate::tab_bar(
+                "api-panels",
+                panels.iter().map(|&title| {
+                    let count = match title {
+                        "参数" => text(&self.current().draft["url"])
+                            .split('#')
+                            .next()
+                            .and_then(|s| s.split_once('?'))
+                            .map_or(0, |(_, s)| s.split('&').filter(|s| !s.is_empty()).count()),
+                        "请求头" => text(&self.current().draft["headers"])
+                            .lines()
+                            .filter(|s| !s.is_empty())
+                            .count(),
+                        _ => 0,
+                    };
+                    tab(
+                        if title == "正文" {
+                            if kind == "rawHTTP" {
+                                "请求"
+                            } else {
+                                "请求体"
+                            }
                         } else {
-                            "请求体"
-                        }
-                    } else {
-                        title
-                    },
-                    selected == title,
-                    c,
-                )
-                .px(px(7.))
-                .flex_none()
-                .when(count > 0, |e| e.child(format!(" ({count})")))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.edit().panel = title;
-                    cx.notify();
-                }))
-            }));
+                            title
+                        },
+                        selected == title,
+                    )
+                    .when(count > 0, |e| e.child(format!(" ({count})")))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit().panel = title;
+                        cx.notify();
+                    }))
+                }),
+            ));
         let editor = match selected {
             "文档" => {
                 let empty = text(&self.data()["description"]).is_empty();
@@ -943,29 +941,18 @@ impl Api {
         } else {
             let status = response["status"].as_u64().unwrap_or_default();
             panel = panel
-                .h(px(30.))
-                .pt(px(3.))
-                .bg(c.chrome)
-                .px(px(4.))
-                .child(
-                    row()
-                        .id("api-response-tabs")
-                        .flex_1()
-                        .h_full()
-                        .overflow_x_scroll()
-                        .gap(px(4.))
-                        .children(["响应头", "响应体", "测试", "性能", "控制台", "请求"].map(
-                            |label| {
-                                tab(label, r.result == label, c)
-                                    .flex_none()
-                                    .px(px(7.))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.edit().result = label;
-                                        cx.notify();
-                                    }))
+                .child(crate::tab_bar(
+                    "api-results",
+                    ["响应头", "响应体", "测试", "性能", "控制台", "请求"].map(|label| {
+                        tab(label, r.result == label).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.edit().result = label;
+                                cx.notify();
                             },
-                        )),
-                )
+                        ))
+                    }),
+                ))
+                .child(div().flex_1())
                 .when(status != 0, |el| {
                     el.child(div().text_color(c.muted).child(format!(
                         "{}  {status}  {} ms  {}",

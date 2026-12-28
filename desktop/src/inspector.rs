@@ -396,10 +396,11 @@ impl Render for Inspector {
                 (View::Tree, "Tree"),
             ]
         };
+        let mut tabs = Vec::new();
         for (view, title) in options {
             if view == View::Raw || self.valid_json {
-                bar = bar.child(
-                    tab(title, !self.hex && active == view, c).on_click(cx.listener(
+                tabs.push(
+                    tab(title, !self.hex && active == view).on_click(cx.listener(
                         move |s, _, _, cx| {
                             if s.hex || s.active() != view {
                                 s.reset_body();
@@ -415,13 +416,15 @@ impl Render for Inspector {
             }
         }
         if self.response {
-            bar = bar.child(tab("Hex", self.hex, c).on_click(cx.listener(|s, _, _, cx| {
+            tabs.push(tab("Hex", self.hex).on_click(cx.listener(|s, _, _, cx| {
                 if !s.hex {
                     cx.emit(BodyAction("hex"));
                 }
             })));
         }
-        bar = bar.child(div().flex_1());
+        bar = bar
+            .child(crate::tab_bar("body-tabs", tabs))
+            .child(div().flex_1());
         if !self.body.is_empty() {
             bar = bar.child(
                 Button::new("find-body")
