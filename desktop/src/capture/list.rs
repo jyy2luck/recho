@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::component::{checkbox::Checkbox, tooltip::Tooltip};
+use gpui_kit::component::{checkbox::Checkbox, list::ListItem, tooltip::Tooltip};
 
 const COMMON_HEADERS: &[(&str, &str)] = &[
     ("request", "Content-Type"),
@@ -1226,11 +1226,11 @@ impl Capture {
                 let delete = date.clone();
                 days = days.child(
                     div().id(("date-row",i)).group("day").flex().gap(px(5.)).items_center()
-                    .child(Button::new(("day", i))
-                        .small()
-                        .h(px(26.)).flex_1()
-                        .when(selected,|b|b.bg(c.selected))
-                        .child(div().w_full().child(label))
+                    .child(ListItem::new(("day", i))
+                        .h(px(28.))
+                        .flex_1()
+                        .selected(selected)
+                        .child(label)
                         .on_click(cx.listener(move |v, e, _, cx| v.select_date(i.saturating_sub(1),date.clone(),e,cx))))
                     .when_some(delete,|el,date|el.child(
                         div().opacity(0.).group_hover("day",|s|s.opacity(1.)).child(

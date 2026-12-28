@@ -1183,14 +1183,12 @@ impl Workbench {
                         .when(self.expanded && key != "expand", |e| e.child(tr(title))),
                 )
                 .when(!self.hidden && key != "live" && self.active == key, |b| {
-                    b.bg(c.selected).border_color(c.focus).border_1()
+                    b.bg(c.selected)
                 });
             if key == "menu" {
-                b.when(self.app_menu.is_some(), |el| {
-                    el.bg(c.selected).border_1().border_color(c.focus)
-                })
-                .on_click(cx.listener(|this, _, w, cx| this.show_app_menu(w, cx)))
-                .into_any_element()
+                b.when(self.app_menu.is_some(), |el| el.bg(c.selected))
+                    .on_click(cx.listener(|this, _, w, cx| this.show_app_menu(w, cx)))
+                    .into_any_element()
             } else {
                 b.on_click(cx.listener(move |this, _, w, cx| this.open(key, Value::Null, w, cx)))
                     .into_any_element()

@@ -454,6 +454,9 @@ impl Rules {
         } else {
             text(&content["kind"])
         };
+        if matches!(lang, "json" | "python" | "javascript" | "rust") {
+            editor.update(cx, |editor, cx| editor.set_highlighter(lang, cx));
+        }
         let syntax = highlight::decorate(&editor, lang, Colors::new(w), cx);
         let link = editor.update(cx, |editor, cx| {
             editor.create_decorations_collection(Vec::new(), cx)
@@ -1308,10 +1311,14 @@ impl Rules {
     }
 
     fn snippets(&self, c: Colors, path: Div, cx: &Context<Self>) -> Div {
-        let mut toolbar = controls(c)
-            .gap(px(4.))
-            .justify_end()
-            .child(path.mr_auto().max_w(relative(0.6)));
+        use gpui_kit::component::toolbar::Toolbar;
+        let mut toolbar = Toolbar::new("rule-snippet-toolbar")
+            .w_full()
+            .px(px(12.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(c.line)
+            .content(path.mr_auto().max_w(relative(0.6)));
         let controls: &[(&'static str, &'static str)] = &[
             ("替换请求", "reqBody://{new-request-body}"),
             ("替换响应", "resBody://{new-response-body}"),
@@ -1338,7 +1345,7 @@ impl Rules {
         ];
         for &(label, snippet) in controls {
             if !snippet.is_empty() {
-                toolbar = toolbar.child(
+                toolbar = toolbar.content(
                     button(cx, label, move |r, w, cx| r.insert(snippet, w, cx))
                         .px(px(4.))
                         .h(px(25.))
@@ -1351,7 +1358,7 @@ impl Rules {
                 continue;
             }
             let view = cx.weak_entity();
-            toolbar = toolbar.child(
+            toolbar = toolbar.content(
                 Button::new(label)
                     .small()
                     .px(px(4.))
@@ -1497,7 +1504,7 @@ impl Rules {
                     }),
             );
         }
-        toolbar
+        div().child(toolbar)
     }
 }
 

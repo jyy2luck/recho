@@ -1326,10 +1326,24 @@ impl Rules {
                 }
                 menu
             });
-        let sort = button(cx, "排序", |r, w, cx| r.prompt("sort", w, cx))
+        let sort_view = cx.weak_entity();
+        let sort = button(cx, "排序", |_, _, _| {})
             .dropdown_caret(true)
             .px(px(5.))
-            .disabled(busy || self.data[part].is_null());
+            .disabled(busy || self.data[part].is_null())
+            .dropdown_menu(move |mut menu, _, _| {
+                for (index, label) in SORTS.iter().enumerate() {
+                    let view = sort_view.clone();
+                    menu =
+                        menu.item(menu_item(tr(label), false, None).on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |r, cx| {
+                                r.sort(index);
+                                cx.notify();
+                            });
+                        }));
+                }
+                menu
+            });
         sidebar = if part == "templates" {
             sidebar.child(flow().gap(px(4.)).child(caption).child(tools))
         } else {
