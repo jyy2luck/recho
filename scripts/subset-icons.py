@@ -14,8 +14,9 @@ icons.update(int(code, 16) for code in re.findall(r"\\u\{([eEfF][a-fA-F0-9]{3})\
 font = TTFont(fonts / "MaterialIcons-Regular.ttf", recalcTimestamp=False)
 assert icons and icons <= font.getBestCmap().keys()
 subsetter = subset.Subsetter()
-subsetter.populate(unicodes=icons)
+# GPUI on macOS rejects fonts without the 'm' glyph used for text measurement.
+subsetter.populate(unicodes=icons, text="m")
 subsetter.subset(font)
 output = fonts / "RechoIcons.ttf"
 font.save(output)
-assert set(TTFont(output).getBestCmap()) == icons
+assert set(TTFont(output).getBestCmap()) == icons | {ord("m")}
