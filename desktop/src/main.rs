@@ -1136,6 +1136,15 @@ impl Workbench {
                     Self::menu(menu,&[("mcp_service","MCP 设置")],&mcp)
                 }))
     }
+    fn rail_width(&self) -> Pixels {
+        px(if !self.expanded {
+            48.
+        } else if ENGLISH.get() {
+            96.
+        } else {
+            64.
+        })
+    }
     fn rail(&self, c: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |(key, title, icon): (&'static str, &'static str, &'static str)| {
             let selected = (!self.hidden && key != "live" && self.active == key)
@@ -1146,6 +1155,7 @@ impl Workbench {
             } else {
                 (c.side, theme.sidebar_foreground, theme.sidebar_accent)
             };
+            let caption = self.expanded && NAV.iter().any(|n| n.0 == key);
             let b = Button::new(key)
                 .small()
                 .custom(
@@ -1157,7 +1167,14 @@ impl Workbench {
                         .shadow(false),
                 )
                 .bg(bg)
-                .h(px(34.))
+                .h(px(if caption {
+                    46.
+                } else if self.expanded {
+                    26.
+                } else {
+                    34.
+                }))
+                .p_0()
                 .w_full()
                 .tooltip(tr(title))
                 .accessibility_label(tr(title))
@@ -1165,9 +1182,10 @@ impl Workbench {
                     div()
                         .flex()
                         .w_full()
-                        .gap(px(6.))
+                        .flex_col()
+                        .gap(px(2.))
                         .items_center()
-                        .when(!self.expanded || key == "expand", |e| e.justify_center())
+                        .justify_center()
                         .child(glyph(icon).line_height(px(16.)).relative().when(
                             key == "connection",
                             |e| {
@@ -1192,7 +1210,14 @@ impl Workbench {
                                 )
                             },
                         ))
-                        .when(self.expanded && key != "expand", |e| e.child(tr(title))),
+                        .when(caption, |e| {
+                            e.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .line_height(px(14.))
+                                    .child(tr(title)),
+                            )
+                        }),
                 );
             if key == "menu" {
                 b.on_click(cx.listener(|this, _, w, cx| this.show_app_menu(w, cx)))
@@ -1202,33 +1227,46 @@ impl Workbench {
                     .into_any_element()
             }
         };
-        let section = || div().flex().flex_col().flex_1().min_w_0().gap(px(4.));
+        // Kit reserves 12px on each side of expanded headers and footers.
+        let section = || {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.))
+                .when(self.expanded, |s| s.mx(px(-8.)).gap(px(2.)))
+        };
         gpui_kit::component::sidebar::Sidebar::<gpui_kit::component::sidebar::SidebarMenu>::new(
             "navigation",
         )
-        .w(px(144.))
+        .w(self.rail_width())
         .collapsed(!self.expanded)
         .bg(c.side)
         .border_color(c.line)
         .header(section().children(NAV.iter().copied().map(button)))
         .footer(
-            section().children(
-                [
-                    ("connection", "连接", "\u{e157}"),
-                    ("menu", "菜单", "\u{e5d2}"),
-                    ("settings", "设置", "\u{e8b8}"),
-                    (
-                        "expand",
-                        if self.expanded { "收起" } else { "展开" },
-                        if self.expanded {
-                            "\u{e5cb}"
-                        } else {
-                            "\u{e5cc}"
-                        },
-                    ),
-                ]
-                .map(button),
-            ),
+            section()
+                .when(self.expanded, |s| {
+                    s.border_t_1().border_color(c.line).pt(px(4.))
+                })
+                .children(
+                    [
+                        ("connection", "连接", "\u{e157}"),
+                        ("menu", "菜单", "\u{e5d2}"),
+                        ("settings", "设置", "\u{e8b8}"),
+                        (
+                            "expand",
+                            if self.expanded { "收起" } else { "展开" },
+                            if self.expanded {
+                                "\u{e5cb}"
+                            } else {
+                                "\u{e5cc}"
+                            },
+                        ),
+                    ]
+                    .map(button),
+                ),
         )
     }
     fn document(&self, p: Page, cx: &App) -> Option<DocTab> {
@@ -2020,8 +2058,8 @@ impl Render for Workbench {
                 e.child(
                     div()
                         .absolute()
-                        .left(px(if self.expanded { 144. } else { 44. }))
-                        .bottom(px(113.))
+                        .left(self.rail_width())
+                        .bottom(px(if self.expanded { 96. } else { 113. }))
                         .child(m),
                 )
             })
