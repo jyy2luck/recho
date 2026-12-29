@@ -1,0 +1,130 @@
+<h1 align="center">Recho</h1>
+
+<p align="center">
+  <a href="https://github.com/jyy2luck/recho/actions/workflows/check.yml?query=branch%3Amain+event%3Apush"><img src="https://img.shields.io/github/actions/workflow/status/jyy2luck/recho/check.yml?branch=main&amp;event=push&amp;label=CI&amp;logo=github&amp;logoColor=white" alt="main 分支 CI 状态"></a>
+  <a href="#许可证"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green" alt="许可证 MIT 或 Apache-2.0"></a>
+  <a href="https://github.com/jyy2luck/recho/releases/latest"><img src="https://img.shields.io/badge/macOS-12%2B-black?logo=apple&amp;logoColor=white" alt="macOS 12 及以上"></a>
+  <a href="https://github.com/jyy2luck/recho/releases/latest"><img src="https://img.shields.io/badge/Windows-x64-0078D4" alt="Windows x64"></a>
+</p>
+
+<p align="center"><b>轻量的抓包与 API 调试工具，内置 MCP 服务。</b><br>
+让编程助手和你一起查请求、写规则、测接口。</p>
+
+<p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
+
+<p align="center"><a href="https://github.com/jyy2luck/recho/releases/latest"><b>下载</b></a> · <a href="#mcp">MCP</a> · <a href="#抓包列表高级筛选">高级筛选</a> · <a href="#规则编辑器">规则编辑器</a> · <a href="#python-与-javascript-脚本">脚本</a> · <a href="#api-调试">API 调试</a> · <a href="#快速上手">快速上手</a></p>
+
+Recho 支持 **Windows 和 macOS**。GPUI 原生界面与 Rust 代理引擎在同一进程内运行。Windows 便携版解压后只有一个 `recho.exe`，双击即可启动。
+
+<p align="center"><b>压缩包 10.82 MiB</b> · <b>单文件 23.71 MiB</b> · <b>约 2,066 次请求/秒</b><br>
+<a href="#性能实测">查看 Windows x64 构建与本机 HTTP 回环测试结果</a></p>
+
+## MCP
+
+通过内置的模型上下文协议（MCP）服务，**Codex、Claude Code 和 Cursor** 可以直接查询 Recho 的实时抓包和历史记录，定义重写规则，编写 Python 或 JavaScript 脚本，还能发送 HTTP 请求并检查结果。
+
+在状态栏点击「MCP → 配置 MCP 客户端」，选择客户端并按提示完成连接。保持 Recho 运行，试着让助手排查测试环境里的结账问题。
+
+| 想做什么 | 可以直接这样问 |
+| --- | --- |
+| 定位失败原因 | 找到最近一次返回 `409` 的 `POST /v1/checkout`，对比请求和响应，告诉我哪件商品库存不足，还差几件。 |
+| 模拟服务异常 | 为 `api.shop.test/v1/checkout` 建一条规则，只对 POST 请求直接返回 `503`，先别启用。 |
+| 编写调试脚本 | 为 `api.shop.test/v1/checkout` 写两个脚本。用 Python 给请求加 `X-Debug` 头，用 JavaScript 给响应加 `X-Recho` 头。把脚本和引用它们的新规则一起保存，先别启用。 |
+
+MCP 工具 `rule_workspace_create` 可以一次保存规则和它引用的脚本。通过该工具创建的规则**默认停用**，审核后再启用。已连接的客户端可以读取敏感流量、发送请求，请只向可信客户端授权。
+
+## 抓包列表高级筛选
+
+同一个结账接口，有时返回 `409`，有时 HTTP 状态码是 `200`，错误却写在响应体里。打开「条件筛选」，用两层条件把两种失败都找出来。
+
+- **外层选「全部满足（AND）」**，URL 包含 `/v1/checkout`，方法为 `POST`。
+- **在外层添加「任一满足（OR）」条件组**，状态码为 `409`，或响应体包含 `INSUFFICIENT_STOCK`。
+
+可以跨组拖动条件，用正则表达式匹配请求头、响应头和正文，再保存这组搜索条件供下次复用。想同时观察前后的正常请求，可以用「自动高亮」标出异常记录。
+
+开启无痕模式后，新抓包只保留在内存中。关闭后，后续记录会自动保存到历史。
+
+## 规则编辑器
+
+编辑器沿用 **Whistle** 的规则写法。在 **Rules** 里，每行先写域名或 URL，再写匹配条件和动作。把常用的 JSON、响应正文和脚本存到 **Values**，在动作后输入 `{` 即可补全引用。也可以通过快捷按钮插入片段，按 Tab 跳到下一个参数。
+
+```text
+api.shop.test/v1/checkout includeFilter://m:POST statusCode://503
+api.shop.test/v1/stock resDelay://800
+```
+
+第一行让结账接口的 POST 请求直接返回 `503`，第二行让库存接口延迟 800 毫秒返回。还可以把接口转发到本地服务，用 `file://{stock.json}` 返回预先保存的响应，或设断点在转发前手动修改请求。
+
+[重写规则速查](docs/rewrite-rules.md)
+
+## Python 与 JavaScript 脚本
+
+先停用上面的 `503` 规则。在 **Values** 里分别保存两个脚本，再用一行规则让 Python 处理请求、JavaScript 处理响应。
+
+```text
+api.shop.test/v1/checkout reqScript://{tagOrder} resScript://{markResult}
+```
+
+**Python 请求脚本 `tagOrder`** 在转发前给请求加上调试标记。
+
+```python
+def onRequest(context, request):
+    request.headers["X-Debug"] = "checkout"
+    return request
+```
+
+**JavaScript 响应脚本 `markResult`** 在客户端收到响应前加上响应头。
+
+```javascript
+response.headers["X-Recho"] = "checkout";
+```
+
+只想整理抓包里看到的正文？用 `afterReqScript` 或 `afterResScript` 做展示处理，重发和导出仍保留原始报文。[脚本与控制台说明](docs/script-rules.md)
+
+## API 调试
+
+用过 **Postman** 的开发者可以沿用熟悉的集合、环境变量和脚本。比如，选中返回 `409` 的结账请求，点击「编辑并重发」。原订单要买 3 件，库存只剩 2 件。把数量改为 2，重发到测试服务器，看看订单能否确认。
+
+把请求保存到集合，地址改用 `{{baseUrl}}/v1/checkout`，切换环境就能换服务器。在「响应后」添加 JavaScript 测试，同时检查 HTTP 状态码和订单状态。
+
+```javascript
+pm.test("Checkout confirmed", () => {
+  assert(pm.response.code === 200);
+  assert(pm.response.json().status === "confirmed");
+});
+```
+
+- 支持导入 Postman 集合、导出 Postman v2.1 JSON。请求前和响应后脚本可以在集合内共用，也能为单条请求单独配置。
+- 支持 HTTP、原始 HTTP、WebSocket 消息收发，以及加载 Protobuf 规范后调用 gRPC 方法。
+- 可以对比两次抓包、复制 cURL、导入导出 HAR。分享前请移除凭证等敏感信息。
+
+## 性能实测
+
+在本机 HTTP 回环测试中，Windows x64 正式构建 [`069452f`](https://github.com/jyy2luck/recho/commit/069452f9aa495a981b112e464c5b54c48695298b) 三轮吞吐量的中位数约为 **2,066 次请求/秒**。每次响应都与发送的数据逐字节一致。
+
+<details>
+<summary>查看测试条件和三轮结果</summary>
+
+测试机运行 Windows 11 专业版，处理器为 AMD Ryzen 5 9600X。Recho 以隔离模式运行，开启无痕抓包。一个 Python 客户端通过 Recho 向本机回显服务串行发送 HTTP/1.1 POST 请求，请求体和响应体各 1 KiB。预热 100 次后计时三轮，每轮 1,000 次。
+
+| 轮次 | 请求数/秒 | 往返耗时中位数 | 往返耗时 P95 |
+| --- | ---: | ---: | ---: |
+| 1 | 2,138 | 0.47 ms | 0.56 ms |
+| 2 | 1,950 | 0.47 ms | 0.61 ms |
+| 3 | 2,066 | 0.46 ms | 0.62 ms |
+
+往返耗时包含同一台机器上的客户端、代理和回显服务。本次未测 HTTPS 解密、历史记录写盘、多客户端并发或外网请求。
+
+</details>
+
+## 快速上手
+
+1. [下载 Recho](https://github.com/jyy2luck/recho/releases/latest)。Windows x64 可选安装包或便携 ZIP，macOS 支持 Apple 芯片和 Intel。已发布版本可能与当前分支有差异。
+2. 在「设置 → 连接与代理」中启用系统代理，或把测试客户端的 HTTP 代理设为界面显示的地址。手机抓包时，将手机和电脑连到同一 Wi-Fi，使用电脑的局域网地址。
+3. 发起一次请求，在「调试」列表选中记录，查看请求头、响应头，或切换 JSON、Tree、Raw、Hex 视图。
+
+**查看 HTTPS 正文**需要在测试设备上信任 Recho 的 CA，并为目标域名启用 SSL 代理。仅检查已获授权的流量。遇到证书固定的应用，可为相关域名配置透传。
+
+## 许可证
+
+原创代码和文档可任选 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 许可。Recho 名称和图标适用[品牌条款](LICENSE-BRAND)，分发修改版时须更换名称和图标。第三方许可见 [NOTICE](NOTICE)。

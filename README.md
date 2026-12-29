@@ -1,65 +1,130 @@
-# Recho
+<h1 align="center">Recho</h1>
 
-Recho 是面向 Windows 和 macOS 的桌面抓包、流量调试和 API 测试工具。原生工作台和 Rust 代理引擎在同一进程内运行。
+<p align="center">
+  <a href="https://github.com/jyy2luck/recho/actions/workflows/check.yml?query=branch%3Amain+event%3Apush"><img src="https://img.shields.io/github/actions/workflow/status/jyy2luck/recho/check.yml?branch=main&amp;event=push&amp;label=CI&amp;logo=github&amp;logoColor=white" alt="CI status on main"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green" alt="License MIT or Apache-2.0"></a>
+  <a href="https://github.com/jyy2luck/recho/releases/latest"><img src="https://img.shields.io/badge/macOS-12%2B-black?logo=apple&amp;logoColor=white" alt="macOS 12 or later"></a>
+  <a href="https://github.com/jyy2luck/recho/releases/latest"><img src="https://img.shields.io/badge/Windows-x64-0078D4" alt="Windows x64"></a>
+</p>
 
-## 功能
+<p align="center"><b>A lightweight HTTP debugger and API client with a built-in MCP server.</b><br>
+Capture traffic, write rules, and test APIs alongside your coding assistant.</p>
 
-- **抓包与筛选**。多个调试标签独立管理实时记录。支持域名多选、条件筛选和自动高亮，点击域名计数可清空选择。请求和响应正文可按 Raw、JSON、Tree 或 Hex 查看。
-- **保存与回看**。开启无痕模式时，新抓包仅保留在内存中。关闭后自动存储新抓包。历史记录可按日期查询，支持 HAR 导入导出、书签和流量对比。
-- **API 测试**。可从抓包记录重发请求或复制 cURL。编辑器支持 HTTP、原始 HTTP、WebSocket 和 gRPC，可管理请求草稿、集合、环境变量和 Protobuf 规范。
-- **流量调试**。重写支持替换请求、替换响应、重定向 URL、修改请求和修改响应。提供请求与响应断点、脚本编辑及实时控制台，也可用镜像、L4 和 L7 网关、访问控制、上游代理和反向代理控制流量。
-- **MCP**。打开「调试工具 → MCP」可查看客户端连接配置并管理访问令牌。
+<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
-## 开始抓包
+<p align="center"><a href="https://github.com/jyy2luck/recho/releases/latest"><b>Download</b></a> · <a href="#mcp">MCP</a> · <a href="#advanced-filters">Filters</a> · <a href="#rule-editor">Rules</a> · <a href="#python-and-javascript">Scripts</a> · <a href="#api-testing">API testing</a> · <a href="#quick-start">Quick start</a></p>
 
-1. 启动 Recho，在窗口顶部查看代理地址。首次运行优先使用 `9090`，端口被占用时会选用并保存一个可用端口。
-2. 在 Recho 中启用系统代理，或将测试客户端的 HTTP 代理设为该地址和端口。使用手机时，将手机和电脑连到同一局域网，再配置手机的 Wi-Fi 代理。
-3. 在调试列表打开一条记录，查看请求、响应和命中的规则。
+Recho runs on **Windows and macOS**. The native GPUI interface and Rust proxy engine share one process. On Windows, unzip the portable build and run a single `recho.exe`.
 
-### HTTPS 解密
+<p align="center"><b>10.82 MiB ZIP</b> · <b>23.71 MiB executable</b> · <b>~2,066 requests/s</b><br>
+<a href="#performance">Windows x64 build and local HTTP test results</a></p>
 
-本机信任 Recho 的 CA 后，Recho 会按 SSL 配置自动解密 HTTPS。未解密的连接会透传，抓包列表显示闭锁图标。
+## MCP
 
-在 Android 或 iOS 的证书引导中，先扫安装码下载证书，按系统步骤安装并信任。启用 SSL 代理后，Recho 会对符合 SSL 规则的连接尝试解密。未信任 CA 或启用证书固定的应用可能连接失败，可为相应域名配置透传。
+Connect **Codex, Claude Code, or Cursor** to Recho’s built-in Model Context Protocol (MCP) server. Your assistant can inspect live traffic, search history, define rewrite rules, write Python or JavaScript hooks, and send HTTP requests to check the results.
 
-## 从源码构建
+Click **MCP → Configure MCP client** in the status bar, choose your client, and follow the setup instructions. Keep Recho running. Try these prompts on a test checkout flow.
 
-需要 Rust 1.100 或更新版本以及平台 C/C++ 编译工具。
+| Goal | Ask your assistant |
+| --- | --- |
+| Diagnose a failure | Find the latest `POST /v1/checkout` that returned `409`. Which item was short on stock, and by how much? |
+| Reproduce an outage | Create a disabled rule that returns `503` only for POST requests to `api.shop.test/v1/checkout`. |
+| Add debugging hooks | For `api.shop.test/v1/checkout`, add an `X-Debug` request header with Python and an `X-Recho` response header with JavaScript. Save both with a new rule and leave it disabled. |
 
-在 macOS 上运行以下命令。
+The MCP tool `rule_workspace_create` saves a rule and its referenced scripts together. Rules created this way default to **off**, so you can review them before enabling them. Connected clients can read sensitive traffic and send requests. Grant access only to clients you trust.
 
-```sh
-./scripts/build.sh
-open app/build/release/recho.app
+## Advanced filters
+
+A checkout fails intermittently. Open **Filters** and combine conditions to catch both HTTP errors and failures reported inside a successful response.
+
+- **Match all (AND)** — the URL contains `/v1/checkout` and the method is `POST`.
+- **Add a nested group (OR)** — the status is `409` or the response body contains `INSUFFICIENT_STOCK`.
+
+Drag conditions between groups, match headers and bodies with regular expressions, and save the search for the next run. Use **Auto highlight** to flag matching rows while keeping the surrounding traffic visible.
+
+Turn on **Incognito** to keep new captures in memory. Turn it off to save subsequent captures to history.
+
+## Rule editor
+
+If you use **Whistle**, the workflow will feel familiar. Write a URL pattern followed by actions in **Rules**. Store reusable JSON, response bodies, and scripts in **Values**. Type `{` after an action to see available entries, or insert a snippet and press Tab to step through its fields.
+
+```text
+api.shop.test/v1/checkout includeFilter://m:POST statusCode://503
+api.shop.test/v1/stock resDelay://800
 ```
 
-在 Windows 的 Visual Studio Developer PowerShell 中运行以下命令。
+The first rule returns `503` for checkout POSTs. The second delays stock responses by 800 ms. You can also redirect an endpoint to a local server, serve a saved response with `file://{stock.json}`, or pause a request at a breakpoint and edit it before forwarding.
 
-```powershell
-./scripts/build.ps1
-./app/build/release/recho.exe
+[Rewrite rule reference (中文)](docs/rewrite-rules.md)
+
+## Python and JavaScript
+
+Disable the `503` rule first. Save the two scripts below in **Values** and reference them in one rule to handle the request in Python and the response in JavaScript.
+
+```text
+api.shop.test/v1/checkout reqScript://{tagOrder} resScript://{markResult}
 ```
 
-也可用 `cargo run --locked -p recho` 启动调试版。构建产物位于 `app/build/`。
+**Python · `tagOrder`** adds a header before forwarding the request.
 
-默认数据目录在 Windows 上是 `%LOCALAPPDATA%\recho`，在 macOS 上是 `~/Library/Application Support/recho`。可用 `RECHO_DATA_DIR` 指定其他绝对路径。`RECHO_PROXY_PORT` 可指定端口，设置为 `0` 时由系统分配。
+```python
+def onRequest(context, request):
+    request.headers["X-Debug"] = "checkout"
+    return request
+```
 
-## API 请求变量
+**JavaScript · `markResult`** tags the response before it reaches the client.
 
-在请求编辑器点「请求变量」查看来源、缺失项和内置变量。集合请求中的 `{{name}}` 优先读取当前环境，再读取全局环境。设备标识可配置为固定值，登录凭证应由认证流程提供。
+```javascript
+response.headers["X-Recho"] = "checkout";
+```
 
-URL、请求头和正文可使用 `{{$uuid}}` 或 `{{$guid}}` 生成 UUID v4。每次引用独立生成，包括生成 cURL 时。同一请求内需要复用同一值时，请使用普通变量。时间变量使用 UTC，`{{$timestamp}}` 为毫秒，`{{$timestampInSeconds}}` 为秒，另有 `{{$timestampISO}}`、`{{$date}}` 和 `{{$datetime}}`。测试数据可用 `{{$randomInt}}`（0–999）、`{{$randomBoolean}}` 和 `{{$randomEmail}}`。
+For display-only changes, use `afterReqScript` or `afterResScript`. You can reformat a captured body for inspection while preserving the original traffic for replay and export. [Script hooks and console (中文)](docs/script-rules.md)
 
-MCP 的 `http_request` 通过 `variables` 传入单次调用的字符串变量，不会写入环境。请求变量面板仅显示最近一次传入的变量名。MCP 创建或更新集合请求后，检查 `variablesReady`、`variables.missing` 和 `variables.unknown`。变量齐全仅表示引用可解析，凭证是否有效仍取决于服务端。
+## API testing
 
-## 验证
+Turn a capture into a repeatable test with a **Postman-style** workflow. Choose **Edit and resend** on the original `409` request. If the response shows three units requested and two available, change the quantity to two and send it to your test server with the `503` rule off.
 
-macOS 运行 `./scripts/check.sh`，Windows 运行 `./scripts/check.ps1`。完整检查还需要 Node.js、Python 3 和 OpenSSL。
+Save the request to a collection, use `{{baseUrl}}/v1/checkout` to switch environments, and add a post-response JavaScript test.
 
-## 许可证
+```javascript
+pm.test("Checkout confirmed", () => {
+  assert(pm.response.code === 200);
+  assert(pm.response.json().status === "confirmed");
+});
+```
 
-Recho 的原创代码和文档采用 MIT 或 Apache-2.0 双许可。你可以任选其一，按所选条款商用、修改和再分发。[MIT](LICENSE-MIT) · [Apache-2.0](LICENSE-APACHE)
+- Import Postman collections and export Postman v2.1 JSON. Share pre-request and post-response scripts across a collection or override them for one request.
+- Send HTTP and raw HTTP requests, exchange WebSocket messages, or load Protobuf definitions to call gRPC methods.
+- Compare captures, copy a request as cURL, or import and export HAR files. Remove credentials before sharing.
 
-Recho 名称和应用图标适用独立的品牌条款。发布修改版时须更换产品名称和图标，可以用文字注明基于 Recho。[品牌条款](LICENSE-BRAND)
+## Performance
 
-第三方依赖和随附字体沿用各自的许可证。[NOTICE](NOTICE) · [字体来源](desktop/assets/fonts/SOURCES.md)。已发布应用可在「关于 → 许可证」中查看完整文本。
+The Windows x64 release build at [`069452f`](https://github.com/jyy2luck/recho/commit/069452f9aa495a981b112e464c5b54c48695298b) handled **about 2,066 requests/s** in a local HTTP echo test, measured as the median of three runs. Every response matched the payload sent.
+
+<details>
+<summary>Test conditions and results</summary>
+
+Windows 11 Pro, AMD Ryzen 5 9600X, Recho in isolated mode with in-memory capture. One Python client sent sequential HTTP/1.1 POST requests through Recho to a local echo server. Each request and response carried 1 KiB. After 100 warm-up requests, the client timed three runs of 1,000 requests each.
+
+| Run | Requests/s | Median round trip | p95 round trip |
+| --- | ---: | ---: | ---: |
+| 1 | 2,138 | 0.47 ms | 0.56 ms |
+| 2 | 1,950 | 0.47 ms | 0.61 ms |
+| 3 | 2,066 | 0.46 ms | 0.62 ms |
+
+These round trips include the client, proxy, and server on the same machine. TLS, disk-backed history, concurrent clients, and external network latency were outside this test.
+
+</details>
+
+## Quick start
+
+1. [Download Recho](https://github.com/jyy2luck/recho/releases/latest) for Windows x64 (installer or portable ZIP) or macOS (Apple silicon and Intel). Release builds may differ from this branch.
+2. Open **Settings → Connection & proxy**. Enable the system proxy or point your test client’s HTTP proxy at the address shown. For a phone, use the computer’s LAN address on the same Wi-Fi network.
+3. Send a request and select it in **Capture**. Inspect the headers and switch between JSON, Tree, Raw, and Hex views.
+
+**HTTPS** requires trusting Recho’s CA on the test device and enabling SSL proxying for the target domain. Only inspect traffic you’re authorized to access. Use passthrough for apps with certificate pinning.
+
+## License
+
+Original code and documentation are available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your choice. The [brand terms](LICENSE-BRAND) cover the Recho name and icon. Redistributed modified builds must use a different name and icon. See [NOTICE](NOTICE) for third-party licenses.
