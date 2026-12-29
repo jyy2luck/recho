@@ -1743,7 +1743,6 @@ impl Rules {
         let id = n.key.clone();
         let mut row = div()
             .id(("rule", i))
-            .group("rule-row")
             .h(px(28.))
             .flex()
             .items_center()
@@ -1907,28 +1906,7 @@ impl Rules {
                             ),
                     )
                 } else {
-                    row.child(
-                        div()
-                            .when(!selected, |e| {
-                                e.invisible().group_hover("rule-row", |s| s.visible())
-                            })
-                            .child(
-                                row_button(
-                                    ("delete", i),
-                                    "\u{e872}",
-                                    tr("删除「{0}」").replace("{0}", &title),
-                                )
-                                .disabled(busy)
-                                .on_click(cx.listener(
-                                    move |r, _, w, cx| {
-                                        cx.stop_propagation();
-                                        r.tree.selected = BTreeSet::from([delete.clone()]);
-                                        r.prompt("delete", w, cx);
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
+                    row
                 }
             })
             .on_click(cx.listener(move |r, e, w, cx| {
