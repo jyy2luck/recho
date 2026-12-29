@@ -2,12 +2,13 @@ use super::{CODE, Colors, column, strip, tab, tr};
 use gpui_kit::assets::IconName;
 use gpui_kit::{
     component::{
-        Icon, Sizable,
+        Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::{
             Editor, EditorState, Input, InputEvent, InputState, TextDecoration,
             TextDecorationCollection,
         },
+        menu::ContextMenuExt,
     },
     prelude::FluentBuilder,
     *,
@@ -43,6 +44,7 @@ pub struct Inspector {
     feedback: Option<Task<()>>,
     pub pending_copy: bool,
     find: Option<Entity<InputState>>,
+    search_scope: Option<Range<usize>>,
     matches: Vec<usize>,
     current: usize,
 }
@@ -86,6 +88,7 @@ impl Inspector {
         self.lines = vec![];
         self.visible = vec![];
         self.find = None;
+        self.search_scope = None;
         self.matches = vec![];
         self.current = 0;
     }
@@ -130,7 +133,7 @@ impl Inspector {
         }
         cx.notify();
     }
-    fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn find(&mut self, scope: Option<Range<usize>>, w: &mut Window, cx: &mut Context<Self>) {
         if self.active() != View::Tree {
             if let Some(editor) = &self.editor {
                 editor.update(cx, |e, cx| {
@@ -140,6 +143,11 @@ impl Inspector {
             }
             return;
         }
+        if self.search_scope != scope {
+            self.search_scope = scope;
+            self.find = None;
+            self.matches.clear();
+        }
         let input = self.find.get_or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索正文")));
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
@@ -147,7 +155,8 @@ impl Inspector {
                     let query = input.read(cx).value().to_lowercase();
                     this.matches.clear();
                     if !query.is_empty() {
-                        for (i, line) in this.lines.iter().enumerate() {
+                        for i in this.search_scope.clone().unwrap_or(0..this.lines.len()) {
+                            let line = &this.lines[i];
                             if line.text(&this.body).to_lowercase().contains(&query) {
                                 this.matches.push(i);
                             }
@@ -170,10 +179,100 @@ impl Inspector {
         });
         cx.notify();
     }
-    fn tree_row(&self, pos: usize, c: Colors, cx: &Context<Self>) -> Stateful<Div> {
+    fn object_index(&self, i: usize) -> usize {
+        if self.lines[i].open != 0 {
+            i
+        } else {
+            parent(&self.lines, i).unwrap_or(i)
+        }
+    }
+    fn tree_action(&mut self, i: usize, action: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(line) = self.lines.get(i) else {
+            return;
+        };
+        match action {
+            "复制键" | "复制值" | "复制对象" | "复制键路径" => {
+                let value = match action {
+                    "复制键" => node_key(&self.lines, &self.body, i),
+                    "复制键路径" => key_path(&self.lines, &self.body, i),
+                    "复制对象" => self.lines[self.object_index(i)].raw(&self.body).to_owned(),
+                    _ => line.value_text(&self.body),
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(value));
+                self.copied(i, cx);
+            }
+            "折叠父节点" | "全部展开" | "全部折叠" => {
+                let target = match action {
+                    "折叠父节点" => {
+                        let Some(p) = parent(&self.lines, i) else {
+                            return;
+                        };
+                        self.collapsed.insert(p);
+                        p
+                    }
+                    "全部展开" => {
+                        self.collapsed.clear();
+                        i
+                    }
+                    _ => {
+                        self.collapsed = self
+                            .lines
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, l)| l.open != 0)
+                            .map(|(n, _)| n)
+                            .collect();
+                        0
+                    }
+                };
+                self.visible = visible_lines(&self.lines, &self.collapsed);
+                if let Some(scroll) = &self.scroll {
+                    scroll.reset(self.visible.len());
+                    if let Ok(index) = self.visible.binary_search(&target) {
+                        scroll.scroll_to_reveal_item(index);
+                    }
+                }
+            }
+            "搜索对象" => {
+                let start = self.object_index(i);
+                let end = self
+                    .lines
+                    .partition_point(|line| line.start < self.lines[start].end);
+                self.find(Some(start..end), w, cx);
+            }
+            "查看值" => {
+                let raw = line.raw(&self.body);
+                let value = if line.open != 0 {
+                    crate::rules::format_json(raw, true).unwrap_or_else(|_| raw.to_owned())
+                } else {
+                    line.value_text(&self.body)
+                };
+                let state = cx.new(|cx| {
+                    EditorState::new(w, cx)
+                        .line_number(false)
+                        .searchable(true)
+                        .soft_wrap(true)
+                        .default_value(value)
+                });
+                w.open_dialog(cx, move |dialog, w, cx| {
+                    crate::chrome::workspace_dialog(dialog, "查看值", w, cx)
+                        .width(px(620.))
+                        .child(
+                            crate::chrome::source_editor(&state, Colors::new(w))
+                                .readonly(true)
+                                .h(px(320.)),
+                        )
+                });
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+    fn tree_row(&self, pos: usize, c: Colors, cx: &Context<Self>) -> impl IntoElement + use<> {
         let i = self.visible[pos];
         let line = &self.lines[i];
         let branch = line.open != 0;
+        let view = cx.weak_entity();
         let key = self.matches.get(self.current) == Some(&i);
         let value = line.text(&self.body);
         let summary = if branch {
@@ -201,19 +300,9 @@ impl Inspector {
             .pl(px(12. + 16. * line.depth as f32))
             .when(key, |el| el.bg(c.selected))
             .when(!key, |el| el.hover(move |s| s.bg(c.chrome)))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(14.))
-                    .text_color(c.muted)
-                    .child(if !branch {
-                        ""
-                    } else if self.collapsed.contains(&i) {
-                        "▸"
-                    } else {
-                        "▾"
-                    }),
-            )
+            .child(div().flex_none().w(px(14.)).when(branch, |el| {
+                el.child(crate::disclosure_icon(!self.collapsed.contains(&i)).text_color(c.muted))
+            }))
             .when(branch, |el| {
                 el.cursor_pointer()
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -235,31 +324,28 @@ impl Inspector {
                     .whitespace_normal()
                     .child(StyledText::new(text).with_highlights(highlights)),
             )
-            .child(
-                Button::new(("copy-node", i))
-                    .xsmall()
-                    .ghost()
-                    .tooltip(tr("复制"))
-                    .accessibility_label(tr("复制"))
-                    .child(
-                        Icon::new(if self.copied == Some(i) {
-                            IconName::Check
-                        } else {
-                            IconName::Copy
-                        })
-                        .with_size(px(14.))
-                        .when(self.copied == Some(i), |icon| icon.text_color(c.ok)),
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(line) = s.lines.get(i) {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                s.body[line.value as usize..line.end as usize].to_owned(),
-                            ));
-                            s.copied(i, cx);
-                        }
-                    })),
-            )
+            .context_menu(move |mut menu, _, _| {
+                for action in [
+                    "复制键",
+                    "复制值",
+                    "复制对象",
+                    "复制键路径",
+                    "折叠父节点",
+                    "全部展开",
+                    "全部折叠",
+                    "搜索对象",
+                    "查看值",
+                ] {
+                    let weak = view.clone();
+                    let disabled = i == 0 && matches!(action, "复制键" | "折叠父节点");
+                    menu = menu.item(crate::menu_item(tr(action), disabled, None).on_click(
+                        move |_, w, cx| {
+                            let _ = weak.update(cx, |s, cx| s.tree_action(i, action, w, cx));
+                        },
+                    ));
+                }
+                menu
+            })
     }
 }
 
@@ -271,7 +357,62 @@ struct Line {
     open: u8,
     depth: u16,
 }
+fn parent(lines: &[Line], i: usize) -> Option<usize> {
+    lines[..i]
+        .iter()
+        .rposition(|line| line.depth < lines[i].depth)
+}
+fn node_key(lines: &[Line], source: &str, i: usize) -> String {
+    let line = &lines[i];
+    if line.start < line.value {
+        let token = source[line.start as usize..line.value as usize]
+            .trim_end()
+            .trim_end_matches(':');
+        return serde_json::from_str(token).unwrap_or_else(|_| token.to_owned());
+    }
+    let Some(p) = parent(lines, i) else {
+        return String::new();
+    };
+    lines[p + 1..i]
+        .iter()
+        .filter(|l| l.depth == line.depth)
+        .count()
+        .to_string()
+}
+fn key_path(lines: &[Line], source: &str, mut i: usize) -> String {
+    let mut parts = Vec::new();
+    while let Some(p) = parent(lines, i) {
+        let key = node_key(lines, source, i);
+        parts.push(if lines[p].open == b'[' {
+            format!("[{key}]")
+        } else if !key.is_empty()
+            && !key.starts_with(|c: char| c.is_ascii_digit())
+            && key
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        {
+            format!(".{key}")
+        } else {
+            format!("[{}]", serde_json::Value::String(key))
+        });
+        i = p;
+    }
+    parts.push("$".into());
+    parts.reverse();
+    parts.concat()
+}
 impl Line {
+    fn raw<'a>(&self, source: &'a str) -> &'a str {
+        &source[self.value as usize..self.end as usize]
+    }
+    fn value_text(&self, source: &str) -> String {
+        let raw = self.raw(source);
+        if raw.starts_with('"') {
+            serde_json::from_str(raw).unwrap_or_else(|_| raw.to_owned())
+        } else {
+            raw.to_owned()
+        }
+    }
     fn text<'a>(&self, source: &'a str) -> &'a str {
         let end = if self.open == 0 {
             self.end
@@ -408,10 +549,11 @@ impl Render for Inspector {
                 .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                     let k = &e.keystroke;
                     if k.key == "f" && (k.modifiers.control || k.modifiers.platform) {
-                        s.find(w, cx);
+                        s.find(None, w, cx);
                         cx.stop_propagation();
                     } else if k.key == "escape" && s.find.is_some() {
                         s.find = None;
+                        s.search_scope = None;
                         s.matches.clear();
                         cx.notify();
                         cx.stop_propagation();
@@ -482,7 +624,7 @@ impl Render for Inspector {
                     .icon(IconName::Search)
                     .tooltip(tr("搜索正文"))
                     .accessibility_label(tr("搜索正文"))
-                    .on_click(cx.listener(|s, _, w, cx| s.find(w, cx))),
+                    .on_click(cx.listener(|s, _, w, cx| s.find(None, w, cx))),
             );
             for (key, label, icon) in [("copy", "复制", "\u{e14d}"), ("save", "下载", "\u{e2c4}")]
             {
@@ -598,6 +740,7 @@ impl Render for Inspector {
             };
             panel = panel.child(
                 strip(c)
+                    .when(self.search_scope.is_some(), |e| e.child(tr("搜索对象")))
                     .child(div().flex_1().child(Input::new(find).bg(c.surface)))
                     .child(count)
                     .children([(-1, "上一处"), (1, "下一处")].map(|(step, label)| {
@@ -614,6 +757,7 @@ impl Render for Inspector {
                             .tooltip(tr("关闭"))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.find = None;
+                                s.search_scope = None;
                                 s.matches.clear();
                                 cx.notify();
                             })),
@@ -651,6 +795,21 @@ impl Render for Inspector {
 #[cfg(test)]
 mod tests {
     use super::{HashSet, Inspector, View, tree, visible_lines};
+    #[test]
+    fn tree_copy_keeps_exact_values_and_unambiguous_key_paths() {
+        let source =
+            r#"{"values":[{},{"a.b":{"entity_type":"x\ny","num":123456789012345678902}}]}"#;
+        let lines = tree(source);
+        assert_eq!(super::node_key(&lines, source, 3), "1");
+        assert_eq!(super::node_key(&lines, source, 5), "entity_type");
+        assert_eq!(
+            super::key_path(&lines, source, 5),
+            r#"$.values[1]["a.b"].entity_type"#
+        );
+        assert_eq!(lines[5].value_text(source), "x\ny");
+        assert_eq!(lines[6].value_text(source), "123456789012345678902");
+        assert_eq!(super::parent(&lines, 5), Some(4));
+    }
     #[test]
     fn hex_keeps_json_tabs_but_displays_bytes() {
         let mut view = Inspector::default();
