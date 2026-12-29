@@ -1601,7 +1601,8 @@ impl Capture {
     }
     fn inspector(&self, r: &Row, c: Colors, cx: &mut Context<Self>) -> Div {
         let url = r.url.clone();
-        let url_text = StyledText::new(url.clone()).with_highlights(url_highlights(&url, c));
+        let url_text = base::SelectableText::new("detail-address", url.clone())
+            .highlights(url_highlights(&url, c));
         let heading = |s| {
             strip(c).h(px(26.)).px(px(6.)).border_b_0().child(
                 div()
@@ -1618,7 +1619,12 @@ impl Capture {
                 .items_center()
                 .when(i % 2 == 1, |e| e.bg(c.side))
                 .child(div().w(relative(0.56)).flex_none().child(tr(k)))
-                .child(div().flex_1().min_w_0().child(v))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(base::SelectableText::new(("overview-value", i), v)),
+                )
         };
         let endpoint = |ip: &str, port: Option<u16>| match port {
             None => ip.to_string(),
@@ -1688,7 +1694,7 @@ impl Capture {
                     el.font_family(CODE)
                 })
                 .overflow_scroll()
-                .child(value)
+                .child(base::SelectableText::new("detail-text", value))
         };
         let request = self.request_view.read(cx);
         let content = match self.request_tab {

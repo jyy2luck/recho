@@ -912,6 +912,7 @@ impl Capture {
                         self.perform("view-url", &id, w, cx)
                     }
                 }
+                "c" if !k.modifiers.shift && base::TextSelection::has_selection(w, cx) => return,
                 "c" => {
                     if let Some(id) = self.rows.current.clone() {
                         self.perform(
