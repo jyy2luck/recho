@@ -1987,6 +1987,8 @@ impl Render for Workbench {
             }))
             .child(
                 gpui_kit::component::TitleBar::new()
+                    .bg(c.chrome)
+                    .border_b_0()
                     .child(
                         img(std::sync::Arc::new(Image::from_bytes(
                             ImageFormat::Png,
