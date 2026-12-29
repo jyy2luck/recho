@@ -1,13 +1,13 @@
 use super::{CODE, Colors, column, strip, tab, tr};
+use gpui_kit::assets::IconName;
 use gpui_kit::{
     component::{
-        Sizable,
+        Icon, Sizable,
         button::{Button, ButtonVariants},
         input::{
             Editor, EditorState, Input, InputEvent, InputState, TextDecoration,
             TextDecorationCollection,
         },
-        scroll::ScrollableElement,
     },
     prelude::FluentBuilder,
     *,
@@ -38,7 +38,10 @@ pub struct Inspector {
     lines: Vec<Line>,
     visible: Vec<usize>,
     collapsed: HashSet<usize>,
-    scroll: UniformListScrollHandle,
+    scroll: Option<ListState>,
+    copied: Option<usize>,
+    feedback: Option<Task<()>>,
+    pub pending_copy: bool,
     find: Option<Entity<InputState>>,
     matches: Vec<usize>,
     current: usize,
@@ -53,11 +56,30 @@ impl Inspector {
         self.notice = notice;
         self.body = String::from_utf8(bytes).unwrap_or_else(|_| tr("二进制正文").into());
         // The engine already pages large bodies. Validate without a second copy of the JSON tree.
-        self.valid_json = serde_json::from_str::<&serde_json::value::RawValue>(&self.body).is_ok();
+        if !self.hex {
+            self.valid_json =
+                serde_json::from_str::<&serde_json::value::RawValue>(&self.body).is_ok();
+        }
         self.reset_body();
     }
+    pub fn copied(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.pending_copy = false;
+        self.copied = Some(id);
+        cx.notify();
+        self.feedback = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.copied = None;
+                cx.notify();
+            });
+        }));
+    }
     fn reset_body(&mut self) {
-        self.scroll = UniformListScrollHandle::new();
+        self.scroll = None;
+        self.copied = None;
+        self.pending_copy = false;
         self.collapsed.clear();
         self.editor = None;
         self.editor_colors = None;
@@ -68,7 +90,7 @@ impl Inspector {
         self.current = 0;
     }
     fn active(&self) -> View {
-        if !self.valid_json {
+        if self.hex || !self.valid_json {
             return View::Raw;
         }
         match self.view {
@@ -94,9 +116,16 @@ impl Inspector {
                     }
                 }
                 self.visible = visible_lines(&self.lines, &self.collapsed);
+                self.scroll = Some(ListState::new(
+                    self.visible.len(),
+                    ListAlignment::Top,
+                    px(180.),
+                ));
             }
             if let Ok(pos) = self.visible.binary_search(&target) {
-                self.scroll.scroll_to_item(pos, ScrollStrategy::Center);
+                if let Some(scroll) = &self.scroll {
+                    scroll.scroll_to_reveal_item(pos);
+                }
             }
         }
         cx.notify();
@@ -165,27 +194,39 @@ impl Inspector {
             });
         div()
             .id(("json-line", i))
-            .h(px(26.))
+            .min_h(px(26.))
+            .w_full()
+            .pr(px(8.))
             .flex()
             .items_center()
             .gap(px(6.))
             .pl(px(12. + 16. * line.depth as f32))
             .when(key, |el| el.bg(c.selected))
             .when(!key, |el| el.hover(move |s| s.bg(c.chrome)))
-            .child(div().w(px(14.)).text_color(c.muted).child(if !branch {
-                ""
-            } else if self.collapsed.contains(&i) {
-                "▸"
-            } else {
-                "▾"
-            }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(14.))
+                    .text_color(c.muted)
+                    .child(if !branch {
+                        ""
+                    } else if self.collapsed.contains(&i) {
+                        "▸"
+                    } else {
+                        "▾"
+                    }),
+            )
             .when(branch, |el| {
                 el.cursor_pointer()
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if !s.collapsed.remove(&i) {
                             s.collapsed.insert(i);
                         }
+                        let old = s.visible.len();
                         s.visible = visible_lines(&s.lines, &s.collapsed);
+                        if let Some(scroll) = &s.scroll {
+                            scroll.splice(pos..old, s.visible.len() - pos);
+                        }
                         cx.notify();
                     }))
             })
@@ -193,7 +234,7 @@ impl Inspector {
                 div()
                     .min_w_0()
                     .flex_1()
-                    .truncate()
+                    .whitespace_normal()
                     .child(StyledText::new(text).with_highlights(highlights)),
             )
             .child(
@@ -202,13 +243,22 @@ impl Inspector {
                     .ghost()
                     .tooltip(tr("复制"))
                     .accessibility_label(tr("复制"))
-                    .child(super::glyph("\u{e14d}"))
+                    .child(
+                        Icon::new(if self.copied == Some(i) {
+                            IconName::Check
+                        } else {
+                            IconName::Copy
+                        })
+                        .with_size(px(14.))
+                        .when(self.copied == Some(i), |icon| icon.text_color(c.ok)),
+                    )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(line) = s.lines.get(i) {
                             cx.write_to_clipboard(ClipboardItem::new_string(
                                 s.body[line.value as usize..line.end as usize].to_owned(),
                             ));
+                            s.copied(i, cx);
                         }
                     })),
             )
@@ -424,6 +474,9 @@ impl Render for Inspector {
         }
         bar = bar
             .child(crate::tab_bar("body-tabs", tabs))
+            .when(self.copied.is_some(), |el| {
+                el.child(div().text_color(c.ok).child(tr("已复制")))
+            })
             .child(div().flex_1());
         if !self.body.is_empty() {
             bar = bar.child(
@@ -431,22 +484,37 @@ impl Render for Inspector {
                     .small()
                     .w(px(26.))
                     .ghost()
-                    .child(super::glyph("\u{e8b6}"))
+                    .icon(IconName::Search)
                     .tooltip(tr("搜索正文"))
                     .accessibility_label(tr("搜索正文"))
                     .on_click(cx.listener(|s, _, w, cx| s.find(w, cx))),
             );
-            for (key, label, icon) in [("copy", "复制", "\u{e14d}"), ("save", "下载", "\u{e2c4}")]
-            {
+            for (key, label, icon) in [
+                ("copy", "复制", IconName::Copy),
+                ("save", "下载", IconName::Download),
+            ] {
                 bar = bar.child(
                     Button::new(key)
                         .small()
                         .ghost()
                         .size(px(26.))
-                        .child(super::glyph(icon))
+                        .child(
+                            Icon::new(if key == "copy" && self.copied == Some(usize::MAX) {
+                                IconName::Check
+                            } else {
+                                icon
+                            })
+                            .with_size(px(16.))
+                            .when(key == "copy" && self.copied == Some(usize::MAX), |icon| {
+                                icon.text_color(c.ok)
+                            }),
+                        )
                         .tooltip(tr(label))
                         .accessibility_label(tr(label))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(BodyAction(key)))),
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.pending_copy = key == "copy";
+                            cx.emit(BodyAction(key))
+                        })),
                 );
             }
         }
@@ -479,12 +547,13 @@ impl Render for Inspector {
                         .searchable(true)
                         .line_number(false)
                         .active_line_only_when_focused(true)
-                        .soft_wrap(active == View::Json)
+                        .soft_wrap(!self.hex)
                         .default_value(value)
                 })
             });
             let colors = json_colors(c);
-            if active == View::Json
+            if !self.hex
+                && active == View::Json
                 && self
                     .editor_colors
                     .as_ref()
@@ -523,6 +592,11 @@ impl Render for Inspector {
         if self.lines.is_empty() {
             self.lines = tree(&self.body);
             self.visible = visible_lines(&self.lines, &self.collapsed);
+            self.scroll = Some(ListState::new(
+                self.visible.len(),
+                ListAlignment::Top,
+                px(180.),
+            ));
         }
         if let Some(find) = &self.find {
             let count = if self.matches.is_empty() {
@@ -554,15 +628,11 @@ impl Render for Inspector {
                     ),
             );
         }
-        let list = uniform_list(
-            "json-tree",
-            self.visible.len(),
-            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                range.map(|pos| s.tree_row(pos, c, cx)).collect()
-            }),
+        let list = list(
+            self.scroll.clone().unwrap(),
+            cx.processor(move |s, pos, _, cx| s.tree_row(pos, c, cx).into_any_element()),
         )
-        .size_full()
-        .track_scroll(&self.scroll);
+        .size_full();
         panel
             .child(
                 div()
@@ -574,7 +644,14 @@ impl Render for Inspector {
                     .overflow_hidden()
                     .font_family(CODE)
                     .child(list)
-                    .vertical_scrollbar(&self.scroll),
+                    .child(
+                        div().absolute().inset_0().child(
+                            gpui_kit::component::scroll::Scrollbar::vertical(
+                                self.scroll.as_ref().unwrap(),
+                            )
+                            .viewport_from_layout(),
+                        ),
+                    ),
             )
             .into_any_element()
     }
@@ -582,6 +659,18 @@ impl Render for Inspector {
 #[cfg(test)]
 mod tests {
     use super::{HashSet, Inspector, View, tree, visible_lines};
+    #[test]
+    fn hex_keeps_json_tabs_but_displays_bytes() {
+        let mut view = Inspector::default();
+        view.load(String::new(), b"{}".to_vec(), String::new());
+        view.view = View::Tree;
+        view.hex = true;
+        view.load(String::new(), b"00000000 7b 7d".to_vec(), String::new());
+        assert!(view.valid_json && view.active() == View::Raw);
+        view.hex = false;
+        view.load(String::new(), b"{}".to_vec(), String::new());
+        assert!(view.active() == View::Tree);
+    }
     #[test]
     fn folding_preserves_siblings_and_source() {
         let root = r#"{"a":[1, 2],"a":"x\"y","c":123456789012345678902}"#;

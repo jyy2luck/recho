@@ -104,12 +104,32 @@ pub(crate) fn confirm(
 }
 
 #[derive(Clone, PartialEq)]
-struct ChoiceItem(String, String);
+struct ChoiceItem(String, String, Option<[Hsla; 3]>);
 
 impl SelectItem for ChoiceItem {
     type Value = String;
     fn title(&self) -> SharedString {
         self.1.clone().into()
+    }
+    fn display_title(&self) -> Option<AnyElement> {
+        self.2.map(|colors| {
+            row()
+                .gap(px(4.))
+                .children(colors.map(|c| {
+                    div()
+                        .size(px(12.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(colors[1].opacity(0.3))
+                        .bg(c)
+                }))
+                .child(self.title())
+                .into_any_element()
+        })
+    }
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.display_title()
+            .unwrap_or_else(|| div().child(self.title()).into_any_element())
     }
     fn value(&self) -> &String {
         &self.0
@@ -201,7 +221,16 @@ pub(crate) fn choice<T: 'static>(
         id,
         items: items
             .into_iter()
-            .map(|(value, label)| ChoiceItem(value, label))
+            .map(|(value, label)| {
+                ChoiceItem(
+                    value.clone(),
+                    label,
+                    matches!(id, "light_theme" | "dark_theme").then(|| {
+                        let c = Colors::palette(&value, id == "dark_theme");
+                        [c.surface, c.text, c.focus]
+                    }),
+                )
+            })
             .collect(),
         selected: selected.into(),
         width: width.into(),
@@ -760,7 +789,7 @@ impl Settings {
         }
         cx.notify();
     }
-    fn appearance(&self, c: Colors, dark: bool, cx: &Context<Self>) -> Div {
+    fn appearance(&self, cx: &Context<Self>) -> Div {
         let mut mode = row();
         for (name, text, icon) in [
             ("system", "跟随系统", "\u{e30c}"),
@@ -787,41 +816,31 @@ impl Settings {
                     ),
             );
         }
-        let mut palette = row();
-        for (name, text) in [
-            ("monochrome", "黑白"),
-            ("green", "绿"),
-            ("blue", "蓝"),
-            ("purple", "紫色"),
-            ("berry", "莓红"),
-            ("orange", "橙"),
+        let mut panel = stack().child(stack().gap(px(4.)).child(tr("外观")).child(mode));
+        for (key, title, dark, default) in [
+            ("light_theme", "浅色主题", false, "Ayu Light"),
+            ("dark_theme", "深色主题", true, "Ayu Dark"),
         ] {
-            let swatch = div().size(px(14.)).rounded_full();
-            let swatch = if name == "monochrome" {
-                swatch.overflow_hidden().flex().children(
-                    [0x222222, 0xeeeeee].map(|color| div().flex_1().h_full().bg(rgb(color))),
-                )
-            } else {
-                swatch.bg(Colors::palette(name, dark).focus)
-            };
-            let selected = self.theme["color"] == name;
-            palette = palette.child(
-                Button::new(name)
-                    .small()
-                    .h(px(30.))
-                    .w(px(30.))
-                    .p_0()
-                    .tooltip(tr(text))
-                    .accessibility_label(tr(text))
-                    .selected(selected)
-                    .when(selected, |button| button.border_color(c.focus))
-                    .child(swatch)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_theme("color", name, cx))),
-            );
+            if self.theme["appearance"] == if dark { "light" } else { "dark" } {
+                continue;
+            }
+            let items = crate::colors::THEMES.with(|all| {
+                all.iter()
+                    .filter(|(cfg, _)| cfg.mode.is_dark() == dark)
+                    .map(|(cfg, _)| (cfg.name.to_string(), cfg.name.to_string()))
+                    .collect()
+            });
+            panel = panel.child(stack().gap(px(4.)).child(tr(title)).child(choice(
+                key,
+                self.theme[key].as_str().unwrap_or(default),
+                items,
+                246.,
+                false,
+                cx,
+                move |s, v, _, cx| s.set_theme(key, v, cx),
+            )));
         }
-        stack()
-            .child(stack().gap(px(4.)).child(tr("外观")).child(mode))
-            .child(stack().gap(px(4.)).child(tr("强调色")).child(palette))
+        panel
     }
     fn theme_select(
         &self,
@@ -1129,14 +1148,14 @@ impl Settings {
             .when(!notes.is_empty(), |el| el.child(notes.to_string()))
     }
 
-    fn settings(&self, c: Colors, dark: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn settings(&self, c: Colors, cx: &Context<Self>) -> Stateful<Div> {
         let mut panel = column()
             .id("settings-page")
             .overflow_y_scroll()
             .track_scroll(&self.settings_scroll);
         for (name, body) in [
             ("连接与代理", self.connection(c, cx)),
-            ("主题", self.appearance(c, dark, cx)),
+            ("主题", self.appearance(cx)),
             (
                 "视图与交互",
                 stack()
@@ -1202,7 +1221,7 @@ impl Render for Settings {
         column()
             .bg(c.surface)
             .text_color(c.text)
-            .child(self.settings(c, Colors::is_dark(window), cx))
+            .child(self.settings(c, cx))
             .when(
                 self.page != "port" && (!self.error.is_empty() || !self.notice.is_empty()),
                 |el| {
@@ -1231,8 +1250,8 @@ mod tests {
     #[test]
     fn choice_keeps_business_value_when_label_changes() {
         use super::{ChoiceItem, SelectItem};
-        let zh = ChoiceItem("system".into(), "跟随系统".into());
-        let en = ChoiceItem("system".into(), "System".into());
+        let zh = ChoiceItem("system".into(), "跟随系统".into(), None);
+        let en = ChoiceItem("system".into(), "System".into(), None);
         assert_eq!(zh.value(), en.value());
         assert_ne!(zh.title(), en.title());
         assert!(zh != en);

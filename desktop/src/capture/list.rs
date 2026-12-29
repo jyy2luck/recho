@@ -1038,22 +1038,6 @@ impl Capture {
             w.focus(&self.focus, cx);
         }
     }
-    pub(super) fn history_bar(&self, c: Colors, cx: &Context<Self>) -> Div {
-        let page = self.history_offset / 100 + 1;
-        strip(c).h(px(35.)).px(px(10.)).border_b_0().border_t_1()
-            .child(Button::new("delete").small().h(px(26.)).label(tr("删除所选"))
-                .disabled(self.rows.selection().is_empty())
-                .on_click(cx.listener(|v,_,_,_|v.client.send(json!({"type":"prepare_history_delete","ids":v.rows.selection().iter().map(|r|&r.id).collect::<Vec<_>>()})))))
-            .child(Button::new("refresh").small().h(px(26.)).label(tr("刷新")).on_click(cx.listener(|v,_,_,cx|v.history(true,cx))))
-            .children([(false,"上一页", self.history_offset==0), (true,"下一页", !self.more)].map(|(next, title, disabled)|
-                Button::new(title).small().h(px(26.)).label(tr(title)).disabled(disabled)
-                    .on_click(cx.listener(move|v,_,_,cx|{
-                        v.history_offset=if next{v.history_offset+100}else{v.history_offset.saturating_sub(100)};
-                        v.history(true,cx)
-                    }))))
-            .child(if ENGLISH.get(){format!("Page {page}")}else{format!("第 {page} 页")})
-    }
-
     pub(super) fn confirm_deletion(
         &mut self,
         plan: &Value,
@@ -1147,7 +1131,7 @@ impl Capture {
         }
         if date.is_none() || !m.shift && !add {
             self.date = date;
-            self.history(false, cx);
+            self.history(cx);
             cx.emit(Navigate("history_document", Value::Null))
         }
         cx.notify()
@@ -1230,7 +1214,7 @@ impl Capture {
                         .h(px(28.))
                         .flex_1()
                         .selected(selected)
-                        .child(label)
+                        .child(div().text_size(px(13.)).child(label))
                         .on_click(cx.listener(move |v, e, _, cx| v.select_date(i.saturating_sub(1),date.clone(),e,cx))))
                     .when_some(delete,|el,date|el.child(
                         div().opacity(0.).group_hover("day",|s|s.opacity(1.)).child(

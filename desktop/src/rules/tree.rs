@@ -54,6 +54,8 @@ pub(super) fn builtins() -> &'static [Value] {
 pub(super) struct Tree {
     query: HashMap<&'static str, Entity<InputState>>,
     folded: BTreeSet<String>,
+    drop_target: Option<(String, DropZone)>,
+    expand_task: Option<Task<()>>,
     selected: BTreeSet<String>,
     anchor: String,
     cursor: String,
@@ -86,6 +88,8 @@ impl Tree {
         Self {
             query,
             folded: BTreeSet::new(),
+            drop_target: None,
+            expand_task: None,
             selected: BTreeSet::new(),
             anchor: String::new(),
             cursor: String::new(),
@@ -140,7 +144,7 @@ enum DropZone {
     After,
 }
 fn drop_zone(fraction: f32, folder: bool) -> DropZone {
-    if folder && (0.25..=0.75).contains(&fraction) {
+    if folder && (0.20..=0.80).contains(&fraction) {
         DropZone::Into
     } else if fraction < 0.5 {
         DropZone::Before
@@ -152,9 +156,28 @@ impl Render for Drag {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(w);
         div()
-            .bg(c.chrome)
+            .mt(px(14.))
+            .ml(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .border_1()
+            .border_color(c.line)
+            .shadow_sm()
+            .bg(c.surface)
+            .text_size(px(13.))
+            .max_w(px(240.))
+            .truncate()
+            .child(
+                gpui_kit::component::Icon::new(if self.0.folder {
+                    gpui_kit::assets::IconName::Folder
+                } else {
+                    gpui_kit::assets::IconName::File
+                })
+                .with_size(px(16.)),
+            )
             .text_color(c.text)
-            .px(px(12.))
+            .px(px(10.))
             .py(px(6.))
             .rounded(px(6.))
             .child(if self.1 > 1 {
@@ -785,7 +808,9 @@ impl Rules {
             self.tree.selected = BTreeSet::from([drag.key.clone()]);
         }
         if zone == DropZone::Into && target.folder {
-            self.move_nodes(&path(&target.group, &target.name), None, None);
+            let folder = path(&target.group, &target.name);
+            self.tree.folded.remove(&folder);
+            self.move_nodes(&folder, None, None);
         } else {
             self.move_nodes(
                 &target.group,
@@ -1751,12 +1776,9 @@ impl Rules {
             row = row.child(crate::folder_icon(!closed));
         } else if part == "files" {
             row = row.child(
-                Button::new(("enable-rule", i))
-                    .ghost()
-                    .xsmall()
-                    .w(px(16.))
-                    .px_0()
-                    .child(glyph(if n.enabled { "\u{e834}" } else { "\u{e835}" }))
+                gpui_kit::component::checkbox::Checkbox::new(("enable-rule", i))
+                    .small()
+                    .checked(n.enabled)
                     .tooltip(tr("启用"))
                     .accessibility_label(format!("{} {}", tr("启用"), n.name))
                     .disabled(n.dirty || busy)
@@ -1799,9 +1821,17 @@ impl Rules {
         let click = n.clone();
         let target = n.clone();
         let folder = n.folder;
-        let zone = std::rc::Rc::new(Cell::new(DropZone::Before));
-        let drag_move = zone.clone();
-        let paint = zone.clone();
+        let drop_key = n.key.clone();
+        let drop_group = n.group.clone();
+        let hover_key = n.key.clone();
+        let directory = path(&n.group, &n.name);
+        let zone = self
+            .tree
+            .drop_target
+            .as_ref()
+            .filter(|(key, _)| key == &n.key)
+            .map(|(_, zone)| *zone);
+
         let drag_count = if self.tree.selected.contains(&n.key) {
             self.tree.selected.len()
         } else {
@@ -1915,26 +1945,71 @@ impl Rules {
                 r.select_node(&click, e, w, cx);
                 cx.notify();
             }))
-            .on_drag_move::<Drag>(move |event, w, _| {
+            .on_drag_move::<Drag>(cx.listener(move |r, event: &DragMoveEvent<Drag>, _, cx| {
                 if !event.bounds.contains(&event.event.position) {
+                    if r.tree
+                        .drop_target
+                        .as_ref()
+                        .is_some_and(|(k, _)| k == &hover_key)
+                    {
+                        r.tree.drop_target = None;
+                        r.tree.expand_task = None;
+                        cx.notify();
+                    }
                     return;
                 }
                 let y = (event.event.position.y - event.bounds.origin.y) / event.bounds.size.height;
                 let next = drop_zone(y, folder);
-                if drag_move.replace(next) != next {
-                    w.refresh();
+                if r.tree
+                    .drop_target
+                    .as_ref()
+                    .is_some_and(|(key, z)| key == &hover_key && *z == next)
+                {
+                    return;
                 }
+                r.tree.drop_target = Some((hover_key.clone(), next));
+                r.tree.expand_task = None;
+                if next == DropZone::Into && r.tree.folded.contains(&directory) {
+                    let path = directory.clone();
+                    let delay = cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_millis(500));
+                    r.tree.expand_task = Some(cx.spawn(async move |this, cx| {
+                        delay.await;
+                        let _ = this.update(cx, |r, cx| {
+                            if cx.has_active_drag() {
+                                r.tree.folded.remove(&path);
+                                cx.notify();
+                            }
+                        });
+                    }));
+                }
+                cx.notify();
+            }))
+            .can_drop(move |payload, _, _| {
+                payload.downcast_ref::<Drag>().is_some_and(|drag| {
+                    drag.0.key != drop_key
+                        && !(drag.0.folder
+                            && under(&drop_group, &path(&drag.0.group, &drag.0.name)))
+                })
             })
-            .drag_over::<Drag>(move |style, _, _, _| match paint.get() {
-                DropZone::Before => style.border_t_2().border_color(c.focus),
-                DropZone::After => style.border_b_2().border_color(c.focus),
-                DropZone::Into => style.bg(c.selected).border_1().border_color(c.focus),
-            })
+            .drag_over::<Drag>(
+                move |style, _, _, _| match zone.unwrap_or(DropZone::Before) {
+                    DropZone::Before => style.border_t_2().border_color(c.focus),
+                    DropZone::After => style.border_b_2().border_color(c.focus),
+                    DropZone::Into => style.bg(c.selected).border_1().border_color(c.focus),
+                },
+            )
             .on_drag(Drag(n.clone(), drag_count), |payload, _, _, cx| {
                 cx.new(|_| Drag(payload.0.clone(), payload.1))
             })
             .on_drop(cx.listener(move |r, payload: &Drag, w, cx| {
-                r.drop_node(&payload.0, &target, zone.get());
+                r.tree.expand_task = None;
+                if let Some((key, zone)) = r.tree.drop_target.take()
+                    && key == target.key
+                {
+                    r.drop_node(&payload.0, &target, zone);
+                }
                 w.focus(&r.tree.focus, cx);
                 cx.notify();
             }))

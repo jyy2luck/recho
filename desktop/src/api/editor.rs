@@ -367,7 +367,7 @@ impl Api {
                         .small()
                         .ghost()
                         .tooltip(tr("请求记录"))
-                        .child(crate::glyph("\u{e889}"))
+                        .icon(gpui_kit::assets::IconName::Clock)
                         .size(px(26.))
                         .accessibility_label(tr("请求记录"))
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, w, cx| {

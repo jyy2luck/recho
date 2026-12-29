@@ -879,7 +879,7 @@ impl Workbench {
                 Page::Live
             }
             "history" => {
-                self.history.update(cx, |v, cx| v.history(false, cx));
+                self.history.update(cx, |v, cx| v.history(cx));
                 Page::History
             }
             "library" => {
@@ -1417,8 +1417,6 @@ impl Workbench {
         } else {
             self.active
         };
-        let compact =
-            panel_key == "collections" && matches!(active, Page::Request(_) | Page::Collections);
         let content = if (side == 0 || self.tabs.selected[0].is_none() || split_catalog)
             && (!self.hidden
                 || matches!(
@@ -1456,31 +1454,19 @@ impl Workbench {
                         .child(rail),
                 );
             }
-            let name = NAV
-                .iter()
-                .find(|(key, _, _)| *key == panel_key)
-                .map_or("侧边栏", |v| if v.0 == "live" { "侧边栏" } else { v.1 });
-            let divider = divider(
-                if compact {
-                    "catalog-divider"
-                } else {
-                    "sidebar"
-                },
-                false,
-                !self.hidden,
-                format!(
-                    "{}{}",
-                    tr(if self.hidden { "展开" } else { "收起" }),
-                    tr(name)
-                ),
-                c,
-                move |v: &mut Workbench, delta| v.panels.get_mut(panel_key).unwrap().resize(delta),
-                |v| v.hidden = !v.hidden,
-                cx,
-            );
-            row.child(divider)
-                .child(div().flex_1().min_w_0().h_full().child(content))
-                .into_any_element()
+            row.when(!self.hidden, |row| {
+                row.child(divider(
+                    "sidebar",
+                    false,
+                    c,
+                    move |v: &mut Workbench, delta| {
+                        v.panels.get_mut(panel_key).unwrap().resize(delta)
+                    },
+                    cx,
+                ))
+            })
+            .child(div().flex_1().min_w_0().h_full().child(content))
+            .into_any_element()
         } else {
             content
         };
@@ -1513,16 +1499,17 @@ impl Workbench {
                     self.tabs.sides[side].len() > 1 || self.tabs.selected[1 - side].is_some();
                 div()
                     .id(("page", slot))
+                    .group("work-tab")
                     .flex_none()
-                    .max_w(px(240.))
-                    .h_full()
+                    .max_w(px(200.))
+                    .h(px(32.))
+                    .text_size(px(13.))
                     .flex()
                     .items_center()
                     .relative()
                     .gap(px(6.))
-                    .min_w(px(120.))
-                    .pl(px(11.))
-                    .pr(px(2.))
+                    .min_w(px(110.))
+                    .px(px(10.))
                     .border_x_1()
                     .border_t_1()
                     .border_color(transparent_black())
@@ -1531,6 +1518,7 @@ impl Workbench {
                     .track_focus(&focuses[slot])
                     .when(selected, |el| {
                         el.bg(c.surface)
+                            .text_color(c.focus)
                             .border_t_1()
                             .border_x_1()
                             .border_color(c.line)
@@ -1545,7 +1533,7 @@ impl Workbench {
                         div()
                             .min_w_0()
                             .truncate()
-                            .when(p == Page::Live, |e| e.w(px(74.)).text_center())
+                            .flex_grow(1.)
                             .when(doc.preview, |e| e.italic())
                             .child(label.clone()),
                     )
@@ -1593,24 +1581,13 @@ impl Workbench {
                             }
                         }),
                     )
-                    .when(doc.dirty && !matches!(p, Page::Request(_)), |e| {
-                        e.child(
-                            div()
-                                .absolute()
-                                .right(px(4.))
-                                .top(px(1.))
-                                .font_weight(FontWeight::BOLD)
-                                .child("*"),
-                        )
-                    })
                     .when(p != Page::Live, |e| {
                         e.child(
                             div()
                                 .relative()
                                 .id(("close", slot))
                                 .flex_none()
-                                .w(px(26.))
-                                .h(px(30.))
+                                .size(px(20.))
                                 .rounded(px(6.))
                                 .flex()
                                 .items_center()
@@ -1625,32 +1602,29 @@ impl Workbench {
                                     }
                                 })
                                 .hover(move |s| s.bg(c.hover))
-                                .map(|b| {
-                                    if doc.dirty && matches!(p, Page::Request(_)) {
-                                        b.group("dirty-request")
-                                            .child(
-                                                div()
-                                                    .absolute()
-                                                    .top(px(1.))
-                                                    .right(px(4.))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .child("*")
-                                                    .group_hover("dirty-request", |el| {
-                                                        el.invisible()
-                                                    })
-                                                    .in_focus(|el| el.invisible()),
-                                            )
-                                            .child(
-                                                glyph("\u{e5cd}")
-                                                    .text_size(px(10.))
-                                                    .invisible()
-                                                    .group_hover("dirty-request", |el| el.visible())
-                                                    .in_focus(|el| el.visible()),
-                                            )
-                                    } else {
-                                        b.child(glyph("\u{e5cd}").text_size(px(10.)))
-                                    }
+                                .when(doc.dirty, |b| {
+                                    b.child(
+                                        div()
+                                            .absolute()
+                                            .size(px(7.))
+                                            .rounded_full()
+                                            .bg(c.focus)
+                                            .group_hover("work-tab", |s| s.invisible())
+                                            .in_focus(|s| s.invisible()),
+                                    )
                                 })
+                                .child(
+                                    div()
+                                        .invisible()
+                                        .group_hover("work-tab", |s| s.visible())
+                                        .in_focus(|s| s.visible())
+                                        .child(
+                                            gpui_kit::component::Icon::new(
+                                                gpui_kit::assets::IconName::X,
+                                            )
+                                            .with_size(px(14.)),
+                                        ),
+                                )
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     cx.stop_propagation();
                                     v.activate_tab(p, true, false, cx)
@@ -1910,13 +1884,9 @@ impl Render for Workbench {
             .border_t_1()
             .bg(c.chrome)
             .child(
-                Button::new("toggle-sidebar")
-                    .small()
-                    .h(px(26.))
-                    .w(px(30.))
-                    .tooltip(tr("展开或收起侧边栏"))
-                    .child(glyph("\u{e8f4}"))
-                    .when(!self.hidden, |e| e.bg(c.selected))
+                gpui_kit::component::sidebar::SidebarToggleButton::new()
+                    .collapsed(self.hidden)
+                    .accessibility_label(tr("展开或收起侧边栏"))
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.hidden = !v.hidden;
                         cx.notify()
@@ -2008,10 +1978,6 @@ impl Render for Workbench {
             }))
             .child(
                 gpui_kit::component::TitleBar::new()
-                    .h(px(32.))
-                    .bg(c.chrome)
-                    .border_b_1()
-                    .border_color(c.line)
                     .child(
                         img(std::sync::Arc::new(Image::from_bytes(
                             ImageFormat::Png,

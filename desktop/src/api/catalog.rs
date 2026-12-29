@@ -392,6 +392,7 @@ impl Api {
                 .group("folder-row")
                 .gap_0()
                 .pl(px(16. * depth as f32))
+                .pr(px(10.))
                 .child(
                     Button::new(("fold", index))
                         .small()
@@ -429,7 +430,8 @@ impl Api {
                         .rounded(px(6.))
                         .border_1()
                         .border_color(transparent_black())
-                        .hover(move |s| s.bg(c.hover).border_color(c.focus))
+                        .hover(move |s| s.bg(c.hover))
+                        .focus_visible(move |s| s.border_color(c.focus))
                         .child(
                             div()
                                 .min_w_0()
@@ -516,10 +518,10 @@ impl Api {
             .group("request-row")
             .when(selected, |el| el.bg(c.selected))
             .gap_0()
-            .ml(px(15. + 16. * depth as f32))
+            .pr(px(10.))
             .border_l_1()
             .border_color(c.line)
-            .pl(px(26.))
+            .pl(px(41. + 16. * depth as f32))
             .child(
                 div()
                     .id(SharedString::from(format!("open-{id}")))
@@ -534,7 +536,8 @@ impl Api {
                     .gap(px(6.))
                     .border_1()
                     .border_color(transparent_black())
-                    .hover(move |s| s.bg(c.hover).border_color(c.focus))
+                    .hover(move |s| s.bg(c.hover))
+                    .focus_visible(move |s| s.border_color(c.focus))
                     .flex()
                     .items_center()
                     .child(
@@ -547,7 +550,7 @@ impl Api {
                             .text_color(c.muted)
                             .child(label.to_owned()),
                     )
-                    .child(div().truncate().child(title))
+                    .child(div().min_w_0().truncate().child(title))
                     .draggable("request", &request, path, c, cx)
                     .on_click(cx.listener({
                         let id = id.clone();
@@ -566,7 +569,8 @@ impl Api {
             )
             .child(
                 div()
-                    .invisible()
+                    .flex_none()
+                    .when(!selected, |el| el.invisible())
                     .group_hover("request-row", |s| s.visible())
                     .child(
                         Button::new(SharedString::from(format!("request-more-{id}")))

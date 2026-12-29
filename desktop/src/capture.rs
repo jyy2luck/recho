@@ -505,8 +505,7 @@ pub struct Capture {
     dates: Vec<Value>,
     date: Option<String>,
     history_id: u64,
-    more: bool,
-    history_offset: usize,
+
     history_sort: bool,
     selected_dates: BTreeSet<String>,
     date_anchor: Option<usize>,
@@ -531,6 +530,7 @@ pub struct Capture {
     show_detail: bool,
     toggle_detail: bool,
     detail_size: [Option<f32>; 2],
+    measured_detail: std::rc::Rc<std::cell::Cell<f32>>,
     filter_height: Option<f32>,
     filter_scroll: ScrollHandle,
     picker: Option<Point<Pixels>>,
@@ -615,8 +615,7 @@ impl Capture {
             dates: vec![],
             date: None,
             history_id: 0,
-            more: false,
-            history_offset: 0,
+
             history_sort: false,
             selected_dates: BTreeSet::new(),
             date_anchor: None,
@@ -641,6 +640,7 @@ impl Capture {
             show_detail: false,
             toggle_detail: false,
             detail_size: [None, None],
+            measured_detail: Default::default(),
             filter_height: None,
             filter_scroll: ScrollHandle::new(),
             picker: None,
@@ -829,19 +829,16 @@ impl Capture {
         self.request_id = 0;
         self.search.update(cx, |q, cx| q.set_value("", w, cx));
     }
-    pub fn history(&mut self, keep_page: bool, cx: &mut Context<Self>) {
+    pub fn history(&mut self, cx: &mut Context<Self>) {
         self.history_id = self.client.id();
-        if !keep_page {
-            self.history_offset = 0;
-        }
         let q = &self.filters.quick;
-        self.client.send(json!({"type":"history","request":self.history_id,"date":self.date,"offset":self.history_offset,"query":self.filters.query,"conditions":self.filters.conditions,
+        self.client.send(json!({"type":"history","request":self.history_id,"date":self.date,"query":self.filters.query,"conditions":self.filters.conditions,
             "quick":{"protocol":q.protocol,"status":q.status,"version":q.version,"content_type":q.content_type}}));
         cx.notify()
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.history_mode {
-            self.history(false, cx);
+            self.history(cx);
             return;
         }
         self.match_id = self.client.id();
@@ -1039,6 +1036,9 @@ impl Capture {
         });
     }
     fn select(&mut self, id: &str, toggle: bool, range: bool, cx: &mut Context<Self>) {
+        if self.rows.current.as_deref() != Some(id) {
+            self.hex = false;
+        }
         self.request_id = 0;
         self.rows.select(id, toggle, range);
 
@@ -1128,6 +1128,13 @@ impl Capture {
                         .send(json!({"type":"search_presets","action":"list"}));
                 }
             }
+            "clipboard" if msg["text"].is_string() => {
+                for view in [&self.detail, &self.request_view] {
+                    if view.read(cx).pending_copy {
+                        view.update(cx, |d, cx| d.copied(usize::MAX, cx));
+                    }
+                }
+            }
             "search_presets" => {
                 self.presets = msg["entries"].clone();
                 if live && let Some(s) = msg["copy"].as_str() {
@@ -1178,18 +1185,12 @@ impl Capture {
                     self.dates = msg["days"].as_array().cloned().unwrap_or_default();
                     self.selected_dates
                         .retain(|date| self.dates.iter().any(|day| day["date"] == *date));
-                    self.more = msg["has_more"] == true;
-                    if self.rows.entries.is_empty() && self.history_offset >= 100 {
-                        self.history_offset -= 100;
-                        self.history(true, cx);
-                        return;
-                    }
                     self.grid.update(cx, |g, cx| g.scroll_to_row(0, cx));
                     self.filter(cx)
                 }
             }
             "history_delete_plan" if !live => self.confirm_deletion(msg, w, cx),
-            "history_deleted" if !live => self.history(false, cx),
+            "history_deleted" if !live => self.history(cx),
             "protocol_messages" if req == Some(self.detail_id) && self.detail_id != 0 => {
                 self.data = None;
                 self.detail.update(cx, |d, cx| {
@@ -1360,6 +1361,30 @@ impl Capture {
                 e.border_b_1().border_color(c.line)
             })
             .child(bar)
+            .child({
+                use gpui_kit::assets::IconName;
+                let title = tr(if self.show_detail {
+                    "收起详情面板"
+                } else {
+                    "展开详情面板"
+                });
+                let icon = match (self.bottom, self.show_detail) {
+                    (true, true) => IconName::PanelBottomClose,
+                    (true, false) => IconName::PanelBottomOpen,
+                    (false, true) => IconName::PanelRightClose,
+                    (false, false) => IconName::PanelRightOpen,
+                };
+                Button::new("toggle-detail")
+                    .small()
+                    .ghost()
+                    .icon(icon)
+                    .tooltip(title)
+                    .accessibility_label(title)
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.show_detail = !v.show_detail;
+                        cx.notify()
+                    }))
+            })
             .children([false, true].map(|bottom| {
                 let label = if bottom {
                     "详情在下方"
@@ -1460,9 +1485,9 @@ impl Capture {
             let reset = self.len() > 0;
             area = area.child(
                 column()
-                    .absolute()
-                    .inset_0()
-                    .pt(px(30.))
+                    .h_full()
+                    .min_w_0()
+                    .min_h_0()
                     .items_center()
                     .justify_center()
                     .gap(px(8.))
@@ -1950,43 +1975,50 @@ impl Render for Capture {
         let c = Colors::new(w);
         let table = self.table(c, cx);
         let horizontal = self.bottom;
+        let measured = self.measured_detail.clone();
         let mut content = div()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(b) = bounds.get(2) {
+                    measured.set(
+                        if horizontal {
+                            b.size.height
+                        } else {
+                            b.size.width
+                        }
+                        .into(),
+                    );
+                }
+            })
             .size_full()
             .flex()
             .min_h_0()
             .min_w_0()
             .when(horizontal, |e| e.flex_col())
             .child(div().flex_1().min_h_0().min_w_0().child(table))
-            .child(divider(
-                "details",
-                horizontal,
-                self.show_detail,
-                tr(if self.show_detail {
-                    "收起详情面板"
-                } else {
-                    "展开详情面板"
-                })
-                .into(),
-                c,
-                move |v: &mut Capture, d| {
-                    let size = &mut v.detail_size[horizontal as usize];
-                    *size = Some(
-                        (size.unwrap_or(if horizontal { 260. } else { 460. }) - d)
-                            .clamp(if horizontal { 120. } else { 260. }, 1800.),
-                    )
-                },
-                |v| v.show_detail = !v.show_detail,
-                cx,
-            ));
+            .when(self.show_detail, |el| {
+                el.child(divider(
+                    "details",
+                    horizontal,
+                    c,
+                    move |v: &mut Capture, d| {
+                        let size = &mut v.detail_size[horizontal as usize];
+                        *size = Some(
+                            (v.measured_detail.get() - d)
+                                .clamp(if horizontal { 120. } else { 260. }, 1800.),
+                        )
+                    },
+                    cx,
+                ))
+            });
         if self.show_detail {
             let dim = self.detail_size[horizontal as usize];
             let detail = if let Some(row) = self.rows.current() {
                 self.inspector(row, c, cx)
             } else {
                 column()
-                    .absolute()
-                    .inset_0()
-                    .pt(px(30.))
+                    .h_full()
+                    .min_w_0()
+                    .min_h_0()
                     .items_center()
                     .justify_center()
                     .text_color(c.muted)
@@ -2026,9 +2058,7 @@ impl Render for Capture {
                     ),
             );
         }
-        if self.history_mode {
-            center = center.child(self.history_bar(c, cx));
-        }
+
         center = center.child(div().flex_1().min_h_0().child(content));
         let mut root = column().relative();
         if !self.history_mode && self.spaces.as_object().is_some_and(|o| o.len() > 1) {
@@ -2409,9 +2439,9 @@ mod tests {
     #[test]
     fn detail_url_separates_theme_accent_from_other_url_colors() {
         let url = "https://[::1]:8123/响应?q=一=二&&empty=&flag#尾";
-        for theme in ["monochrome", "green", "blue", "purple", "berry", "orange"] {
-            for dark in [false, true] {
-                let c = super::Colors::palette(theme, dark);
+        crate::colors::THEMES.with(|themes| {
+            for (cfg, c) in themes.iter() {
+                let c = *c;
                 let parts = super::url_highlights(url, c)
                     .into_iter()
                     .map(|(range, style)| (&url[range], style.color.unwrap()))
@@ -2428,9 +2458,10 @@ mod tests {
                         ("flag", c.bad),
                         ("尾", c.muted),
                     ],
-                    "{theme} {dark}",
+                    "{}",
+                    cfg.name,
                 );
             }
-        }
+        });
     }
 }

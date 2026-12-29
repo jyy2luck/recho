@@ -415,6 +415,18 @@ impl History {
         conditions: &ConditionSet,
         quick: &QuickFilters,
     ) -> Result<HistoryPage> {
+        self.desktop_history_rows(date, Some(offset), query, conditions, quick)
+    }
+
+    pub(crate) fn desktop_history_rows(
+        &self,
+        date: Option<&str>,
+        page: Option<usize>,
+        query: &str,
+        conditions: &ConditionSet,
+        quick: &QuickFilters,
+    ) -> Result<HistoryPage> {
+        let offset = page.unwrap_or_default();
         let days = self
             .db
             .prepare(&format!(
@@ -455,7 +467,7 @@ impl History {
              AND (?2 = '' OR instr(lower({CAPTURE_DOCUMENT}), lower(?2)) > 0)
              ORDER BY started_at DESC, sessions.rowid DESC LIMIT ?3 OFFSET ?4",
         ))?;
-        let (limit, sql_offset, mut skip) = if active_filter {
+        let (limit, sql_offset, mut skip) = if active_filter || page.is_none() {
             (-1, 0, offset)
         } else {
             (101, offset as i64, 0)
@@ -490,7 +502,7 @@ impl History {
                 skip -= 1;
                 continue;
             }
-            if rows.len() == 100 {
+            if page.is_some() && rows.len() == 100 {
                 return Ok(HistoryPage {
                     rows,
                     days,
@@ -719,6 +731,21 @@ mod tests {
         );
         assert!(!next.has_more);
         assert_eq!(next.days[0].total, 205);
+        let all = history
+            .desktop_history_rows(None, None, "", &conditions, &quick)
+            .unwrap();
+        assert_eq!(all.rows.len(), 102);
+        assert!(!all.has_more);
+        let unfiltered = history
+            .desktop_history_rows(
+                None,
+                None,
+                "",
+                &ConditionSet::default(),
+                &QuickFilters::default(),
+            )
+            .unwrap();
+        assert_eq!(unfiltered.rows.len(), 205);
     }
 
     #[test]

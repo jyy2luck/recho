@@ -4,32 +4,11 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(super) enum ThemeColor {
-    #[default]
-    Monochrome,
-    Green,
-    Blue,
-    Purple,
-    Berry,
-    Orange,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub(super) enum Appearance {
     #[default]
     System,
     Dark,
     Light,
-}
-
-#[cfg(any(target_os = "macos", test))]
-impl Appearance {
-    pub(super) const OPTIONS: [(Self, &str); 3] = [
-        (Self::System, "跟随系统"),
-        (Self::Dark, "深"),
-        (Self::Light, "浅"),
-    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,11 +48,15 @@ impl Language {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Theme {
     #[serde(default)]
     pub(super) language: Language,
-    pub(super) color: ThemeColor,
+    #[serde(rename = "color", skip_serializing)]
+    pub(super) old_color: Option<String>,
+    pub(super) light_theme: Option<String>,
+    pub(super) dark_theme: Option<String>,
     pub(super) appearance: Appearance,
     #[serde(default)]
     pub(super) request_layout: RequestLayout,
@@ -96,50 +79,26 @@ enum SavedTheme {
     Legacy(String),
 }
 
-#[cfg(any(target_os = "macos", test))]
-impl ThemeColor {
-    pub(super) const OPTIONS: [(Self, &str); 6] = [
-        (Self::Monochrome, "黑白"),
-        (Self::Green, "绿"),
-        (Self::Blue, "蓝"),
-        (Self::Purple, "紫色"),
-        (Self::Berry, "莓红"),
-        (Self::Orange, "橙"),
-    ];
-}
-
 impl Theme {
     pub(super) fn load(path: &Path) -> Result<Self, String> {
         match std::fs::read(path) {
             Ok(bytes) => match serde_json::from_slice(&bytes)
                 .map_err(|error| format!("主题设置读取失败：{error}"))?
             {
-                SavedTheme::Current(theme) => Ok(theme),
-                SavedTheme::Legacy(name) => {
-                    use Appearance::{Dark, Light};
-                    use ThemeColor::{Blue, Green, Orange};
-                    let (color, appearance) = match name.as_str() {
-                        "green-dark" => (Green, Dark),
-                        "green-light" => (Green, Light),
-                        "blue-dark" => (Blue, Dark),
-                        "blue-light" => (Blue, Light),
-                        "orange-dark" => (Orange, Dark),
-                        "orange-light" => (Orange, Light),
-                        _ => return Err(format!("主题设置读取失败：未知主题 {name}")),
-                    };
-                    Ok(Self {
-                        color,
-                        appearance,
-                        ..Self::default()
-                    })
+                SavedTheme::Current(mut theme) => {
+                    if theme.old_color.take().is_some() {
+                        theme.appearance = Appearance::System;
+                    }
+                    Ok(theme)
                 }
+                SavedTheme::Legacy(_name) => Ok(Self::default()),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(format!("主题设置读取失败：{error}")),
         }
     }
 
-    pub(super) fn save(self, path: &Path) -> Result<(), String> {
+    pub(super) fn save(&self, path: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec(&self).map_err(|error| error.to_string())?;
         recho_core::native::write_local_file(path, &bytes)
     }
@@ -151,53 +110,19 @@ mod tests {
 
     #[test]
     fn missing_and_legacy_preferences_load_and_round_trip() {
-        use Appearance::{Dark, Light, System};
-        use ThemeColor::{Blue, Green, Monochrome, Orange};
-
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("desktop-theme.json");
-        let default = Theme {
-            color: Monochrome,
-            appearance: System,
-            request_layout: RequestLayout::SideBySide,
-            language: Language::System,
-            update_source: Source::Github,
+        for old in [r#""green-dark""#, r#"{"color":"blue","appearance":"dark"}"#] {
+            std::fs::write(&path, old).unwrap();
+            assert_eq!(Theme::load(&path).unwrap(), Theme::default());
+        }
+        let current = Theme {
+            dark_theme: Some("Tokyo Night".into()),
+            appearance: Appearance::Dark,
+            language: Language::English,
+            ..Default::default()
         };
-        assert_eq!(Theme::load(&path).unwrap(), default);
-
-        for (legacy, color, appearance) in [
-            ("green-dark", Green, Dark),
-            ("green-light", Green, Light),
-            ("blue-dark", Blue, Dark),
-            ("blue-light", Blue, Light),
-            ("orange-dark", Orange, Dark),
-            ("orange-light", Orange, Light),
-        ] {
-            let expected = Theme {
-                color,
-                appearance,
-                ..default
-            };
-            std::fs::write(&path, serde_json::to_vec(legacy).unwrap()).unwrap();
-            assert_eq!(Theme::load(&path).unwrap(), expected);
-            expected.save(&path).unwrap();
-            assert_eq!(Theme::load(&path).unwrap(), expected);
-        }
-
-        for (color, _) in ThemeColor::OPTIONS {
-            for (appearance, _) in Appearance::OPTIONS {
-                let expected = Theme {
-                    color,
-                    appearance,
-                    request_layout: RequestLayout::Stacked,
-                    language: Language::English,
-                    update_source: Source::Gitee,
-                };
-                expected.save(&path).unwrap();
-                assert_eq!(Theme::load(&path).unwrap(), expected);
-            }
-        }
-        std::fs::write(&path, r#"{"color":"monochrome","appearance":"system"}"#).unwrap();
-        assert_eq!(Theme::load(&path).unwrap(), default);
+        current.save(&path).unwrap();
+        assert_eq!(Theme::load(&path).unwrap(), current);
     }
 }

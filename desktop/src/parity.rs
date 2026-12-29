@@ -199,7 +199,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     if page == "sidebar_hover" {
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {
-                                position: point(px(312.), px(470.)),
+                                position: point(px(20.), w.viewport_size().height - px(16.)),
                                 ..Default::default()
                             }),
                             cx,
@@ -208,8 +208,8 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         click(
                             w,
                             cx,
-                            if page == "sidebar_closed" { 312. } else { 52. },
-                            470.,
+                            20.,
+                            f32::from(w.viewport_size().height) - 16.,
                             MouseButton::Left,
                         );
                     }

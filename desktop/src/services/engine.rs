@@ -65,7 +65,6 @@ pub(super) enum Command {
     History {
         request: u64,
         date: Option<String>,
-        offset: u32,
         query: String,
         #[serde(default)]
         conditions: ConditionSet,
@@ -948,9 +947,9 @@ async fn run(
                         engine.discard_captures(&target, Some(&ids)).map(|_| ())
                     }
                 }
-                Some(Command::History { request, date, offset, query, conditions, quick }) => {
-                    let page = engine.search_desktop_history_page(
-                        date.as_deref(), offset as usize, &query, &conditions, &quick.into(),
+                Some(Command::History { request, date, query, conditions, quick }) => {
+                    let page = engine.search_desktop_history(
+                        date.as_deref(), &query, &conditions, &quick.into(),
                     );
                     publish(history_page(request, page));
                     continue;

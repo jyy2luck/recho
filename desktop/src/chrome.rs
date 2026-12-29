@@ -176,6 +176,20 @@ impl Colors {
         if Theme::global(cx).mode != mode {
             Theme::change(mode, Some(w), cx);
         }
+        let cfg = THEME.with_borrow(|t| {
+            Self::config(
+                t[if mode.is_dark() {
+                    "dark_theme"
+                } else {
+                    "light_theme"
+                }]
+                .as_str()
+                .unwrap_or_default(),
+                mode.is_dark(),
+            )
+            .0
+        });
+        Theme::global_mut(cx).apply_config(&cfg);
         c.apply_to(Theme::global_mut(cx));
         Theme::sync_base(cx);
     }
@@ -185,6 +199,15 @@ impl Colors {
         theme.font_family = "Geist".into();
         theme.radius = px(5.);
         let colors = &mut theme.colors;
+        colors.table = c.surface;
+        colors.table_head = c.chrome;
+        colors.table_even = c.side;
+        colors.table_active = c.selected;
+        colors.table_hover = c.hover;
+        colors.table_active_border = c.focus;
+        colors.table_head_foreground = c.muted;
+        colors.tab_active_foreground = c.focus;
+        colors.tab_active = c.surface;
         colors.background = c.surface;
         colors.foreground = c.text;
         colors.muted_foreground = c.muted;
@@ -321,25 +344,14 @@ impl Render for Empty {
     }
 }
 
-// Keep the drag hit area separate from the middle button, even when collapsed.
+// Kit supplies the drag hit area around the one-pixel divider.
 pub(super) fn divider<V: 'static>(
     id: &'static str,
     horizontal: bool,
-    expanded: bool,
-    label: String,
     c: Colors,
     resize: impl Fn(&mut V, f32) + Copy + 'static,
-    toggle: impl Fn(&mut V) + 'static,
-    cx: &mut Context<V>,
+    cx: &Context<V>,
 ) -> Div {
-    let compact = id == "catalog-divider";
-    let backwards = expanded == (id == "sidebar" || compact);
-    let arrow = match (horizontal, backwards) {
-        (false, true) => "\u{e5cb}",
-        (false, false) => "\u{e5cc}",
-        (true, true) => "\u{e5ce}",
-        (true, false) => "\u{e5cf}",
-    };
     let coordinate = move |pos: Point<Pixels>| if horizontal { pos.y } else { pos.x };
     div()
         .flex_none()
@@ -347,18 +359,15 @@ pub(super) fn divider<V: 'static>(
         .flex()
         .items_center()
         .justify_center()
-        .bg(c.chrome)
+        .bg(c.line)
         .map(|el| {
-            if compact {
-                el.w(px(0.)).h_full()
-            } else if horizontal {
-                el.h(px(16.)).w_full().border_y_1()
+            if horizontal {
+                el.h(px(1.)).w_full()
             } else {
-                el.w(px(16.)).h_full().border_x_1()
+                el.w(px(1.)).h_full()
             }
         })
-        .border_color(c.line)
-        .when(expanded, |el| {
+        .map(|el| {
             el.child(
                 div()
                     .absolute()
@@ -414,50 +423,6 @@ pub(super) fn divider<V: 'static>(
                     ),
             )
         })
-        .child(
-            Button::new((
-                "pane-toggle",
-                if compact {
-                    2usize
-                } else if id == "sidebar" {
-                    0
-                } else {
-                    1
-                },
-            ))
-            .xsmall()
-            .occlude()
-            .map(|button| {
-                if compact {
-                    button.w(px(12.)).h(px(34.))
-                } else if horizontal {
-                    button.w(px(34.)).h_full()
-                } else {
-                    button.h(px(34.)).w_full()
-                }
-            })
-            .p_0()
-            .accessibility_label(label.clone())
-            .tooltip(label)
-            .child(glyph(arrow).text_size(px(12.)).line_height(px(12.)))
-            .on_click(cx.listener(move |v, _, _, cx| {
-                toggle(v);
-                cx.notify()
-            }))
-            .map(|button| {
-                if compact {
-                    div()
-                        .flex_none()
-                        .opacity(0.)
-                        .hover(|s| s.opacity(1.))
-                        .in_focus(|s| s.opacity(1.))
-                        .child(button)
-                        .into_any_element()
-                } else {
-                    button.into_any_element()
-                }
-            }),
-        )
 }
 
 #[cfg(test)]
