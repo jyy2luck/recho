@@ -1128,6 +1128,14 @@ impl Capture {
     pub fn receive(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
         let req = msg["request"].as_u64();
         let live = !self.history_mode;
+        if matches!(msg["type"].as_str(), Some("preferences" | "theme")) {
+            self.search.update(cx, |s, cx| {
+                s.set_placeholder(tr("搜索请求、方法、状态"), w, cx)
+            });
+            self.tree_query.update(cx, |s, cx| {
+                s.set_placeholder(tr("搜索设备、应用程序和域名"), w, cx)
+            });
+        }
         match msg["type"].as_str().unwrap_or_default() {
             "preferences" => {
                 self.isolated = msg["loopback"] == true;

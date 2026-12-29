@@ -377,6 +377,9 @@ impl Rules {
     }
 
     pub fn receive(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(text(&msg["type"]), "preferences" | "theme") {
+            self.tree.translate(w, cx);
+        }
         match text(&msg["type"]) {
             "preferences" => {
                 #[cfg(feature = "parity")]

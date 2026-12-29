@@ -65,6 +65,17 @@ pub(super) struct Tree {
     undo: BTreeMap<&'static str, Vec<String>>,
 }
 impl Tree {
+    const SEARCH_FIELDS: [(&'static str, &'static str); 3] = [
+        ("files", "搜索规则"),
+        ("values", "搜索规则资源"),
+        ("templates", "搜索模板"),
+    ];
+    pub(super) fn translate(&self, w: &mut Window, cx: &mut App) {
+        for (part, label) in Self::SEARCH_FIELDS {
+            self.query[part].update(cx, |f, cx| f.set_placeholder(tr(label), w, cx));
+        }
+    }
+
     pub fn reset(&mut self) {
         self.selected.clear();
         self.prompt = None;
@@ -72,19 +83,15 @@ impl Tree {
         self.cursor.clear();
     }
     pub fn new(w: &mut Window, cx: &mut Context<Rules>) -> Self {
-        let query = [
-            ("files", "搜索规则"),
-            ("values", "搜索规则资源"),
-            ("templates", "搜索模板"),
-        ]
-        .into_iter()
-        .map(|(part, label)| {
-            let field = cx.new(|cx| InputState::new(w, cx).placeholder(tr(label)));
-            cx.subscribe(&field, |_, _, _: &InputEvent, cx| cx.notify())
-                .detach();
-            (part, field)
-        })
-        .collect();
+        let query = Self::SEARCH_FIELDS
+            .into_iter()
+            .map(|(part, label)| {
+                let field = cx.new(|cx| InputState::new(w, cx).placeholder(tr(label)));
+                cx.subscribe(&field, |_, _, _: &InputEvent, cx| cx.notify())
+                    .detach();
+                (part, field)
+            })
+            .collect();
         Self {
             query,
             folded: BTreeSet::new(),
