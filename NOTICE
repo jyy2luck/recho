@@ -6,6 +6,7 @@ License (LICENSE-MIT) or the Apache License, Version 2.0 (LICENSE-APACHE),
 at your option. The Recho name and application icon follow LICENSE-BRAND.
 
 Third-party Rust dependencies and bundled fonts retain their own licenses.
-See desktop/assets/fonts/SOURCES.md in the source repository or fonts/SOURCES.md
-in the distributed license bundle for the fonts' sources, copyright notices,
-and license files.
+The application About page includes the full license texts for the bundled
+GPUI Kit, GPUI, Lucide, Material Icons, and Geist components.
+Source copies and attribution details are kept in desktop/assets/licenses and
+desktop/assets/fonts.

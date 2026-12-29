@@ -404,13 +404,13 @@ impl Capture {
     }
     pub(super) fn filter_divider(&self, c: Colors, cx: &Context<Self>) -> impl IntoElement + use<> {
         div()
-            .h(px(8.))
+            .h(px(10.))
             .flex_none()
             .bg(c.chrome)
             .flex()
             .items_center()
             .relative()
-            .child(div().w_full().h(px(1.)).bg(c.line))
+            .child(div().w_full().h(px(2.)).bg(c.line))
             .child(
                 div().absolute().inset_0().top(relative(0.5)).child(
                     gpui_kit::component::resizable::resize_handle("filter-resize", Axis::Vertical)

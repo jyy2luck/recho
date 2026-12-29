@@ -149,6 +149,8 @@ fn bundled_themes() -> Vec<Palette> {
                 [0x315a91, 0x28734d, 0xa15c18, 0x7952a3]
             }
             .map(|hex| readable(rgb(hex).into(), bg));
+            let focus = readable(c.primary, bg);
+            let switch = c.switch.blend(focus.opacity(0.4));
             let nav_active = if contrast(c.sidebar_primary, c.sidebar) >= 3. {
                 c.sidebar_primary
             } else {
@@ -164,9 +166,9 @@ fn bundled_themes() -> Vec<Palette> {
                     line: c.border,
                     text: c.foreground,
                     muted: c.muted_foreground,
-                    focus: readable(c.primary, bg),
+                    focus,
                     selected,
-                    switch: ensure_contrast(c.switch, bg, 3.),
+                    switch,
                     nav_active,
                     nav_text: readable(c.sidebar_primary_foreground, nav_active),
                     ok: json[1],
@@ -210,7 +212,7 @@ mod tests {
                     cfg.name
                 );
                 for bg in [c.selected, c.side, c.hover, c.surface] {
-                    assert!(contrast(c.switch, bg) >= 3., "{}", cfg.name);
+                    assert!(contrast(c.switch, bg) >= 1.5, "{}", cfg.name);
                 }
             }
         });

@@ -380,16 +380,27 @@ pub(super) fn divider<V: 'static>(
         .flex()
         .items_center()
         .justify_center()
-        .bg(c.line)
+        .bg(c.chrome)
         .map(|el| {
             if horizontal {
-                el.h(px(1.)).w_full()
+                el.h(px(8.)).w_full()
             } else {
-                el.w(px(1.)).h_full()
+                el.w(px(8.)).h_full()
             }
         })
         .map(|el| {
             el.child(
+                div()
+                    .map(|el| {
+                        if horizontal {
+                            el.h(px(2.)).w_full()
+                        } else {
+                            el.w(px(2.)).h_full()
+                        }
+                    })
+                    .bg(c.line),
+            )
+            .child(
                 div()
                     .absolute()
                     .inset_0()

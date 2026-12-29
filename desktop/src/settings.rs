@@ -71,6 +71,47 @@ fn copy(id: impl Into<ElementId>, value: String) -> Button {
         })
 }
 
+const LICENSES: &[(&str, &str)] = &[
+    ("Recho MIT", include_str!("../../LICENSE-MIT")),
+    ("Recho Apache-2.0", include_str!("../../LICENSE-APACHE")),
+    ("Recho Brand", include_str!("../../LICENSE-BRAND")),
+    (
+        "GPUI Kit Apache-2.0",
+        include_str!("../assets/licenses/GPUI-KIT-LICENSE-APACHE.txt"),
+    ),
+    (
+        "GPUI Apache-2.0",
+        include_str!("../assets/licenses/GPUI-LICENSE-APACHE.txt"),
+    ),
+    (
+        "Lucide ISC and Feather MIT",
+        include_str!("../assets/licenses/LICENSE-LUCIDE.txt"),
+    ),
+    (
+        "Material Icons Apache-2.0",
+        include_str!("../assets/fonts/NOTICE"),
+    ),
+    (
+        "Geist OFL-1.1",
+        include_str!("../assets/fonts/Geist-OFL.txt"),
+    ),
+];
+
+fn open_license(window: &mut Window, cx: &mut App, title: &'static str, text: &'static str) {
+    window.open_dialog(cx, move |dialog, w, cx| {
+        crate::chrome::style_dialog(dialog, w, cx, false)
+            .title(title)
+            .width(px(680.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("license-{title}")))
+                    .max_h(px(430.))
+                    .overflow_y_scroll()
+                    .child(text),
+            )
+    });
+}
+
 pub(crate) fn confirm(
     title: &'static str,
     message: String,
@@ -273,6 +314,8 @@ impl Settings {
             }
         })
         .detach();
+        let mut ca: certificate::Certificate = Default::default();
+        ca.open("local", &client);
         Self {
             client,
             page: "settings".into(),
@@ -291,7 +334,7 @@ impl Settings {
             port_pending: false,
             storage: None,
             releasing: false,
-            ca: Default::default(),
+            ca,
             mcp: mcp::Mcp::new(window, cx),
             tool: None,
         }
@@ -1058,9 +1101,79 @@ impl Settings {
         content
     }
     fn about(&self, cx: &Context<Self>) -> Div {
+        let open_licenses = cx.listener(|_, _, window, cx| {
+            window.open_dialog(cx, |dialog, w, cx| {
+                let entries = LICENSES.iter().map(|(title, text)| {
+                    let title = *title;
+                    let text = *text;
+                    btn(title).w_full().on_click(move |_, window, cx| {
+                        open_license(window, cx, title, text);
+                    })
+                });
+                crate::chrome::style_dialog(dialog, w, cx, false)
+                    .title(tr("许可证"))
+                    .width(px(520.))
+                    .child(
+                        div()
+                            .id("licenses")
+                            .max_h(px(430.))
+                            .overflow_y_scroll()
+                            .child(stack().children(entries)),
+                    )
+            });
+        });
+        let open_guide = cx.listener(|_, _, window, cx| {
+            window.open_dialog(cx, |dialog, w, cx| {
+                let shortcuts = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+                let guide = stack()
+                    .child(label("开始抓包"))
+                    .child(format!(
+                        "{}{}",
+                        tr("在工作台点击「调试」，或按")
+                            .trim_end_matches("，或按")
+                            .trim_end_matches(" or press "),
+                        tr("。在「设置 → 连接与代理」查看地址和端口，启用系统代理，或在测试客户端手动设置 HTTP 代理。")
+                    ))
+                    .child(label("查看手机上的 HTTPS 请求"))
+                    .child(tr("让手机和电脑连接同一局域网。在证书引导中选择手机系统，按提示设置 Wi-Fi 代理、安装并信任 CA，再扫码验证。测试完成后恢复手机原来的代理设置。"))
+                    .child(label("筛选与查看请求"))
+                    .child(tr("在搜索框输入域名或路径，或打开「条件筛选」组合多个条件。选中一条记录，在请求体和响应体之间切换 Raw、JSON、Tree 或 Hex 视图。"))
+                    .child(label("创建 API 请求"))
+                    .child(format!(
+                        "{}{shortcuts}N{}",
+                        tr("按"),
+                        tr("新建 HTTP 请求。选择方法，填写 URL，按需添加参数、请求头和请求体，再点击「发送」。")
+                    ))
+                    .child(label("保存与清理"))
+                    .child(tr("开启无痕模式后，新抓包仅保留在内存中。关闭后，后续抓包会自动保存到历史记录。在「设置 → 抓包与存储」调整保留时间。「释放空闲空间」会保留现有历史记录。"));
+                crate::chrome::style_dialog(dialog, w, cx, false)
+                    .title(tr("使用文档"))
+                    .width(px(640.))
+                    .child(
+                        div()
+                            .id("settings-guide")
+                            .max_h(px(380.))
+                            .overflow_y_scroll()
+                            .child(guide),
+                    )
+            });
+        });
         stack()
-            .child(row().child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Png,include_bytes!("../assets/icons/recho.png").to_vec()))).size(px(48.)))
-               .child(format!("recho  {}  ·  {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH)))
+            .child(
+                row()
+                    .child(
+                        img(std::sync::Arc::new(Image::from_bytes(
+                            ImageFormat::Png,
+                            include_bytes!("../assets/icons/recho.png").to_vec(),
+                        )))
+                        .size(px(48.)),
+                    )
+                    .child(format!(
+                        "recho  {}  ·  {}",
+                        env!("CARGO_PKG_VERSION"),
+                        std::env::consts::ARCH
+                    )),
+            )
             .child(
                 row()
                     .child(self.send(
@@ -1068,39 +1181,18 @@ impl Settings {
                         json!({"type":"settings_location","location":"project"}),
                         cx,
                     ))
-                    .child(
-                        btn("使用文档").on_click(cx.listener(|_,_,window,cx|{
-                            window.open_dialog(cx,|dialog,w,cx|{
-                                let shortcuts=if cfg!(target_os="macos"){"⌘"}else{"Ctrl+"};
-                                let guide=stack()
-                                   .child(label("开始抓包"))
-                                   .child(format!("{}{}",tr("在工作台点击「调试」，或按").trim_end_matches("，或按").trim_end_matches(" or press "),tr("。在「设置 → 连接与代理」查看地址和端口，启用系统代理，或在测试客户端手动设置 HTTP 代理。")))
-                                   .child(label("查看手机上的 HTTPS 请求"))
-                                   .child(tr("让手机和电脑连接同一局域网。在证书引导中选择手机系统，按提示设置 Wi-Fi 代理、安装并信任 CA，再扫码验证。测试完成后恢复手机原来的代理设置。"))
-                                   .child(label("筛选与查看请求"))
-                                   .child(tr("在搜索框输入域名或路径，或打开「条件筛选」组合多个条件。选中一条记录，在请求体和响应体中切换 Raw、JSON、Tree 或 Hex 视图。"))
-                                   .child(label("创建 API 请求")).child(format!("{}{shortcuts}N{}",tr("按"),tr("新建 HTTP 请求。选择方法，填写 URL，按需添加参数、请求头和请求体，再点击「发送」。")))
-                                   .child(label("保存与清理"))
-                                   .child(tr("开启无痕模式后，新抓包仅保留在内存中。关闭后，后续抓包会自动保存到历史记录。在「设置 → 抓包与存储」调整保留时间。「释放空闲空间」会保留现有历史记录。"));
-                                crate::chrome::style_dialog(dialog,w,cx,false).title(tr("使用文档")).width(px(640.)).child(div().id("settings-guide").max_h(px(380.)).overflow_y_scroll().child(guide))
-                            });
-                        }))
-                    )
+                    .child(btn("使用文档").on_click(open_guide))
                     .child(
                         btn("Geist 字体许可证").on_click(cx.listener(|_, _, window, cx| {
-                            window.open_dialog(cx, |dialog, w, cx| {
-                                crate::chrome::style_dialog(dialog,w,cx,false).title("Geist").width(px(680.)).child(
-                                    div()
-                                        .id("geist-license")
-                                        .max_h(px(380.))
-                                        .overflow_y_scroll()
-                                        .child(include_str!(
-                                            "../assets/fonts/Geist-OFL.txt"
-                                        )),
-                                )
-                            });
+                            open_license(
+                                window,
+                                cx,
+                                "Geist OFL-1.1",
+                                include_str!("../assets/fonts/Geist-OFL.txt"),
+                            );
                         })),
-                    ),
+                    )
+                    .child(btn("许可证").on_click(open_licenses)),
             )
     }
     fn update_busy(&self) -> bool {

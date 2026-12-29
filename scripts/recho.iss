@@ -20,7 +20,6 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
 [Files]
 Source: "..\app\build\release\recho.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\app\build\release\licenses\*"; DestDir: "{app}\licenses"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{userprograms}\Recho"; Filename: "{app}\recho.exe"
