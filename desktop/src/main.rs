@@ -1543,7 +1543,7 @@ impl Workbench {
                             .min_w_0()
                             .truncate()
                             .flex_grow(1.)
-                            .when(doc.preview, |e| e.italic())
+                            .when(doc.preview, |e| e.italic().pr(px(3.)))
                             .child(label.clone()),
                     )
                     .tooltip({
