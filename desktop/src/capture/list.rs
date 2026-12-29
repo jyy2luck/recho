@@ -489,6 +489,7 @@ impl Capture {
                     colors: Colors::new(w),
                     columns: vec![],
                     rows: 0,
+                    follow: Default::default(),
                 },
                 w,
                 cx,
@@ -517,9 +518,20 @@ impl Capture {
 
     pub(super) fn sync_grid(&self, c: Colors, cx: &mut Context<Self>) {
         self.grid.update(cx, |g, cx| {
+            let scroll = g.vertical_scroll_handle.clone();
             let data = g.delegate_mut();
+            let rows = self.rows.visible.len();
+            if !self.history_mode {
+                let offset = -scroll.0.borrow().base_handle.offset().y;
+                if data
+                    .follow
+                    .update(scroll.is_scrolled_to_end(), offset, data.rows, rows)
+                {
+                    scroll.scroll_to_bottom();
+                }
+            }
             data.colors = c;
-            data.rows = self.rows.visible.len();
+            data.rows = rows;
             if data.columns.len() != self.visible_columns.len()
                 || data
                     .columns
@@ -1533,7 +1545,7 @@ fn valid_name(name: &str) -> bool {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Filters, Row, day_label, grouped_count, path_nodes, valid_name};
+    use super::{Filters, FollowBottom, Row, day_label, grouped_count, path_nodes, px, valid_name};
     #[test]
     fn path_tree_keeps_siblings_separate_and_duplicate_requests_reachable() {
         let entries = ["a-b", "a/item", "a/item"]
@@ -1556,6 +1568,19 @@ mod tests {
         assert_eq!(members["example.test/a"], ["1", "2"]);
         assert_eq!(members["example.test/a-b"], ["0"]);
     }
+    #[test]
+    fn live_follow_requires_a_scroll_and_stops_as_soon_as_the_user_leaves_the_end() {
+        let mut follow = FollowBottom::default();
+        assert!(!follow.update(None, px(0.), 0, 4));
+        assert!(!follow.update(None, px(0.), 4, 40));
+        assert!(!follow.update(Some(false), px(80.), 40, 41));
+        assert!(!follow.update(Some(true), px(60.), 41, 42));
+        assert!(follow.update(Some(true), px(86.), 42, 44));
+        assert!(follow.update(Some(true), px(138.), 44, 45));
+        assert!(!follow.update(Some(false), px(163.), 45, 46));
+        assert!(follow.update(Some(true), px(190.), 46, 47));
+    }
+
     #[test]
     fn history_dates_and_counts() {
         let today = "2026-01-01".parse().unwrap();
@@ -1580,6 +1605,27 @@ pub(super) struct Grid {
     colors: Colors,
     columns: Vec<(Column, bool)>,
     rows: usize,
+    follow: FollowBottom,
+}
+
+#[derive(Default)]
+struct FollowBottom {
+    active: bool,
+    offset: Pixels,
+}
+impl FollowBottom {
+    // Read the previous layout before appending. Shrinking a list can also clamp it to the end.
+    fn update(&mut self, end: Option<bool>, offset: Pixels, old_rows: usize, rows: usize) -> bool {
+        if old_rows > 0 {
+            match end {
+                Some(true) if offset > self.offset => self.active = true,
+                Some(false) => self.active = false,
+                _ => {}
+            }
+        }
+        self.offset = offset;
+        self.active && rows > old_rows
+    }
 }
 
 impl TableDelegate for Grid {
