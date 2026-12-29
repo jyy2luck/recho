@@ -322,7 +322,15 @@ impl Inspector {
                     .min_w_0()
                     .flex_1()
                     .whitespace_normal()
-                    .child(StyledText::new(text).with_highlights(highlights)),
+                    .child(if branch {
+                        StyledText::new(text)
+                            .with_highlights(highlights)
+                            .into_any_element()
+                    } else {
+                        base::SelectableText::new("json-text", text)
+                            .highlights(highlights)
+                            .into_any_element()
+                    }),
             )
             .context_menu(move |mut menu, _, _| {
                 for action in [
