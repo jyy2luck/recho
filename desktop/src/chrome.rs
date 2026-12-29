@@ -337,61 +337,6 @@ impl Colors {
     }
 }
 
-pub(super) fn nav_icon(kind: &str, icon: &'static str, c: Colors) -> Div {
-    let frame = div()
-        .flex_none()
-        .size(px(16.))
-        .flex()
-        .items_center()
-        .justify_center();
-    let outline = div()
-        .relative()
-        .size(px(14.))
-        .rounded(px(2.))
-        .border_1()
-        .border_color(c.text);
-    let line = |x, y, width, height| {
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(width))
-            .h(px(height))
-            .bg(c.text)
-    };
-    frame.child(match kind {
-        "rules" => outline
-            .child(line(7., 3., 4., 1.))
-            .child(line(7., 7., 4., 1.))
-            .child(line(2., 7., 4., 1.))
-            .child(
-                glyph("\u{e5ca}")
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .text_size(px(7.))
-                    .line_height(px(7.)),
-            ),
-        "resources" => outline
-            .h(px(12.))
-            .child(line(0., 3., 12., 1.))
-            .child(line(4., 6., 4., 1.)),
-        "templates" => outline
-            .child(
-                div()
-                    .absolute()
-                    .top(px(3.))
-                    .left(px(2.))
-                    .w(px(8.))
-                    .h(px(7.))
-                    .border_1()
-                    .border_color(c.text),
-            )
-            .child(line(6., 4., 1., 6.)),
-        _ => glyph(icon),
-    })
-}
-
 #[derive(Default)]
 pub(super) struct Sidebar {
     pub width: Option<f32>,

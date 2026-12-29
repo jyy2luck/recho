@@ -5,7 +5,7 @@ extern crate gpui_kit as gpui;
 mod api;
 mod capture;
 mod chrome;
-use chrome::{Sidebar, divider, menu_item, nav_icon};
+use chrome::{Sidebar, divider, menu_item};
 mod colors;
 use colors::Colors;
 mod inspector;
@@ -165,9 +165,9 @@ const NAV: &[(&str, &str, &str)] = &[
     ("collections", "集合", "\u{e53b}"),
     ("environments", "环境变量", "\u{e24a}"),
     ("history", "全部历史", "\u{e889}"),
-    ("rules", "规则", "\u{e8b8}"),
+    ("rules", "规则", "\u{e0b6}"),
     ("resources", "规则资源", "\u{e2c7}"),
-    ("templates", "模板管理", "\u{e873}"),
+    ("templates", "模板管理", "\u{e173}"),
     ("toolbox", "工具箱", "\u{e869}"),
 ];
 const NEW: &[(&str, &str)] = &[
@@ -1168,31 +1168,30 @@ impl Workbench {
                         .gap(px(6.))
                         .items_center()
                         .when(!self.expanded || key == "expand", |e| e.justify_center())
-                        .child(
-                            nav_icon(key, icon, Colors { text: fg, ..c })
-                                .relative()
-                                .when(key == "connection", |e| {
-                                    e.child(
-                                        div()
-                                            .absolute()
-                                            .top_0()
-                                            .right(px(-3.))
-                                            .size(px(7.))
-                                            .rounded_full()
-                                            .border_1()
-                                            .border_color(if self.status["running"] == true {
-                                                c.focus
-                                            } else {
-                                                c.muted
-                                            })
-                                            .bg(if self.status["running"] == true {
-                                                c.focus
-                                            } else {
-                                                c.chrome
-                                            }),
-                                    )
-                                }),
-                        )
+                        .child(glyph(icon).line_height(px(16.)).relative().when(
+                            key == "connection",
+                            |e| {
+                                e.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .right(px(-3.))
+                                        .size(px(7.))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(if self.status["running"] == true {
+                                            c.focus
+                                        } else {
+                                            c.muted
+                                        })
+                                        .bg(if self.status["running"] == true {
+                                            c.focus
+                                        } else {
+                                            c.chrome
+                                        }),
+                                )
+                            },
+                        ))
                         .when(self.expanded && key != "expand", |e| e.child(tr(title))),
                 );
             if key == "menu" {
@@ -1536,7 +1535,7 @@ impl Workbench {
                     .focus_visible(move |s| s.border_2().border_color(c.focus))
                     .when(p == Page::Live, |e| e.child(glyph("\u{e1b8}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
-                        e.child(nav_icon(n.0, n.2, c))
+                        e.child(glyph(n.2))
                     })
                     .child(
                         div()
