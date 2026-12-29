@@ -1748,12 +1748,24 @@ impl Rules {
             .items_center()
             .gap(px(6.))
             .pr(px(4.))
-            .pl(px(if part == "templates" && !n.folder {
-                10.
-            } else {
-                2.
-            }))
-            .ml(px(16. * indent as f32))
+            .pl(px(16. * indent as f32
+                + if part == "templates" && !n.folder {
+                    10.
+                } else {
+                    2.
+                }))
+            .relative()
+            .when(indent > 0, |row| {
+                row.children((0..indent).map(|level| {
+                    div()
+                        .absolute()
+                        .left(px(9. + 16. * level as f32))
+                        .top_0()
+                        .h_full()
+                        .w(px(1.))
+                        .bg(c.line)
+                }))
+            })
             .border_l_2()
             .border_color(gpui_kit::transparent_black())
             .cursor_pointer()
@@ -1764,20 +1776,16 @@ impl Rules {
         if n.folder {
             let closed = self.tree.query[part].read(cx).value().trim().is_empty()
                 && self.tree.folded.contains(&path(&n.group, &n.name));
-            row = row.child(crate::folder_icon(!closed));
+            row = row
+                .when(part == "files", |e| {
+                    e.child(crate::disclosure_icon(!closed))
+                })
+                .child(crate::folder_icon(!closed).text_color(c.muted));
         } else if part == "files" {
-            row = row.child(
-                gpui_kit::component::checkbox::Checkbox::new(("enable-rule", i))
-                    .small()
-                    .checked(n.enabled)
-                    .tooltip(tr("启用"))
-                    .accessibility_label(format!("{} {}", tr("启用"), n.name))
-                    .disabled(n.dirty || busy)
-                    .on_click(cx.listener(move |r, _, _, cx| {
-                        cx.stop_propagation();
-                        r.toggle(&id);
-                        cx.notify();
-                    })),
+            row = row.pl(px(22. + 16. * indent as f32)).child(
+                gpui_kit::component::Icon::new(gpui_kit::assets::IconName::File)
+                    .with_size(px(16.))
+                    .text_color(c.muted),
             );
         } else if part == "values" {
             let draft = &self.workspace["drafts"][&n.key]["entry"];
@@ -1832,28 +1840,290 @@ impl Rules {
         let view = cx.weak_entity();
         let group_menu = view.clone();
         let group_key = n.key.clone();
-        row.child(div().min_w_0().truncate().child(n.name.clone()))
+        let name = n.name.clone();
+        let row = row
+            .child(
+                div()
+                    .id(("rule-label", i))
+                    .min_w_0()
+                    .truncate()
+                    .child(n.name.clone())
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(w, cx)
+                    }),
+            )
             .when(n.dirty, |s| s.child(div().text_color(c.warning).child("*")))
             .child(div().flex_1())
-            .when(part == "templates" && n.folder, |row| {
+            .when(part == "files" && !n.folder, |row| {
                 row.child(
-                    Button::new(("template-group", i))
+                    gpui_kit::component::switch::Switch::new(("enable-rule", i))
                         .small()
-                        .h(px(24.))
-                        .label("…")
-                        .accessibility_label(format!("{}{}", tr("分组操作 "), n.name))
-                        .disabled(busy)
-                        .dropdown_menu(move |menu, _, _| {
+                        .checked(n.enabled)
+                        .color(c.focus)
+                        .tooltip(tr(if n.dirty {
+                            "请先保存草稿"
+                        } else {
+                            "启用"
+                        }))
+                        .accessibility_label(format!("{} {}", tr("启用"), n.name))
+                        .disabled(n.dirty || busy)
+                        .on_change(cx.listener(move |r, _, _, cx| {
+                            cx.stop_propagation();
+                            r.toggle(&id);
+                            cx.notify();
+                        })),
+                )
+            });
+        row.when(part == "templates" && n.folder, |row| {
+            row.child(
+                Button::new(("template-group", i))
+                    .small()
+                    .h(px(24.))
+                    .label("…")
+                    .accessibility_label(format!("{}{}", tr("分组操作 "), n.name))
+                    .disabled(busy)
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu.min_w(px(180.));
+                        for (title, kind) in [("重命名分组…", "rename"), ("删除分组…", "delete")]
+                        {
+                            let group_menu = group_menu.clone();
+                            let group_key = group_key.clone();
+                            menu = menu.item(menu_item(tr(title), false, None).on_click(
+                                move |_, w, cx| {
+                                    let _ = group_menu.update(cx, |r, cx| {
+                                        r.tree.selected = BTreeSet::from([group_key.clone()]);
+                                        r.prompt(kind, w, cx);
+                                        cx.notify();
+                                    });
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
+        })
+        .when(part != "templates", |row| {
+            let mut title = n.name.clone();
+            if n.folder {
+                title.push_str(tr("及其所有内容"));
+            }
+            if self.tree.selected.contains(&n.key)
+                && matches!(self.tree.prompt, Some(("delete", _)))
+            {
+                row.child(
+                    flow()
+                        .gap(px(2.))
+                        .flex_none()
+                        .child(
+                            row_button(
+                                ("confirm-delete", i),
+                                "\u{e5ca}",
+                                format!("{}{}{}", tr("永久删除「"), title, tr("」")),
+                            )
+                            .disabled(busy)
+                            .on_click(cx.listener(
+                                move |r, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if r.tree.selected.len() == 1
+                                        && r.tree.selected.contains(&delete)
+                                        && matches!(r.tree.prompt, Some(("delete", _)))
+                                    {
+                                        r.delete_tree();
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            row_button(("cancel-delete", i), "\u{e5cd}", tr("取消删除").into())
+                                .on_click(cx.listener(|r, _, _, cx| {
+                                    cx.stop_propagation();
+                                    r.tree.prompt = None;
+                                    cx.notify()
+                                })),
+                        ),
+                )
+            } else {
+                row
+            }
+        })
+        .on_click(cx.listener(move |r, e, w, cx| {
+            w.focus(&r.tree.focus, cx);
+            r.tree.cursor = click.key.clone();
+            r.select_node(&click, e, w, cx);
+            cx.notify();
+        }))
+        .on_drag_move::<Drag>(cx.listener(move |r, event: &DragMoveEvent<Drag>, _, cx| {
+            if !event.bounds.contains(&event.event.position) {
+                if r.tree
+                    .drop_target
+                    .as_ref()
+                    .is_some_and(|(k, _)| k == &hover_key)
+                {
+                    r.tree.drop_target = None;
+                    r.tree.expand_task = None;
+                    cx.notify();
+                }
+                return;
+            }
+            let y = (event.event.position.y - event.bounds.origin.y) / event.bounds.size.height;
+            let next = drop_zone(y, folder);
+            if r.tree
+                .drop_target
+                .as_ref()
+                .is_some_and(|(key, z)| key == &hover_key && *z == next)
+            {
+                return;
+            }
+            r.tree.drop_target = Some((hover_key.clone(), next));
+            r.tree.expand_task = None;
+            if next == DropZone::Into && r.tree.folded.contains(&directory) {
+                let path = directory.clone();
+                let delay = cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_millis(500));
+                r.tree.expand_task = Some(cx.spawn(async move |this, cx| {
+                    delay.await;
+                    let _ = this.update(cx, |r, cx| {
+                        if cx.has_active_drag() {
+                            r.tree.folded.remove(&path);
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+            cx.notify();
+        }))
+        .can_drop(move |payload, _, _| {
+            payload.downcast_ref::<Drag>().is_some_and(|drag| {
+                drag.0.key != drop_key
+                    && !(drag.0.folder && under(&drop_group, &path(&drag.0.group, &drag.0.name)))
+            })
+        })
+        .drag_over::<Drag>(
+            move |style, _, _, _| match zone.unwrap_or(DropZone::Before) {
+                DropZone::Before => style.border_t_2().border_color(c.focus),
+                DropZone::After => style.border_b_2().border_color(c.focus),
+                DropZone::Into => style.bg(c.selected).border_1().border_color(c.focus),
+            },
+        )
+        .on_drag(Drag(n.clone(), drag_count), |payload, _, _, cx| {
+            cx.new(|_| Drag(payload.0.clone(), payload.1))
+        })
+        .on_drop(cx.listener(move |r, payload: &Drag, w, cx| {
+            r.tree.expand_task = None;
+            if let Some((key, zone)) = r.tree.drop_target.take()
+                && key == target.key
+            {
+                r.drop_node(&payload.0, &target, zone);
+            }
+            w.focus(&r.tree.focus, cx);
+            cx.notify();
+        }))
+        .context_menu(move |menu, w, cx| {
+            let mut menu = Some(menu.min_w(px(180.)));
+            let _ = view.update(cx, |r, ctx| {
+                r.tree.prompt = None;
+                if !r.tree.selected.contains(&n.key) {
+                    r.tree.selected = BTreeSet::from([n.key.clone()]);
+                }
+                ctx.notify();
+            });
+            let Some(r) = view.upgrade() else {
+                return menu.take().unwrap();
+            };
+            let batch = r.read(cx).tree.selected.len() > 1;
+            let groups = r.read(cx).nodes(part);
+            let moving = r.read(cx).selection();
+            let action = |label: &'static str, op: &'static str| {
+                let weak = view.clone();
+                let n = n.clone();
+                menu_item(tr(label), busy, None).on_click(move |_, w, cx| {
+                    let _ = weak.update(cx, |r, cx| {
+                        r.node_action(&n, op, w, cx);
+                        cx.notify();
+                    });
+                })
+            };
+            let siblings = groups
+                .iter()
+                .filter(|node| node.group == n.group)
+                .collect::<Vec<_>>();
+            let first = siblings.first().is_none_or(|node| node.key == n.key);
+            let last = siblings.last().is_none_or(|node| node.key == n.key);
+            let weak = view.clone();
+            let up_node = n.clone();
+            let moved_count = r.read(cx).tree.selected.len();
+            let moves = move |m: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                let mut m = m.min_w(px(180.));
+                if !batch {
+                    for (label, op, disabled) in [("上移", "up", first), ("下移", "down", last)]
+                    {
+                        let weak = weak.clone();
+                        let n = up_node.clone();
+                        m = m.item(menu_item(tr(label), disabled || busy, None).on_click(
+                            move |_, w, cx| {
+                                let _ = weak.update(cx, |r, cx| {
+                                    r.node_action(&n, op, w, cx);
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                }
+                let weak = weak.clone();
+                let label = if batch {
+                    format!("{}{}{}", tr("移动 "), moved_count, tr(" 项…"))
+                } else {
+                    tr("移动到…").into()
+                };
+                m.item(menu_item(label, busy, None).on_click(move |_, w, cx| {
+                    let _ = weak.update(cx, |r, cx| r.prompt("move", w, cx));
+                }))
+            };
+            let menu = menu.take().unwrap();
+            if batch {
+                let weak = view.clone();
+                let label = format!("{}{}{}", tr("删除 "), moved_count, tr(" 项…"));
+                return moves(menu, w, cx)
+                    .separator()
+                    .item(menu_item(label, busy, None).on_click(move |_, w, cx| {
+                        let _ = weak.update(cx, |r, cx| {
+                            r.prompt("delete", w, cx);
+                            cx.notify();
+                        });
+                    }));
+            }
+            if n.folder && part == "templates" {
+                return menu
+                    .item(action("重命名分组…", "rename"))
+                    .item(action("删除分组…", "delete"));
+            }
+            if n.folder {
+                let operation = action;
+                return menu
+                    .submenu(tr("操作"), w, cx, moves)
+                    .item(
+                        operation("保存", "save").disabled(busy || !moving.iter().any(|n| n.dirty)),
+                    )
+                    .submenu(tr("新建"), w, cx, {
+                        let weak = view.clone();
+                        move |menu, _, _| {
                             let mut menu = menu.min_w(px(180.));
-                            for (title, kind) in
-                                [("重命名分组…", "rename"), ("删除分组…", "delete")]
-                            {
-                                let group_menu = group_menu.clone();
-                                let group_key = group_key.clone();
-                                menu = menu.item(menu_item(tr(title), false, None).on_click(
+                            let choices: &[(&'static str, &'static str)] = if part == "values" {
+                                &[
+                                    ("普通内容", "text"),
+                                    ("脚本", "python"),
+                                    ("文件夹", "folder"),
+                                ]
+                            } else {
+                                &[("规则", "rule"), ("文件夹", "folder")]
+                            };
+                            for &(title, kind) in choices {
+                                let weak = weak.clone();
+                                menu = menu.item(menu_item(tr(title), busy, None).on_click(
                                     move |_, w, cx| {
-                                        let _ = group_menu.update(cx, |r, cx| {
-                                            r.tree.selected = BTreeSet::from([group_key.clone()]);
+                                        let _ = weak.update(cx, |r, cx| {
                                             r.prompt(kind, w, cx);
                                             cx.notify();
                                         });
@@ -1861,254 +2131,20 @@ impl Rules {
                                 ));
                             }
                             menu
-                        }),
-                )
-            })
-            .when(part != "templates", |row| {
-                let mut title = n.name.clone();
-                if n.folder {
-                    title.push_str(tr("及其所有内容"));
-                }
-                if self.tree.selected.contains(&n.key)
-                    && matches!(self.tree.prompt, Some(("delete", _)))
-                {
-                    row.child(
-                        flow()
-                            .gap(px(2.))
-                            .flex_none()
-                            .child(
-                                row_button(
-                                    ("confirm-delete", i),
-                                    "\u{e5ca}",
-                                    format!("{}{}{}", tr("永久删除「"), title, tr("」")),
-                                )
-                                .disabled(busy)
-                                .on_click(cx.listener(
-                                    move |r, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if r.tree.selected.len() == 1
-                                            && r.tree.selected.contains(&delete)
-                                            && matches!(r.tree.prompt, Some(("delete", _)))
-                                        {
-                                            r.delete_tree();
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(
-                                row_button(("cancel-delete", i), "\u{e5cd}", tr("取消删除").into())
-                                    .on_click(cx.listener(|r, _, _, cx| {
-                                        cx.stop_propagation();
-                                        r.tree.prompt = None;
-                                        cx.notify()
-                                    })),
-                            ),
-                    )
-                } else {
-                    row
-                }
-            })
-            .on_click(cx.listener(move |r, e, w, cx| {
-                w.focus(&r.tree.focus, cx);
-                r.tree.cursor = click.key.clone();
-                r.select_node(&click, e, w, cx);
-                cx.notify();
-            }))
-            .on_drag_move::<Drag>(cx.listener(move |r, event: &DragMoveEvent<Drag>, _, cx| {
-                if !event.bounds.contains(&event.event.position) {
-                    if r.tree
-                        .drop_target
-                        .as_ref()
-                        .is_some_and(|(k, _)| k == &hover_key)
-                    {
-                        r.tree.drop_target = None;
-                        r.tree.expand_task = None;
-                        cx.notify();
-                    }
-                    return;
-                }
-                let y = (event.event.position.y - event.bounds.origin.y) / event.bounds.size.height;
-                let next = drop_zone(y, folder);
-                if r.tree
-                    .drop_target
-                    .as_ref()
-                    .is_some_and(|(key, z)| key == &hover_key && *z == next)
-                {
-                    return;
-                }
-                r.tree.drop_target = Some((hover_key.clone(), next));
-                r.tree.expand_task = None;
-                if next == DropZone::Into && r.tree.folded.contains(&directory) {
-                    let path = directory.clone();
-                    let delay = cx
-                        .background_executor()
-                        .timer(std::time::Duration::from_millis(500));
-                    r.tree.expand_task = Some(cx.spawn(async move |this, cx| {
-                        delay.await;
-                        let _ = this.update(cx, |r, cx| {
-                            if cx.has_active_drag() {
-                                r.tree.folded.remove(&path);
-                                cx.notify();
-                            }
-                        });
-                    }));
-                }
-                cx.notify();
-            }))
-            .can_drop(move |payload, _, _| {
-                payload.downcast_ref::<Drag>().is_some_and(|drag| {
-                    drag.0.key != drop_key
-                        && !(drag.0.folder
-                            && under(&drop_group, &path(&drag.0.group, &drag.0.name)))
-                })
-            })
-            .drag_over::<Drag>(
-                move |style, _, _, _| match zone.unwrap_or(DropZone::Before) {
-                    DropZone::Before => style.border_t_2().border_color(c.focus),
-                    DropZone::After => style.border_b_2().border_color(c.focus),
-                    DropZone::Into => style.bg(c.selected).border_1().border_color(c.focus),
-                },
-            )
-            .on_drag(Drag(n.clone(), drag_count), |payload, _, _, cx| {
-                cx.new(|_| Drag(payload.0.clone(), payload.1))
-            })
-            .on_drop(cx.listener(move |r, payload: &Drag, w, cx| {
-                r.tree.expand_task = None;
-                if let Some((key, zone)) = r.tree.drop_target.take()
-                    && key == target.key
-                {
-                    r.drop_node(&payload.0, &target, zone);
-                }
-                w.focus(&r.tree.focus, cx);
-                cx.notify();
-            }))
-            .context_menu(move |menu, w, cx| {
-                let mut menu = Some(menu.min_w(px(180.)));
-                let _ = view.update(cx, |r, ctx| {
-                    r.tree.prompt = None;
-                    if !r.tree.selected.contains(&n.key) {
-                        r.tree.selected = BTreeSet::from([n.key.clone()]);
-                    }
-                    ctx.notify();
-                });
-                let Some(r) = view.upgrade() else {
-                    return menu.take().unwrap();
-                };
-                let batch = r.read(cx).tree.selected.len() > 1;
-                let groups = r.read(cx).nodes(part);
-                let moving = r.read(cx).selection();
-                let action = |label: &'static str, op: &'static str| {
-                    let weak = view.clone();
-                    let n = n.clone();
-                    menu_item(tr(label), busy, None).on_click(move |_, w, cx| {
-                        let _ = weak.update(cx, |r, cx| {
-                            r.node_action(&n, op, w, cx);
-                            cx.notify();
-                        });
-                    })
-                };
-                let siblings = groups
-                    .iter()
-                    .filter(|node| node.group == n.group)
-                    .collect::<Vec<_>>();
-                let first = siblings.first().is_none_or(|node| node.key == n.key);
-                let last = siblings.last().is_none_or(|node| node.key == n.key);
-                let weak = view.clone();
-                let up_node = n.clone();
-                let moved_count = r.read(cx).tree.selected.len();
-                let moves = move |m: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-                    let mut m = m.min_w(px(180.));
-                    if !batch {
-                        for (label, op, disabled) in [("上移", "up", first), ("下移", "down", last)]
-                        {
-                            let weak = weak.clone();
-                            let n = up_node.clone();
-                            m = m.item(menu_item(tr(label), disabled || busy, None).on_click(
-                                move |_, w, cx| {
-                                    let _ = weak.update(cx, |r, cx| {
-                                        r.node_action(&n, op, w, cx);
-                                        cx.notify();
-                                    });
-                                },
-                            ));
                         }
-                    }
-                    let weak = weak.clone();
-                    let label = if batch {
-                        format!("{}{}{}", tr("移动 "), moved_count, tr(" 项…"))
-                    } else {
-                        tr("移动到…").into()
-                    };
-                    m.item(menu_item(label, busy, None).on_click(move |_, w, cx| {
-                        let _ = weak.update(cx, |r, cx| r.prompt("move", w, cx));
-                    }))
-                };
-                let menu = menu.take().unwrap();
-                if batch {
-                    let weak = view.clone();
-                    let label = format!("{}{}{}", tr("删除 "), moved_count, tr(" 项…"));
-                    return moves(menu, w, cx).separator().item(
-                        menu_item(label, busy, None).on_click(move |_, w, cx| {
-                            let _ = weak.update(cx, |r, cx| {
-                                r.prompt("delete", w, cx);
-                                cx.notify();
-                            });
-                        }),
-                    );
-                }
-                if n.folder && part == "templates" {
-                    return menu
-                        .item(action("重命名分组…", "rename"))
-                        .item(action("删除分组…", "delete"));
-                }
-                if n.folder {
-                    let operation = action;
-                    return menu
-                        .submenu(tr("操作"), w, cx, moves)
-                        .item(
-                            operation("保存", "save")
-                                .disabled(busy || !moving.iter().any(|n| n.dirty)),
-                        )
-                        .submenu(tr("新建"), w, cx, {
-                            let weak = view.clone();
-                            move |menu, _, _| {
-                                let mut menu = menu.min_w(px(180.));
-                                let choices: &[(&'static str, &'static str)] = if part == "values" {
-                                    &[
-                                        ("普通内容", "text"),
-                                        ("脚本", "python"),
-                                        ("文件夹", "folder"),
-                                    ]
-                                } else {
-                                    &[("规则", "rule"), ("文件夹", "folder")]
-                                };
-                                for &(title, kind) in choices {
-                                    let weak = weak.clone();
-                                    menu = menu.item(menu_item(tr(title), busy, None).on_click(
-                                        move |_, w, cx| {
-                                            let _ = weak.update(cx, |r, cx| {
-                                                r.prompt(kind, w, cx);
-                                                cx.notify();
-                                            });
-                                        },
-                                    ));
-                                }
-                                menu
-                            }
-                        })
-                        .item(operation("重命名", "rename"))
-                        .item(operation("删除", "delete"))
-                        .item(operation("导入", "import"))
-                        .item(operation("导出", "export"));
-                }
-                let menu = menu
-                    .item(action("重命名…", "rename"))
-                    .item(action("创建副本", "duplicate"))
-                    .item(action("复制内容", "copy"));
-                moves(menu, w, cx).item(action("删除", "delete"))
-            })
-            .into_any_element()
+                    })
+                    .item(operation("重命名", "rename"))
+                    .item(operation("删除", "delete"))
+                    .item(operation("导入", "import"))
+                    .item(operation("导出", "export"));
+            }
+            let menu = menu
+                .item(action("重命名…", "rename"))
+                .item(action("创建副本", "duplicate"))
+                .item(action("复制内容", "copy"));
+            moves(menu, w, cx).item(action("删除", "delete"))
+        })
+        .into_any_element()
     }
 }
 
