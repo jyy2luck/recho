@@ -547,7 +547,11 @@ impl Capture {
                     cx.notify();
                 }
             }))
-            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                // The trigger handles the whole click, including dismissal.
+                if v.picker_button.bounds().contains(&e.position) {
+                    return;
+                }
                 v.picker = None;
                 cx.notify()
             }))

@@ -535,6 +535,7 @@ pub struct Capture {
     filter_height: Option<f32>,
     filter_scroll: ScrollHandle,
     picker: Option<Point<Pixels>>,
+    picker_button: ScrollHandle,
     header_name: Entity<InputState>,
     response_header: bool,
     column_groups: [bool; 4],
@@ -646,6 +647,7 @@ impl Capture {
             filter_height: None,
             filter_scroll: ScrollHandle::new(),
             picker: None,
+            picker_button: ScrollHandle::new(),
             header_name: cx.new(|cx| InputState::new(w, cx).placeholder("Content-Type")),
             response_header: false,
             column_groups: [false; 4],
@@ -1440,22 +1442,30 @@ impl Capture {
                     }))
             })
             .child(
-                Button::new("columns")
-                    .small()
-                    .w(px(35.))
-                    .h(px(26.))
-                    .mt(px(1.))
-                    .when(self.picker.is_some(), |b| {
-                        b.bg(c.selected).border_color(c.focus)
-                    })
-                    .child(glyph("\u{e8ec}"))
-                    .tooltip(tr("列选项"))
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        let pos = w.mouse_position();
-                        v.picker = Some(point(pos.x - px(312.), pos.y + px(17.)));
-                        w.focus(&v.focus, cx);
-                        cx.notify()
-                    })),
+                div()
+                    .id("columns-trigger")
+                    .track_scroll(&self.picker_button)
+                    .child(
+                        Button::new("columns")
+                            .small()
+                            .w(px(35.))
+                            .h(px(26.))
+                            .mt(px(1.))
+                            .when(self.picker.is_some(), |b| {
+                                b.bg(c.selected).border_color(c.focus)
+                            })
+                            .child(glyph("\u{e8ec}"))
+                            .tooltip(tr("列选项"))
+                            .accessibility_label(tr("列选项"))
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                if v.picker.take().is_none() {
+                                    let pos = v.picker_button.bounds().bottom_right();
+                                    v.picker = Some(point(pos.x - px(360.), pos.y + px(4.)));
+                                    w.focus(&v.focus, cx);
+                                }
+                                cx.notify()
+                            })),
+                    ),
             )
             .child(self.preset_button(cx))
             .child(
