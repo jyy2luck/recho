@@ -869,7 +869,12 @@ impl Capture {
                         )
                     }
                 }
-                "r" if k.modifiers.shift && !self.history_mode => self.clear(),
+                "x" if !self.history_mode
+                    && !e.is_held
+                    && k.modifiers == Self::clear_key().modifiers =>
+                {
+                    self.clear()
+                }
                 _ => return,
             }
             cx.stop_propagation();
@@ -1044,7 +1049,7 @@ impl Capture {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_kit::component::{WindowExt, button::ButtonVariant};
+        use gpui_kit::component::WindowExt;
         let client = self.client.clone();
         let token = plan["token"].clone();
         let complete = move |accepted| {
@@ -1076,26 +1081,25 @@ impl Capture {
         if plan["active"].as_u64().unwrap_or_default() > 0 {
             message.push_str(tr(" 列表中仍打开的匹配记录也会被移除。"))
         }
-        w.open_alert_dialog(cx, move |alert, _, _| {
+        w.open_dialog(cx, move |alert, _, _| {
             let ok = complete.clone();
             let cancel = complete.clone();
-            alert
-                .confirm()
-                .centered()
-                .width(px(400.))
-                .title(tr("删除历史记录"))
-                .description(message.clone())
-                .ok_text(tr("删除"))
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(tr("取消"))
-                .on_ok(move |_, _, _| {
+            crate::chrome::confirmation(
+                alert
+                    .width(px(400.))
+                    .title(tr("删除历史记录"))
+                    .child(message.clone()),
+                "删除",
+                true,
+                move |_, _, _| {
                     ok(true);
                     true
-                })
-                .on_cancel(move |_, _, _| {
-                    cancel(false);
-                    true
-                })
+                },
+            )
+            .on_cancel(move |_, _, _| {
+                cancel(false);
+                true
+            })
         });
     }
 

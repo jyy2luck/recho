@@ -166,14 +166,13 @@ impl Library {
                 )
         });
         let view = cx.weak_entity();
-        window.open_alert_dialog(cx,move|alert,w,_|{
+        window.open_dialog(cx,move|alert,w,_|{
             let c=Colors::new(w);
             let title=if id.is_some(){"编辑书签"}else{"新建文件夹"};
             let body=div().flex().flex_col().gap(px(8.)).child(tr("名称")).child(Input::new(&name).bg(c.surface))
                 .when(id.is_some(),|el|el.child(tr("文件夹")).child(Input::new(&folder).bg(c.surface)));
             let (view,name,folder,id)=(view.clone(),name.clone(),folder.clone(),id.clone());
-            alert.centered().confirm().width(px(480.)).title(tr(title)).description(body)
-              .cancel_text(tr("取消")).ok_text(tr("保存")).on_ok(move|_,window,cx|{
+            crate::chrome::confirmation(alert.width(px(480.)).title(tr(title)).child(body),"保存",false,move|_,window,cx|{
                 let value=name.read(cx).value().to_string();
                 if value.trim().trim_matches('/').is_empty(){name.update(cx,|state,cx|state.focus(window,cx));return false;}
                 let msg=if let Some(id)=&id{

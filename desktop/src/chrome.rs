@@ -12,6 +12,50 @@ pub(super) fn style_dialog(dialog: Dialog, w: &Window, cx: &mut App, settings: b
         .rounded(px(8.))
 }
 
+// Kit AlertDialog ignores backdrop presses. Keep Kit's dialog actions and cancel path.
+pub(super) fn confirmation(
+    dialog: Dialog,
+    action: &'static str,
+    danger: bool,
+    accept: impl Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static,
+) -> Dialog {
+    use gpui_kit::component::{
+        button::ButtonVariant,
+        dialog::{Cancel, Confirm},
+    };
+    let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let click = armed.clone();
+    dialog
+        .centered()
+        .overlay_closable(true)
+        .close_button(false)
+        .footer(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(
+                    Button::new("cancel")
+                        .label(tr("取消"))
+                        .on_click(|_, w, cx| w.dispatch_action(Box::new(Cancel), cx)),
+                )
+                .child(
+                    Button::new("ok")
+                        .label(tr(action))
+                        .with_variant(if danger {
+                            ButtonVariant::Danger
+                        } else {
+                            ButtonVariant::Primary
+                        })
+                        .on_click(move |_, w, cx| {
+                            click.set(true);
+                            w.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+                        }),
+                ),
+        )
+        .on_ok(move |e, w, cx| (!danger || armed.replace(false)) && accept(e, w, cx))
+}
+
 pub(super) fn workspace_dialog(
     dialog: Dialog,
     title: &'static str,
@@ -101,6 +145,22 @@ pub(super) fn form_row(label: &'static str, field: impl IntoElement) -> Div {
         .child(div().flex_1().min_w_0().child(field))
 }
 
+pub(super) fn clear_menu_item(disabled: bool) -> PopupMenuItem {
+    PopupMenuItem::element(|_, _| {
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_between()
+            .child(tr("清空捕获"))
+            .child(gpui_kit::component::kbd::Kbd::new(
+                capture::Capture::clear_key(),
+            ))
+    })
+    .accessibility_label(tr("清空捕获"))
+    .disabled(disabled)
+}
+
 pub(super) fn menu_item(
     label: impl Into<SharedString>,
     disabled: bool,
@@ -127,7 +187,7 @@ pub(super) fn check_menu_item(label: &'static str, checked: bool, disabled: bool
     )
 }
 
-pub(super) fn capture_menu_item(label: &'static str, disabled: bool) -> PopupMenuItem {
+pub(super) fn capture_menu_item(label: impl Into<SharedString>, disabled: bool) -> PopupMenuItem {
     menu_row(label.into(), disabled, None, None)
 }
 
@@ -197,6 +257,9 @@ impl Colors {
     fn apply_to(self, theme: &mut Theme) {
         let c = self;
         theme.font_family = "Geist".into();
+        theme.font_size = px(16.);
+        theme.mono_font_family = CODE.into();
+        theme.mono_font_size = px(13.);
         theme.radius = px(5.);
         let colors = &mut theme.colors;
         colors.table = c.surface;
@@ -256,6 +319,16 @@ impl Colors {
         theme.tokens.primary.background = c.selected.into();
 
         let editor = &mut std::sync::Arc::make_mut(&mut theme.highlight_theme).style;
+        // Kit exposes syntax styles through its theme JSON schema.
+        let style = |color: Hsla| {
+            serde_json::from_value(json!({"color": color})).expect("Kit syntax color")
+        };
+        let [key, string, number, literal] = c.json;
+        editor.syntax.property = Some(style(key));
+        editor.syntax.string = Some(style(string));
+        editor.syntax.number = Some(style(number));
+        editor.syntax.boolean = Some(style(literal));
+        editor.syntax.constant = Some(style(literal));
         editor.editor_background = Some(c.surface);
         editor.editor_foreground = Some(c.text);
         editor.editor_line_number = Some(c.muted);
@@ -432,6 +505,7 @@ mod tests {
         let c = super::Colors::palette("purple", true);
         let mut theme = super::Theme::default();
         c.apply_to(&mut theme);
+        assert_eq!(theme.font_size, super::px(16.));
         assert_eq!(theme.tokens.button_primary.background, c.focus.into());
         assert_eq!(theme.colors.button_primary_foreground, c.surface);
         assert_eq!(theme.tokens.primary.background, c.selected.into());

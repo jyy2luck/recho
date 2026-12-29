@@ -424,6 +424,14 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 );
             }
             cx.update(|w, cx| snapshot(page, w, cx)).unwrap();
+            if page == "capture_detail" {
+                cx.update(|w, cx| {
+                    let live = view.upgrade().unwrap().read(cx).live.clone();
+                    live.update(cx, |v, cx| v.copied_fixture(cx));
+                    snapshot("capture_copied", w, cx);
+                })
+                .unwrap();
+            }
             if page == "network_condition" {
                 let sample = "example.test:443";
                 cx.update(|w, cx| {

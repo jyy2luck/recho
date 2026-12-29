@@ -14,6 +14,9 @@ pub(super) struct Certificate {
 }
 
 impl Certificate {
+    pub(super) fn can_go_back(&self) -> bool {
+        !matches!(self.page.as_str(), "local" | "manual")
+    }
     pub(super) fn caption(&self) -> &'static str {
         if self.first && self.data["trusted"] != true {
             "稍后安装"
@@ -189,7 +192,7 @@ impl Settings {
                 )));
             }
         }
-        if !matches!(active, "local" | "manual") {
+        if state.can_go_back() {
             body = body.child(row().child(link("ca-back", "返回").on_click(cx.listener(
                 |s, _, w, cx| {
                     s.ca.open("local", &s.client);
@@ -265,7 +268,7 @@ impl Settings {
                        .child(item("下载地址",string(&info["download"]["url"])))
                        .child(row().when(self.status["running"]!=true,|el|el.child(self.send("启动调试",json!({"type":"capture","running":true}),cx)))
                          .child(btn(if state.show_qr{"隐藏二维码"}else{"显示二维码"}).on_click(cx.listener(|s,_,_,cx|{s.ca.show_qr=!s.ca.show_qr;cx.notify();}))))
-                       .when_some(state.code.clone().filter(|_|state.show_qr),|el,code|el.child(img(code).size(px(196.))));
+                       .when_some(state.code.clone().filter(|_|state.show_qr),|el,code|el.child(div().ml(px(1.)).flex_none().size(px(200.)).border_1().border_color(c.line).bg(white()).child(img(code).size(px(198.)))));
                 }else{body=body.child(hint("将手机与电脑连接到同一局域网后，即可扫码下载 CA 证书。",c));}
                 if active=="ios"{
                     body=body.child(hint("打开「设置 → 通用 → VPN 与设备管理」，选中下载的描述文件并安装。",c))

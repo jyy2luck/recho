@@ -37,7 +37,20 @@ pub(super) fn syntax(value: &str, language: &str, c: Colors) -> Vec<TextDecorati
             marks.push(mark(cap.name("definition").unwrap().range(), c.focus));
             continue;
         }
-        let color = if cap.name("keyword").is_some() {
+        let color = if language == "json" {
+            let [key, string, number, literal] = c.json;
+            if let Some(token) = cap.name("string") {
+                if value[token.end()..].trim_start().starts_with(':') {
+                    key
+                } else {
+                    string
+                }
+            } else if cap.name("number").is_some() {
+                number
+            } else {
+                literal
+            }
+        } else if cap.name("keyword").is_some() {
             c.key
         } else if cap.name("comment").is_some() {
             c.muted

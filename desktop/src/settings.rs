@@ -5,7 +5,7 @@ mod toolbox;
 use crate::*;
 use gpui_kit::component::{
     Disableable, IndexPath, Selectable, WindowExt,
-    button::{ButtonVariant, ButtonVariants},
+    button::ButtonVariants,
     select::{Select, SelectEvent, SelectItem, SelectState},
 };
 use std::rc::Rc;
@@ -81,25 +81,20 @@ pub(crate) fn confirm(
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let run = Rc::new(run);
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_dialog(cx, move |alert, _, _| {
         let run = run.clone();
-        alert
-            .confirm()
-            .centered()
-            .width(px(400.))
-            .title(tr(title))
-            .description(message.clone())
-            .ok_text(tr(action))
-            .cancel_text(tr("取消"))
-            .ok_variant(if danger {
-                ButtonVariant::Danger
-            } else {
-                ButtonVariant::Primary
-            })
-            .on_ok(move |_, window, cx| {
+        crate::chrome::confirmation(
+            alert
+                .width(px(400.))
+                .title(tr(title))
+                .child(message.clone()),
+            action,
+            danger,
+            move |_, window, cx| {
                 run(window, cx);
                 true
-            })
+            },
+        )
     });
 }
 
@@ -398,7 +393,24 @@ impl Settings {
                 .title(tr(title))
                 .keyboard(!locked)
                 .close_button(!locked)
-                .overlay_closable(false)
+                .overlay_closable(!locked)
+                .on_cancel({
+                    let view = view.clone();
+                    move |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            if locked {
+                                return false;
+                            }
+                            if s.page == "certificate" && s.ca.can_go_back() {
+                                s.ca.open("local", &s.client);
+                                cx.notify();
+                                w.refresh();
+                                return false;
+                            }
+                            true
+                        })
+                    }
+                })
                 .child(
                     div()
                         .id("settings-modal")
@@ -818,8 +830,8 @@ impl Settings {
         }
         let mut panel = stack().child(stack().gap(px(4.)).child(tr("外观")).child(mode));
         for (key, title, dark, default) in [
-            ("light_theme", "浅色主题", false, "Ayu Light"),
-            ("dark_theme", "深色主题", true, "Ayu Dark"),
+            ("light_theme", "浅色主题", false, "Aurora Light"),
+            ("dark_theme", "深色主题", true, "Hybrid Dark"),
         ] {
             if self.theme["appearance"] == if dark { "light" } else { "dark" } {
                 continue;

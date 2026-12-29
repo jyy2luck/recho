@@ -55,7 +55,7 @@ fn tr(label: &'static str) -> &'static str {
     }
 }
 
-const CODE: &str = if cfg!(windows) { "Consolas" } else { "Menlo" };
+const CODE: &str = "Geist Mono";
 
 // Both directories supply visible rows in preorder. Keep the business selection
 // and drop targets keyed by id while Kit owns hierarchy and virtual scrolling.
@@ -573,7 +573,7 @@ impl Workbench {
         }
     }
     fn confirm_close(&mut self, reset: bool, update: bool, w: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::component::{WindowExt, button::ButtonVariant};
+        use gpui_kit::component::WindowExt;
         if self.closing || self.confirming {
             return;
         }
@@ -587,28 +587,24 @@ impl Workbench {
         } else {
             ("退出", "仍有未保存的规则草稿，保留草稿并退出？")
         };
-        w.open_alert_dialog(cx, move |alert, _, _| {
+        w.open_dialog(cx, move |alert, _, _| {
             let accept = view.clone();
             let dismiss = view.clone();
-            alert
-                .confirm()
-                .centered()
-                .width(px(400.))
-                .title(tr(action))
-                .description(tr(message))
-                .cancel_text(tr("取消"))
-                .ok_text(tr(action))
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
+            crate::chrome::confirmation(
+                alert.width(px(400.)).title(tr(action)).child(tr(message)),
+                action,
+                true,
+                move |_, _, cx| {
                     let _ = accept.update(cx, |this, _| {
                         this.reset.set(reset);
                         this.close(update);
                     });
                     true
-                })
-                .on_close(move |_, _, cx| {
-                    let _ = dismiss.update(cx, |this, _| this.confirming = false);
-                })
+                },
+            )
+            .on_close(move |_, _, cx| {
+                let _ = dismiss.update(cx, |this, _| this.confirming = false);
+            })
         });
     }
     fn close(&mut self, update: bool) {
@@ -966,7 +962,7 @@ impl Workbench {
         for &(key, title) in entries {
             menu = menu.item(Self::action_item(
                 key,
-                menu_item(tr(title), false, None),
+                chrome::capture_menu_item(tr(title), false),
                 weak,
             ));
         }
@@ -987,6 +983,7 @@ impl Workbench {
                     }
                     for &(key, title) in items {
                         let item = match key {
+                            "clear" => chrome::clear_menu_item(false),
                             "toggle_sidebar" => chrome::check_menu_item(title, !self.hidden, false),
                             "system_proxy" | "restore" | "proxy_http" | "proxy_https"
                             | "proxy_socks" | "proxy_auto" => {
@@ -1120,7 +1117,7 @@ impl Workbench {
             .child(button("certificate").tooltip(ca_tip.clone()).accessibility_label(ca_tip.clone())
                 .child(if trust=="系统已信任" {glyph("\u{e8e8}").text_color(c.ok)}else{glyph("\u{e002}").text_color(c.bad)})
                 .child(tr("证书")).dropdown_menu_with_anchor(Anchor::BottomLeft,move|menu,w,cx|{
-                    let menu=menu.item(menu_item(ca_tip.clone(),true,None)).separator();
+                    let menu=menu.item(chrome::capture_menu_item(ca_tip.clone(),true)).separator();
                     let menu=Self::menu(menu,&[("certificate","安装到本机"),("android","安装到 Android 设备"),("ios","安装到 iOS 设备")],&ca);
                     let view=ca.clone();
                     let menu=menu.submenu(tr("更多安装方式"),w,cx,move|m,_,_|Self::menu(m,&[("firefox","Firefox"),("java","Java VM"),("magisk","Magisk")],&view));
@@ -1141,9 +1138,25 @@ impl Workbench {
     }
     fn rail(&self, c: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |(key, title, icon): (&'static str, &'static str, &'static str)| {
+            let selected = (!self.hidden && key != "live" && self.active == key)
+                || (key == "menu" && self.app_menu.is_some());
+            let theme = gpui_kit::component::Theme::global(cx);
+            let (bg, fg, hover) = if selected {
+                (c.nav_active, c.nav_text, c.nav_active)
+            } else {
+                (c.side, theme.sidebar_foreground, theme.sidebar_accent)
+            };
             let b = Button::new(key)
                 .small()
-                .ghost()
+                .custom(
+                    gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                        .color(bg)
+                        .foreground(fg)
+                        .hover(hover)
+                        .active(hover)
+                        .shadow(false),
+                )
+                .bg(bg)
                 .h(px(34.))
                 .w_full()
                 .tooltip(tr(title))
@@ -1156,7 +1169,7 @@ impl Workbench {
                         .items_center()
                         .when(!self.expanded || key == "expand", |e| e.justify_center())
                         .child(
-                            nav_icon(key, icon, c)
+                            nav_icon(key, icon, Colors { text: fg, ..c })
                                 .relative()
                                 .when(key == "connection", |e| {
                                     e.child(
@@ -1181,13 +1194,9 @@ impl Workbench {
                                 }),
                         )
                         .when(self.expanded && key != "expand", |e| e.child(tr(title))),
-                )
-                .when(!self.hidden && key != "live" && self.active == key, |b| {
-                    b.bg(c.selected)
-                });
+                );
             if key == "menu" {
-                b.when(self.app_menu.is_some(), |el| el.bg(c.selected))
-                    .on_click(cx.listener(|this, _, w, cx| this.show_app_menu(w, cx)))
+                b.on_click(cx.listener(|this, _, w, cx| this.show_app_menu(w, cx)))
                     .into_any_element()
             } else {
                 b.on_click(cx.listener(move |this, _, w, cx| this.open(key, Value::Null, w, cx)))
@@ -1200,7 +1209,7 @@ impl Workbench {
         )
         .w(px(144.))
         .collapsed(!self.expanded)
-        .bg(c.chrome)
+        .bg(c.side)
         .border_color(c.line)
         .header(section().children(NAV.iter().copied().map(button)))
         .footer(
@@ -1614,16 +1623,13 @@ impl Workbench {
                                     )
                                 })
                                 .child(
-                                    div()
-                                        .invisible()
+                                    glyph("\u{e5cd}")
+                                        .text_color(c.text)
+                                        .line_height(px(16.))
+                                        .flex_none()
+                                        .when(!selected || doc.dirty, |el| el.invisible())
                                         .group_hover("work-tab", |s| s.visible())
-                                        .in_focus(|s| s.visible())
-                                        .child(
-                                            gpui_kit::component::Icon::new(
-                                                gpui_kit::assets::IconName::X,
-                                            )
-                                            .with_size(px(14.)),
-                                        ),
+                                        .in_focus(|s| s.visible()),
                                 )
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     cx.stop_propagation();
@@ -1824,6 +1830,9 @@ impl Render for Workbench {
         self.rules
             .update(cx, |r, cx| r.watch_scripts(self.tabs.selected, cx));
         let split = self.tabs.selected.iter().all(Option::is_some);
+        for capture in [&self.live, &self.history] {
+            capture.update(cx, |v, _| v.set_split(split));
+        }
         let body = if split {
             h_resizable("split")
                 .children((0..2).map(|side| {
@@ -2045,6 +2054,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             gpui_kit::init(cx);
             cx.text_system()
                 .add_fonts(vec![
+                    Cow::Borrowed(include_bytes!("../assets/fonts/GeistMono-Regular.ttf")),
                     Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Regular.ttf")),
                     Cow::Borrowed(include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
                     Cow::Borrowed(include_bytes!("../assets/fonts/RechoIcons.ttf")),

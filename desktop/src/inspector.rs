@@ -186,12 +186,10 @@ impl Inspector {
         } else {
             value.to_string()
         };
-        let highlights = line
-            .highlights(&self.body, json_colors(c))
-            .map(|(range, style)| {
-                let start = line.start as usize;
-                (range.start - start..range.end - start, style)
-            });
+        let highlights = line.highlights(&self.body, c.json).map(|(range, style)| {
+            let start = line.start as usize;
+            (range.start - start..range.end - start, style)
+        });
         div()
             .id(("json-line", i))
             .min_h(px(26.))
@@ -272,14 +270,6 @@ struct Line {
     end: u32,
     open: u8,
     depth: u16,
-}
-fn json_colors(c: Colors) -> [Hsla; 4] {
-    let literal = if c.surface.l < 0.5 {
-        0xc7b4f2
-    } else {
-        0x6542a4
-    };
-    [c.key, c.ok, c.warning, rgb(literal).into()]
 }
 impl Line {
     fn text<'a>(&self, source: &'a str) -> &'a str {
@@ -473,11 +463,16 @@ impl Render for Inspector {
             })));
         }
         bar = bar
-            .child(crate::tab_bar("body-tabs", tabs))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(crate::tab_bar("body-tabs", tabs)),
+            )
             .when(self.copied.is_some(), |el| {
                 el.child(div().text_color(c.ok).child(tr("已复制")))
-            })
-            .child(div().flex_1());
+            });
         if !self.body.is_empty() {
             bar = bar.child(
                 Button::new("find-body")
@@ -489,25 +484,22 @@ impl Render for Inspector {
                     .accessibility_label(tr("搜索正文"))
                     .on_click(cx.listener(|s, _, w, cx| s.find(w, cx))),
             );
-            for (key, label, icon) in [
-                ("copy", "复制", IconName::Copy),
-                ("save", "下载", IconName::Download),
-            ] {
+            for (key, label, icon) in [("copy", "复制", "\u{e14d}"), ("save", "下载", "\u{e2c4}")]
+            {
                 bar = bar.child(
                     Button::new(key)
                         .small()
                         .ghost()
-                        .size(px(26.))
+                        .w(px(26.))
+                        .p_0()
                         .child(
-                            Icon::new(if key == "copy" && self.copied == Some(usize::MAX) {
-                                IconName::Check
+                            crate::glyph(if key == "copy" && self.copied == Some(usize::MAX) {
+                                "\u{e5ca}"
                             } else {
                                 icon
                             })
-                            .with_size(px(16.))
-                            .when(key == "copy" && self.copied == Some(usize::MAX), |icon| {
-                                icon.text_color(c.ok)
-                            }),
+                            .flex_none()
+                            .line_height(px(16.)),
                         )
                         .tooltip(tr(label))
                         .accessibility_label(tr(label))
@@ -551,7 +543,7 @@ impl Render for Inspector {
                         .default_value(value)
                 })
             });
-            let colors = json_colors(c);
+            let colors = c.json;
             if !self.hex
                 && active == View::Json
                 && self
@@ -696,7 +688,7 @@ mod tests {
     #[test]
     fn json_colors_keep_duplicate_key_and_value_ranges() {
         let text = r#"{"响应" : [null, true, 123], "响应" : "引号\""}"#;
-        let palette = super::json_colors(super::Colors::palette("blue", true));
+        let palette = super::Colors::palette("blue", true).json;
         let actual = tree(text)
             .iter()
             .flat_map(|line| line.highlights(text, palette))

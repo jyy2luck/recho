@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Recho 工作台 · 黑白分屏</title>
 <!-- 顶部标签保留任务顺序。抓包、规则和请求编辑共用分屏，黑白灰阶区分焦点与状态。 --><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; font-src 'self' file: data:; img-src 'self' file: data:; base-uri 'none'; form-action 'none'"><style>
+@font-face { font-family: "Geist Mono"; font-weight: 400; font-display: swap; src: url(../../desktop/assets/fonts/GeistMono-Regular.ttf) format("truetype"); }
 @font-face {font-family:"Geist";font-weight:400;src:url(../../desktop/assets/fonts/Geist-Regular.ttf) format("truetype");font-display:block}
 @font-face {font-family:"Geist";font-weight:600;src:url(../../desktop/assets/fonts/Geist-SemiBold.ttf) format("truetype");font-display:block}
 @font-face {font-family:"Recho Icons";font-weight:400;src:url(../../desktop/assets/fonts/MaterialIcons-Regular.ttf) format("truetype");font-display:block}
@@ -24,7 +25,7 @@
   --orange: #8c551b;
   --red: #a13541;
   --blue: #2c5d9f;
-  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --mono: "Geist Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   font: 13px Geist, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif;
 }
 * { box-sizing: border-box; }
@@ -161,7 +162,7 @@ tr.capture-row.selected td:first-child { box-shadow: inset 3px 0 var(--accent); 
 .keyvalues dt, .keyvalues dd { padding: 8px 0; margin: 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .keyvalues dt { color: var(--muted); padding-right: 7px; }
 .keyvalues dd { font: 12px/1.5 var(--mono); }
-.payload { margin: 0; padding: 11px 12px; overflow: auto; color: var(--text); font: 12px/1.66 var(--mono); tab-size: 2; }
+.payload { margin: 0; padding: 11px 12px; overflow: auto; color: var(--text); font: 13px/1.66 var(--mono); tab-size: 2; }
 .code-shell { border: 1px solid var(--line); border-radius: 7px; background: var(--soft); overflow: hidden; }
 .code-caption { padding: 6px 11px; color: var(--muted); border-bottom: 1px solid var(--line); font: 12px var(--mono); }
 .code-key { color: var(--blue); }
@@ -596,8 +597,9 @@ body {
 .dialog::backdrop, dialog::backdrop { background: #0005; }
 #notice { box-shadow: 0 5px 18px #0004; }
 .detail-position { display: flex; gap: 3px; }
-.detail-position button { display: grid; min-width: 34px; place-items: center; padding-inline: 6px; }
-.detail-position button[aria-pressed="true"] { background: var(--active); }
+.detail-position button { display: grid; width: 34px; min-height: 26px; height: 26px; place-items: center; padding-inline: 6px; }
+.detail-position button[aria-pressed="true"] { background: var(--accent); color: var(--panel); }
+[data-dock="hidden"] > .detail-position-icon::after { display: none; }
 @media (forced-colors: active) {
   .detail-position button[aria-pressed="true"] { border-color: Highlight; }
 }
@@ -770,7 +772,7 @@ body {
   <main id="split-layout" aria-label="工作台"><section class="work-pane" data-pane="0"><header class="pane-head" hidden></header><div id="pane-content-0" class="pane-content" role="region"></div></section><div class="split-divider" role="separator" tabindex="0" aria-label="调整分屏宽度" aria-controls="pane-content-0" aria-orientation="vertical" aria-valuemin="38" aria-valuemax="66" aria-valuenow="56" aria-valuetext="左侧占 56%"></div><section class="work-pane" data-pane="1"><header class="pane-head" hidden></header><div id="pane-content-1" class="pane-content" role="region"></div></section></main>
 </div>
 <footer class="status" aria-label="工作台状态"></footer>
-<dialog id="shell-dialog" aria-labelledby="dialog-title"></dialog><div id="tab-menu" class="popover" role="menu" aria-label="标签操作" hidden></div><div id="notice" role="status" hidden></div><script src="tab_layout.js"></script><script>
+<dialog closedby="any" id="shell-dialog" aria-labelledby="dialog-title"></dialog><div id="tab-menu" class="popover" role="menu" aria-label="标签操作" hidden></div><div id="notice" role="status" hidden></div><script src="tab_layout.js"></script><script>
 
 const icon = (name, small = false) => `<i class="ico${small ? " small" : ""}" aria-hidden="true">${name}</i>`;
 const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({
@@ -1002,9 +1004,9 @@ function renderCapture(target, tab) {
         ${popup("quick-filter-" + key, icon("filter_list", true) + (tab.filter ? `<span class="filter-value">${tab.filter}xx</span>` : ""), '<p class="popover-label">按状态码筛选</p>' + ["全部状态", "2xx", "3xx", "4xx", "5xx"].map((name, index) => button(name, `data-filter="${index ? index + 1 : ""}"`)).join(""), "capture-filter", "条件筛选")}
         <button role="switch" aria-checked="${mode === '无痕模式'}" data-mode="${mode === '无痕模式' ? '自动存储' : '无痕模式'}">无痕模式 ${mode === '无痕模式' ? '开' : '关'}</button>
         <div class="detail-position" role="group" aria-label="详情位置">
-          ${[["right", "详情在右侧"], ["bottom", "详情在下方"]].map(([side, label]) =>
+          ${[["hidden", "仅列表"], ["right", "详情在右侧"], ["bottom", "详情在下方"]].map(([side, label]) =>
             button('<span class="detail-position-icon" aria-hidden="true"></span>',
-              `data-dock="${side}" aria-pressed="${dock === side}" aria-label="${label}" title="${label}"`)).join("")}
+              `data-dock="${side}" aria-pressed="${(tab.inspect ? dock : "hidden") === side}" aria-label="${label}" title="${label}"`)).join("")}
         </div>
         ${iconButton("delete_outline", "清空捕获", 'data-command="clear"')}
       </div>
@@ -1500,8 +1502,8 @@ document.addEventListener("click", (event) => {
     mode = nextMode;
     render();
   } else if (dock) {
-    dockPosition[split ? "split" : "single"] = dock;
-    active.inspect = true;
+    active.inspect = dock !== "hidden";
+    if (active.inspect) dockPosition[split ? "split" : "single"] = dock;
     render();
     panel.querySelector(`[data-dock="${dock}"]`)?.focus({ preventScroll: true });
   } else if (request || response) {

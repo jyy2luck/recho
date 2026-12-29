@@ -11,7 +11,10 @@ pub(super) struct Colors {
     pub muted: Hsla,
     pub focus: Hsla,
     pub selected: Hsla,
+    pub nav_active: Hsla,
+    pub nav_text: Hsla,
     pub ok: Hsla,
+    pub json: [Hsla; 4],
     pub bad: Hsla,
     pub warning: Hsla,
     pub key: Hsla,
@@ -56,7 +59,7 @@ impl Colors {
                 .unwrap_or_else(|| {
                     all.iter()
                         .find(|(cfg, _)| {
-                            cfg.name.as_ref() == if dark { "Ayu Dark" } else { "Ayu Light" }
+                            cfg.name.as_ref() == if dark { "Hybrid Dark" } else { "Aurora Light" }
                         })
                         .unwrap()
                 })
@@ -71,6 +74,43 @@ thread_local! {
     pub(super) static THEMES: Vec<Palette> = bundled_themes();
 }
 
+fn luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    let linear = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b) + 0.05
+}
+
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let ratio = luminance(a) / luminance(b);
+    ratio.max(1. / ratio)
+}
+
+// Keep hue and saturation. Find the smallest lightness change that meets WCAG AA.
+fn readable(mut color: Hsla, bg: Hsla) -> Hsla {
+    color.a = 1.;
+    if contrast(color, bg) >= 4.5 {
+        return color;
+    }
+    let mut low = color.l;
+    let mut high = if luminance(bg) > 0.229 { 0. } else { 1. };
+    for _ in 0..12 {
+        color.l = (low + high) / 2.;
+        if contrast(color, bg) >= 4.52 {
+            high = color.l
+        } else {
+            low = color.l
+        }
+    }
+    color.l = high;
+    color
+}
+
 fn bundled_themes() -> Vec<Palette> {
     use gpui_kit::component::{Theme, ThemeSet};
     let set: ThemeSet =
@@ -82,6 +122,33 @@ fn bundled_themes() -> Vec<Palette> {
             let mut theme = Theme::default();
             theme.apply_config(&cfg);
             let c = theme.colors;
+            let hover = c.background.blend(c.list_hover);
+            let mut selected = c.background.blend(c.list_active);
+            // Some Kit palettes use a nearly transparent selection on a tinted sidebar.
+            for _ in 0..12 {
+                if [hover, c.sidebar, c.background]
+                    .iter()
+                    .all(|&base| contrast(selected, base) >= 1.14)
+                {
+                    break;
+                }
+                selected = selected.blend(c.foreground.opacity(0.04));
+            }
+            let bg = [c.background, c.sidebar, c.tab_bar, selected]
+                .into_iter()
+                .min_by(|a, b| contrast(*a, c.foreground).total_cmp(&contrast(*b, c.foreground)))
+                .unwrap();
+            let json = if cfg.mode.is_dark() {
+                [0x91b8df, 0x78b892, 0xe2af76, 0xc7b4f2]
+            } else {
+                [0x315a91, 0x28734d, 0xa15c18, 0x7952a3]
+            }
+            .map(|hex| readable(rgb(hex).into(), bg));
+            let nav_active = if contrast(c.sidebar_primary, c.sidebar) >= 3. {
+                c.sidebar_primary
+            } else {
+                readable(c.sidebar_primary, c.sidebar)
+            };
             (
                 cfg,
                 Colors {
@@ -92,13 +159,16 @@ fn bundled_themes() -> Vec<Palette> {
                     line: c.border,
                     text: c.foreground,
                     muted: c.muted_foreground,
-                    focus: c.primary,
-                    selected: c.background.blend(c.list_active),
-                    ok: c.success,
+                    focus: readable(c.primary, bg),
+                    selected,
+                    nav_active,
+                    nav_text: readable(c.sidebar_primary_foreground, nav_active),
+                    ok: json[1],
+                    json,
                     bad: c.danger,
                     warning: c.warning,
-                    key: c.link,
-                    hover: c.background.blend(c.list_hover),
+                    key: readable(c.link, bg),
+                    hover,
                     tab_hover: c.tab_bar.blend(c.list_hover),
                 },
             )
@@ -108,7 +178,34 @@ fn bundled_themes() -> Vec<Palette> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Colors, THEMES};
+    use super::{Colors, THEMES, contrast};
+    #[test]
+    fn readable_accents() {
+        THEMES.with(|all| {
+            for (cfg, c) in all {
+                for bg in [c.surface, c.side, c.chrome, c.selected] {
+                    for fg in [c.focus, c.key].into_iter().chain(c.json) {
+                        assert!(
+                            contrast(fg, bg) >= 4.5,
+                            "{} {:?} {:?} {}",
+                            cfg.name,
+                            fg,
+                            bg,
+                            contrast(fg, bg)
+                        );
+                    }
+                }
+                assert!(
+                    contrast(c.selected, c.hover) >= 1.13
+                        && contrast(c.selected, c.side) >= 1.13
+                        && contrast(c.nav_active, c.side) >= 3.
+                        && contrast(c.nav_active, c.nav_text) >= 4.5,
+                    "{}",
+                    cfg.name
+                );
+            }
+        });
+    }
     #[test]
     fn bundled_themes_resolve_by_name_and_mode() {
         THEMES.with(|all| {
@@ -119,8 +216,8 @@ mod tests {
                     cfg.name
                 );
             }
-            assert_eq!(Colors::config("", true).0.name, "Ayu Dark");
-            assert_eq!(Colors::config("", false).0.name, "Ayu Light");
+            assert_eq!(Colors::config("", true).0.name, "Hybrid Dark");
+            assert_eq!(Colors::config("", false).0.name, "Aurora Light");
         });
     }
 }

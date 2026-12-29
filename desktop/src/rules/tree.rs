@@ -1760,11 +1760,7 @@ impl Rules {
             }))
             .ml(px(16. * indent as f32))
             .border_l_2()
-            .border_color(if selected {
-                c.focus
-            } else {
-                gpui_kit::transparent_black()
-            })
+            .border_color(gpui_kit::transparent_black())
             .cursor_pointer()
             .focusable()
             .when(selected, |s| s.bg(c.selected))

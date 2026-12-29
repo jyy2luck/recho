@@ -527,6 +527,7 @@ pub struct Capture {
     expanded_paths: BTreeSet<String>,
     path_tree: Entity<crate::TreeState>,
     bottom: bool,
+    split_bottom: Option<bool>,
     show_detail: bool,
     toggle_detail: bool,
     detail_size: [Option<f32>; 2],
@@ -637,6 +638,7 @@ impl Capture {
             expanded_paths: BTreeSet::new(),
             path_tree,
             bottom: false,
+            split_bottom: None,
             show_detail: false,
             toggle_detail: false,
             detail_size: [None, None],
@@ -749,6 +751,14 @@ impl Capture {
             .map(|r| r.url.as_str())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+    pub fn clear_key() -> Keystroke {
+        Keystroke::parse(if cfg!(target_os = "macos") {
+            "cmd-x"
+        } else {
+            "ctrl-x"
+        })
+        .unwrap()
     }
     pub fn clear(&self) {
         self.client.send(json!({"type":"clear","group":self.group}))
@@ -935,10 +945,13 @@ impl Capture {
             self.request_tab == "Raw2",
         );
     }
-    fn detail(&mut self, offset: usize, cx: &mut Context<Self>) {
-        if offset == 0 && matches!(self.request_tab, "原始" | "Raw2" | "请求体") {
+    fn reload_record(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.request_tab, "原始" | "Raw2" | "请求体") {
             self.load_request(cx)
         }
+        self.detail(0, cx)
+    }
+    fn detail(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.detail_id = self.client.id();
         if let Some(row) = self.rows.current() {
             if self.phase == "protocol" {
@@ -1048,7 +1061,7 @@ impl Capture {
             self.response_tab = "响应体"
         }
         self.data = None;
-        self.detail(0, cx);
+        self.reload_record(cx);
         self.save_selection(cx)
     }
     fn save_selection(&mut self, cx: &mut Context<Self>) {
@@ -1105,7 +1118,7 @@ impl Capture {
             self.refresh(cx)
         }
         if changed && self.rows.current.is_some() {
-            self.detail(0, cx)
+            self.reload_record(cx)
         }
         cx.notify();
     }
@@ -1216,6 +1229,14 @@ impl Capture {
 }
 
 impl Capture {
+    pub fn set_split(&mut self, split: bool) {
+        if split != self.split_bottom.is_some() {
+            self.split_bottom = split.then_some(true);
+        }
+    }
+    fn below(&self) -> bool {
+        self.split_bottom.unwrap_or(self.bottom)
+    }
     fn toolbar(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let running = self.status["running"] == true;
         let private = self.status["incognito"] == true;
@@ -1252,10 +1273,9 @@ impl Capture {
             bar=bar
             .when(self.repeating,|e|e.child(Button::new("cancel-repeat").small().label(tr("停止重放")).on_click(cx.listener(|v,_,_,_|v.client.send(json!({"type":"cancel_repeat"}))))))
             .child(Button::new("private").small().ghost().h(px(30.)).child(tr("无痕模式")).child(div().flex().items_center().w(px(28.)).h(px(16.)).p(px(2.)).rounded_full().bg(if private{c.focus}else{c.muted}).when(private,|e|e.justify_end()).child(div().size(px(12.)).rounded_full().bg(c.surface))).on_click(cx.listener(move|v,_,_,_|v.client.send(json!({"type":"capture_settings","mode":if private{"automatic"}else{"incognito"},"limit":v.status["live_capture_limit"],"interval":v.status["archive_interval"]})))))
-            .child(Button::new("clear").small().h(px(30.)).w(px(32.)).child(glyph("\u{e92e}"))
+            .child(div().id("clear-tooltip").tooltip(|w,cx| gpui_kit::component::tooltip::Tooltip::new(tr("清空捕获")).key_binding(Some(gpui_kit::component::kbd::Kbd::new(Self::clear_key()))).build(w,cx)).child(Button::new("clear").small().h(px(30.)).w(px(32.)).child(glyph("\u{e92e}"))
                 .accessibility_label(tr("清空捕获"))
-                .tooltip(format!("{} ({})", tr("清空捕获"), if cfg!(target_os = "macos") {"⇧⌘R"} else {"Ctrl+Shift+R"}))
-                .on_click(cx.listener(|v,_,_,_|v.clear())));
+                .on_click(cx.listener(|v,_,_,_|v.clear()))));
         }
         bar
     }
@@ -1363,70 +1383,62 @@ impl Capture {
             .child(bar)
             .child({
                 use gpui_kit::assets::IconName;
-                let title = tr(if self.show_detail {
-                    "收起详情面板"
+                let active = if !self.show_detail {
+                    0
+                } else if self.below() {
+                    2
                 } else {
-                    "展开详情面板"
-                });
-                let icon = match (self.bottom, self.show_detail) {
-                    (true, true) => IconName::PanelBottomClose,
-                    (true, false) => IconName::PanelBottomOpen,
-                    (false, true) => IconName::PanelRightClose,
-                    (false, false) => IconName::PanelRightOpen,
+                    1
                 };
-                Button::new("toggle-detail")
+                gpui_kit::component::button::ButtonGroup::new("detail-layout")
                     .small()
-                    .ghost()
-                    .icon(icon)
-                    .tooltip(title)
-                    .accessibility_label(title)
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.show_detail = !v.show_detail;
+                    .mt(px(1.))
+                    .children(
+                        [
+                            ("仅列表", IconName::List),
+                            ("详情在右侧", IconName::PanelRight),
+                            ("详情在下方", IconName::PanelBottom),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (label, icon))| {
+                            let fg = if i == active { c.nav_text } else { c.text };
+                            Button::new(label)
+                                .p_0()
+                                .when(i == 0, |b| {
+                                    b.child(
+                                        glyph("\u{e896}")
+                                            .line_height(px(16.))
+                                            .text_color(fg)
+                                            .flex_none(),
+                                    )
+                                })
+                                .when(i != 0, |b| {
+                                    b.child(
+                                        gpui_kit::component::Icon::new(icon)
+                                            .with_size(px(16.))
+                                            .text_color(fg),
+                                    )
+                                })
+                                .w(px(34.))
+                                .h(px(26.))
+                                .tooltip(tr(label))
+                                .accessibility_label(tr(label))
+                                .selected(i == active)
+                                .when(i == active, |b| b.bg(c.nav_active).text_color(fg))
+                        }),
+                    )
+                    .on_click(cx.listener(|v, indices: &Vec<usize>, _, cx| {
+                        let Some(&index) = indices.first() else {
+                            return;
+                        };
+                        v.show_detail = index != 0;
+                        if v.show_detail {
+                            *v.split_bottom.as_mut().unwrap_or(&mut v.bottom) = index == 2;
+                        }
                         cx.notify()
                     }))
             })
-            .children([false, true].map(|bottom| {
-                let label = if bottom {
-                    "详情在下方"
-                } else {
-                    "详情在右侧"
-                };
-                Button::new(label)
-                    .small()
-                    .h(px(26.))
-                    .w(px(34.))
-                    .mt(px(1.))
-                    .tooltip(tr(label))
-                    .when(self.bottom == bottom, |e| e.bg(c.selected))
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(16.))
-                            .h(px(14.))
-                            .border_1()
-                            .border_color(c.text)
-                            .rounded(px(2.))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .bottom_0()
-                                    .right_0()
-                                    .bg(c.text.opacity(0.24))
-                                    .border_color(c.text)
-                                    .map(|e| {
-                                        if bottom {
-                                            e.w_full().h(px(6.)).border_t_1()
-                                        } else {
-                                            e.h_full().w(px(7.)).border_l_1()
-                                        }
-                                    }),
-                            ),
-                    )
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.bottom = bottom;
-                        cx.notify()
-                    }))
-            }))
             .child(
                 Button::new("columns")
                     .small()
@@ -1654,7 +1666,9 @@ impl Capture {
                 .id(id)
                 .size_full()
                 .p(px(8.))
-                .font_family(CODE)
+                .when(matches!(id, "req-raw" | "resp-raw"), |el| {
+                    el.font_family(CODE)
+                })
                 .overflow_scroll()
                 .child(value)
         };
@@ -1923,31 +1937,11 @@ impl Capture {
             )
             .child(
                 div().flex_1().min_h_0().child(
-                    (if self.bottom {
+                    (if self.below() {
                         h_resizable("traffic-inspector-horizontal")
                     } else {
                         gpui_kit::component::resizable::v_resizable("traffic-inspector")
                     })
-                    .with_handle_appearance(std::rc::Rc::new(move |handle, _, _| {
-                        let color = if handle.state() == gpui_kit::base::ResizeHandleState::Idle {
-                            c.line
-                        } else {
-                            c.focus
-                        };
-                        Some(
-                            div()
-                                .flex_none()
-                                .bg(color)
-                                .map(|line| {
-                                    if handle.axis() == Axis::Horizontal {
-                                        line.w(px(1.)).h_full()
-                                    } else {
-                                        line.h(px(1.)).w_full()
-                                    }
-                                })
-                                .into_any_element(),
-                        )
-                    }))
                     .child(
                         resizable_panel()
                             .size_range(px(90.)..Pixels::MAX)
@@ -1974,7 +1968,7 @@ impl Render for Capture {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(w);
         let table = self.table(c, cx);
-        let horizontal = self.bottom;
+        let horizontal = self.below();
         let measured = self.measured_detail.clone();
         let mut content = div()
             .on_children_prepainted(move |bounds, _, _| {
@@ -2236,8 +2230,20 @@ impl Capture {
         json!(self.rows.current().unwrap())
     }
     pub(super) fn open_fixture(&mut self, cx: &mut Context<Self>) {
+        let original = self.bottom;
+        self.set_split(true);
+        assert!(self.below());
+        self.set_split(false);
+        assert_eq!(self.below(), original);
         self.show_detail = true;
         cx.notify()
+    }
+    #[cfg(feature = "parity")]
+    pub(super) fn copied_fixture(&self, cx: &mut App) {
+        self.detail.update(cx, |d, cx| {
+            assert!(!d.body.is_empty());
+            d.copied(usize::MAX, cx)
+        })
     }
 }
 
@@ -2281,7 +2287,7 @@ impl Capture {
                 .on_click(move |_, _, _| client.send(json!({"type":"export_har","ids":ids}))),
         )
         .item(
-            crate::menu_item(tr("清空捕获"), !self.status.is_object(), None)
+            crate::chrome::clear_menu_item(!self.status.is_object())
                 .on_click(move |_, _, _| clear.send(json!({"type":"clear","group":group}))),
         )
     }
