@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{Disableable, Selectable};
@@ -530,8 +531,9 @@ pub struct Capture {
     split_bottom: Option<bool>,
     show_detail: bool,
     toggle_detail: bool,
-    detail_size: [Option<f32>; 2],
-    measured_detail: std::rc::Rc<std::cell::Cell<f32>>,
+    detail_ratio: [f32; 2],
+    detail_space: std::rc::Rc<Cell<f32>>,
+    inspector_splits: [Entity<ResizableState>; 2],
     filter_height: Option<f32>,
     filter_scroll: ScrollHandle,
     picker: Option<Point<Pixels>>,
@@ -642,8 +644,9 @@ impl Capture {
             split_bottom: None,
             show_detail: false,
             toggle_detail: false,
-            detail_size: [None, None],
-            measured_detail: Default::default(),
+            detail_ratio: [0.41, 0.42],
+            detail_space: Default::default(),
+            inspector_splits: std::array::from_fn(|_| cx.new(|_| ResizableState::default())),
             filter_height: None,
             filter_scroll: ScrollHandle::new(),
             picker: None,
@@ -1966,6 +1969,7 @@ impl Capture {
                     } else {
                         gpui_kit::component::resizable::v_resizable("traffic-inspector")
                     })
+                    .with_state(&self.inspector_splits[self.below() as usize])
                     .child(
                         resizable_panel()
                             .size_range(px(90.)..Pixels::MAX)
@@ -1988,24 +1992,34 @@ impl Capture {
         }
     }
 }
+const MAX_DETAIL_RATIO: f32 = 0.8;
+
+fn resize_detail(ratio: &mut f32, space: f32, minimum: f32, delta: f32) {
+    if space * MAX_DETAIL_RATIO <= minimum {
+        return;
+    }
+    let current = (*ratio * space).max(minimum);
+    let next = (current - delta).clamp(minimum, space * MAX_DETAIL_RATIO);
+    if next != current {
+        *ratio = next / space;
+    }
+}
+
 impl Render for Capture {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(w);
         let table = self.table(c, cx);
         let horizontal = self.below();
-        let measured = self.measured_detail.clone();
+        let minimum = if horizontal { 120. } else { 260. };
+        let axis = if horizontal {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        };
+        let space = self.detail_space.clone();
         let mut content = div()
             .on_children_prepainted(move |bounds, _, _| {
-                if let Some(b) = bounds.get(2) {
-                    measured.set(
-                        if horizontal {
-                            b.size.height
-                        } else {
-                            b.size.width
-                        }
-                        .into(),
-                    );
-                }
+                space.set(bounds.iter().map(|b| f32::from(b.size.along(axis))).sum());
             })
             .size_full()
             .flex()
@@ -2019,17 +2033,18 @@ impl Render for Capture {
                     horizontal,
                     c,
                     move |v: &mut Capture, d| {
-                        let size = &mut v.detail_size[horizontal as usize];
-                        *size = Some(
-                            (v.measured_detail.get() - d)
-                                .clamp(if horizontal { 120. } else { 260. }, 1800.),
+                        resize_detail(
+                            &mut v.detail_ratio[horizontal as usize],
+                            v.detail_space.get(),
+                            minimum,
+                            d,
                         )
                     },
                     cx,
                 ))
             });
         if self.show_detail {
-            let dim = self.detail_size[horizontal as usize];
+            let ratio = relative(self.detail_ratio[horizontal as usize]);
             let detail = if let Some(row) = self.rows.current() {
                 self.inspector(row, c, cx)
             } else {
@@ -2043,14 +2058,15 @@ impl Render for Capture {
                     .child(tr("请选择一条抓包记录"))
             };
             content = content.child(detail.flex_none().map(|e| {
+                // The 80% cap must still win when the pixel minimum cannot fit.
                 if horizontal {
-                    e.h(relative(0.42))
-                        .max_h(relative(0.8))
-                        .when_some(dim, |e, d| e.h(px(d)))
+                    e.h(px(minimum))
+                        .min_h(ratio)
+                        .max_h(relative(MAX_DETAIL_RATIO))
                 } else {
-                    e.w(relative(0.41))
-                        .max_w(relative(0.8))
-                        .when_some(dim, |e, d| e.w(px(d)))
+                    e.w(px(minimum))
+                        .min_w(ratio)
+                        .max_w(relative(MAX_DETAIL_RATIO))
                 }
             }))
         }
@@ -2320,6 +2336,22 @@ impl Capture {
 #[cfg(test)]
 mod tests {
     use super::{COLS, Filters, MENU, Row, Rows, allowed, cell_text, display_url, json, path_key};
+
+    #[test]
+    fn detail_drag_uses_the_current_pane_and_preserves_constrained_ratios() {
+        let mut ratio = 0.41;
+        super::resize_detail(&mut ratio, 2000., 260., 20.);
+        assert_eq!(ratio * 1000., 400.);
+        super::resize_detail(&mut ratio, 500., 260., 12.);
+        super::resize_detail(&mut ratio, 300., 260., -12.);
+        assert_eq!(ratio * 2000., 800.);
+        super::resize_detail(&mut ratio, 500., 260., -40.);
+        assert_eq!(ratio * 1000., 600.);
+        super::resize_detail(&mut ratio, 500., 120., -250.);
+        assert_eq!(ratio, 0.8);
+        super::resize_detail(&mut ratio, 500., 120., 400.);
+        assert_eq!(ratio * 500., 120.);
+    }
 
     #[test]
     fn paths_group_by_authority_and_inherit_the_closest_override() {

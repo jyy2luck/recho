@@ -1583,7 +1583,7 @@ impl Workbench {
                     })
                     .when(!selected, |el| el.hover(move |s| s.bg(c.tab_hover)))
                     .focus_visible(move |s| s.border_2().border_color(c.focus))
-                    .when(p == Page::Live, |e| e.child(glyph("\u{e1b8}")))
+                    .when(p == Page::Live, |e| e.w(px(144.)).child(glyph("\u{e1b8}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
                         e.child(glyph(n.2))
                     })

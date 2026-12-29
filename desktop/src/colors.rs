@@ -11,6 +11,7 @@ pub(super) struct Colors {
     pub muted: Hsla,
     pub focus: Hsla,
     pub selected: Hsla,
+    pub switch: Hsla,
     pub nav_active: Hsla,
     pub nav_text: Hsla,
     pub ok: Hsla,
@@ -91,17 +92,21 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
     ratio.max(1. / ratio)
 }
 
-// Keep hue and saturation. Find the smallest lightness change that meets WCAG AA.
-fn readable(mut color: Hsla, bg: Hsla) -> Hsla {
+fn readable(color: Hsla, bg: Hsla) -> Hsla {
+    ensure_contrast(color, bg, 4.5)
+}
+
+// Keep hue and saturation. Find the smallest lightness change that meets the target.
+fn ensure_contrast(mut color: Hsla, bg: Hsla, target: f32) -> Hsla {
     color.a = 1.;
-    if contrast(color, bg) >= 4.5 {
+    if contrast(color, bg) >= target {
         return color;
     }
     let mut low = color.l;
     let mut high = if luminance(bg) > 0.229 { 0. } else { 1. };
     for _ in 0..12 {
         color.l = (low + high) / 2.;
-        if contrast(color, bg) >= 4.52 {
+        if contrast(color, bg) >= target + 0.02 {
             high = color.l
         } else {
             low = color.l
@@ -161,6 +166,7 @@ fn bundled_themes() -> Vec<Palette> {
                     muted: c.muted_foreground,
                     focus: readable(c.primary, bg),
                     selected,
+                    switch: ensure_contrast(c.switch, bg, 3.),
                     nav_active,
                     nav_text: readable(c.sidebar_primary_foreground, nav_active),
                     ok: json[1],
@@ -203,6 +209,9 @@ mod tests {
                     "{}",
                     cfg.name
                 );
+                for bg in [c.selected, c.side, c.hover, c.surface] {
+                    assert!(contrast(c.switch, bg) >= 3., "{}", cfg.name);
+                }
             }
         });
     }

@@ -308,6 +308,8 @@ impl Colors {
         colors.list_active_border = c.focus;
         colors.list_hover = c.hover;
         colors.list_highlight_foreground = c.focus;
+        colors.switch = c.switch;
+        colors.switch_thumb = c.surface;
         colors.popover = c.side;
         colors.popover_foreground = c.text;
         colors.danger = c.bad;
@@ -330,6 +332,7 @@ impl Colors {
         editor.syntax.boolean = Some(style(literal));
         editor.syntax.constant = Some(style(literal));
         editor.editor_background = Some(c.surface);
+        editor.editor_active_line = Some(c.surface.blend(c.text.opacity(0.065)));
         editor.editor_foreground = Some(c.text);
         editor.editor_line_number = Some(c.muted);
         editor.editor_active_line_number = Some(c.muted);
@@ -445,6 +448,21 @@ pub(super) fn divider<V: 'static>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn active_line_and_switch_follow_each_palette() {
+        crate::colors::THEMES.with(|all| {
+            for (cfg, c) in all {
+                let mut theme = super::Theme::default();
+                theme.apply_config(cfg);
+                c.apply_to(&mut theme);
+                assert_eq!(theme.tokens.switch.background, c.switch.into());
+                let line = theme.highlight_theme.style.editor_active_line.unwrap();
+                assert_ne!(line.l, c.surface.l);
+                assert_eq!(line.l > c.surface.l, cfg.mode.is_dark(), "{}", cfg.name);
+            }
+        });
+    }
+
     #[test]
     fn primary_button_and_checkbox_use_distinct_theme_backgrounds() {
         let c = super::Colors::palette("purple", true);

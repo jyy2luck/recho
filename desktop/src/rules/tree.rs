@@ -1895,7 +1895,7 @@ impl Rules {
             .flex()
             .items_center()
             .gap(px(6.))
-            .pr(px(4.))
+            .pr(gpui_kit::component::scroll::Scrollbar::width() + px(4.))
             .pl(px(16. * indent as f32
                 + if part == "templates" && !n.folder {
                     10.
