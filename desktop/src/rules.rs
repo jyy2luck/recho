@@ -193,13 +193,8 @@ impl Rules {
             .map(|(id, _)| *id)
             .ok_or_else(|| self.error.clone())
     }
-    pub fn rail(
-        &mut self,
-        _scroll: &ScrollHandle,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.sidebar(Colors::new(w), cx).into_any_element()
+    pub fn rail(&mut self, width: f32, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.sidebar(Colors::new(w), width, cx).into_any_element()
     }
     fn show_doc(&mut self, cx: &mut Context<Self>) {
         self.page = "rules".into();

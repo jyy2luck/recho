@@ -208,10 +208,6 @@ impl Rules {
         cx: &Context<Rules>,
     ) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
-        let can_save = self
-            .docs
-            .iter()
-            .any(|d| d.key == self.active && d.part == "files");
         Button::new("templates")
             .small()
             .px(px(5.))
@@ -219,53 +215,56 @@ impl Rules {
             .label(tr("脚本模板"))
             .dropdown_caret(true)
             .disabled(self.pending.is_some())
-            .dropdown_menu(move |menu, _, cx| {
-                let Some(rules) = view.upgrade() else {
-                    return menu;
-                };
-                let local = rules.read(cx).stored("templates");
-                let mut menu = menu.min_w(px(207.));
-                for (title, entries) in [("内置模板", builtins()), ("本地模板", local)] {
-                    if entries.is_empty() {
-                        continue;
-                    }
-                    menu = menu.item(menu_item(tr(title), true, None));
-                    for entry in entries {
-                        let id = key("templates", entry);
-                        let label =
-                            path(text(&entry["group"]), text(&entry["name"])).replace('/', " / ");
-                        let view = view.clone();
-                        menu =
-                            menu.item(menu_item(label, false, None).on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |r, cx| {
-                                    r.apply_template(Some(&id));
-                                    cx.notify();
-                                });
-                            }));
-                    }
-                }
-                if part == "files" {
-                    let save = view.clone();
-                    menu = menu.item(
-                        menu_item(tr("将当前规则保存为模板…"), !can_save, None).on_click(
-                            move |_, _, cx| {
-                                let _ = save.update(cx, |r, cx| {
-                                    r.template_from_line(cx);
-                                    cx.notify()
-                                });
-                            },
-                        ),
-                    );
-                    let manage = view.clone();
-                    menu = menu.item(menu_item(tr("管理模板"), false, None).on_click(
-                        move |_, _, cx| {
-                            let _ = manage
-                                .update(cx, |_, cx| cx.emit(Navigate("templates", Value::Null)));
-                        },
-                    ));
-                }
-                menu
-            })
+            .dropdown_menu(move |menu, _, cx| Self::template_items(&view, part, menu, cx))
+    }
+    fn template_items(view: &WeakEntity<Self>, part: &str, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let Some(rules) = view.upgrade() else {
+            return menu;
+        };
+        let rules = rules.read(cx);
+        let can_save = rules
+            .docs
+            .iter()
+            .any(|d| d.key == rules.active && d.part == "files");
+        let local = rules.stored("templates");
+        let mut menu = menu.min_w(px(207.));
+        for (title, entries) in [("内置模板", builtins()), ("本地模板", local)] {
+            if entries.is_empty() {
+                continue;
+            }
+            menu = menu.item(menu_item(tr(title), true, None));
+            for entry in entries {
+                let id = key("templates", entry);
+                let label = path(text(&entry["group"]), text(&entry["name"])).replace('/', " / ");
+                let view = view.clone();
+                menu = menu.item(menu_item(label, false, None).on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |r, cx| {
+                        r.apply_template(Some(&id));
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+        if part == "files" {
+            let save = view.clone();
+            menu = menu.item(
+                menu_item(tr("将当前规则保存为模板…"), !can_save, None).on_click(
+                    move |_, _, cx| {
+                        let _ = save.update(cx, |r, cx| {
+                            r.template_from_line(cx);
+                            cx.notify()
+                        });
+                    },
+                ),
+            );
+            let manage = view.clone();
+            menu = menu.item(
+                menu_item(tr("管理模板"), false, None).on_click(move |_, _, cx| {
+                    let _ = manage.update(cx, |_, cx| cx.emit(Navigate("templates", Value::Null)));
+                }),
+            );
+        }
+        menu
     }
     pub(super) fn rule_menu(&self, cx: &Context<Rules>) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
@@ -276,25 +275,25 @@ impl Rules {
             .label(tr("规则工具"))
             .dropdown_caret(true)
             .disabled(self.pending.is_some())
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.min_w(px(180.));
-                for (label, page) in [
-                    ("重写语法帮助", "rewrite_help"),
-                    ("脚本语法帮助", "script_help"),
-                    ("脚本控制台", "script_logs"),
-                    ("Python 环境", "script_runtime"),
-                ] {
-                    let view = view.clone();
-                    menu =
-                        menu.item(menu_item(tr(label), false, None).on_click(move |_, w, cx| {
-                            let _ = view.update(cx, |r, cx| {
-                                r.open(page, Value::Null, w, cx);
-                                cx.emit(Navigate("rules_document", Value::Null));
-                            });
-                        }));
-                }
-                menu
-            })
+            .dropdown_menu(move |menu, _, _| Self::tool_items(&view, menu))
+    }
+    fn tool_items(view: &WeakEntity<Self>, menu: PopupMenu) -> PopupMenu {
+        let mut menu = menu.min_w(px(180.));
+        for (label, page) in [
+            ("重写语法帮助", "rewrite_help"),
+            ("脚本语法帮助", "script_help"),
+            ("脚本控制台", "script_logs"),
+            ("Python 环境", "script_runtime"),
+        ] {
+            let view = view.clone();
+            menu = menu.item(menu_item(tr(label), false, None).on_click(move |_, w, cx| {
+                let _ = view.update(cx, |r, cx| {
+                    r.open(page, Value::Null, w, cx);
+                    cx.emit(Navigate("rules_document", Value::Null));
+                });
+            }));
+        }
+        menu
     }
     pub(super) fn open_builtin(
         &mut self,
@@ -1222,6 +1221,24 @@ impl Rules {
         cx.notify();
     }
 
+    fn import_items(view: &WeakEntity<Self>, menu: PopupMenu) -> PopupMenu {
+        let view = view.clone();
+        menu.min_w(px(180.))
+            .item(
+                menu_item(tr("从文件导入…"), false, None).on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |r, cx| {
+                        r.start_import(false, String::new());
+                        cx.notify();
+                    });
+                }),
+            )
+    }
+    fn export_rules(&mut self, part: &str) {
+        self.request(
+            json!({"type":"export","values":part=="values"}),
+            |r, data, _, _| r.notice = text(&data["name"]).into(),
+        );
+    }
     pub(super) fn file_tools(&self, mut tools: Div, part: &'static str, cx: &Context<Self>) -> Div {
         let busy = self.pending.is_some();
         if part != "templates" {
@@ -1235,19 +1252,7 @@ impl Rules {
                         .label(tr("导入"))
                         .dropdown_caret(true)
                         .disabled(busy)
-                        .dropdown_menu(move |menu, _, _| {
-                            let view = view.clone();
-                            menu.min_w(px(180.)).item(
-                                menu_item(tr("从文件导入…"), false, None).on_click(
-                                    move |_, _, cx| {
-                                        let _ = view.update(cx, |r, cx| {
-                                            r.start_import(false, String::new());
-                                            cx.notify();
-                                        });
-                                    },
-                                ),
-                            )
-                        }),
+                        .dropdown_menu(move |menu, _, _| Self::import_items(&view, menu)),
                 )
             } else {
                 tools.child(
@@ -1265,12 +1270,7 @@ impl Rules {
                         } else {
                             "导出规则资源"
                         },
-                        move |r, _, _| {
-                            r.request(
-                                json!({"type":"export","values":part=="values"}),
-                                |r, data, _, _| r.notice = text(&data["name"]).into(),
-                            );
-                        },
+                        move |r, _, _| r.export_rules(part),
                     )
                     .px(px(5.))
                     .disabled(busy),
@@ -1283,7 +1283,7 @@ impl Rules {
         }
         tools
     }
-    pub(super) fn sidebar(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+    pub(super) fn sidebar(&mut self, c: Colors, width: f32, cx: &mut Context<Self>) -> Div {
         let part = self.part();
         let busy = self.pending.is_some();
         let title = match part {
@@ -1292,43 +1292,73 @@ impl Rules {
             _ => "模板管理",
         };
         let mut sidebar = column().bg(c.side).px(px(8.)).py(px(8.));
-        let count = self.workspace["drafts"].as_object().map_or(0, |drafts| {
-            drafts.values().filter(|d| d["part"] == part).count()
-        });
+        let compact = part == "files" && width < 220.;
         let caption = div()
             .flex()
-            .gap(px(6.))
-            .text_size(px(14.))
-            .line_height(px(18.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(tr(title))
-            .when(part != "templates" && count > 0, |e| {
-                e.child(
-                    div()
-                        .bg(c.selected)
-                        .text_color(c.muted)
-                        .px(px(4.))
-                        .rounded(px(4.))
-                        .child(count.to_string()),
-                )
-            });
-        let mut tools = flow()
-            .when(part != "values", |e| e.justify_end())
+            .items_center()
             .gap(px(4.))
-            .when(part != "templates", |el| el.mt(px(4.)));
-        if part != "values" {
-            tools = tools
-                .child(self.templates_menu(part, cx))
-                .child(self.rule_menu(cx));
-        }
-        tools = self.file_tools(tools, part, cx);
-        let view = cx.weak_entity();
-        let create = Button::new("new-rule")
-            .small()
-            .px(px(5.))
             .h(px(26.))
-            .label(tr("新建"))
-            .dropdown_caret(true)
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr(title)),
+            )
+            .when(part == "files", |e| {
+                let view = cx.weak_entity();
+                e.child(div().flex_1())
+                    .child(
+                        row_button("refresh-rules", "\u{e5d5}", tr("刷新").into())
+                            .disabled(busy)
+                            .on_click(cx.listener(|r, _, _, cx| {
+                                r.sync();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        row_button("more-rules", "\u{e5d3}", tr("更多").into())
+                            .disabled(busy)
+                            .dropdown_menu(move |menu, w, cx| {
+                                let templates = view.clone();
+                                let tools = view.clone();
+                                let import = view.clone();
+                                let export = view.clone();
+                                menu.min_w(px(175.))
+                                    .submenu(tr("脚本模板"), w, cx, move |m, _, cx| {
+                                        Self::template_items(&templates, "files", m, cx)
+                                    })
+                                    .submenu(tr("规则工具"), w, cx, move |m, _, _| {
+                                        Self::tool_items(&tools, m)
+                                    })
+                                    .separator()
+                                    .submenu(tr("导入规则"), w, cx, move |m, _, _| {
+                                        Self::import_items(&import, m)
+                                    })
+                                    .item(menu_item(tr("导出规则"), false, None).on_click(
+                                        move |_, _, cx| {
+                                            let _ = export.update(cx, |r, cx| {
+                                                r.export_rules("files");
+                                                cx.notify();
+                                            });
+                                        },
+                                    ))
+                            }),
+                    )
+            });
+        let view = cx.weak_entity();
+        let control = |id: &'static str, label: &'static str, icon: &'static str| {
+            if compact {
+                row_button(id, icon, tr(label).into()).w(px(28.)).h(px(26.))
+            } else {
+                Button::new(id)
+                    .small()
+                    .px(px(5.))
+                    .h(px(26.))
+                    .label(tr(label))
+                    .dropdown_caret(true)
+            }
+        };
+        let create = control("new-rule", "新建", "\u{e145}")
             .disabled(busy)
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu.min_w(px(180.));
@@ -1347,10 +1377,9 @@ impl Rules {
                 }
                 menu
             });
+        let undo = self.tree.undo.contains_key(part);
         let sort_view = cx.weak_entity();
-        let sort = button(cx, "排序", |_, _, _| {})
-            .dropdown_caret(true)
-            .px(px(5.))
+        let sort = control("sort-rules", "排序", "\u{e164}")
             .disabled(busy || self.data[part].is_null())
             .dropdown_menu(move |mut menu, _, _| {
                 for (index, label) in SORTS.iter().enumerate() {
@@ -1363,31 +1392,55 @@ impl Rules {
                             });
                         }));
                 }
+                if undo {
+                    let view = sort_view.clone();
+                    menu = menu
+                        .separator()
+                        .item(
+                            menu_item(tr("撤销排序"), false, None).on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |r, cx| {
+                                    r.sort(SORTS.len());
+                                    cx.notify();
+                                });
+                            }),
+                        );
+                }
                 menu
             });
-        sidebar = if part == "templates" {
-            sidebar.child(flow().gap(px(4.)).child(caption).child(tools))
-        } else {
-            sidebar.child(caption).child(tools)
+        sidebar = match part {
+            "templates" => sidebar.child(
+                flow()
+                    .gap(px(4.))
+                    .child(caption)
+                    .child(self.templates_menu(part, cx))
+                    .child(self.rule_menu(cx)),
+            ),
+            "values" => sidebar.child(caption).child(self.file_tools(
+                flow().gap(px(4.)).mt(px(4.)),
+                part,
+                cx,
+            )),
+            _ => sidebar.child(caption),
         };
         sidebar = sidebar.child(
             flow()
                 .mt(px(6.))
                 .mb(px(8.))
                 .gap(px(4.))
-                .border_t_1()
-                .border_color(c.line)
-                .pt(px(8.))
+                .when(part == "files", |e| e.flex_nowrap())
+                .when(part != "files", |e| {
+                    e.border_t_1().border_color(c.line).pt(px(8.))
+                })
                 .child(
                     div()
                         .when(part == "values", |e| e.w_full().flex_none())
-                        .when(part != "values", |e| e.flex_1().min_w(px(84.)))
+                        .when(part != "values", |e| e.flex_1().min_w_0())
                         .child(
                             Input::new(&self.tree.query[part])
                                 .bg(c.surface)
                                 .aria_label(tr("搜索"))
                                 .small()
-                                .min_h(px(29.))
+                                .min_h(px(if part == "files" { 26. } else { 29. }))
                                 .cleanable(true),
                         ),
                 )
@@ -1416,9 +1469,6 @@ impl Rules {
                             .px(px(5.)),
                         ),
                     _ => row.child(sort).child(create),
-                })
-                .when(self.tree.undo.contains_key(part), |row| {
-                    row.child(button(cx, "撤销排序", |r, _, _| r.sort(SORTS.len())).disabled(busy))
                 }),
         );
         if !self.error.is_empty() {

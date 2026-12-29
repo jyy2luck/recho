@@ -1495,7 +1495,7 @@ impl Workbench {
                         self.api.update(cx, |v, cx| v.rail(scroll, w, cx))
                     }
                     "rules" | "templates" | "resources" => {
-                        self.rules.update(cx, |v, cx| v.rail(scroll, w, cx))
+                        self.rules.update(cx, |v, cx| v.rail(panel.width(), w, cx))
                     }
                     "toolbox" => self.settings.update(cx, |v, cx| v.rail(scroll, w, cx)),
                     "history" => self.history.update(cx, |v, cx| v.rail(scroll, w, cx)),
