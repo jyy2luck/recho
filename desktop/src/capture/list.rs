@@ -70,45 +70,147 @@ pub(super) fn status_color(row: &Row, c: Colors) -> Hsla {
     }
 }
 
+fn replay_options(rows: usize, fields: [&str; 3]) -> Result<[usize; 3], &'static str> {
+    let [Ok(count), Ok(delay), Ok(interval)] = fields.map(str::parse::<usize>) else {
+        return Err("请输入整数");
+    };
+    if rows == 0 || count == 0 || count > 100 / rows || delay > 60_000 || interval > 60_000 {
+        return Err("一次可重放 1 至 100 条请求，开始延迟和间隔均可为 0 至 60000 毫秒");
+    }
+    Ok([count, delay, interval])
+}
+
 impl Capture {
     pub(super) fn modal(
         &mut self,
         name: &'static str,
-        values: &[&str],
+        initial: &str,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.modal = name;
-        for (i, val) in values.iter().enumerate() {
-            self.fields[i].update(cx, |input, cx| input.set_value(val.to_string(), w, cx));
-        }
-        self.fields[0].update(cx, |input, cx| input.focus(w, cx));
-        cx.notify();
-    }
-    pub(super) fn accept(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let v: Vec<_> = self
-            .fields
+        use gpui_kit::component::WindowExt;
+        let (action, values): (_, &[(&str, &str)]) = match name {
+            "重放所选…" => (
+                "开始重放",
+                &[
+                    ("每条请求的发送次数", "1"),
+                    ("开始延迟（毫秒）", "0"),
+                    ("请求间隔（毫秒）", "0"),
+                ],
+            ),
+            "查看 URL" => ("复制 URL", &[("完整 URL", initial)]),
+            "重命名标签" => ("确定", &[("名称", initial)]),
+            "保存搜索" => ("保存", &[("名称", initial)]),
+            "导入搜索" => ("导入", &[("搜索条件分享内容", initial)]),
+            _ => return,
+        };
+        let fields: Vec<_> = values
             .iter()
-            .map(|f| f.read(cx).value().to_string())
+            .map(|&(label, value)| {
+                (
+                    label,
+                    cx.new(|cx| InputState::new(w, cx).default_value(value.to_owned())),
+                )
+            })
             .collect();
-        match self.modal{
-            "重放所选…"=> {
-                let ids=self.rows.selection().iter().map(|r|r.id.clone()).collect::<Vec<_>>();
-                let (Ok(n),Ok(d),Ok(i))=(v[0].parse::<usize>(),v[1].parse::<usize>(),v[2].parse::<usize>())else{self.message="请输入整数".into();cx.notify();return};
-                if ids.is_empty()||n==0||n>100/ids.len()||d>60000||i>60000{self.message="重放总数应为 1–100，延迟和间隔不能超过 60000 毫秒".into();cx.notify();return}
-                self.client.send(json!({"type":"repeat_captures","ids":ids,"count":n,"delay":d,"interval":i}));
-            }
-            "查看 URL"=>cx.write_to_clipboard(ClipboardItem::new_string(v[0].clone())),
-            "重命名标签"=>if !v[0].trim().is_empty()&&self.group!="default"{self.spaces[&self.group]["name"]=json!(v[0].trim());self.persist();},
-            "保存搜索"=>self.client.send(json!({"type":"search_presets","action":"save","name":v[0],"conditions":self.filters.conditions})),
-            "导入搜索"=>self.client.send(json!({"type":"search_presets","action":"import","text":v[0]})),
-            _=>{}
-        }
-        self.modal = "";
-        self.message.clear();
-        w.focus(&self.focus, cx);
-        cx.notify()
+        let first = fields[0].1.clone();
+        let view = cx.weak_entity();
+        let error = std::rc::Rc::new(Cell::new(None));
+        w.open_dialog(cx, move |d, w, cx| {
+            let c = Colors::new(w);
+            let form = crate::chrome::style_dialog(d, w, cx, false)
+                .width(px(480.))
+                .title(tr(name))
+                .children(fields.iter().map(|(label, input)| {
+                    div().flex().flex_col().gap(px(4.)).child(tr(label)).child(
+                        Input::new(input)
+                            .aria_label(tr(label))
+                            .small()
+                            .h(px(30.))
+                            .bg(c.surface)
+                            .readonly(name == "查看 URL"),
+                    )
+                }))
+                .when_some(error.get(), |d, message| {
+                    d.child(div().text_color(c.bad).child(tr(message)))
+                });
+            let view = view.clone();
+            let error = error.clone();
+            let fields = fields.clone();
+            crate::chrome::confirmation(form, action, false, move |_, w, cx| {
+                let values: Vec<_> = fields
+                    .iter()
+                    .map(|(_, input)| input.read(cx).value().to_string())
+                    .collect();
+                match view.update(cx, |v, cx| v.accept(name, &values, cx)) {
+                    Ok(Err(message)) => {
+                        error.set(Some(message));
+                        w.refresh();
+                        false
+                    }
+                    _ => true,
+                }
+            })
+        });
+        first.update(cx, |input, cx| input.focus(w, cx));
     }
+
+    fn accept(
+        &mut self,
+        name: &str,
+        v: &[String],
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        match name {
+            "重放所选…" => {
+                let ids = self
+                    .rows
+                    .selection()
+                    .iter()
+                    .map(|r| &r.id)
+                    .collect::<Vec<_>>();
+                let [count, delay, interval] = replay_options(ids.len(), [&v[0], &v[1], &v[2]])?;
+                self.client.send(json!({"type":"repeat_captures","ids":ids,"count":count,"delay":delay,"interval":interval}));
+            }
+            "查看 URL" => cx.write_to_clipboard(ClipboardItem::new_string(v[0].clone())),
+            "重命名标签" => {
+                if v[0].trim().is_empty() {
+                    return Err("请输入名称");
+                }
+                if self.group != "default" {
+                    self.spaces[&self.group]["name"] = json!(v[0].trim());
+                    self.persist();
+                    cx.notify();
+                }
+            }
+            "保存搜索" => {
+                let name = v[0].trim();
+                if name.is_empty()
+                    || name.chars().count() > 80
+                    || name.chars().any(char::is_control)
+                {
+                    return Err("搜索名称须为 1 到 80 个字符，且不能包含控制字符。");
+                }
+                if self.presets.get(name).is_some() {
+                    return Err("已保存搜索中已有这个名称。");
+                }
+                if !self.filters.conditions.active() {
+                    return Err("搜索须有有效条件，最多支持 32 行。");
+                }
+                self.client.send(json!({"type":"search_presets","action":"save","name":name,"conditions":self.filters.conditions}));
+            }
+            "导入搜索" => {
+                if v[0].trim().is_empty() {
+                    return Err("请输入搜索条件分享内容");
+                }
+                self.client
+                    .send(json!({"type":"search_presets","action":"import","text":v[0]}));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub(super) fn perform(
         &mut self,
         key: &'static str,
@@ -126,10 +228,10 @@ impl Capture {
         let ids: Vec<_> = selected.iter().map(|r| &r.id).collect();
         match key {
             "edit_resend" => cx.emit(Navigate("edit_request", json!(row))),
-            "repeat" => self.modal("重放所选…", &["1", "0", "0"], w, cx),
+            "repeat" => self.modal("重放所选…", "", w, cx),
             "view-url" => {
                 let url = row.url.clone();
-                self.modal("查看 URL", &[&url], w, cx)
+                self.modal("查看 URL", &url, w, cx)
             }
             "copy_url" => cx.write_to_clipboard(ClipboardItem::new_string(row.url.clone())),
             "copy_curl" => self.client.send(json!({"type":key,"row":row})),
@@ -423,8 +525,10 @@ impl Capture {
     fn heading(&self, index: usize, c: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let key = &self.visible_columns[index];
         let order = COLS.iter().position(|col| col.0 == key);
+        let bounds = ScrollHandle::new();
         self.cell(key, c)
             .id(("column", index))
+            .track_scroll(&bounds)
             .focusable()
             .focus_visible(move |s| s.border_2().border_color(c.focus))
             .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
@@ -433,7 +537,7 @@ impl Capture {
                     "left" if k.modifiers.alt => v.move_column(index, index.saturating_sub(1), cx),
                     "right" if k.modifiers.alt => v.move_column(index, index + 1, cx),
                     "contextmenu" | "menu" | "f10" if k.key != "f10" || k.modifiers.shift => {
-                        v.picker = Some(w.mouse_position());
+                        v.picker = Some(bounds.bounds().bottom_left());
                         w.focus(&v.focus, cx);
                         cx.notify()
                     }
@@ -589,10 +693,10 @@ impl Capture {
             .bg(c.surface)
             .border_1()
             .border_color(c.line)
-            .rounded(px(5.))
+            .rounded(px(8.))
             .shadow_lg()
             .p(px(8.))
-            .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" {
                     v.picker = None;
                     w.focus(&v.focus, cx);
@@ -634,17 +738,13 @@ impl Capture {
                             })),
                     )
                     .child(
-                        Button::new("picker-close")
-                            .small()
-                            .w(px(23.))
-                            .px(px(2.))
-                            .h(px(26.))
-                            .label("×")
-                            .accessibility_label(tr("关闭列选项"))
-                            .on_click(cx.listener(|v, _, _, cx| {
+                        row_button("picker-close", "\u{e5cd}", tr("关闭列选项").into()).on_click(
+                            cx.listener(|v, _, w, cx| {
                                 v.picker = None;
+                                w.focus(&v.focus, cx);
                                 cx.notify()
-                            })),
+                            }),
+                        ),
                     ),
             )
             .child(choices(0..21).py(px(5.)));
@@ -658,67 +758,73 @@ impl Capture {
         .enumerate()
         {
             let open = self.column_groups[i];
-            menu = menu.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(28.))
-                    .border_t_1()
-                    .border_color(c.line)
-                    .child(
-                        Button::new(("column-group", i))
-                            .small()
-                            .ghost()
-                            .px_0()
-                            .w_full()
-                            .h(px(26.))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .gap(px(5.))
-                                    .items_center()
-                                    .child(crate::disclosure_icon(open))
-                                    .child(tr(title)),
-                            )
-                            .accessibility_label(tr(title))
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.column_groups[i] = !open;
-                                cx.notify()
-                            })),
-                    ),
-            );
-            if open && !range.is_empty() {
-                menu = menu.child(choices(range))
+            let group = gpui_kit::component::collapsible::Collapsible::new()
+                .open(open)
+                .child(
+                    list_item(("column-group", i))
+                        .px(px(4.))
+                        .border_t_1()
+                        .border_color(c.line)
+                        .accessibility_label(tr(title))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .items_center()
+                                .child(crate::disclosure_icon(open))
+                                .child(tr(title)),
+                        )
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.column_groups[i] = !open;
+                            cx.notify()
+                        })),
+                );
+            if !open {
+                menu = menu.child(group);
+                continue;
             }
-        }
-        if self.column_groups[3] {
-            menu = menu.child(
+            if !range.is_empty() {
+                menu = menu.child(group.content(choices(range)));
+                continue;
+            }
+            let mut headers = div().child(
                 div()
                     .flex()
                     .gap(px(4.))
                     .child(
-                        Button::new("side")
-                            .small()
-                            .dropdown_caret(true)
-                            .label(tr(if self.response_header {
-                                "响应头"
-                            } else {
-                                "请求头"
-                            }))
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.response_header = !v.response_header;
-                                cx.notify()
-                            })),
+                        div()
+                            .w(px(if ENGLISH.get() { 168. } else { 96. }))
+                            .flex_none()
+                            .child(crate::settings::choice(
+                                "头部信息",
+                                if self.response_header {
+                                    "response"
+                                } else {
+                                    "request"
+                                },
+                                vec![
+                                    ("request".into(), tr("请求头").into()),
+                                    ("response".into(), tr("响应头").into()),
+                                ],
+                                None,
+                                false,
+                                cx,
+                                |v, key, _, _| v.response_header = key == "response",
+                            )),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.header_name).bg(c.surface).small()),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.header_name)
+                                .bg(c.surface)
+                                .small()
+                                .h(px(26.))
+                                .aria_label(tr("头部名称")),
+                        ),
                     )
                     .child(
                         Button::new("add")
                             .small()
+                            .h(px(26.))
                             .label(tr("添加"))
                             .on_click(cx.listener(|v, _, w, cx| {
                                 let name = v.header_name.read(cx).value().trim().to_owned();
@@ -756,10 +862,14 @@ impl Capture {
                     ),
             );
             if self.header_error {
-                menu = menu.child(div().text_color(c.bad).child(tr("头部名称无效")))
+                headers = headers.child(
+                    div()
+                        .text_color(c.bad)
+                        .child(tr("请输入有效的 HTTP 头部名称")),
+                )
             }
             for (side, name) in COMMON_HEADERS {
-                menu = menu.child(self.column_choice(
+                headers = headers.child(self.column_choice(
                     format!("{side}:{}", name.to_ascii_lowercase()),
                     true,
                     false,
@@ -771,7 +881,7 @@ impl Capture {
                 if let (Some(side), Some(name)) = (header["side"].as_str(), header["name"].as_str())
                     && common_header(side, name).is_none()
                 {
-                    menu = menu.child(self.column_choice(
+                    headers = headers.child(self.column_choice(
                         format!("{side}:{}", name.to_ascii_lowercase()),
                         true,
                         true,
@@ -780,6 +890,7 @@ impl Capture {
                     ));
                 }
             }
+            menu = menu.child(group.content(headers));
         }
         deferred(
             anchored()
@@ -840,29 +951,30 @@ impl Capture {
             )
             .when(custom, |row| {
                 row.child(
-                    Button::new(SharedString::from(format!("remove-{key}")))
-                        .small()
-                        .label("×")
-                        .accessibility_label(format!("{} {title}", tr("移除")))
-                        .disabled(locked)
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if let Some(headers) = v.columns["headers"].as_array_mut() {
-                                headers.retain(|h| {
-                                    format!(
-                                        "{}:{}",
-                                        h["side"].as_str().unwrap_or_default(),
-                                        h["name"].as_str().unwrap_or_default().to_ascii_lowercase()
-                                    ) != key
-                                });
-                            }
-                            if let Some(widths) = v.columns["widths"].as_object_mut() {
-                                widths.remove(&key);
-                            }
-                            v.visible_columns.retain(|k| k != &key);
-                            v.header_name.update(cx, |i, cx| i.focus(w, cx));
-                            v.save_columns();
-                            cx.notify();
-                        })),
+                    row_button(
+                        SharedString::from(format!("remove-{key}")),
+                        "\u{e5cd}",
+                        format!("{} {title}", tr("移除")),
+                    )
+                    .disabled(locked)
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        if let Some(headers) = v.columns["headers"].as_array_mut() {
+                            headers.retain(|h| {
+                                format!(
+                                    "{}:{}",
+                                    h["side"].as_str().unwrap_or_default(),
+                                    h["name"].as_str().unwrap_or_default().to_ascii_lowercase()
+                                ) != key
+                            });
+                        }
+                        if let Some(widths) = v.columns["widths"].as_object_mut() {
+                            widths.remove(&key);
+                        }
+                        v.visible_columns.retain(|k| k != &key);
+                        v.header_name.update(cx, |i, cx| i.focus(w, cx));
+                        v.save_columns();
+                        cx.notify();
+                    })),
                 )
             })
     }
@@ -890,9 +1002,7 @@ impl Capture {
             return;
         }
         if k.key == "escape" {
-            if !self.modal.is_empty() {
-                self.modal = "";
-            } else if self.show_detail {
+            if self.show_detail {
                 self.show_detail = false;
             } else {
                 self.rows.current = None;
@@ -1257,6 +1367,7 @@ impl Capture {
                 .child(
                     list_item("all-dates")
                         .selected(self.date.is_none() && count == 0)
+                        .accessibility_label(tr("全部日期"))
                         .child(tr("全部日期"))
                         .on_click(cx.listener(|v, e, _, cx| v.select_date(0, None, e, cx))),
                 )
@@ -1311,7 +1422,8 @@ impl Capture {
                         Input::new(&self.tree_query)
                             .bg(c.surface)
                             .small()
-                            .min_h(px(29.))
+                            .aria_label(tr("搜索设备、应用程序和域名"))
+                            .h(px(30.))
                             .cleanable(true),
                     ),
                 );
@@ -1341,6 +1453,7 @@ impl Capture {
                     .open(!collapsed)
                     .child(
                         crate::list_item(("group", index))
+                            .accessibility_label(tr(label))
                             .px(px(4.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(
@@ -1356,7 +1469,12 @@ impl Capture {
                                                 .xsmall()
                                                 .bg(c.selected)
                                                 .label(count.to_string())
-                                                .tooltip(format!("{}{}", tr("清空"), tr(label)))
+                                                .tooltip(format!("{} {}", tr("清空"), tr(label)))
+                                                .accessibility_label(format!(
+                                                    "{} {} ({count})",
+                                                    tr("清空"),
+                                                    tr(label)
+                                                ))
                                                 .on_click(cx.listener(move |v, _, _, cx| {
                                                     match part {
                                                         "application" => {
@@ -1434,6 +1552,8 @@ impl Capture {
                             || self.status["host"] == key)
                     {
                         tr("本机").into()
+                    } else if part == "application" {
+                        application_label(&key).to_owned()
                     } else {
                         key.clone()
                     };
@@ -1460,6 +1580,7 @@ impl Capture {
                     let click = toggle.clone();
                     options = options.child(
                         crate::list_item((part, i))
+                            .accessibility_label(display.clone())
                             .pl(px(7.))
                             .pr(px(5.))
                             .child(
@@ -1547,6 +1668,22 @@ fn valid_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Filters, FollowBottom, Row, day_label, grouped_count, path_nodes, px, valid_name};
+    #[test]
+    fn replay_checks_the_whole_selection_before_closing_the_dialog() {
+        use super::replay_options;
+        assert_eq!(replay_options(4, ["25", "0", "60000"]), Ok([25, 0, 60000]));
+        assert!(replay_options(4, ["26", "0", "0"]).is_err());
+        assert!(replay_options(0, ["1", "0", "0"]).is_err());
+        for fields in [
+            ["0", "0", "0"],
+            ["a", "0", "0"],
+            ["1", "60001", "0"],
+            ["1", "0", "60001"],
+        ] {
+            assert!(replay_options(1, fields).is_err());
+        }
+    }
+
     #[test]
     fn path_tree_keeps_siblings_separate_and_duplicate_requests_reachable() {
         let entries = ["a-b", "a/item", "a/item"]

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::radio::{Radio, RadioGroup};
 
 #[derive(Default)]
 pub(super) struct DebugPanel {
@@ -229,8 +230,9 @@ impl Rules {
                             .p(px(16.))
                             .child(tr("Python 3 可执行文件"))
                             .child(
-                                div().w(px(360.)).child(
+                                div().flex_1().min_w(px(160.)).max_w(px(360.)).child(
                                     Input::new(field)
+                                        .small()
                                         .bg(c.surface)
                                         .aria_label(tr("Python 3 可执行文件")),
                                 ),
@@ -267,7 +269,7 @@ impl Rules {
             .py(px(6.))
             .overflow_y_scroll();
         if let Some(error) = stream.and_then(|s| s.error.as_ref()) {
-            view = view.child(div().text_color(c.bad).child(error.clone()));
+            view = view.child(div().text_color(c.bad).child(tr_message(error).to_owned()));
         } else if logs.is_empty() {
             view = view.child(div().text_color(c.muted).child(tr("暂无脚本日志")));
         }
@@ -413,15 +415,18 @@ impl Rules {
                     flow()
                         .child(primary)
                         .child(
-                            div()
-                                .w(px(110.))
-                                .child(Input::new(&b.primary).bg(c.surface).aria_label(primary)),
+                            div().w(px(110.)).child(
+                                Input::new(&b.primary)
+                                    .small()
+                                    .bg(c.surface)
+                                    .aria_label(primary),
+                            ),
                         )
                         .when(request, |el| {
                             el.child("URL").child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&b.url).bg(c.surface).aria_label("URL")),
+                                div().flex_1().child(
+                                    Input::new(&b.url).small().bg(c.surface).aria_label("URL"),
+                                ),
                             )
                         }),
                 )
@@ -521,16 +526,24 @@ impl Rules {
                 continue;
             }
             let present = import.files[key].is_string();
-            let name = if present {
-                format!("{} ×", text(&import.files[key]))
-            } else {
-                tr(label).to_owned()
-            };
-            files=files.child(Button::new(label).small().label(name).disabled(busy).on_click(cx.listener(move|r,_,_,cx|{
-                r.request(json!({"type":if present{"remove_import"}else{"pick_import"},"values":values}),|r,data,_,_|{
-                    if let Some(import)=&mut r.debug.import{import.files=data.clone();import.preview=Value::Null;import.choices=json!({});}
-                });cx.notify();
-            })));
+            let name = text(&import.files[key]);
+            files = files.child(Button::new(label).small().disabled(busy)
+                .map(|button| if present {
+                    let remove = tr("移除{0}").replace("{0}", name);
+                    button.label(name.to_owned()).child(glyph("\u{e5cd}")).tooltip(remove.clone()).accessibility_label(remove)
+                } else {
+                    button.label(tr(label))
+                })
+                .on_click(cx.listener(move |r, _, _, cx| {
+                    r.request(json!({"type":if present{"remove_import"}else{"pick_import"},"values":values}), |r, data, _, _| {
+                        if let Some(import) = &mut r.debug.import {
+                            import.files = data.clone();
+                            import.preview = Value::Null;
+                            import.choices = json!({});
+                        }
+                    });
+                    cx.notify();
+                })));
         }
         let mut view = div()
             .id("rule-preview")
@@ -553,32 +566,33 @@ impl Rules {
         for (i, conflict) in items(&preview["conflicts"]).iter().enumerate() {
             let key = text(&conflict["key"]);
             ready &= !import.choices[key].is_null();
-            let mut row = controls(c).child(text(&conflict["name"]).to_owned());
-            for (option, label) in [("keep", "保留现有"), ("replace", "替换现有")] {
-                let id = key.to_string();
-                row = row.child(
-                    Button::new((option, i))
-                        .small()
-                        .label(tr(label))
-                        .selected(import.choices[key] == option)
+            let id = key.to_owned();
+            let options = [("keep", "保留现有"), ("replace", "替换现有")];
+            view = view.child(
+                controls(c).child(text(&conflict["name"]).to_owned()).child(
+                    RadioGroup::horizontal(("import-conflict", i))
+                        .gap(px(8.))
                         .disabled(busy)
-                        .on_click(cx.listener(move |r, _, _, cx| {
+                        .selected_index(options.iter().position(|(v, _)| import.choices[key] == *v))
+                        .children(
+                            options.map(|(v, label)| Radio::new((v, i)).small().label(tr(label))),
+                        )
+                        .on_change(cx.listener(move |r, index: &usize, _, cx| {
                             if let Some(import) = &mut r.debug.import {
-                                import.choices[&id] = json!(option);
+                                import.choices[&id] = json!(options[*index].0);
                                 import.changed = true;
                                 cx.notify();
                             }
                         })),
-                );
-            }
-            view = view.child(row);
+                ),
+            );
         }
         for item in items(&preview["diagnostics"]) {
             view = view.child(div().text_color(c.bad).child(format!(
                 "{}:{}  {}",
                 text(&item["file"]),
                 item["line"],
-                text(&item["message"])
+                tr_message(text(&item["message"]))
             )));
         }
         if import.changed {

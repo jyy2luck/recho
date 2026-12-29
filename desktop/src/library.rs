@@ -2,7 +2,7 @@ use crate::{
     settings::{btn, choice, confirm},
     *,
 };
-use gpui_kit::component::{Disableable, WindowExt, checkbox::Checkbox};
+use gpui_kit::component::{Disableable, WindowExt, checkbox::Checkbox, tooltip::Tooltip};
 use std::collections::BTreeMap;
 
 enum Pending {
@@ -31,6 +31,14 @@ fn entries(value: &Value) -> &[Value] {
 }
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
+}
+
+fn folder_label(folder: &str) -> &str {
+    if folder == "收件箱" {
+        tr("收件箱")
+    } else {
+        folder
+    }
 }
 
 fn inside(item: &Value, folder: &str) -> bool {
@@ -156,31 +164,61 @@ impl Library {
                         .to_string(),
                 )
         });
+        let original = item
+            .map(|b| text(&b["folder"]))
+            .unwrap_or_default()
+            .to_owned();
+        let caption = folder_label(&original).to_owned();
         let folder = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(tr("文件夹"))
-                .default_value(
-                    item.map(|b| text(&b["folder"]))
-                        .unwrap_or_default()
-                        .to_string(),
-                )
+                .default_value(caption.clone())
         });
         let view = cx.weak_entity();
-        window.open_dialog(cx,move|alert,w,_|{
-            let c=Colors::new(w);
-            let title=if id.is_some(){"编辑书签"}else{"新建文件夹"};
-            let body=div().flex().flex_col().gap(px(8.)).child(tr("名称")).child(Input::new(&name).bg(c.surface))
-                .when(id.is_some(),|el|el.child(tr("文件夹")).child(Input::new(&folder).bg(c.surface)));
-            let (view,name,folder,id)=(view.clone(),name.clone(),folder.clone(),id.clone());
-            crate::chrome::confirmation(alert.width(px(480.)).title(tr(title)).child(body),"保存",false,move|_,window,cx|{
-                let value=name.read(cx).value().to_string();
-                if value.trim().trim_matches('/').is_empty(){name.update(cx,|state,cx|state.focus(window,cx));return false;}
-                let msg=if let Some(id)=&id{
-                    json!({"type":"edit","id":id,"name":value,"folder":folder.read(cx).value().to_string()})
-                }else{json!({"type":"add_folder","name":value})};
-                let _=view.update(cx,|s,cx|s.action(msg,Pending::Action,cx));
-                true
-              })
+        window.open_dialog(cx, move |alert, w, _| {
+            let c = Colors::new(w);
+            let title = if id.is_some() {
+                "编辑书签"
+            } else {
+                "新建文件夹"
+            };
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(tr("名称"))
+                .child(Input::new(&name).bg(c.surface))
+                .when(id.is_some(), |el| {
+                    el.child(tr("文件夹"))
+                        .child(Input::new(&folder).bg(c.surface))
+                });
+            let (view, name, folder, id) = (view.clone(), name.clone(), folder.clone(), id.clone());
+            let (original, caption) = (original.clone(), caption.clone());
+            crate::chrome::confirmation(
+                alert.width(px(480.)).title(tr(title)).child(body),
+                "保存",
+                false,
+                move |_, window, cx| {
+                    let value = name.read(cx).value().to_string();
+                    if value.trim().trim_matches('/').is_empty() {
+                        name.update(cx, |state, cx| state.focus(window, cx));
+                        return false;
+                    }
+                    let msg = if let Some(id) = &id {
+                        let entered = folder.read(cx).value();
+                        let path = if entered.as_ref() == caption {
+                            original.as_str()
+                        } else {
+                            entered.as_ref()
+                        };
+                        json!({"type":"edit","id":id,"name":value,"folder":path})
+                    } else {
+                        json!({"type":"add_folder","name":value})
+                    };
+                    let _ = view.update(cx, |s, cx| s.action(msg, Pending::Action, cx));
+                    true
+                },
+            )
         });
     }
     fn remove(
@@ -276,14 +314,12 @@ impl Library {
             .items_center()
             .w_full()
             .gap(px(6.))
-            .px(px(8.))
-            .min_h(px(36.))
-            .when(selected, |el| el.bg(c.selected))
-            .when(!selected, |el| el.hover(move |s| s.bg(c.hover)));
+            .px(px(8.));
         if compare {
             let id = id.clone();
             row = row.child(
                 Checkbox::new(("pair", index))
+                    .accessibility_label(format!("{} {name}", tr("对比")))
                     .checked(entries(&self.data["pair"]).iter().any(|x| x == &id))
                     .disabled(busy)
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -296,41 +332,32 @@ impl Library {
         let dropdown = view.clone();
         let data = item.clone();
         row.child(
-            div()
+            list_item(("saved-name", index))
                 .flex_1()
                 .min_w_0()
-                .child(
-                    Button::new(("saved-name", index))
-                        .small()
-                        .ghost()
-                        .w_full()
-                        .tooltip(name.clone())
-                        .label(name)
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if compare {
-                                s.pool_selection = id.clone();
-                                cx.notify();
-                            } else {
-                                s.preview(id.clone(), cx);
-                            }
-                        })),
-                )
+                .selected(selected)
+                .accessibility_label(name.clone())
+                .child(div().truncate().child(name.clone()))
+                .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if compare {
+                        s.pool_selection = id.clone();
+                        cx.notify();
+                    } else {
+                        s.preview(id.clone(), cx);
+                    }
+                }))
                 .when(!text(&item["folder"]).is_empty(), |el| {
-                    el.child(
+                    el.h_auto().py(px(4.)).child(
                         div()
                             .text_color(c.muted)
                             .truncate()
-                            .child(text(&item["folder"]).to_string()),
+                            .child(folder_label(text(&item["folder"])).to_string()),
                     )
                 }),
         )
         .child(
-            Button::new(("saved-actions", index))
-                .ghost()
-                .small()
-                .label("⋯")
-                .accessibility_label(tr("操作"))
-                .tooltip(tr("操作"))
+            row_button(("saved-actions", index), "\u{e5d3}", tr("操作").into())
                 .dropdown_menu(move |menu, _, _| Self::menu(menu, &dropdown, &data, compare, busy)),
         )
         .context_menu(move |menu, _, _| Self::menu(menu, &view, &menu_item, compare, busy))
@@ -492,10 +519,10 @@ impl Render for Library {
                 .iter()
                 .filter_map(Value::as_str)
             {
-                choices.push((folder.into(), folder.into()));
+                choices.push((folder.into(), folder_label(folder).into()));
             }
             toolbar = toolbar
-                .child(div().w(px(116.)).child(choice(
+                .child(div().w(px(140.)).child(choice(
                     "文件夹",
                     &self.folder,
                     choices,
@@ -521,7 +548,7 @@ impl Render for Library {
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.remove(
                                 "删除文件夹",
-                                format!("删除「{}」和其中的书签？", s.folder),
+                                tr("删除「{0}」和其中的书签？").replace("{0}", &s.folder),
                                 json!({"type":"remove_folder","name":s.folder}),
                                 w,
                                 cx,
@@ -592,7 +619,7 @@ impl Render for Library {
                         .child(if self.error.is_empty() {
                             self.note.clone()
                         } else {
-                            self.error.clone()
+                            crate::tr_message(&self.error).to_owned()
                         }),
                 )
             })

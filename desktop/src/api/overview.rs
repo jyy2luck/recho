@@ -1,6 +1,6 @@
 use super::*;
 use crate::settings::btn;
-use gpui_kit::component::WindowExt;
+use gpui_kit::component::{WindowExt, tooltip::Tooltip};
 
 fn is_collection(source: &str) -> bool {
     let Ok(v) = serde_json::from_str::<Value>(source.trim()) else {
@@ -146,15 +146,35 @@ impl Api {
         } else {
             format!("{}–{}", start + 1, end)
         };
-        let table_row = || row().h(px(36.)).border_b_1().border_color(c.line);
-        let cell = |s: String| div().flex_1().min_w_0().truncate().child(s);
-        let heading = |names: [&'static str; 4]| {
-            table_row()
-                .h(px(28.))
-                .bg(c.chrome)
+        let table_row = || {
+            row()
+                .h(px(30.))
                 .px(px(8.))
-                .child(div().w(relative(0.36)).child(tr(names[0])))
-                .children(names[1..].iter().map(|s| cell(tr(s).to_owned())))
+                .border_b_1()
+                .border_color(c.line)
+        };
+        let cell = |s: String| div().flex_1().min_w_0().truncate().child(s);
+        let value = |id: ElementId, value: String| {
+            cell(value.clone())
+                .id(id)
+                .tooltip(move |w, cx| Tooltip::new(value.clone()).build(w, cx))
+        };
+        let name = |id: ElementId, name: String| {
+            crate::list_item(id)
+                .w(relative(0.36))
+                .min_w_0()
+                .accessibility_label(name.clone())
+                .child(div().truncate().child(name.clone()))
+                .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
+        };
+        let heading = |title| {
+            table_row().bg(c.chrome).child(
+                div()
+                    .w(relative(0.36))
+                    .px(px(8.))
+                    .truncate()
+                    .child(tr(title)),
+            )
         };
         let mut table = stack().gap_0();
         if self.recent_api.is_string()
@@ -166,45 +186,51 @@ impl Api {
             })
         {
             let id = self.recent_api.clone();
-            let name = text(&api["name"]).to_owned();
             table = table
-                .child(heading(["最近保存的 API", "方法", "URL", "保存位置"]))
+                .child(
+                    heading("最近保存的 API")
+                        .child(div().w(px(76.)).child(tr("方法")))
+                        .child(cell("URL".into()))
+                        .child(div().w(relative(0.24)).truncate().child(tr("保存位置"))),
+                )
                 .child(
                     table_row()
                         .child(
-                            div().w(relative(0.36)).child(
-                                Button::new("recent-api")
-                                    .ghost()
-                                    .small()
-                                    .label(name)
-                                    .on_click(cx.listener(move |v, _, _, _| {
-                                        v.collection(json!({"type":"open","id":id}), Pending::Open)
-                                    })),
+                            name("recent-api".into(), text(&api["name"]).into()).on_click(
+                                cx.listener(move |v, _, _, _| {
+                                    v.collection(json!({"type":"open","id":id}), Pending::Open)
+                                }),
                             ),
                         )
-                        .child(cell(text(&api["method"]).into()))
-                        .child(cell(text(&api["url"]).into()))
-                        .child(cell(text(&folder["id"]).replace('/', " / "))),
+                        .child(
+                            value("recent-method".into(), text(&api["method"]).into())
+                                .flex_none()
+                                .w(px(76.)),
+                        )
+                        .child(value("recent-url".into(), text(&api["url"]).into()))
+                        .child(
+                            value(
+                                "recent-path".into(),
+                                text(&folder["id"]).replace('/', " / "),
+                            )
+                            .flex_none()
+                            .w(relative(0.24)),
+                        ),
                 );
         }
-        table = table.child(heading(["名称", "目录", "详情", "状态"]));
+        table = table.child(heading("名称").child(cell(tr("目录").into())));
         for (i, f) in folders[start..end].iter().enumerate() {
             let id = f["id"].clone();
-            let name = Button::new(("overview-folder", i))
-                .small()
-                .ghost()
-                .label(text(&f["name"]).to_owned())
-                .on_click(cx.listener(move |v, _, _, _| {
+            let entry = name(("overview-folder", i).into(), text(&f["name"]).into()).on_click(
+                cx.listener(move |v, _, _, _| {
                     let msg = json!({"type":"catalog_detail","kind":"collections","id":id});
                     v.command(msg, Pending::Detail("集合设置"));
-                }));
-            table = table.child(
-                table_row()
-                    .child(div().w(relative(0.36)).min_w_0().flex().child(name))
-                    .child(cell(text(&f["parent"]).into()))
-                    .child(cell(String::new()))
-                    .child(cell(String::new())),
+                }),
             );
+            table = table.child(table_row().child(entry).child(value(
+                ("overview-parent", i).into(),
+                text(&f["parent"]).into(),
+            )));
         }
         column()
             .text_size(px(13.))

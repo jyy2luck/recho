@@ -45,10 +45,18 @@ thread_local! {
     static THEME:RefCell<Value> = const {RefCell::new(Value::Null)};
 }
 fn tr(label: &'static str) -> &'static str {
+    tr_message(label)
+}
+
+fn tr_message(label: &str) -> &str {
+    tr_language(label, ENGLISH.get())
+}
+
+fn tr_language(label: &str, english: bool) -> &str {
     static LABELS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
         serde_json::from_str(include_str!("en-US.json")).expect("Recho translations")
     });
-    if ENGLISH.get() {
+    if english {
         LABELS.get(label).map(String::as_str).unwrap_or(label)
     } else {
         label
@@ -727,18 +735,20 @@ impl Workbench {
         ) {
             use gpui_kit::component::WindowExt;
             let network = self.network.clone();
-            network.update(cx, |v, cx| v.open(action, payload, w, cx));
             w.open_dialog(cx, move |dialog, w, cx| {
                 crate::chrome::workspace_dialog(dialog, "网络配置", w, cx)
-                    .width(px(600.))
+                    .width(px(896.).min(w.viewport_size().width - px(48.)))
                     .child(
-                        div().p(px(13.)).bg(Colors::new(w).side).child(
+                        div().p(px(16.)).bg(Colors::new(w).side).child(
                             div()
                                 .h(px(410.).min(w.viewport_size().height * 0.59))
                                 .child(network.clone()),
                         ),
                     )
             });
+            // Opening another page can push a discard confirmation above this dialog.
+            self.network
+                .update(cx, |v, cx| v.open(action, payload, w, cx));
             return;
         }
         let payload_kind = payload["action"].as_str().map(str::to_owned);
@@ -1976,7 +1986,7 @@ impl Render for Workbench {
                     .child(if self.closing {
                         tr("正在退出…").into()
                     } else {
-                        self.notice.clone()
+                        tr_message(&self.notice).to_owned()
                     }),
             )
             .when(!self.notice.is_empty(), |e| {

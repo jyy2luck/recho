@@ -2,6 +2,7 @@ use crate::*;
 use gpui_kit::component::{
     Disableable as _, Selectable as _,
     input::{Editor, EditorState, Textarea, TextareaState},
+    switch::Switch,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -11,6 +12,7 @@ mod debug;
 mod editor;
 mod highlight;
 pub(crate) use editor::format_json;
+pub(crate) use highlight::syntax;
 mod network;
 mod tree;
 
@@ -24,6 +26,15 @@ fn items(value: &Value) -> &[Value] {
 
 fn uid() -> String {
     Uuid::new_v4().to_string()
+}
+
+fn syntax_help(page: &str) -> &'static str {
+    match (page, ENGLISH.get()) {
+        ("rewrite_help", false) => include_str!("../../docs/rewrite-rules.md"),
+        ("rewrite_help", true) => include_str!("../../docs/rewrite-rules.en.md"),
+        (_, false) => include_str!("../../docs/script-rules.md"),
+        (_, true) => include_str!("../../docs/script-rules.en.md"),
+    }
 }
 
 fn input(value: &str, window: &mut Window, cx: &mut Context<Rules>) -> Entity<InputState> {
@@ -85,6 +96,21 @@ type Reply = Box<dyn FnOnce(&mut Rules, &Value, &mut Window, &mut Context<Rules>
 #[cfg(test)]
 mod tests {
     use super::{Client, Value, json};
+
+    #[test]
+    fn syntax_help_follows_the_language_and_selected_tool() {
+        for (page, zh, en) in [
+            ("rewrite_help", "# 重写规则", "# Rewrite rules"),
+            ("script_help", "# 脚本规则", "# Script rules"),
+        ] {
+            crate::ENGLISH.set(true);
+            let english = super::syntax_help(page);
+            crate::ENGLISH.set(false);
+            assert!(english.starts_with(en));
+            assert!(super::syntax_help(page).starts_with(zh));
+        }
+    }
+
     #[test]
     fn rule_commands_round_trip_and_reject_stale_edits() {
         let directory = tempfile::tempdir().unwrap();
@@ -320,12 +346,7 @@ impl Rules {
                 });
             }
             "rewrite_help" | "script_help" => {
-                let markdown = if page == "rewrite_help" {
-                    include_str!("../../docs/rewrite-rules.md")
-                } else {
-                    include_str!("../../docs/script-rules.md")
-                };
-                self.help = Some(source(markdown, "markdown", w, cx));
+                self.help = Some(source(syntax_help(page), "markdown", w, cx));
             }
             "breakpoints" => self.sync(),
             "script_logs" => self.page = "script_logs".into(),
@@ -373,7 +394,14 @@ impl Rules {
 
     pub fn receive(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(text(&msg["type"]), "preferences" | "theme") {
-            self.tree.translate(w, cx);
+            self.tree.translate(self.part, w, cx);
+            self.network.translate(w, cx);
+            if let Some(help) = &self.help {
+                let markdown = syntax_help(&self.page);
+                if help.read(cx).value().as_ref() != markdown {
+                    help.update(cx, |editor, cx| editor.set_value(markdown, w, cx));
+                }
+            }
         }
         match text(&msg["type"]) {
             "preferences" => {
@@ -449,16 +477,20 @@ impl Rules {
         ] {
             let expected = self.data["files"]["features"][name].as_bool();
             bar = bar.child(
-                button(cx, label, move |r, _, _| {
-                    if let Some(old) = expected {
-                        r.request(
-                            json!({"type":"feature","feature":name,"expected":old,"enabled":!old}),
-                            |r, _, _, _| r.sync(),
-                        );
-                    }
-                })
-                .selected(expected == Some(true))
-                .disabled(self.pending.is_some() || expected.is_none()),
+                Switch::new(name)
+                    .small()
+                    .label(tr(label))
+                    .checked(expected == Some(true))
+                    .disabled(self.pending.is_some() || expected.is_none())
+                    .on_change(cx.listener(move |r, enabled: &bool, _, cx| {
+                        if let Some(old) = expected {
+                            r.request(
+                                json!({"type":"feature","feature":name,"expected":old,"enabled":enabled}),
+                                |r, _, _, _| r.sync(),
+                            );
+                            cx.notify();
+                        }
+                    })),
             );
         }
         bar.child(div().flex_1())
@@ -507,6 +539,14 @@ impl Rules {
 
 impl Render for Rules {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending.is_none()
+            && matches!(
+                self.confirm,
+                Some(editor::Confirm::Close | editor::Confirm::Discard)
+            )
+        {
+            cx.defer_in(w, Self::show_confirmation);
+        }
         if self.compare.is_none() && !self.diff_colors.is_empty() {
             self.clear_diff_colors(cx);
         }
@@ -547,11 +587,11 @@ impl Render for Rules {
                             c.bad
                         })
                         .child(div().flex_1().truncate().child(if !self.error.is_empty() {
-                            self.error.clone()
+                            tr_message(&self.error).to_owned()
                         } else if self.pending.is_some() {
                             tr("正在处理…").to_owned()
                         } else {
-                            self.notice.clone()
+                            tr_message(&self.notice).to_owned()
                         }))
                         .child(button(cx, "关闭提示", |r, _, _| {
                             r.error.clear();

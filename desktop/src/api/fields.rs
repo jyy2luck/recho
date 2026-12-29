@@ -248,6 +248,15 @@ impl Api {
         cx: &mut Context<Self>,
     ) -> Div {
         let protocol = matches!(text(self.get("kind")), "grpc" | "websocket" | "protobuf");
+        let placeholder: SharedString = if let Some(index) = key
+            .strip_prefix("/entry/variables/")
+            .and_then(|rest| rest.split_once('/'))
+            .and_then(|(n, _)| n.parse::<usize>().ok())
+        {
+            format!("{} {}", tr(hint), index + 1).into()
+        } else {
+            tr(hint).into()
+        };
         if !self.fields().contains_key(key) {
             let v = self.get(key);
             let val = if key == "redirectLimit" && v.is_null() {
@@ -271,17 +280,7 @@ impl Api {
                 let state = cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(masked)
-                        .placeholder(
-                            if let Some(index) = key
-                                .strip_prefix("/entry/variables/")
-                                .and_then(|rest| rest.split_once('/'))
-                                .and_then(|(n, _)| n.parse::<usize>().ok())
-                            {
-                                format!("{} {}", tr(hint), index + 1)
-                            } else {
-                                tr(hint).to_owned()
-                            },
-                        )
+                        .placeholder(placeholder.clone())
                         .default_value(val)
                 });
                 cx.subscribe(&state, move |this, f, e: &InputEvent, cx| {
@@ -369,24 +368,36 @@ impl Api {
         let fill = key == "body" && self.get("kind") == "rawHTTP" || key == "description";
         let el = div().flex_1().min_w_0();
         let surface = Colors::new(window).surface;
-        let raw_http = self.get("kind") == "rawHTTP";
-        match &self.fields()[key] {
+        let label = tr(match key {
+            "url" if self.get("kind") == "rawHTTP" => "服务器 URL",
+            "url" => "请求 URL",
+            "timeout" => "超时（秒）",
+            "pingInterval" => "Ping 间隔（秒）",
+            "headers" => "请求头",
+            "protoRoot" => "入口规范文件名（可选）",
+            "subprotocols" => "子协议",
+            "body" if protocol => "消息内容",
+            _ if key.ends_with("/name") => "名称",
+            _ if key.ends_with("/value") => "值",
+            _ => hint,
+        });
+        let field = &self.fields()[key];
+        match field {
+            Field::Line(s) if s.read(cx).presentation().placeholder() != &placeholder => {
+                s.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+            }
+            Field::Multi(s) if s.read(cx).presentation().placeholder() != &placeholder => {
+                s.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+            }
+            _ => {}
+        }
+        match field {
             Field::Line(state) => el.child(
                 Input::new(state)
                     .small()
                     .bg(surface)
-                    .when(protocol || matches!(key, "name" | "url"), |input| {
-                        input.min_h(px(29.))
-                    })
-                    .aria_label(tr(if key == "url" {
-                        if raw_http {
-                            "服务器 URL"
-                        } else {
-                            "请求 URL"
-                        }
-                    } else {
-                        hint
-                    }))
+                    .h(px(if protocol { 30. } else { 26. }))
+                    .aria_label(label)
                     .when(
                         key.starts_with("/queryFields/")
                             || key.starts_with("/headerFields/")
@@ -399,6 +410,7 @@ impl Api {
                 .when(fill, |el| el.min_h(px(90.)))
                 .child(
                     crate::chrome::source_editor(state, Colors::new(window))
+                        .aria_label(label)
                         .w_full()
                         .map(|e| {
                             if fill {
@@ -410,12 +422,14 @@ impl Api {
                 ),
             Field::Multi(state) if protocol => el.child(
                 Textarea::new(state)
+                    .aria_label(label)
                     .bg(surface)
                     .w_full()
                     .h(px(lines as f32 * 17. + 12.)),
             ),
             Field::Multi(state) => el.font_family(CODE).child(
                 Textarea::new(state)
+                    .aria_label(label)
                     .bg(surface)
                     .w_full()
                     .h(px(lines as f32 * 20. + 16.)),
@@ -524,110 +538,120 @@ impl Api {
                 window,
                 cx,
             );
-            table =
-                table.child(
-                    row()
-                        .id(("pair-row", i))
-                        .when(key == "/entry/variables", |line| {
-                            let drag = DragItem::variable(i, text(&self.get(key)[i]["name"]));
-                            line.child(
-                                div()
-                                    .id(("variable-drag", i))
-                                    .w(px(14.))
-                                    .text_color(c.muted)
-                                    .cursor_move()
-                                    .child("⠿")
-                                    .on_drag(drag, |payload, _, _, cx| cx.new(|_| payload.clone())),
-                            )
-                            .drag_over::<DragItem>(move |s, from, _, _| {
-                                if from.kind == "variable" {
-                                    s.bg(c.selected)
-                                } else {
-                                    s
+            table = table.child(
+                row()
+                    .id(("pair-row", i))
+                    .when(key == "/entry/variables", |line| {
+                        let drag = DragItem::variable(i, text(&self.get(key)[i]["name"]));
+                        line.child(
+                            div()
+                                .id(("variable-drag", i))
+                                .w(px(14.))
+                                .text_color(c.muted)
+                                .cursor_move()
+                                .child("⠿")
+                                .on_drag(drag, |payload, _, _, cx| cx.new(|_| payload.clone())),
+                        )
+                        .drag_over::<DragItem>(move |s, from, _, _| {
+                            if from.kind == "variable" {
+                                s.bg(c.selected)
+                            } else {
+                                s
+                            }
+                        })
+                        .on_drop(cx.listener(
+                            move |api, source: &DragItem, _, cx| {
+                                if source.kind != "variable" {
+                                    return;
                                 }
-                            })
-                            .on_drop(cx.listener(
-                                move |api, source: &DragItem, _, cx| {
-                                    if source.kind != "variable" {
-                                        return;
+                                let Some(from) = source.id.parse::<usize>().ok() else {
+                                    return;
+                                };
+                                let mut values = items(api.get(key)).to_vec();
+                                if from == i || from >= values.len() || i >= values.len() {
+                                    return;
+                                }
+                                let value = values.remove(from);
+                                values.insert(i, value);
+                                api.fields()
+                                    .retain(|field, _| !field.starts_with("/entry/variables/"));
+                                api.set(key, json!(values), cx);
+                                cx.stop_propagation();
+                            },
+                        ))
+                    })
+                    .map(|e| {
+                        if inline || env {
+                            let enabled = format!("{base}/enabled");
+                            let checked = self.get(&enabled) != false;
+                            e.h(px(if env { 30. } else { 27. }))
+                                .border_b_1()
+                                .border_color(c.line)
+                                .hover(move |s| s.bg(c.hover))
+                                .when(!checked, |e| e.text_color(c.muted))
+                                .child(
+                                    div().w(px(40.)).flex().justify_center().child(
+                                        Checkbox::new(SharedString::from(enabled.clone()))
+                                            .accessibility_label(format!(
+                                                "{} {}",
+                                                tr("启用"),
+                                                i + 1
+                                            ))
+                                            .checked(checked)
+                                            .disabled(i == count)
+                                            .on_click(cx.listener(
+                                                move |this, on: &bool, _, cx| {
+                                                    this.set(&enabled, json!(on), cx)
+                                                },
+                                            )),
+                                    ),
+                                )
+                        } else {
+                            e.child(self.check(&format!("{base}/enabled"), "启用", true, cx))
+                        }
+                    })
+                    .child(name)
+                    .child(value)
+                    .when(files, |el| {
+                        el.child(self.check(&format!("{base}/isFile"), "文件", false, cx))
+                    })
+                    .when(i < count || inline, |el| {
+                        let remove = Button::new(("remove-pair", i))
+                            .small()
+                            .ghost()
+                            .disabled(i == count)
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                let mut list = items(this.get(key)).to_vec();
+                                if i >= list.len() {
+                                    return;
+                                }
+                                list.remove(i);
+                                let prefix = format!("/{}/", key.trim_start_matches('/'));
+                                this.fields().retain(|field, _| !field.starts_with(&prefix));
+                                this.set(key, json!(list), cx);
+                                if inline {
+                                    let next = format!("{prefix}{i}/name");
+                                    this.field(&next, "名称", 1, w, cx);
+                                    if let Some(Field::Line(s)) = this.fields().get(&next) {
+                                        s.update(cx, |s, cx| s.focus(w, cx));
                                     }
-                                    let Some(from) = source.id.parse::<usize>().ok() else {
-                                        return;
-                                    };
-                                    let mut values = items(api.get(key)).to_vec();
-                                    if from == i || from >= values.len() || i >= values.len() {
-                                        return;
-                                    }
-                                    let value = values.remove(from);
-                                    values.insert(i, value);
-                                    api.fields()
-                                        .retain(|field, _| !field.starts_with("/entry/variables/"));
-                                    api.set(key, json!(values), cx);
-                                    cx.stop_propagation();
-                                },
-                            ))
-                        })
-                        .map(|e| {
-                            if inline || env {
-                                let enabled = format!("{base}/enabled");
-                                let checked = self.get(&enabled) != false;
-                                e.h(px(if env { 36. } else { 27. }))
-                                    .border_b_1()
-                                    .border_color(c.line)
-                                    .hover(move |s| s.bg(c.hover))
-                                    .when(!checked, |e| e.text_color(c.muted))
-                                    .child(
-                                        div().w(px(40.)).flex().justify_center().child(
-                                            Checkbox::new(SharedString::from(enabled.clone()))
-                                                .checked(checked)
-                                                .disabled(i == count)
-                                                .on_click(cx.listener(
-                                                    move |this, on: &bool, _, cx| {
-                                                        this.set(&enabled, json!(on), cx)
-                                                    },
-                                                )),
-                                        ),
-                                    )
-                            } else {
-                                e.child(self.check(&format!("{base}/enabled"), "启用", true, cx))
-                            }
-                        })
-                        .child(name)
-                        .child(value)
-                        .when(files, |el| {
-                            el.child(self.check(&format!("{base}/isFile"), "文件", false, cx))
-                        })
-                        .when(i < count || inline, |el| {
-                            let remove = Button::new(("remove-pair", i))
-                                .small()
-                                .ghost()
-                                .disabled(i == count)
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    let mut list = items(this.get(key)).to_vec();
-                                    if i >= list.len() {
-                                        return;
-                                    }
-                                    list.remove(i);
-                                    let prefix = format!("/{}/", key.trim_start_matches('/'));
-                                    this.fields().retain(|field, _| !field.starts_with(&prefix));
-                                    this.set(key, json!(list), cx);
-                                    if inline {
-                                        let next = format!("{prefix}{i}/name");
-                                        this.field(&next, "名称", 1, w, cx);
-                                        if let Some(Field::Line(s)) = this.fields().get(&next) {
-                                            s.update(cx, |s, cx| s.focus(w, cx));
-                                        }
-                                    }
-                                }));
-                            if inline || env {
-                                el.child(div().w(px(40.)).flex().justify_center().child(
-                                    remove.tooltip(tr("删除")).child(crate::glyph("\u{e872}")),
-                                ))
-                            } else {
-                                el.child(remove.label(tr("删除")))
-                            }
-                        }),
-                );
+                                }
+                            }));
+                        if inline || env {
+                            el.child(
+                                div().w(px(40.)).flex().justify_center().child(
+                                    remove
+                                        .size(px(26.))
+                                        .tooltip(tr("删除"))
+                                        .accessibility_label(format!("{} {}", tr("删除"), i + 1))
+                                        .child(crate::glyph("\u{e872}")),
+                                ),
+                            )
+                        } else {
+                            el.child(remove.label(tr("删除")))
+                        }
+                    }),
+            );
         }
         if inline || env {
             return table;

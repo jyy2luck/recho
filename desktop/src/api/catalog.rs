@@ -1,50 +1,55 @@
 use super::drag::{DragItem, DragRow};
 use super::*;
 use crate::glyph;
-use gpui_kit::component::WindowExt;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
+use gpui_kit::component::{WindowExt, tooltip::Tooltip};
+
+fn request_count(folders: &[Value], path: &str) -> usize {
+    folders
+        .iter()
+        .filter(|f| drag::inside(text(&f["id"]), path))
+        .map(|f| items(&f["requests"]).len())
+        .sum()
+}
 
 impl Api {
-    fn folder_buttons(&self, field: &'static str, c: Colors, cx: &Context<Self>) -> Div {
-        let current = text(self.get(field));
-        let moving = field == "parent";
-        let folder = moving && self.data()["kind"] == "folder";
+    fn folder_buttons(&self, cx: &Context<Self>) -> Div {
+        let current = text(self.get("parent"));
+        let folder = self.data()["kind"] == "folder";
         stack()
             .gap_0()
             .when(folder, |list| {
                 list.child(
-                    button("move-root", "集合根目录", cx, |api, _, cx| {
-                        api.set("parent", json!(""), cx)
-                    })
-                    .when(!current.is_empty(), |b| b.ghost()),
+                    crate::list_item("move-root")
+                        .selected(current.is_empty())
+                        .accessibility_label(tr("集合根目录"))
+                        .child(tr("集合根目录"))
+                        .on_click(cx.listener(|api, _, _, cx| api.set("parent", json!(""), cx))),
                 )
             })
             .children(
                 items(&self.catalog["folders"])
                     .iter()
                     .filter(|f| {
-                        !moving
-                            || drag::allowed(
-                                &self.catalog["folders"],
-                                text(&self.data()["kind"]),
-                                text(&self.data()["id"]),
-                                text(&f["id"]),
-                            )
+                        drag::allowed(
+                            &self.catalog["folders"],
+                            text(&self.data()["kind"]),
+                            text(&self.data()["id"]),
+                            text(&f["id"]),
+                        )
                     })
                     .enumerate()
                     .map(|(index, f)| {
                         let path = text(&f["id"]).to_owned();
-                        Button::new(("pick-folder", index))
-                            .small()
-                            .ghost()
-                            .h(px(26.))
-                            .w_full()
-                            .when(current == path, |el| el.bg(c.selected))
+                        let tip = path.clone();
+                        crate::list_item(("pick-folder", index))
+                            .selected(current == path)
                             .accessibility_label(path.clone())
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                             .child(div().w_full().truncate().child(path.clone()))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.set(field, json!(path), cx)),
-                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set("parent", json!(path), cx)
+                            }))
                     }),
             )
     }
@@ -99,10 +104,7 @@ impl Api {
                                     .ghost()
                                     .tooltip(tr("导入集合"))
                                     .child(glyph("\u{e890}"))
-                                    .on_click(cx.listener(|v, _, _, cx| {
-                                        v.show("导入集合", json!({}));
-                                        cx.notify()
-                                    })),
+                                    .on_click(cx.listener(|v, _, w, cx| v.import_dialog(w, cx))),
                             )
                             .child(
                                 Button::new("collection-menu")
@@ -309,13 +311,19 @@ impl Api {
                         sheet.title == "编辑环境" && sheet.value["entry"]["id"] == id
                     });
                     let global = id == "global";
+                    let name = if global {
+                        tr("全局")
+                    } else {
+                        text(&env["name"])
+                    };
                     let node = env.clone();
                     let view = cx.weak_entity();
                     list = list.child(
                         row().id(("env-row",index)).pr(px(6.)).gap(px(3.))
                           .when(open,|el|el.bg(c.selected))
                           .child(crate::list_item(("env",index)).flex_1().selected(open)
-                            .child(row().gap(px(6.)).child(glyph(if global{"\u{e80b}"}else{"\u{e1db}"})).child(div().truncate().child(text(&env["name"]).to_owned())))
+                            .accessibility_label(name.to_owned())
+                            .child(row().gap(px(6.)).child(glyph(if global{"\u{e80b}"}else{"\u{e1db}"})).child(div().truncate().child(name.to_owned())))
                             .draggable("environment",env,"",c,cx)
                             .on_click(cx.listener({let id=id.clone();move|this,_,_,cx|{
                                 this.command(json!({"type":"catalog_detail","kind":"environments","id":id}),Pending::Detail("编辑环境"));cx.notify();
@@ -368,11 +376,7 @@ impl Api {
             let q = q.trim();
             let hidden = q.is_empty() && self.collapsed.contains(path);
             let folders = items(&self.catalog["folders"]);
-            let count = folders
-                .iter()
-                .filter(|f| drag::inside(text(&f["id"]), path))
-                .map(|f| items(&f["requests"]).len())
-                .sum::<usize>();
+            let count = request_count(folders, path);
             let expandable = count > 0 || folders.iter().any(|f| f["parent"] == path);
             let id = path.to_owned();
             let node = folder.clone();
@@ -380,15 +384,15 @@ impl Api {
             let shortcut_node = node.clone();
             let menu_node = node.clone();
             let menu_view = view.clone();
+            let selected = self
+                .sheet
+                .as_ref()
+                .is_some_and(|s| s.title == "集合设置" && s.value["entry"]["id"] == path);
+            let tip = path.to_owned();
             return row()
                 .w_full()
                 .id(("collection-row", index))
-                .when(
-                    self.sheet
-                        .as_ref()
-                        .is_some_and(|s| s.title == "集合设置" && s.value["entry"]["id"] == path),
-                    |el| el.bg(c.selected).rounded(px(6.)),
-                )
+                .when(selected, |el| el.bg(c.selected).rounded(px(6.)))
                 .group("folder-row")
                 .gap_0()
                 .pl(px(16. * depth as f32))
@@ -416,33 +420,31 @@ impl Api {
                         })),
                 )
                 .child(
-                    div()
-                        .id(("folder", index))
+                    crate::list_item(("folder", index))
                         .flex_1()
                         .min_w_0()
-                        .h(px(26.))
-                        .flex()
-                        .items_center()
                         .px(px(6.))
-                        .gap(px(6.))
-                        .cursor_pointer()
-                        .focusable()
-                        .rounded(px(6.))
-                        .border_1()
+                        .selected(selected)
+                        .accessibility_label(path.to_owned())
+                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .border_2()
                         .border_color(transparent_black())
-                        .hover(move |s| s.bg(c.hover))
                         .focus_visible(move |s| s.border_color(c.focus))
                         .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(text(&folder["name"]).to_owned()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(c.muted)
-                                .child(format!("({count})")),
+                            row()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(text(&folder["name"]).to_owned()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(c.muted)
+                                        .child(format!("({count})")),
+                                ),
                         )
                         .draggable("folder", folder, text(&folder["parent"]), c, cx)
                         .on_key_down(cx.listener(move |this, e, w, cx| {
@@ -459,7 +461,7 @@ impl Api {
                 )
                 .child(
                     div()
-                        .invisible()
+                        .when(!selected, |el| el.invisible())
                         .group_hover("folder-row", |s| s.visible())
                         .child(
                             Button::new(("folder-more", index))
@@ -512,6 +514,7 @@ impl Api {
             .or_else(|| request["url"].as_str().filter(|s| !s.is_empty()))
             .unwrap_or(tr("未命名"))
             .to_owned();
+        let tip = title.clone();
         row()
             .w_full()
             .id(SharedString::from(format!("request-row-{id}")))
@@ -523,34 +526,30 @@ impl Api {
             .border_color(c.line)
             .pl(px(41. + 16. * depth as f32))
             .child(
-                div()
-                    .id(SharedString::from(format!("open-{id}")))
+                crate::list_item(SharedString::from(format!("open-{id}")))
                     .flex_1()
-                    .cursor_pointer()
-                    .focusable()
-                    .truncate()
-                    .h(px(26.))
-                    .line_height(px(26.))
-                    .rounded(px(6.))
+                    .min_w_0()
+                    .selected(selected)
+                    .accessibility_label(format!("{label} {title}"))
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .px(px(6.))
-                    .gap(px(6.))
-                    .border_1()
+                    .border_2()
                     .border_color(transparent_black())
-                    .hover(move |s| s.bg(c.hover))
                     .focus_visible(move |s| s.border_color(c.focus))
-                    .flex()
-                    .items_center()
                     .child(
-                        div()
-                            .flex_none()
-                            .w(px(52.))
-                            .truncate()
-                            .font_family(CODE)
-                            .text_size(px(12.))
-                            .text_color(c.muted)
-                            .child(label.to_owned()),
+                        row()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(52.))
+                                    .truncate()
+                                    .font_family(CODE)
+                                    .text_color(c.muted)
+                                    .child(label.to_owned()),
+                            )
+                            .child(div().min_w_0().truncate().child(title)),
                     )
-                    .child(div().min_w_0().truncate().child(title))
                     .draggable("request", &request, path, c, cx)
                     .on_click(cx.listener({
                         let id = id.clone();
@@ -597,7 +596,7 @@ impl Api {
             })
             .into_any_element()
     }
-    pub(super) fn save(&mut self, copy: bool) {
+    pub(super) fn save(&mut self, copy: bool, w: &mut Window, cx: &mut Context<Self>) {
         let active = self.current();
         let d = &active.draft;
         if d["kind"] == "protobuf" {
@@ -608,10 +607,7 @@ impl Api {
                 Pending::Saved(active.version),
             );
         } else {
-            self.show(
-                "保存请求",
-                json!({"name":d["name"],"folder":self.folder,"new_copy":copy}),
-            );
+            self.save_dialog(copy, w, cx);
         }
     }
 
@@ -755,7 +751,7 @@ impl Api {
                                 let id = v.get("/entry/id");
                                 if create {
                                     v.collection(
-                                        json!({"type":"create_request","id":id,"kind":key}),
+                                        json!({"type":"create_request","id":id,"kind":key,"name":tr("未命名")}),
                                         Pending::Open,
                                     );
                                 } else {
@@ -859,7 +855,7 @@ impl Api {
                         div()
                             .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(text(self.get("/entry/name")).to_owned()),
+                            .child(tr("全局")),
                     );
                 } else {
                     top = top.child(self.field("/entry/name", "环境名称", 1, window, cx));
@@ -877,13 +873,13 @@ impl Api {
                             for title in [if active{"取消激活"}else{"激活"},"复制","导出","删除"] {
                                 if global && matches!(title,"激活"|"取消激活"|"删除"){continue;}
                                 let view=view.clone();
-                                m=m.item(crate::menu_item(tr(title),!saved&&!matches!(title,"激活"|"取消激活"),None).on_click(move|_,_,cx|{
+                                m=m.item(crate::menu_item(tr(title),!saved&&!matches!(title,"激活"|"取消激活"),None).on_click(move|_,w,cx|{
                                     let _=view.update(cx,|v,cx|{
                                         let id=v.get("/entry/id").clone();
                                         match title {
                                             "复制"=>v.collection(json!({"type":"copy_environment","id":id}),Pending::Refresh),
                                             "导出"=>v.collection(json!({"type":"export_environment","id":id}),Pending::Ack),
-                                            "删除"=>v.confirm_delete("remove_environment",id),
+                                            "删除"=>v.confirm_delete("remove_environment",v.get("entry"),w,cx),
                                             _=>v.set("/entry/active",json!(!active),cx),
                                         }
                                         cx.notify();
@@ -952,7 +948,7 @@ impl Api {
             }
             "集合设置" => return self.folder_editor(c, window, cx),
             "移动" => {
-                body = body.child(self.folder_buttons("parent", c, cx));
+                body = body.child(self.folder_buttons(cx));
                 bar = bar.child(
                     action("移动", cx, |this| {
                         let source = this.data().clone();
@@ -963,43 +959,6 @@ impl Api {
                             None,
                             false,
                         );
-                    })
-                    .primary(),
-                );
-            }
-            "确认操作" => {
-                body = body.child(tr("此操作无法撤销。"));
-                bar = bar.child(
-                    action("确定", cx, |this| {
-                        this.collection(this.data().clone(), Pending::Refresh)
-                    })
-                    .danger(),
-                );
-            }
-            "保存请求" => {
-                body = body
-                    .child(self.labeled("name", "名称", window, cx))
-                    .child(tr("选择集合"))
-                    .child(self.folder_buttons("folder", c, cx));
-                if items(&self.catalog["folders"]).is_empty() {
-                    body = body.child(tr("请先新建集合"));
-                }
-                bar=bar.child(action("保存",cx,|this|{
-                    this.workspace(json!({"type":"save_api","draft":this.current().draft,"name":this.data()["name"],"folder":this.data()["folder"],"new_copy":this.data()["new_copy"]}),Pending::Saved(this.current().version));
-                }).primary());
-            }
-            "导入集合" => {
-                body = body
-                    .child(action("选择文件", cx, |this| {
-                        this.collection(json!({"type":"import"}), Pending::Refresh)
-                    }))
-                    .child(self.field("source", "粘贴集合内容", 14, window, cx));
-                bar = bar.child(
-                    action("导入", cx, |this| {
-                        this.collection(
-                            json!({"type":"import","text":this.data()["source"]}),
-                            Pending::Refresh,
-                        )
                     })
                     .primary(),
                 );
@@ -1026,58 +985,9 @@ impl Api {
                     }else{this.workspace(cmd,Pending::Import);}
                 }).primary());
             }
-            "清除请求内容" => {
-                body = body.child(tr("清除 URL、参数、请求头、请求体和授权？"));
-                bar = bar.child(
-                    button("clear-request", "清除", cx, |this, _, cx| {
-                        this.dismiss();
-                        let blank = this.client.draft(text(&this.current().draft["kind"]));
-                        let d = &mut this.edit().draft;
-                        for key in [
-                            "method",
-                            "url",
-                            "headers",
-                            "bodyMode",
-                            "body",
-                            "bodyFile",
-                            "bodyFields",
-                            "bodyMIME",
-                            "authorizationType",
-                            "authorizationUser",
-                            "authorizationSecret",
-                        ] {
-                            d[key] = blank[key].clone();
-                        }
-                        d["queryFields"] = json!([]);
-                        d["headerFields"] = json!([]);
-                        d["bodyIncomplete"] = json!(false);
-                        this.edit().fields.clear();
-                        this.changed(cx);
-                    })
-                    .danger(),
-                );
-            }
             "关闭请求" => {
                 body = body.child(tr("放弃未保存的修改？"));
                 bar = bar.child(action("放弃修改", cx, Self::close));
-            }
-            "请求变量" => {
-                for (key, label) in [
-                    ("resolved", "已解析"),
-                    ("dynamic", "动态变量"),
-                    ("missing", "缺失变量"),
-                    ("unknown", "未知变量"),
-                    ("temporary", "临时变量"),
-                    ("builtins", "内置变量"),
-                ] {
-                    body = body.child(div().font_weight(FontWeight::SEMIBOLD).child(tr(label)));
-                    for item in items(&self.data()[key]) {
-                        let name = text(item);
-                        let source = text(&self.data()["sources"][name]);
-                        body =
-                            body.child(div().font_family(CODE).child(format!("{name}   {source}")));
-                    }
-                }
             }
             "预览 Markdown" => {
                 body = body.child(
@@ -1103,18 +1013,18 @@ impl Api {
                 let default=match field.as_str(){
                     "pythonScript"=>text(&self.client.draft("http")["pythonScript"]).to_owned(),
                     "beforeScript"=>"console.log(request.method, request.url);\n// request.headers['x-example'] = 'Recho';\n".into(),
-                    _=>"test('响应成功', () => assert(response.status >= 200 && response.status < 300));\n".into(),
+                    _=>format!("test('{}', () => assert(response.status >= 200 && response.status < 300));\n", tr("响应成功")),
                 };
                 let minimal = match field.as_str() {
                     "pythonScript" => {
-                        "def onRequest(context, request):\n    return request\n\ndef onResponse(context, response):\n    return response\n"
+                        "def onRequest(context, request):\n    return request\n\ndef onResponse(context, response):\n    return response\n".into()
                     }
-                    "beforeScript" => "// 在发送请求前执行。\n",
-                    _ => "// 在接收响应后执行。\n",
+                    "beforeScript" => format!("// {}\n", tr("在发送请求前执行。")),
+                    _ => format!("// {}\n", tr("在接收响应后执行。")),
                 };
                 let mut choices = vec![
                     (tr("默认模板").to_owned(), default),
-                    (tr("极简模板").to_owned(), minimal.to_owned()),
+                    (tr("极简模板").to_owned(), minimal),
                 ];
                 if let Some(rules) = &self.rules {
                     for entry in items(&rules.read(cx).templates()["entries"]) {
@@ -1209,43 +1119,6 @@ impl Api {
                         this.changed(cx);
                     }).disabled(!self.data()["preview"]["fields"].is_object()).primary());
             }
-            "生成代码" => {
-                body=body.children(items(self.data().get("formats").unwrap_or(&Value::Null)).iter().enumerate().map(|(index,format)|{
-                    let code=format[0].clone();
-                    row().child(Button::new(("format",index)).small().ghost().label(text(&format[1]).to_owned()).on_click(cx.listener(move|this,_,_,_|{
-                        this.workspace(json!({"type":"request_code","draft":this.current().draft,"format":code}),Pending::Code);
-                    })))
-                }));
-            }
-            "复制模板" => {
-                body = body.child(format!(
-                    "{}  {}",
-                    tr("缺失变量"),
-                    items(&self.data()["missing"])
-                        .iter()
-                        .map(text)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-                bar = bar.child(
-                    button("copy-template", "复制模板", cx, |this, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            text(&this.data()["command"]).to_owned(),
-                        ));
-                        this.dismiss();
-                    })
-                    .primary(),
-                );
-            }
-            "代码预览" => {
-                bar=bar.child(action("复制",cx,|this|this.workspace(json!({"type":"copy_request_code","generation":this.data()["generation"]}),Pending::Ack)))
-                    .child(action("保存",cx,|this|this.workspace(json!({"type":"save_request_code","generation":this.data()["generation"]}),Pending::Ack)));
-                body = body.child(
-                    div()
-                        .font_family(CODE)
-                        .child(text(&self.data()["text"]).to_owned()),
-                );
-            }
             "Cookie" => {
                 body = body.child(text(&self.data()["origin"]).to_owned());
                 let cookies = items(&self.data()["cookies"]);
@@ -1321,7 +1194,55 @@ impl Api {
                     .child(body),
             )
     }
-    pub(super) fn confirm_delete(&mut self, action: &str, id: Value) {
-        self.show("确认操作", json!({"type":action,"id":id}));
+    pub(super) fn confirm_delete(
+        &self,
+        action: &'static str,
+        node: &Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = text(&node["id"]);
+        let label = if action == "clear_folder" {
+            "清空"
+        } else {
+            "删除"
+        };
+        let message = match action {
+            "clear_folder" => tr("将删除「{0}」中的 {1} 个请求和所有子文件夹。")
+                .replace(
+                    "{1}",
+                    &request_count(items(&self.catalog["folders"]), id).to_string(),
+                )
+                .replace("{0}", id),
+            "remove_folder" => tr("删除「{0}」及其中的子文件夹和已保存 API？").replace("{0}", id),
+            _ => tr("删除「{0}」？").replace(
+                "{0}",
+                node["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(id),
+            ),
+        };
+        let view = cx.weak_entity();
+        let command = json!({"type":action,"id":id});
+        crate::settings::confirm(label, message, label, true, w, cx, move |_, cx| {
+            let _ = view.update(cx, |v, _| v.collection(command.clone(), Pending::Refresh));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{items, request_count};
+    use serde_json::json;
+
+    #[test]
+    fn clearing_a_collection_counts_descendants_but_not_similar_names() {
+        let folders = json!([
+            {"id":"api","requests":[{}]},
+            {"id":"api/child","requests":[{},{}]},
+            {"id":"api-extra","requests":[{}]},
+        ]);
+        assert_eq!(request_count(items(&folders), "api"), 3);
     }
 }

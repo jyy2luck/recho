@@ -64,6 +64,7 @@ pub(crate) fn btn(s: &'static str) -> Button {
 fn copy(id: impl Into<ElementId>, value: String) -> Button {
     Button::new(id)
         .small()
+        .h(px(26.))
         .label(tr("复制"))
         .disabled(value.is_empty())
         .on_click(move |_, _, cx| {
@@ -230,16 +231,29 @@ impl RenderOnce for Choice {
                 )
             })
         });
-        Select::new(&state)
-            .id(self.id)
-            .small()
-            .disabled(self.disabled)
-            .accessibility_label(tr(self.id))
-            .placeholder(tr("未选择"))
-            .map(|select| match self.width {
-                Some(width) => select.h(px(30.)).w(px(width)),
-                None => select.w_full().h(px(26.)),
+        // Kit measures the outer Select for its popup and accessibility bounds.
+        let label = match self.id {
+            "light_theme" => "浅色主题",
+            "dark_theme" => "深色主题",
+            id => id,
+        };
+        let height = px(if self.width.is_some() { 30. } else { 26. });
+        div()
+            .min_w_0()
+            .h(height)
+            .map(|el| match self.width {
+                Some(width) => el.flex_none().w(px(width)),
+                None => el.w_full(),
             })
+            .child(
+                Select::new(&state)
+                    .id(self.id)
+                    .small()
+                    .size_full()
+                    .disabled(self.disabled)
+                    .accessibility_label(tr(label))
+                    .placeholder(tr("未选择")),
+            )
     }
 }
 
@@ -414,7 +428,11 @@ impl Settings {
                         (
                             "修改端口号",
                             s.port_view(c, cx).when(!s.error.is_empty(), |el| {
-                                el.child(div().text_color(c.bad).child(s.error.clone()))
+                                el.child(
+                                    div()
+                                        .text_color(c.bad)
+                                        .child(tr_message(&s.error).to_owned()),
+                                )
                             }),
                         )
                     }
@@ -493,6 +511,7 @@ impl Settings {
     }
     fn set_port(&self, port: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.port.update(cx, |input, cx| {
+            input.set_placeholder(tr("端口号"), window, cx);
             input.set_value(port.to_string(), window, cx);
             input.focus(window, cx);
             input.select_all(window, cx);
@@ -792,9 +811,14 @@ impl Settings {
                 row()
                     .child(tr("端口号"))
                     .child(
-                        div()
-                            .w(px(120.))
-                            .child(Input::new(&self.port).bg(c.surface).disabled(pending)),
+                        div().w(px(120.)).child(
+                            Input::new(&self.port)
+                                .small()
+                                .h(px(26.))
+                                .aria_label(tr("端口号"))
+                                .bg(c.surface)
+                                .disabled(pending),
+                        ),
                     )
                     .child(
                         btn("换一个可用端口")
@@ -904,9 +928,13 @@ impl Settings {
         options: &[(&str, &'static str)],
         cx: &Context<Self>,
     ) -> Div {
-        row()
-            .when(key == "language", |el| el.child(glyph("\u{e894}")))
-            .when(key != "language", |el| el.child(tr(title)))
+        stack()
+            .gap(px(4.))
+            .child(
+                row()
+                    .when(key == "language", |el| el.child(glyph("\u{e894}")))
+                    .child(tr(title)),
+            )
             .child(choice(
                 title,
                 string(&self.theme[key]),
@@ -914,7 +942,7 @@ impl Settings {
                     .iter()
                     .map(|(id, text)| (id.to_string(), tr(text).into()))
                     .collect(),
-                if key == "request_layout" { 90. } else { 125. },
+                if key == "update_source" { 164. } else { 136. },
                 self.theme.is_null()
                     || (key == "update_source" && (self.isolated || self.update_busy())),
                 cx,
@@ -923,6 +951,7 @@ impl Settings {
     }
     fn storage_view(&self, c: Colors, cx: &Context<Self>) -> Div {
         let mut content = stack();
+        let control_width = if ENGLISH.get() { 136. } else { 108. };
         for (key, title, help, numbers, suffix) in [
             (
                 "live_capture_limit",
@@ -954,7 +983,7 @@ impl Settings {
                         if *n == 0 {
                             tr("永久保留").into()
                         } else {
-                            format!("{n}{suffix}")
+                            format!("{n}{}", tr(suffix))
                         },
                     )
                 })
@@ -963,7 +992,7 @@ impl Settings {
                 title,
                 &self.status[key].to_string(),
                 options,
-                108.,
+                control_width,
                 self.status[key].is_null(),
                 cx,
                 move |this, value, window, cx| {
@@ -981,7 +1010,7 @@ impl Settings {
                             let client = this.client.clone();
                             confirm(
                                 "缩短历史保留时间",
-                                format!("超过 {n} 天的历史记录将被删除。"),
+                                tr("超过 {0} 天的历史记录将被删除。").replace("{0}", value),
                                 "保存",
                                 true,
                                 window,
@@ -1031,7 +1060,8 @@ impl Settings {
                 )
                 .child(
                     btn("释放空闲空间")
-                        .w(px(108.))
+                        .w(px(control_width))
+                        .h(px(30.))
                         .disabled(self.releasing || self.storage.is_none())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.releasing = true;
@@ -1232,7 +1262,11 @@ impl Settings {
                 ),
                 _ => tr("正在下载更新…").into(),
             },
-            "error" => format!("{} · {}", tr("更新失败"), string(&self.update["message"])),
+            "error" => format!(
+                "{} · {}",
+                tr("更新失败"),
+                tr_message(string(&self.update["message"]))
+            ),
             _ => String::new(),
         };
         let notes = string(&self.update["notes"]);
@@ -1339,7 +1373,7 @@ impl Render for Settings {
                             .child(if self.error.is_empty() {
                                 self.notice.clone()
                             } else {
-                                self.error.clone()
+                                tr_message(&self.error).to_owned()
                             }),
                     )
                 },
@@ -1359,6 +1393,18 @@ mod tests {
         assert_eq!(zh.value(), en.value());
         assert_ne!(zh.title(), en.title());
         assert!(zh != en);
+    }
+    #[test]
+    fn english_settings_localize_units_and_confirmation_without_changing_names() {
+        use crate::tr_language;
+        assert_eq!(format!("7{}", tr_language(" 天", true)), "7 days");
+        assert_eq!(tr_language(" 天", false), " 天");
+        let confirmation = tr_language("超过 {0} 天的历史记录将被删除。", true);
+        assert_eq!(
+            confirmation.replace("{0}", "3"),
+            "History older than 3 days will be deleted."
+        );
+        assert_eq!(tr_language("我的工作区 QA", true), "我的工作区 QA");
     }
     #[test]
     fn setup_only_appears_when_new_capture_starts() {

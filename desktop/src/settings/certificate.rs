@@ -292,10 +292,14 @@ impl Settings {
         };
         body.when(state.pending.is_some(), |el| el.child(hint("正在处理…", c)))
             .when(!state.error.is_empty(), |el| {
-                el.child(div().text_color(c.bad).child(state.error.clone()))
+                el.child(
+                    div()
+                        .text_color(c.bad)
+                        .child(tr_message(&state.error).to_owned()),
+                )
             })
             .when(!state.notice.is_empty(), |el| {
-                el.child(state.notice.clone())
+                el.child(tr_message(&state.notice).to_owned())
             })
     }
 }

@@ -383,7 +383,7 @@ impl Api {
                         }
                         "固定标签" if kind=="folder"=>self.command(json!({"type":"catalog_detail","kind":"collections","id":id}),Pending::Detail("集合设置")),
                         "固定标签"=>self.collection(json!({"type":"open","id":id}),Pending::Open),
-                        "新建 HTTP"|"新建 WebSocket"=>self.collection(json!({"type":"create_request","id":id,"kind":if label=="新建 HTTP"{"http"}else{"websocket"}}),Pending::Open),
+                        "新建 HTTP"|"新建 WebSocket"=>self.collection(json!({"type":"create_request","id":id,"kind":if label=="新建 HTTP"{"http"}else{"websocket"},"name":tr("未命名")}),Pending::Open),
                         "新建文件夹"=>self.edit_name("新建文件夹","",json!({"type":"create_folder","parent":id}),w,cx),
                         "从 cURL 导入…"|"从原始报文导入…"=>self.show("导入请求",json!({"folder":id,"format":if label.contains("cURL"){"curl"}else{"raw"}})),
                         "复制新建"=>self.collection(json!({"type":"duplicate_folder","id":id}),Pending::FolderCreated),
@@ -400,10 +400,10 @@ impl Api {
                         "移动到…"=>self.show("移动",json!({"kind":kind,"id":id,"parent":parent})),
                         "复制请求"=>self.collection(json!({"type":"open","id":id}),Pending::CopyDraft),
                         "复制 cURL"=>self.collection(json!({"type":"copy_curl","id":id}),Pending::CopyTemplate),
-                        "清空"=>self.confirm_delete("clear_folder",json!(id)),
-                        "删除" if kind=="environment"=>self.confirm_delete("remove_environment",json!(id)),
-                        "删除"=>self.confirm_delete("remove_folder",json!(id)),
-                        "删除 API"=>self.confirm_delete("remove_request",json!(id)),
+                        "清空"=>self.confirm_delete("clear_folder",node,w,cx),
+                        "删除" if kind=="environment"=>self.confirm_delete("remove_environment",node,w,cx),
+                        "删除"=>self.confirm_delete("remove_folder",node,w,cx),
+                        "删除 API"=>self.confirm_delete("remove_request",node,w,cx),
                         _=>{}
                     }
     }
@@ -509,8 +509,12 @@ impl Api {
                 PopupMenuItem::element(move |_, _| {
                     let parent = parent.clone();
                     let actions = actions.clone();
+                    let tip = url.clone();
                     row()
                         .id(("history-entry", seq as usize))
+                        .tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                        })
                         .h(px(28.))
                         .flex_1()
                         .child(

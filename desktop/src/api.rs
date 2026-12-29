@@ -17,6 +17,7 @@ use std::{
 };
 
 mod catalog;
+mod dialogs;
 mod drag;
 mod editor;
 mod fields;
@@ -31,6 +32,57 @@ fn text(v: &Value) -> &str {
 }
 fn items(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn error_message(message: &str) -> String {
+    if !crate::ENGLISH.get() {
+        return message.to_owned();
+    }
+    // Postman prefixes a failed request with its original name.
+    let named = message
+        .strip_prefix('「')
+        .and_then(|s| s.rsplit_once("」："));
+    let detail = named.map_or(message, |(_, msg)| msg);
+    let mut translated = crate::tr_message(detail).to_owned();
+    for template in [
+        "同名 Protobuf 规范内容不同：{0}",
+        "工作区字段 {0} 无效",
+        "导入 JSON 无效：{0}",
+        "导入 YAML 无效：{0}",
+        "集合缺少 {0} 列表",
+        "当前无法导入 Postman 授权类型 {0}",
+        "当前无法导入 Postman 正文类型 {0}",
+        "请求 JSON 无效：{0}",
+        "请求消息 JSON 无效：{0}",
+        "当前编辑器不支持请求类型 {0}",
+        "请求字段 {0} 必须为文本",
+        "JSON 无效：{0}",
+        "{0} 由 WebSocket 握手管理",
+        "代理拒绝连接（{0}）",
+        "读取正文文件失败：{0}",
+        "无法解析请求变量 {0}，请检查环境变量或内置动态变量名称",
+        "请求正文 JSON 无效：{0}",
+        "请求正文 XML 无效：{0}",
+        "缺少 {0} 的参数",
+        "暂不支持 cURL 参数 {0}",
+    ] {
+        let (prefix, suffix) = template.split_once("{0}").unwrap();
+        if let Some(value) = detail
+            .strip_prefix(prefix)
+            .and_then(|v| v.strip_suffix(suffix))
+        {
+            translated = tr(template).replace("{0}", value);
+            break;
+        }
+    }
+    if translated == detail {
+        return message.to_owned();
+    }
+    if let Some((name, _)) = named {
+        format!("“{name}”: {translated}")
+    } else {
+        translated
+    }
 }
 
 const TYPES: [(&str, &str); 5] = [
@@ -143,7 +195,17 @@ enum Pending {
     CopyDraft,
     CopyTemplate,
     CodeFormats,
-    Code,
+    NewDestination(WeakEntity<dialogs::Save>),
+    ImportDialog(
+        gpui_kit::component::dialog::DialogId,
+        WeakEntity<dialogs::Import>,
+    ),
+    SaveDialog(
+        u64,
+        gpui_kit::component::dialog::DialogId,
+        WeakEntity<dialogs::Save>,
+    ),
+    Code(WeakEntity<dialogs::Code>),
     Cookies,
     Schema,
     Start,
@@ -177,11 +239,11 @@ pub(crate) struct Api {
 
 impl EventEmitter<Navigate> for Api {}
 impl Api {
-    pub fn save_active(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn save_active(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.catalog_tab() {
             self.save_entry(tab.kind);
         } else if self.sheet.is_none() && !self.requests.is_empty() {
-            self.save(false);
+            self.save(false, w, cx);
             cx.notify();
         }
     }
@@ -287,6 +349,7 @@ impl Api {
             }
             kind if TYPES.iter().any(|(id, _)| *id == kind) => {
                 let mut draft = self.client.draft(kind);
+                draft["name"] = json!(tr("未命名"));
                 draft["unsavedChanges"] = json!(true);
                 draft["authorizationType"] = json!("无");
                 draft["useCookies"] = json!(true);
@@ -600,7 +663,7 @@ impl Api {
         }
     }
 
-    fn reply(&mut self, msg: &Value, cx: &mut Context<Self>) {
+    fn reply(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
         let kind = text(&msg["type"]);
         if kind == "composer_changed" {
             if msg["draft"].is_object() {
@@ -658,7 +721,20 @@ impl Api {
             return;
         };
         let i = self.index(&id);
-        if let Some(err) = msg["error"].as_str() {
+        if let Pending::SaveDialog(_, dialog, view) = &op {
+            use gpui_kit::component::WindowExt;
+            if msg["error"].is_string() {
+                let _ = view.update(cx, |v, cx| v.received(msg, false, cx));
+                return;
+            }
+            w.close_dialog_by_id(*dialog, cx);
+        }
+        if let Some(err) = msg["error"].as_str()
+            && !matches!(
+                op,
+                Pending::Code(_) | Pending::NewDestination(_) | Pending::ImportDialog(..)
+            )
+        {
             if matches!(op, Pending::Moved(_)) {
                 // Preserve the editor and refresh the source tree before the user retries.
                 self.list();
@@ -734,7 +810,9 @@ impl Api {
                     self.remove(i);
                 }
             }
-            Pending::Saved(version) | Pending::SaveSpec(version) => {
+            Pending::Saved(version)
+            | Pending::SaveDialog(version, _, _)
+            | Pending::SaveSpec(version) => {
                 if data["draft"]["collectionEntryID"].is_string() {
                     self.recent_api = data["draft"]["collectionEntryID"].clone();
                 }
@@ -886,7 +964,7 @@ impl Api {
                     sheet.value["preview"] = data.clone();
                 }
             }
-            Pending::Variables => self.show("请求变量", data.clone()),
+            Pending::Variables => self.variables_dialog(data, w, cx),
             Pending::CopyDraft => {
                 cx.write_to_clipboard(ClipboardItem::new_string(pretty(&data["request"])));
                 self.status(tr("已复制"), false);
@@ -898,7 +976,23 @@ impl Api {
                     ));
                     self.status(tr("已复制"), false);
                 } else {
-                    self.show("复制模板", data.clone());
+                    let command = text(&data["command"]).to_owned();
+                    let names = items(&data["missing"])
+                        .iter()
+                        .map(text)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    crate::settings::confirm(
+                        "复制模板",
+                        format!("{}  {names}", tr("缺失变量")),
+                        "复制模板",
+                        false,
+                        w,
+                        cx,
+                        move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                        },
+                    );
                 }
             }
             Pending::Copy => {
@@ -907,13 +1001,35 @@ impl Api {
                     self.status(tr("已复制"), false);
                 }
             }
-            Pending::CodeFormats => self.show("生成代码", json!({"formats":data})),
-            Pending::Code => self.show("代码预览", data.clone()),
+            Pending::ImportDialog(dialog, view) => {
+                use gpui_kit::component::WindowExt;
+                if !data.is_null() {
+                    w.close_dialog_by_id(dialog, cx);
+                    self.reload();
+                    self.status(tr("已导入"), false);
+                } else {
+                    let _ = view.update(cx, |v, cx| v.failed(text(&msg["error"]), cx));
+                }
+            }
+            Pending::NewDestination(view) => {
+                let _ = view.update(cx, |v, cx| v.received(msg, true, cx));
+                if data["id"].is_string() {
+                    self.list();
+                }
+            }
+            Pending::Code(preview) => {
+                let _ = preview.update(cx, |v, cx| v.receive(msg, w, cx));
+            }
+            Pending::CodeFormats => {
+                if i == Some(self.active) {
+                    self.code_dialog(data, w, cx);
+                }
+            }
             Pending::Cookies => self.show("Cookie", data.clone()),
             Pending::Schema => {
                 if let Some(i) = i {
                     self.requests[i].schema = data.clone();
-                    self.status("服务定义已加载", false);
+                    self.status(tr("服务定义已加载"), false);
                 }
             }
             Pending::Start => {
@@ -968,6 +1084,12 @@ impl Api {
     }
 
     pub fn receive(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(text(&msg["type"]), "preferences" | "theme") {
+            self.catalog_search.update(cx, |s, cx| {
+                s.set_placeholder(tr("搜索集合、文件夹和请求"), w, cx)
+            });
+            return;
+        }
         if let Some(seq) = msg["request"].as_u64()
             && let Some(proto) = self.proto.as_ref().and_then(WeakEntity::upgrade)
             && proto.read(cx).pending == Some(seq)
@@ -980,14 +1102,33 @@ impl Api {
                 self.pending.contains_key(&n) || self.requests.iter().any(|r| r.sending == Some(n))
             })
         {
-            self.reply(msg, cx);
+            self.reply(msg, w, cx);
             cx.notify();
         }
     }
 }
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Client, Duration, Value, items, json};
+    #[test]
+    fn api_errors_translate_only_known_messages_and_keep_arguments() {
+        let old = crate::ENGLISH.replace(true);
+        let invalid = super::error_message(
+            "不支持的集合格式。请选择 Recho、Postman、Insomnia、Swagger / OpenAPI 或 HAR 文件。",
+        );
+        let named = super::error_message("「我的请求」：当前无法导入 Postman 正文类型 示例");
+        let raw = super::error_message("请求正文 JSON 无效：第 3 行 {0}");
+        let unknown = super::error_message("用户输入：请求头名称无效");
+        crate::ENGLISH.set(false);
+        let chinese = super::error_message("请求正文 JSON 无效：第 3 行 {0}");
+        crate::ENGLISH.set(old);
+        assert!(invalid.starts_with("Unsupported collection format."));
+        assert_eq!(named, "“我的请求”: Unsupported Postman body type: 示例");
+        assert_eq!(raw, "Invalid JSON request body: 第 3 行 {0}");
+        assert_eq!(unknown, "用户输入：请求头名称无效");
+        assert_eq!(chinese, "请求正文 JSON 无效：第 3 行 {0}");
+    }
+
     #[tokio::test]
     async fn curl_collection_and_draft_round_trip() {
         let directory = tempfile::tempdir().unwrap();
@@ -1032,6 +1173,13 @@ mod tests {
             .iter()
             .find(|f| f["name"] == "示例集合")
             .unwrap();
+        let created = command(
+            &mut events,
+            "collection",
+            json!({"type":"create_request","id":folder["id"],"kind":"http","name":"Untitled"}),
+        )
+        .await;
+        assert_eq!(created["request"]["name"], "Untitled");
         let saved=command(&mut events,"record_workspace",json!({"type":"save_api","draft":d,"name":"测试接口","folder":folder["id"],"new_copy":false})).await;
         let id = &saved["draft"]["collectionEntryID"];
         assert!(id.is_string(), "{saved}");

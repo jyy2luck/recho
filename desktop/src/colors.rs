@@ -97,7 +97,7 @@ fn readable(color: Hsla, bg: Hsla) -> Hsla {
 }
 
 // Keep hue and saturation. Find the smallest lightness change that meets the target.
-fn ensure_contrast(mut color: Hsla, bg: Hsla, target: f32) -> Hsla {
+pub(super) fn ensure_contrast(mut color: Hsla, bg: Hsla, target: f32) -> Hsla {
     color.a = 1.;
     if contrast(color, bg) >= target {
         return color;

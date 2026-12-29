@@ -10,6 +10,8 @@ use std::{
 #[serde(default)]
 pub struct Space {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
     #[serde(alias = "application", deserialize_with = "deserialize_selection")]
     pub applications: BTreeSet<String>,
     #[serde(alias = "host", deserialize_with = "deserialize_selection")]

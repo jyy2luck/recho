@@ -27,7 +27,11 @@ pub(super) fn builtins() -> &'static [Value] {
                         .strip_prefix("# shortcut: ")
                         .or_else(|| content.strip_prefix("# "))
                         .or_else(|| content.strip_prefix("// "));
-                    if let Some(label) = comment {
+                    if let Some(label) = comment.or_else(|| {
+                        content
+                            .strip_prefix("raise ValueError(\"")
+                            .and_then(|s| s.strip_suffix("\")"))
+                    }) {
                         script.push_str(&line.replacen(label, tr(label), 1));
                     } else {
                         script.push_str(line);
@@ -60,7 +64,23 @@ impl Tree {
         ("values", "搜索规则资源"),
         ("templates", "搜索模板"),
     ];
-    pub(super) fn translate(&self, w: &mut Window, cx: &mut App) {
+    fn placeholder(part: &str, kind: &str) -> String {
+        match kind {
+            "folder" if part == "templates" => tr("分组名称").to_owned(),
+            "folder" => tr("文件夹名称").to_owned(),
+            "rule" => tr("规则名称").to_owned(),
+            "text" => tr("{0}名称").replace("{0}", tr("规则资源")),
+            "python" | "javascript" => tr("{0}名称").replace("{0}", tr("脚本")),
+            _ => tr("名称").to_owned(),
+        }
+    }
+
+    pub(super) fn translate(&self, part: &str, w: &mut Window, cx: &mut App) {
+        if let Some((kind, field)) = &self.prompt {
+            field.update(cx, |f, cx| {
+                f.set_placeholder(Self::placeholder(part, kind), w, cx)
+            });
+        }
         for (part, label) in Self::SEARCH_FIELDS {
             self.query[part].update(cx, |f, cx| f.set_placeholder(tr(label), w, cx));
         }
@@ -517,47 +537,65 @@ impl Rules {
             .collect()
     }
     fn prompt(&mut self, kind: &'static str, w: &mut Window, cx: &mut Context<Self>) {
-        if kind == "delete" && self.part != "templates" {
-            let count = self.tree.selected.len();
-            if count > 1 {
-                let view = cx.weak_entity();
-                let selection = self.tree.selected.clone();
-                let part = self.part;
-                crate::settings::confirm(
-                    "删除所选条目",
-                    format!(
-                        "{}{}{}",
-                        tr("永久删除所选 "),
-                        count,
-                        tr(" 项及其中的文件夹内容？")
-                    ),
-                    "删除",
-                    true,
-                    w,
-                    cx,
-                    move |_, cx| {
-                        let _ = view.update(cx, |r, cx| {
-                            if r.part == part && r.tree.selected == selection && r.pending.is_none()
-                            {
-                                r.delete_tree();
-                                cx.notify();
-                            }
-                        });
-                    },
-                );
+        if kind == "delete" {
+            let selected = self.selection();
+            let Some(first) = selected.first() else {
                 return;
-            }
-            w.focus(&self.tree.focus, cx);
+            };
+            let part = self.part;
+            let selection = self.tree.selected.clone();
+            let message = if part == "templates"
+                && let Some(group) = selected.iter().find(|n| n.folder)
+            {
+                format!(
+                    "{}{}{}",
+                    tr("删除「"),
+                    group.name,
+                    tr("」？组内模板会移到顶层。")
+                )
+            } else if selection.len() == 1 {
+                tr(if first.folder {
+                    "永久删除「{0}」及其所有内容？"
+                } else {
+                    "永久删除「{0}」？"
+                })
+                .replace("{0}", &first.name)
+            } else {
+                format!(
+                    "{}{}{}",
+                    tr("永久删除所选 "),
+                    selection.len(),
+                    tr(" 项及其中的文件夹内容？")
+                )
+            };
+            let view = cx.weak_entity();
+            crate::settings::confirm(
+                "删除所选条目",
+                message,
+                "删除",
+                true,
+                w,
+                cx,
+                move |_, cx| {
+                    let _ = view.update(cx, |r, cx| {
+                        if r.part == part && r.tree.selected == selection && r.pending.is_none() {
+                            r.delete_tree();
+                        } else {
+                            r.error = tr("删除确认已失效，请重新选择").into();
+                        }
+                        cx.notify();
+                    });
+                },
+            );
+            return;
         }
-        if matches!(kind, "move" | "sort") {
+        if kind == "move" {
             let selected = self
                 .nodes(self.part())
                 .into_iter()
                 .filter(|n| self.tree.selected.contains(&n.key))
                 .collect::<Vec<_>>();
-            let dest = if kind == "sort" {
-                SORTS[0]
-            } else if selected.len() == 1 {
+            let dest = if selected.len() == 1 {
                 selected[0].group.as_str()
             } else {
                 ""
@@ -575,40 +613,31 @@ impl Rules {
         } else {
             String::new()
         };
-        let placeholder = match kind {
-            "folder" if self.part == "templates" => tr("分组名称").to_owned(),
-            "folder" => tr("文件夹名称").to_owned(),
-            "rule" => tr("规则名称").to_owned(),
-            "text" => tr("{0}名称").replace("{0}", tr("规则资源")),
-            "python" | "javascript" => tr("{0}名称").replace("{0}", tr("脚本")),
-            _ => tr("名称").to_owned(),
-        };
+        let placeholder = Tree::placeholder(self.part, kind);
         let name = cx.new(|cx| {
             InputState::new(w, cx)
                 .placeholder(placeholder)
                 .default_value(initial)
         });
-        if kind != "delete" {
-            cx.subscribe_in(&name, w, move |r, source, e: &InputEvent, w, cx| {
-                let commit = matches!(e, InputEvent::PressEnter { .. })
-                    || kind == "rename" && r.part != "templates" && matches!(e, InputEvent::Blur);
-                if r.pending.is_none()
-                    && commit
-                    && r.tree
-                        .prompt
-                        .as_ref()
-                        .is_some_and(|(_, field)| field == source)
-                {
-                    r.create(w, cx);
-                    cx.notify();
-                }
-            })
-            .detach();
-            name.update(cx, |s, cx| {
-                s.focus(w, cx);
-                s.select_all(w, cx);
-            });
-        }
+        cx.subscribe_in(&name, w, move |r, source, e: &InputEvent, w, cx| {
+            let commit = matches!(e, InputEvent::PressEnter { .. })
+                || kind == "rename" && r.part != "templates" && matches!(e, InputEvent::Blur);
+            if r.pending.is_none()
+                && commit
+                && r.tree
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|(_, field)| field == source)
+            {
+                r.create(w, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        name.update(cx, |s, cx| {
+            s.focus(w, cx);
+            s.select_all(w, cx);
+        });
         self.tree.prompt = Some((kind, name));
     }
     fn create(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -639,10 +668,6 @@ impl Rules {
             } else {
                 self.move_nodes(&target, None, None);
             }
-            return;
-        }
-        if kind == "delete" {
-            self.delete_tree();
             return;
         }
         if name.is_empty() || name.contains(['/', '\\']) {
@@ -1465,12 +1490,13 @@ impl Rules {
         let sort = control("sort-rules", "排序", "\u{e164}")
             .disabled(busy || self.data[part].is_null())
             .dropdown_menu(move |mut menu, _, _| {
-                for (index, label) in SORTS.iter().enumerate() {
+                for label in SORTS {
                     let view = sort_view.clone();
                     menu =
-                        menu.item(menu_item(tr(label), false, None).on_click(move |_, _, cx| {
+                        menu.item(menu_item(tr(label), false, None).on_click(move |_, w, cx| {
                             let _ = view.update(cx, |r, cx| {
-                                r.sort(index);
+                                r.tree.prompt = Some(("sort", input(label, w, cx)));
+                                w.focus(&r.tree.focus, cx);
                                 cx.notify();
                             });
                         }));
@@ -1482,6 +1508,7 @@ impl Rules {
                         .item(
                             menu_item(tr("撤销排序"), false, None).on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |r, cx| {
+                                    r.tree.prompt = None;
                                     r.sort(SORTS.len());
                                     cx.notify();
                                 });
@@ -1523,7 +1550,7 @@ impl Rules {
                                 .bg(c.surface)
                                 .aria_label(tr("搜索"))
                                 .small()
-                                .min_h(px(if part == "files" { 26. } else { 29. }))
+                                .h(px(if part == "files" { 26. } else { 30. }))
                                 .cleanable(true),
                         ),
                 )
@@ -1555,10 +1582,13 @@ impl Rules {
                 }),
         );
         if !self.error.is_empty() {
-            sidebar = sidebar.child(div().text_color(c.bad).child(self.error.clone()));
+            sidebar = sidebar.child(
+                div()
+                    .text_color(c.bad)
+                    .child(tr_message(&self.error).to_owned()),
+            );
         }
         if let Some((kind, control)) = &self.tree.prompt {
-            let delete = *kind == "delete";
             if matches!(*kind, "move" | "sort") {
                 let sorting = *kind == "sort";
                 let label = if sorting { "排序方式" } else { "移动到" };
@@ -1608,7 +1638,12 @@ impl Rules {
                         .child(
                             flow()
                                 .w_full()
-                                .child(button(cx, submit, Self::create).px(px(5.)).disabled(busy))
+                                .child(
+                                    button(cx, submit, Self::create)
+                                        .primary()
+                                        .px(px(5.))
+                                        .disabled(busy),
+                                )
                                 .child(
                                     button(cx, "取消", |r, _, _| r.tree.prompt = None).px(px(6.)),
                                 ),
@@ -1617,35 +1652,17 @@ impl Rules {
             } else if part == "templates" {
                 sidebar = sidebar.child(
                     controls(c)
-                        .when(delete, |el| {
-                            let current = self.selection();
-                            let message = if let Some(group) = current.iter().find(|n| n.folder) {
-                                format!(
-                                    "{}{}{}",
-                                    tr("删除「"),
-                                    group.name,
-                                    tr("」？组内模板会移到顶层。")
-                                )
-                            } else {
-                                format!("{} {} {}", tr("删除"), current.len(), tr("项？"))
-                            };
-                            el.child(message)
-                        })
-                        .when(!delete, |el| {
-                            el.child(
-                                Input::new(control)
-                                    .bg(c.surface)
-                                    .aria_label(tr("名称"))
-                                    .small(),
-                            )
-                        })
+                        .child(
+                            Input::new(control)
+                                .bg(c.surface)
+                                .aria_label(tr("名称"))
+                                .small(),
+                        )
                         .child(button(cx, "取消", |r, _, _| r.tree.prompt = None))
                         .child(
                             button(
                                 cx,
-                                if delete {
-                                    "确认删除"
-                                } else if *kind == "rename" {
+                                if *kind == "rename" {
                                     "重命名"
                                 } else {
                                     "创建"
@@ -1655,7 +1672,7 @@ impl Rules {
                             .disabled(busy),
                         ),
                 );
-            } else if !delete && *kind != "rename" {
+            } else if *kind != "rename" {
                 sidebar = sidebar.child(
                     flow()
                         .pr(px(8.))
@@ -1667,7 +1684,7 @@ impl Rules {
                                     .bg(c.surface)
                                     .aria_label(tr("名称"))
                                     .small()
-                                    .min_h(px(29.)),
+                                    .h(px(30.)),
                             ),
                         )
                         .when(matches!(*kind, "python" | "javascript"), |row| {
@@ -1891,6 +1908,9 @@ impl Rules {
         let id = n.key.clone();
         let mut row = div()
             .id(("rule", i))
+            .when(part == "templates" && n.folder, |el| {
+                el.group("template-row")
+            })
             .h(px(28.))
             .flex()
             .items_center()
@@ -1984,7 +2004,6 @@ impl Rules {
         } else {
             1
         };
-        let delete = n.key.clone();
         let view = cx.weak_entity();
         let group_menu = view.clone();
         let group_key = n.key.clone();
@@ -2004,12 +2023,14 @@ impl Rules {
             .child(div().flex_1())
             .when(part == "files" && !n.folder, |row| {
                 row.child(
-                    gpui_kit::component::switch::Switch::new(("enable-rule", i))
+                    Switch::new(("enable-rule", i))
                         .small()
                         .checked(n.enabled)
                         .color(c.focus)
                         .tooltip(tr(if n.dirty {
                             "请先保存草稿"
+                        } else if n.enabled {
+                            "停用"
                         } else {
                             "启用"
                         }))
@@ -2024,76 +2045,40 @@ impl Rules {
             });
         row.when(part == "templates" && n.folder, |row| {
             row.child(
-                Button::new(("template-group", i))
-                    .small()
-                    .h(px(24.))
-                    .label("…")
-                    .accessibility_label(format!("{}{}", tr("分组操作 "), n.name))
-                    .disabled(busy)
-                    .dropdown_menu(move |menu, _, _| {
-                        let mut menu = menu.min_w(px(180.));
-                        for (title, kind) in [("重命名分组…", "rename"), ("删除分组…", "delete")]
-                        {
-                            let group_menu = group_menu.clone();
-                            let group_key = group_key.clone();
-                            menu = menu.item(menu_item(tr(title), false, None).on_click(
-                                move |_, w, cx| {
-                                    let _ = group_menu.update(cx, |r, cx| {
-                                        r.tree.selected = BTreeSet::from([group_key.clone()]);
-                                        r.prompt(kind, w, cx);
-                                        cx.notify();
-                                    });
-                                },
-                            ));
-                        }
-                        menu
-                    }),
-            )
-        })
-        .when(part != "templates", |row| {
-            let mut title = n.name.clone();
-            if n.folder {
-                title.push_str(tr("及其所有内容"));
-            }
-            if self.tree.selected.contains(&n.key)
-                && matches!(self.tree.prompt, Some(("delete", _)))
-            {
-                row.child(
-                    flow()
-                        .gap(px(2.))
-                        .flex_none()
-                        .child(
-                            row_button(
-                                ("confirm-delete", i),
-                                "\u{e5ca}",
-                                format!("{}{}{}", tr("永久删除「"), title, tr("」")),
-                            )
-                            .disabled(busy)
-                            .on_click(cx.listener(
-                                move |r, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if r.tree.selected.len() == 1
-                                        && r.tree.selected.contains(&delete)
-                                        && matches!(r.tree.prompt, Some(("delete", _)))
-                                    {
-                                        r.delete_tree();
-                                        cx.notify();
-                                    }
-                                },
-                            )),
+                div()
+                    .when(!selected, |el| el.invisible())
+                    .group_hover("template-row", |el| el.visible())
+                    .child(
+                        row_button(
+                            ("template-group", i),
+                            "\u{e5d3}",
+                            format!("{}{}", tr("分组操作 "), n.name),
                         )
-                        .child(
-                            row_button(("cancel-delete", i), "\u{e5cd}", tr("取消删除").into())
-                                .on_click(cx.listener(|r, _, _, cx| {
-                                    cx.stop_propagation();
-                                    r.tree.prompt = None;
-                                    cx.notify()
-                                })),
-                        ),
-                )
-            } else {
-                row
-            }
+                        .disabled(busy)
+                        .dropdown_menu(move |menu, _, _| {
+                            let mut menu = menu.min_w(px(180.));
+                            for (title, kind) in
+                                [("重命名分组…", "rename"), ("删除分组…", "delete")]
+                            {
+                                let group_menu = group_menu.clone();
+                                let group_key = group_key.clone();
+                                if kind == "delete" {
+                                    menu = menu.separator();
+                                }
+                                menu = menu.item(menu_item(tr(title), false, None).on_click(
+                                    move |_, w, cx| {
+                                        let _ = group_menu.update(cx, |r, cx| {
+                                            r.tree.selected = BTreeSet::from([group_key.clone()]);
+                                            r.prompt(kind, w, cx);
+                                            cx.notify();
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
+                    ),
+            )
         })
         .on_click(cx.listener(move |r, e, w, cx| {
             w.focus(&r.tree.focus, cx);
@@ -2245,6 +2230,7 @@ impl Rules {
             if n.folder && part == "templates" {
                 return menu
                     .item(action("重命名分组…", "rename"))
+                    .separator()
                     .item(action("删除分组…", "delete"));
             }
             if n.folder {
@@ -2282,15 +2268,19 @@ impl Rules {
                         }
                     })
                     .item(operation("重命名", "rename"))
-                    .item(operation("删除", "delete"))
+                    .separator()
                     .item(operation("导入", "import"))
-                    .item(operation("导出", "export"));
+                    .item(operation("导出", "export"))
+                    .separator()
+                    .item(operation("删除", "delete"));
             }
             let menu = menu
                 .item(action("重命名…", "rename"))
                 .item(action("创建副本", "duplicate"))
                 .item(action("复制内容", "copy"));
-            moves(menu, w, cx).item(action("删除", "delete"))
+            moves(menu, w, cx)
+                .separator()
+                .item(action("删除", "delete"))
         })
         .into_any_element()
     }
@@ -2299,6 +2289,7 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::{json, key, under};
+
     #[test]
     fn enabled_filter_keeps_only_matching_ancestors_and_respects_its_own_folds() {
         let node = |name: &str, group: &str, folder, enabled| super::Node {
@@ -2357,6 +2348,16 @@ mod tests {
         super::ENGLISH.set(false);
         let original = super::builtins()[0].clone();
         super::ENGLISH.set(true);
+        for entry in super::builtins() {
+            assert!(
+                !entry
+                    .to_string()
+                    .chars()
+                    .any(|c| ('一'..='龥').contains(&c)),
+                "{}",
+                entry["id"]
+            );
+        }
         let english = &super::builtins()[0];
         assert_eq!(english["name"], "Python request example");
         assert_eq!(english["id"], original["id"]);

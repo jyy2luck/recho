@@ -3,7 +3,7 @@ use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{Disableable, Selectable};
-use recho_core::native::{Condition, ConditionSet, Field, Operator, QuickFilters, RulePart};
+use recho_core::native::{Condition, ConditionSet, Field, QuickFilters, RulePart};
 use std::collections::{BTreeMap, BTreeSet};
 mod advanced;
 mod list;
@@ -144,6 +144,61 @@ fn capture_icon(r: &Row) -> (&'static str, &'static str) {
     }
 }
 
+fn group_title(space: &Value) -> String {
+    if let Some(name) = space["name"].as_str().filter(|name| !name.is_empty()) {
+        name.into()
+    } else if let Some(number) = space["number"].as_u64() {
+        tr("调试 {0}").replace("{0}", &number.to_string())
+    } else {
+        tr("调试").into()
+    }
+}
+
+fn next_group_number(spaces: &Value) -> u64 {
+    let mut used = BTreeSet::new();
+    for space in spaces
+        .as_object()
+        .into_iter()
+        .flat_map(|spaces| spaces.values())
+    {
+        if let Some(number) = space["number"].as_u64() {
+            used.insert(number);
+        }
+        // Older workspaces stored generated titles as ordinary names.
+        if let Some(name) = space["name"].as_str()
+            && let Some(suffix) = name
+                .strip_prefix("调试 ")
+                .or_else(|| name.strip_prefix("Capture "))
+            && let Ok(number) = suffix.parse()
+        {
+            used.insert(number);
+        }
+    }
+    let mut next = 2;
+    while used.contains(&next) {
+        next += 1;
+    }
+    next
+}
+
+fn restore_group_numbers(spaces: &mut Value) {
+    let Some(items) = spaces.as_object() else {
+        return;
+    };
+    let missing: Vec<_> = items
+        .iter()
+        .filter(|(id, space)| {
+            id.as_str() != "default"
+                && space["number"].is_null()
+                && space["name"].as_str().is_none_or(str::is_empty)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in missing {
+        spaces[id]["number"] = json!(next_group_number(spaces));
+    }
+}
+
 fn application_icon(name: &str) -> &'static str {
     match name.to_ascii_lowercase().as_str() {
         "android" => "\u{e859}",
@@ -182,6 +237,13 @@ fn display_url(value: &str) -> String {
     String::from_utf8(bytes).unwrap_or_else(|_| value.into())
 }
 
+fn application_label(name: &str) -> &str {
+    if name == "未知来源" {
+        tr("未知来源")
+    } else {
+        name
+    }
+}
 fn cell_text(r: &Row, key: &str) -> String {
     let value = match key {
         "live_id" => r.live_id.or(r.history_id).unwrap_or_default().to_string(),
@@ -235,9 +297,15 @@ fn cell_text(r: &Row, key: &str) -> String {
         }
         "url" => display_url(&r.url),
         "method" => r.method.clone(),
-        "application" => r.application.clone(),
+        "application" => application_label(&r.application).to_owned(),
         "server_ip" => r.server_ip.clone(),
         "host" => r.host.clone(),
+        "interceptors" if ENGLISH.get() => r
+            .interceptors
+            .iter()
+            .map(|s| crate::tr_message(s))
+            .collect::<Vec<_>>()
+            .join(", "),
         "interceptors" => r.interceptors.join("、"),
         _ => match &json!(r)[key] {
             Value::Null => String::new(),
@@ -435,7 +503,9 @@ impl Filters {
                         || r.url.to_lowercase().contains(query)
                         || r.method.to_lowercase().contains(query)
                         || r.status.to_string().contains(query)
-                        || r.application.to_lowercase().contains(query))))
+                        || application_label(&r.application)
+                            .to_lowercase()
+                            .contains(query))))
     }
 }
 fn path_key(row: &Row) -> String {
@@ -494,6 +564,7 @@ fn url_highlights(url: &str, c: Colors) -> Vec<(std::ops::Range<usize>, Highligh
 }
 pub struct Capture {
     history_mode: bool,
+    english: bool,
     client: Client,
     status: Value,
     isolated: bool,
@@ -547,8 +618,6 @@ pub struct Capture {
     grid: Entity<TableState<list::Grid>>,
     #[cfg(feature = "parity")]
     grid_bounds: ScrollHandle,
-    modal: &'static str,
-    fields: Vec<Entity<InputState>>,
     message: String,
     advanced: bool,
     highlight: bool,
@@ -586,9 +655,6 @@ impl Capture {
             cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索设备、应用程序和域名")));
         cx.subscribe(&tree_query, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
-        let fields = (0..3)
-            .map(|_| cx.new(|cx| InputState::new(w, cx)))
-            .collect();
         let request_view = cx.new(|_| Inspector::default());
         let detail = cx.new(|_| Inspector::default());
         for (entity, phase) in [(&request_view, "request"), (&detail, "response")] {
@@ -607,6 +673,7 @@ impl Capture {
         }
         Self {
             history_mode,
+            english: ENGLISH.get(),
             client,
             status: Value::Null,
             isolated: false,
@@ -660,8 +727,6 @@ impl Capture {
             grid: Self::new_grid(w, cx),
             #[cfg(feature = "parity")]
             grid_bounds: ScrollHandle::new(),
-            modal: "",
-            fields,
             message: String::new(),
             advanced: true,
             highlight: false,
@@ -730,14 +795,9 @@ impl Capture {
         });
     }
     pub fn counts(&self) -> String {
-        format!(
-            "{} {} {} · {} {}",
-            tr("共"),
-            self.rows.visible.len(),
-            tr("项"),
-            tr("已选择"),
-            self.rows.selected.len()
-        )
+        tr("共 {0} 项 · 已选择 {1}")
+            .replace("{0}", &self.rows.visible.len().to_string())
+            .replace("{1}", &self.rows.selected.len().to_string())
     }
     pub fn len(&self) -> usize {
         self.rows.entries.len()
@@ -770,7 +830,8 @@ impl Capture {
     }
     pub fn new_group(&mut self, cx: &mut Context<Self>) {
         let id = uuid::Uuid::new_v4().to_string();
-        self.spaces[&id] = json!({"name":format!("{} {}",tr("调试"),self.spaces.as_object().map_or(0,|o|o.len())+1)});
+        let number = next_group_number(&self.spaces);
+        self.spaces[&id] = json!({"number":number});
         self.client.send(json!({"type":"capture_group","group":id}));
         cx.notify()
     }
@@ -908,6 +969,7 @@ impl Capture {
                     "client_port" => format!("{:05}", r.client_port.unwrap_or_default()),
                     "stream_id" => format!("{:020}", r.stream_id.unwrap_or_default()),
                     "connection_id" => format!("{:020}", r.connection_id.unwrap_or_default()),
+                    "interceptors" => r.interceptors.join("、"),
                     _ => cell_text(r, key),
                 }
             });
@@ -1131,13 +1193,17 @@ impl Capture {
     pub fn receive(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
         let req = msg["request"].as_u64();
         let live = !self.history_mode;
-        if matches!(msg["type"].as_str(), Some("preferences" | "theme")) {
+        if matches!(msg["type"].as_str(), Some("preferences" | "theme"))
+            && self.english != ENGLISH.get()
+        {
+            self.english = ENGLISH.get();
             self.search.update(cx, |s, cx| {
                 s.set_placeholder(tr("搜索请求、方法、状态"), w, cx)
             });
             self.tree_query.update(cx, |s, cx| {
                 s.set_placeholder(tr("搜索设备、应用程序和域名"), w, cx)
             });
+            self.translate_conditions(w, cx);
         }
         match msg["type"].as_str().unwrap_or_default() {
             "preferences" => {
@@ -1170,6 +1236,7 @@ impl Capture {
             "capture_spaces" if live => {
                 if msg["spaces"].is_object() {
                     self.spaces = msg["spaces"].clone();
+                    restore_group_numbers(&mut self.spaces);
                 }
                 if self.spaces["default"].is_null() {
                     self.spaces["default"] = json!({})
@@ -1184,7 +1251,7 @@ impl Capture {
                 {
                     self.group = group.into();
                     if self.spaces[group].is_null() {
-                        self.spaces[group] = json!({});
+                        self.spaces[group] = json!({"number": next_group_number(&self.spaces)});
                     }
                     self.restore(w, cx);
                     self.persist()
@@ -1260,6 +1327,7 @@ impl Capture {
                     .small()
                     .when(!ENGLISH.get(), |b| b.w(px(64.)))
                     .h(px(30.))
+                    .accessibility_label(tr(if running { "停止" } else { "开始" }))
                     .child(
                         div()
                             .flex()
@@ -1278,17 +1346,65 @@ impl Capture {
                 Input::new(&self.search)
                     .bg(c.surface)
                     .small()
-                    .min_h(px(29.))
+                    .h(px(30.))
+                    .aria_label(tr("搜索请求、方法、状态"))
                     .cleanable(true),
             ),
         );
         if !self.history_mode {
-            bar=bar
-            .when(self.repeating,|e|e.child(Button::new("cancel-repeat").small().label(tr("停止重放")).on_click(cx.listener(|v,_,_,_|v.client.send(json!({"type":"cancel_repeat"}))))))
-            .child(Button::new("private").small().ghost().h(px(30.)).child(tr("无痕模式")).child(div().flex().items_center().w(px(28.)).h(px(16.)).p(px(2.)).rounded_full().bg(if private{c.focus}else{c.muted}).when(private,|e|e.justify_end()).child(div().size(px(12.)).rounded_full().bg(c.surface))).on_click(cx.listener(move|v,_,_,_|v.client.send(json!({"type":"capture_settings","mode":if private{"automatic"}else{"incognito"},"limit":v.status["live_capture_limit"],"interval":v.status["archive_interval"]})))))
-            .child(div().id("clear-tooltip").tooltip(|w,cx| gpui_kit::component::tooltip::Tooltip::new(tr("清空捕获")).key_binding(Some(gpui_kit::component::kbd::Kbd::new(Self::clear_key()))).build(w,cx)).child(Button::new("clear").small().h(px(30.)).w(px(32.)).child(glyph("\u{e92e}"))
-                .accessibility_label(tr("清空捕获"))
-                .on_click(cx.listener(|v,_,_,_|v.clear()))));
+            bar = bar
+                .when(self.repeating, |e| {
+                    e.child(
+                        Button::new("cancel-repeat")
+                            .small()
+                            .h(px(30.))
+                            .label(tr("停止重放"))
+                            .on_click(cx.listener(|v, _, _, _| {
+                                v.client.send(json!({"type":"cancel_repeat"}))
+                            })),
+                    )
+                })
+                .child(
+                    gpui_kit::component::switch::Switch::new("private")
+                        .small()
+                        .flex_none()
+                        .label(tr("无痕模式"))
+                        .label_side(gpui_kit::component::Side::Left)
+                        .checked(private)
+                        .tooltip(tr(if private {
+                            "新抓包仅保留在内存中"
+                        } else {
+                            "新抓包自动存入历史记录"
+                        }))
+                        .on_change(cx.listener(|v, checked: &bool, _, _| {
+                            v.client.send(json!({
+                                "type":"capture_settings",
+                                "mode":if *checked { "incognito" } else { "automatic" },
+                                "limit":v.status["live_capture_limit"],
+                                "interval":v.status["archive_interval"]
+                            }))
+                        })),
+                )
+                .child(
+                    div()
+                        .id("clear-tooltip")
+                        .tooltip(|w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tr("清空捕获"))
+                                .key_binding(Some(gpui_kit::component::kbd::Kbd::new(
+                                    Self::clear_key(),
+                                )))
+                                .build(w, cx)
+                        })
+                        .child(
+                            Button::new("clear")
+                                .small()
+                                .h(px(30.))
+                                .w(px(32.))
+                                .child(glyph("\u{e92e}"))
+                                .accessibility_label(tr("清空捕获"))
+                                .on_click(cx.listener(|v, _, _, _| v.clear())),
+                        ),
+                );
         }
         bar
     }
@@ -1358,10 +1474,10 @@ impl Capture {
                     Button::new(label)
                         .small()
                         .px(px(5.75))
-                        .h(px(24.))
+                        .h(px(26.))
                         .ghost()
                         .label(tr(label))
-                        .when(active, |e| e.bg(c.selected))
+                        .selected(active)
                         .on_click(cx.listener(move |v, _, _, cx| {
                             let q = &mut v.filters.quick;
                             let val = if active {
@@ -1485,7 +1601,7 @@ impl Capture {
                     .mt(px(1.))
                     .when(!ENGLISH.get(), |b| b.w(px(68.)).px(px(4.)))
                     .h(px(26.))
-                    .when(self.advanced, |e| e.bg(c.selected))
+                    .selected(self.advanced)
                     .label(tr("条件筛选"))
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.advanced = !v.advanced;
@@ -1565,6 +1681,7 @@ impl Capture {
                                         .small()
                                         .h(px(26.))
                                         .ghost()
+                                        .accessibility_label(tr(label))
                                         .child(
                                             div()
                                                 .flex()
@@ -1648,7 +1765,7 @@ impl Capture {
                         "客户端 → 代理协议",
                         r.client_protocol.clone().unwrap_or_default(),
                     ),
-                    ("应用程序", r.application.clone()),
+                    ("应用程序", cell_text(r, "application")),
                     ("状态", cell_text(r, "status")),
                     (
                         "客户端",
@@ -1957,6 +2074,7 @@ impl Capture {
                             .ghost()
                             .child(glyph("\u{e14d}"))
                             .tooltip(tr("复制 URL"))
+                            .accessibility_label(tr("复制 URL"))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
                             }),
@@ -2080,15 +2198,14 @@ impl Render for Capture {
             center = center.child(
                 strip(c)
                     .text_color(c.bad)
-                    .child(self.message.clone())
+                    .child(crate::tr_message(&self.message).to_owned())
                     .child(
-                        Button::new("hide-error")
-                            .small()
-                            .label("×")
-                            .on_click(cx.listener(|v, _, _, cx| {
+                        row_button("hide-error", "\u{e5cd}", tr("关闭提示").into()).on_click(
+                            cx.listener(|v, _, _, cx| {
                                 v.message.clear();
                                 cx.notify()
-                            })),
+                            }),
+                        ),
                     ),
             );
         }
@@ -2096,155 +2213,48 @@ impl Render for Capture {
         center = center.child(div().flex_1().min_h_0().child(content));
         let mut root = column().relative();
         if !self.history_mode && self.spaces.as_object().is_some_and(|o| o.len() > 1) {
-            let mut groups = strip(c).id("groups").h(px(34.)).overflow_x_scroll();
-            for (key, val) in self.spaces.as_object().unwrap() {
+            let groups = self.spaces.as_object().unwrap().iter().map(|(key, space)| {
                 let group = key.clone();
                 let close = key.clone();
-                let label = val["name"]
-                    .as_str()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(tr("调试"))
-                    .to_string();
-                groups = groups.child(
-                    div()
-                        .id(SharedString::from(key.clone()))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .flex_none()
-                        .child(
-                            Button::new("group")
-                                .small()
-                                .ghost()
-                                .selected(key == &self.group)
-                                .label(label)
-                                .on_click(cx.listener(move |v, _, _, _| {
-                                    v.client.send(json!({"type":"capture_group","group":group}))
+                let label = group_title(space);
+                let close_label = tr("关闭 {0}").replace("{0}", &label);
+                Tab::new()
+                    .label(label)
+                    .selected(key == &self.group)
+                    .on_click(cx.listener(move |v, _, _, _| {
+                        v.client.send(json!({"type":"capture_group","group":group}))
+                    }))
+                    .when(key != "default", |tab| {
+                        tab.suffix(
+                            row_button("close", "\u{e5cd}", close_label)
+                                .size(px(20.))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if v.group == close {
+                                        v.client.send(
+                                            json!({"type":"capture_group","group":"default"}),
+                                        );
+                                    }
+                                    v.client.send(json!({"type":"close_group","group":close}));
+                                    if let Some(groups) = v.spaces.as_object_mut() {
+                                        groups.remove(&close);
+                                    }
+                                    v.client
+                                        .send(json!({"type":"capture_spaces","spaces":v.spaces}));
+                                    cx.notify();
                                 })),
                         )
-                        .when(key != "default", |e| {
-                            e.child(
-                                Button::new("close")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("×")
-                                    .tooltip(tr("关闭"))
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        if v.group == close {
-                                            v.client.send(
-                                                json!({"type":"capture_group","group":"default"}),
-                                            );
-                                        }
-                                        v.client.send(json!({"type":"close_group","group":close}));
-                                        if let Some(groups) = v.spaces.as_object_mut() {
-                                            groups.remove(&close);
-                                        }
-                                        v.client.send(
-                                            json!({"type":"capture_spaces","spaces":v.spaces}),
-                                        );
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
-                );
-            }
-            root = root.child(groups)
+                    })
+            });
+            root = root.child(
+                strip(c)
+                    .h(px(34.))
+                    .child(tab_bar("groups", groups).max_width(px(200.))),
+            );
         }
         root = root.child(div().flex_1().min_h_0().child(center));
         if let Some(pos) = self.picker {
             root = root.child(self.column_picker(pos, w, c, cx));
-        }
-        if !self.modal.is_empty() {
-            let repeat = self.modal == "重放所选…";
-            let view_url = self.modal == "查看 URL";
-            root = root.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(black().opacity(0.3))
-                    .occlude()
-                    .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
-                        match e.keystroke.key.as_str() {
-                            "escape" => {
-                                v.modal = "";
-                                v.message.clear();
-                                w.focus(&v.focus, cx);
-                                cx.notify();
-                            }
-                            "enter" if !e.is_held => v.accept(w, cx),
-                            _ => return,
-                        }
-                        cx.stop_propagation()
-                    }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(px(480.))
-                            .max_w(relative(0.95))
-                            .bg(c.surface)
-                            .rounded(px(12.))
-                            .shadow_lg()
-                            .p(px(24.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(tr(self.modal)),
-                            )
-                            .children(
-                                self.fields
-                                    .iter()
-                                    .take(if repeat { 3 } else { 1 })
-                                    .enumerate()
-                                    .map(|(i, input)| {
-                                        div()
-                                            .when(repeat, |e| {
-                                                e.child(tr([
-                                                    "每条请求的发送次数",
-                                                    "开始延迟（毫秒）",
-                                                    "请求间隔（毫秒）",
-                                                ][i]))
-                                            })
-                                            .when(view_url, |e| e.child(tr("完整 URL")))
-                                            .child(
-                                                Input::new(input).bg(c.surface).readonly(view_url),
-                                            )
-                                    }),
-                            )
-                            .child(div().text_color(c.bad).child(self.message.clone()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap(px(8.))
-                                    .child(Button::new("cancel").label(tr("取消")).on_click(
-                                        cx.listener(|v, _, w, cx| {
-                                            v.modal = "";
-                                            v.message.clear();
-                                            w.focus(&v.focus, cx);
-                                            cx.notify()
-                                        }),
-                                    ))
-                                    .child(
-                                        Button::new("ok")
-                                            .primary()
-                                            .label(tr(if repeat {
-                                                "开始重放"
-                                            } else if self.modal == "查看 URL" {
-                                                "复制 URL"
-                                            } else {
-                                                "确定"
-                                            }))
-                                            .on_click(cx.listener(|v, _, w, cx| v.accept(w, cx))),
-                                    ),
-                            ),
-                    ),
-            );
         }
         root
     }
@@ -2313,11 +2323,8 @@ impl Capture {
             crate::menu_item(tr("重命名标签"), group == "default", None).on_click(
                 move |_, w, cx| {
                     let _ = weak.update(cx, |v, cx| {
-                        let name = v.spaces[&v.group]["name"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned();
-                        v.modal("重命名标签", &[&name], w, cx)
+                        let name = group_title(&v.spaces[&v.group]);
+                        v.modal("重命名标签", &name, w, cx)
                     });
                 },
             ),
@@ -2389,6 +2396,36 @@ mod tests {
         assert_eq!(display_url("%2Z"), "%2Z");
         assert_eq!(cell_text(&row, "request_bytes"), "2.3 MB");
         assert_eq!(cell_text(&row, "status"), "…");
+    }
+
+    #[test]
+    fn recovered_capture_groups_do_not_share_the_default_title() {
+        let mut spaces =
+            json!({"default":{}, "a":{"name":""}, "b":{"number":2}, "c":{"name":"Capture 3"}});
+        super::restore_group_numbers(&mut spaces);
+        assert_eq!(spaces["a"]["number"], 4);
+        assert!(spaces["default"]["number"].is_null());
+        assert!(spaces["c"]["number"].is_null());
+    }
+
+    #[test]
+    fn numbered_groups_reuse_gaps_and_respect_legacy_titles() {
+        let mut spaces = json!({"default":{}, "third":{"number":3}});
+        assert_eq!(super::next_group_number(&spaces), 2);
+        spaces["old"] = json!({"name":"调试 2"});
+        spaces["old_en"] = json!({"name":"Capture 4"});
+        assert_eq!(super::next_group_number(&spaces), 5);
+    }
+
+    #[test]
+    fn only_generated_group_titles_follow_the_language() {
+        let generated = json!({"number":2});
+        let renamed = json!({"number":2, "name":"调试 2"});
+        assert_eq!(super::group_title(&generated), "调试 2");
+        super::ENGLISH.set(true);
+        let titles = [super::group_title(&generated), super::group_title(&renamed)];
+        super::ENGLISH.set(false);
+        assert_eq!(titles, ["Capture 2", "调试 2"]);
     }
 
     #[test]

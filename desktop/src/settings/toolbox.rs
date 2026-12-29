@@ -926,8 +926,14 @@ impl Render for Tool {
             .child(ui.children(controls))
             .text_size(px(13.))
             .when(!self.error.is_empty(), |el| {
-                el.child(div().text_color(c.bad).child(self.error.clone()))
+                el.child(
+                    div()
+                        .text_color(c.bad)
+                        .child(tr_message(&self.error).to_owned()),
+                )
             })
-            .when(!self.notice.is_empty(), |el| el.child(self.notice.clone()))
+            .when(!self.notice.is_empty(), |el| {
+                el.child(tr_message(&self.notice).to_owned())
+            })
     }
 }

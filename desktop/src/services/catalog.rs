@@ -53,6 +53,7 @@ pub(super) enum CollectionAction {
     CreateRequest {
         id: String,
         kind: String,
+        name: Option<String>,
     },
     ImportRequest {
         id: String,
@@ -192,11 +193,14 @@ pub(super) async fn collection_action(
             },
             json!({"id":id,"parent":parent,"anchor":anchor,"after":after}),
         ),
-        CollectionAction::CreateRequest { id, kind } => {
+        CollectionAction::CreateRequest { id, kind, name } => {
             if !matches!(kind.as_str(), "http" | "rawHTTP" | "websocket") {
                 return Err("不支持的请求类型".into());
             }
-            let request = crate::composer::draft(&kind);
+            let mut request = crate::composer::draft(&kind);
+            if let Some(name) = name {
+                request["name"] = name.into();
+            }
             (
                 "collection_store_request",
                 json!({"collectionId":id,"request":request}),

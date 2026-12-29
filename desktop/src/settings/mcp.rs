@@ -199,9 +199,15 @@ impl Mcp {
         stack()
             .when(self.busy(), |el| el.child(hint("正在处理…", c)))
             .when(!self.error.is_empty(), |el| {
-                el.child(div().text_color(c.bad).child(self.error.clone()))
+                el.child(
+                    div()
+                        .text_color(c.bad)
+                        .child(tr_message(&self.error).to_owned()),
+                )
             })
-            .when(!self.notice.is_empty(), |el| el.child(self.notice.clone()))
+            .when(!self.notice.is_empty(), |el| {
+                el.child(tr_message(&self.notice).to_owned())
+            })
     }
 }
 
@@ -210,6 +216,7 @@ impl Settings {
         self.mcp.error.clear();
         self.mcp.editing = Some(id);
         self.mcp.name.update(cx, |input, cx| {
+            input.set_placeholder(tr("令牌名称"), w, cx);
             input.set_value(name, w, cx);
             input.focus(w, cx);
             input.select_all(w, cx);
@@ -224,9 +231,14 @@ impl Settings {
                 .child(
                     row()
                         .child(
-                            div()
-                                .w(px(280.))
-                                .child(Input::new(&m.name).bg(c.surface).disabled(m.busy())),
+                            div().w(px(280.)).child(
+                                Input::new(&m.name)
+                                    .small()
+                                    .h(px(26.))
+                                    .aria_label(tr("令牌名称"))
+                                    .bg(c.surface)
+                                    .disabled(m.busy()),
+                            ),
                         )
                         .child(btn("取消").disabled(m.busy()).on_click(cx.listener(
                             |s, _, _, cx| {
@@ -326,9 +338,8 @@ impl Settings {
                                     let id = id.clone();
                                     confirm(
                                         "删除访问令牌",
-                                        format!(
-                                            "删除「{name}」后，使用它的客户端将立即失去访问权限。"
-                                        ),
+                                        tr("删除「{0}」后，使用它的客户端将立即失去访问权限。")
+                                            .replace("{0}", &name),
                                         "删除",
                                         true,
                                         window,

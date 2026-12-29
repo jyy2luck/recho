@@ -159,7 +159,7 @@ impl Render for Proto {
                     }))
                     .disabled(busy),
             )
-            .child(div().min_h(px(22.)).child(self.status.clone()))
+            .child(div().min_h(px(22.)).child(error_message(&self.status)))
     }
 }
 

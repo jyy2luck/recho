@@ -44,6 +44,7 @@ pub struct Inspector {
     feedback: Option<Task<()>>,
     pub pending_copy: bool,
     find: Option<Entity<InputState>>,
+    find_label: &'static str,
     search_scope: Option<Range<usize>>,
     matches: Vec<usize>,
     current: usize,
@@ -149,7 +150,8 @@ impl Inspector {
             self.matches.clear();
         }
         let input = self.find.get_or_insert_with(|| {
-            let input = cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索正文")));
+            self.find_label = tr("搜索正文");
+            let input = cx.new(|cx| InputState::new(w, cx).placeholder(self.find_label));
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     let query = input.read(cx).value().to_lowercase();
@@ -289,22 +291,18 @@ impl Inspector {
             let start = line.start as usize;
             (range.start - start..range.end - start, style)
         });
-        div()
-            .id(("json-line", i))
+        gpui_kit::component::list::ListItem::new(("json-line", i))
+            .text_size(px(13.))
             .min_h(px(26.))
+            .py_0()
             .w_full()
             .pr(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
             .pl(px(12. + 16. * line.depth as f32))
-            .when(key, |el| el.bg(c.selected))
-            .when(!key, |el| el.hover(move |s| s.bg(c.chrome)))
-            .child(div().flex_none().w(px(14.)).when(branch, |el| {
-                el.child(crate::disclosure_icon(!self.collapsed.contains(&i)).text_color(c.muted))
-            }))
+            .selected(key)
             .when(branch, |el| {
                 el.cursor_pointer()
+                    .focusable()
+                    .accessibility_label(text.clone())
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if !s.collapsed.remove(&i) {
                             s.collapsed.insert(i);
@@ -319,18 +317,30 @@ impl Inspector {
             })
             .child(
                 div()
-                    .min_w_0()
-                    .flex_1()
-                    .whitespace_normal()
-                    .child(if branch {
-                        StyledText::new(text)
-                            .with_highlights(highlights)
-                            .into_any_element()
-                    } else {
-                        base::SelectableText::new("json-text", text)
-                            .highlights(highlights)
-                            .into_any_element()
-                    }),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().flex_none().w(px(14.)).when(branch, |el| {
+                        el.child(
+                            crate::disclosure_icon(!self.collapsed.contains(&i))
+                                .text_color(c.muted),
+                        )
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .whitespace_normal()
+                            .child(if branch {
+                                StyledText::new(text)
+                                    .with_highlights(highlights)
+                                    .into_any_element()
+                            } else {
+                                base::SelectableText::new("json-text", text)
+                                    .highlights(highlights)
+                                    .into_any_element()
+                            }),
+                    ),
             )
             .context_menu(move |mut menu, _, _| {
                 for action in [
@@ -667,7 +677,7 @@ impl Render for Inspector {
                     .px(px(12.))
                     .py(px(6.))
                     .text_color(c.bad)
-                    .child(self.notice.clone()),
+                    .child(crate::tr_message(&self.notice).to_owned()),
             );
         }
         if self.body.is_empty() {
@@ -741,6 +751,10 @@ impl Render for Inspector {
             ));
         }
         if let Some(find) = &self.find {
+            if self.find_label != tr("搜索正文") {
+                self.find_label = tr("搜索正文");
+                find.update(cx, |s, cx| s.set_placeholder(self.find_label, w, cx));
+            }
             let count = if self.matches.is_empty() {
                 tr("无匹配").to_owned()
             } else {
@@ -749,7 +763,15 @@ impl Render for Inspector {
             panel = panel.child(
                 strip(c)
                     .when(self.search_scope.is_some(), |e| e.child(tr("搜索对象")))
-                    .child(div().flex_1().child(Input::new(find).bg(c.surface)))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(find)
+                                .small()
+                                .h(px(26.))
+                                .bg(c.surface)
+                                .aria_label(tr("搜索正文")),
+                        ),
+                    )
                     .child(count)
                     .children([(-1, "上一处"), (1, "下一处")].map(|(step, label)| {
                         Button::new(label)
@@ -758,17 +780,14 @@ impl Render for Inspector {
                             .on_click(cx.listener(move |s, _, _, cx| s.tree_match(step, cx)))
                     }))
                     .child(
-                        Button::new("hide-find")
-                            .small()
-                            .ghost()
-                            .label("×")
-                            .tooltip(tr("关闭"))
-                            .on_click(cx.listener(|s, _, _, cx| {
+                        crate::row_button("hide-find", "\u{e5cd}", tr("关闭查找").into()).on_click(
+                            cx.listener(|s, _, _, cx| {
                                 s.find = None;
                                 s.search_scope = None;
                                 s.matches.clear();
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     ),
             );
         }

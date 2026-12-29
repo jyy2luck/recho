@@ -336,7 +336,72 @@ fn group_mut<'a>(mut root: &'a mut ConditionSet, path: &[usize]) -> Option<&'a m
     Some(root)
 }
 
+fn condition_text(item: &Condition, english: bool) -> String {
+    match &item.values {
+        Some(values) => values
+            .iter()
+            .map(|value| {
+                if item.field.choices().contains(&value.as_str()) {
+                    crate::tr_language(value, english)
+                } else {
+                    value
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        None => item.value.clone(),
+    }
+}
+
+fn translated_choice(item: &Condition, text: &str, english: bool) -> Option<String> {
+    let values = item.values.as_ref()?;
+    if !matches!(item.field, Field::Highlight | Field::Interceptor)
+        || values.is_empty()
+        || values
+            .iter()
+            .any(|v| !item.field.choices().contains(&v.as_str()))
+        || text != condition_text(item, !english)
+    {
+        return None;
+    }
+    Some(condition_text(item, english))
+}
+
+fn condition_values(field: Field, text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            field
+                .choices()
+                .iter()
+                .copied()
+                .find(|&key| tr(key) == s)
+                .unwrap_or(s)
+                .to_owned()
+        })
+        .collect()
+}
+
 impl Capture {
+    pub(super) fn translate_conditions(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let conditions = if self.highlight {
+            &self.pending_highlights
+        } else {
+            &self.filters.conditions
+        };
+        for (path, input) in &self.editor_inputs {
+            input.update(cx, |s, cx| {
+                s.set_placeholder(tr("匹配内容"), w, cx);
+                if let Some((&index, owner)) = path.split_last()
+                    && let Some(item) = group(conditions, owner).and_then(|g| g.items.get(index))
+                    && let Some(text) = translated_choice(item, &s.value(), self.english)
+                {
+                    s.set_value(text, w, cx);
+                }
+            });
+        }
+    }
     fn conditions(&mut self) -> &mut ConditionSet {
         if self.highlight {
             &mut self.pending_highlights
@@ -360,11 +425,11 @@ impl Capture {
     pub(super) fn preset_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let weak = cx.weak_entity();
         let entries = self.presets.clone();
-        Button::new("presets").small().mt(px(1.)).w(px(35.)).h(px(26.)).child(glyph("\u{e867}")).tooltip(tr("已保存搜索")).dropdown_menu(move|mut menu,w,cx|{
+        Button::new("presets").small().mt(px(1.)).w(px(35.)).h(px(26.)).child(glyph("\u{e867}")).tooltip(tr("已保存搜索")).accessibility_label(tr("已保存搜索")).dropdown_menu(move|mut menu,w,cx|{
             for label in ["保存搜索","导入搜索"]{
                 let view=weak.clone();
                 menu=menu.item(PopupMenuItem::new(tr(label)).on_click(move|_,w,cx|{
-                    let _=view.update(cx,|v,cx|v.modal(label,&[""],w,cx));
+                    let _=view.update(cx,|v,cx|v.modal(label,"",w,cx));
                 }))
             }
             for (name,value) in entries.as_object().into_iter().flatten(){
@@ -634,11 +699,7 @@ impl Capture {
             let input = if let Some(s) = self.editor_inputs.get(&key) {
                 s.clone()
             } else {
-                let initial = item
-                    .values
-                    .as_ref()
-                    .map(|s| s.join(","))
-                    .unwrap_or_else(|| item.value.clone());
+                let initial = condition_text(item, self.english);
                 let input = cx.new(|cx| {
                     InputState::new(w, cx)
                         .default_value(initial)
@@ -655,14 +716,9 @@ impl Capture {
                     {
                         row.value = state.read(cx).value().to_string();
                         if !row.field.choices().is_empty() {
-                            row.values = Some(
-                                row.value
-                                    .split(',')
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(String::from)
-                                    .collect(),
-                            );
+                            let values = condition_values(row.field, &row.value);
+                            row.value = values.join(", ");
+                            row.values = Some(values);
                         }
                         v.refresh(cx);
                         v.persist();
@@ -673,63 +729,48 @@ impl Capture {
                 input
             };
             let p = path.clone();
-            let view = cx.weak_entity();
             let field = item.field;
-            let fields = Button::new("field")
-                .small()
-                .min_w(px(112.))
-                .h(px(26.))
-                .dropdown_caret(true)
-                .label(tr(field.label()))
-                .dropdown_menu(move |mut menu, _, _| {
-                    for field in Field::ALL.into_iter().chain(Field::LEGACY) {
-                        let p = p.clone();
-                        let view = view.clone();
-                        menu = menu.item(PopupMenuItem::new(tr(field.label())).on_click(
-                            move |_, _, cx| {
-                                let _ = view.update(cx, |v, cx| {
-                                    v.change(
-                                        &p,
-                                        |g| {
-                                            let row = &mut g.items[i];
-                                            if field != row.field {
-                                                row.set_field(field);
-                                                row.deep &= field.supports_deep();
-                                            }
-                                        },
-                                        cx,
-                                    )
-                                });
+            let options = Field::ALL.into_iter().chain(Field::LEGACY);
+            let choice = |label: &'static str| (label.into(), tr(label).into());
+            let fields = crate::settings::choice(
+                "字段",
+                field.label(),
+                options.clone().map(|f| choice(f.label())).collect(),
+                None,
+                false,
+                cx,
+                move |v, key, _, cx| {
+                    if let Some(next) = options.clone().find(|f| f.label() == key && *f != field) {
+                        v.change(
+                            &p,
+                            |g| {
+                                let row = &mut g.items[i];
+                                row.set_field(next);
+                                row.deep &= next.supports_deep();
                             },
-                        ));
+                            cx,
+                        );
                     }
-                    menu
-                });
+                },
+            );
             let p = path.clone();
-            let view = cx.weak_entity();
-            let operators = Button::new("op")
-                .small()
-                .min_w(px(132.))
-                .h(px(26.))
-                .dropdown_caret(true)
-                .label(tr(item.operator.label()))
-                .dropdown_menu(move |mut menu, _, _| {
-                    for op in Operator::ALL
-                        .into_iter()
-                        .filter(|op| field.operators().contains(op))
-                    {
-                        let p = p.clone();
-                        let view = view.clone();
-                        menu = menu.item(PopupMenuItem::new(tr(op.label())).on_click(
-                            move |_, _, cx| {
-                                let _ = view.update(cx, |v, cx| {
-                                    v.change(&p, |g| g.items[i].operator = op, cx)
-                                });
-                            },
-                        ));
+            let operators = crate::settings::choice(
+                "匹配方式",
+                item.operator.label(),
+                field
+                    .operators()
+                    .iter()
+                    .map(|op| choice(op.label()))
+                    .collect(),
+                None,
+                false,
+                cx,
+                move |v, key, _, cx| {
+                    if let Some(&op) = field.operators().iter().find(|op| op.label() == key) {
+                        v.change(&p, |g| g.items[i].operator = op, cx);
                     }
-                    menu
-                });
+                },
+            );
 
             let handle = editor.grip(
                 &key,
@@ -737,7 +778,7 @@ impl Capture {
                     "{} {} {}",
                     tr(field.label()),
                     tr(item.operator.label()),
-                    item.value
+                    condition_text(item, self.english)
                 ),
                 c,
                 w,
@@ -768,10 +809,13 @@ impl Capture {
                     }))
             };
             let mut value = div().flex().items_center().flex_1().min_w(px(96.)).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&input).bg(c.surface).small().min_h(px(29.))),
+                div().flex_1().min_w_0().child(
+                    Input::new(&input)
+                        .bg(c.surface)
+                        .small()
+                        .h(px(26.))
+                        .aria_label(tr("匹配内容")),
+                ),
             );
             if !field.choices().is_empty() {
                 let current = item
@@ -824,7 +868,7 @@ impl Capture {
                 .items_center()
                 .gap(px(5.))
                 .flex_wrap()
-                .min_h(px(29.))
+                .min_h(px(26.))
                 .ml(px(4.))
                 .pl(px(12.))
                 .border_l_1()
@@ -832,8 +876,16 @@ impl Capture {
                 .flex_none()
                 .child(handle)
                 .child(toggle("启用条件", item.enabled))
-                .child(fields)
-                .child(operators)
+                .child(
+                    div()
+                        .w(px(if ENGLISH.get() { 166. } else { 112. }))
+                        .child(fields),
+                )
+                .child(
+                    div()
+                        .w(px(if ENGLISH.get() { 184. } else { 132. }))
+                        .child(operators),
+                )
                 .child(value)
                 .child(toggle("区分大小写", item.sensitive))
                 .child(toggle("深入", field.supports_deep() && item.deep))
@@ -868,6 +920,36 @@ mod tests {
         relocate(set, from, to)
     }
 
+    #[test]
+    fn translated_choice_text_round_trips_without_translating_search_terms() {
+        use super::{ENGLISH, Field, condition_text, condition_values, translated_choice};
+        let mut item = Condition {
+            field: Field::Highlight,
+            values: Some(vec!["红色".into(), "绿色".into()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            translated_choice(&item, "红色, 绿色", true).as_deref(),
+            Some("Red, Green")
+        );
+        assert_eq!(
+            translated_choice(&item, "Red, Green", false).as_deref(),
+            Some("红色, 绿色")
+        );
+        assert_eq!(translated_choice(&item, "红色, 绿色, ", true), None);
+        assert_eq!(translated_choice(&item, "红色, 绿色 ", true), None);
+        ENGLISH.set(true);
+        let text = condition_text(&item, true);
+        let values = condition_values(item.field, &text);
+        item.values = None;
+        item.field = Field::All;
+        item.value = "红色".into();
+        let term = condition_text(&item, true);
+        ENGLISH.set(false);
+        assert_eq!(text, "Red, Green");
+        assert_eq!(values, ["红色", "绿色"]);
+        assert_eq!(term, "红色");
+    }
     #[test]
     fn handle_moves_one_sibling_and_keeps_focus_on_the_moved_row() {
         let mut set = rows(&["a", "b", "c"]);

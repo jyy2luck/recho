@@ -6,6 +6,7 @@ use gpui_kit::component::input::{TextDecoration, TextDecorationCollection};
 pub(super) enum Confirm {
     Close,
     Discard,
+    Open,
 }
 
 pub(super) struct Document {
@@ -309,7 +310,12 @@ impl Rules {
             .iter()
             .any(|n| n.name == entry["name"] && n.group == text(&entry["group"]))
         {
-            entry["name"] = json!(format!("{base}{}{}）", tr("（旧草稿 "), suffix));
+            entry["name"] = json!(format!(
+                "{base}{}{}{}",
+                tr("（旧草稿 "),
+                suffix,
+                if ENGLISH.get() { ")" } else { "）" }
+            ));
             suffix += 1;
         }
         self.show_doc(cx);
@@ -588,13 +594,96 @@ impl Rules {
         }
     }
 
-    fn discard_doc(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_confirmation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::{WindowExt, button::ButtonVariant, dialog::Cancel};
+        let close = match self.confirm {
+            Some(Confirm::Close) => true,
+            Some(Confirm::Discard) => false,
+            _ => return,
+        };
+        let Some(doc) = self.docs.iter().find(|d| d.key == self.active) else {
+            self.confirm = None;
+            return;
+        };
+        let tab = doc.tab;
+        let name = text(&doc.entry["name"]).to_owned();
+        let view = cx.weak_entity();
+        self.confirm = Some(Confirm::Open);
+        w.open_dialog(cx, move |dialog, w, cx| {
+            let cancel = view.clone();
+            let action = |save| {
+                let view = view.clone();
+                let label = if save {
+                    "保存并关闭"
+                } else if close {
+                    "不保存"
+                } else {
+                    "放弃修改"
+                };
+                Button::new(label)
+                    .label(tr(label))
+                    .with_variant(if save {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Danger
+                    })
+                    .on_click(move |_, w, cx| {
+                        w.close_dialog(cx);
+                        let _ = view.update(cx, |r, cx| {
+                            if matches!(r.confirm.take(), Some(Confirm::Open))
+                                && r.current_tab() == Page::Document(tab)
+                                && r.pending.is_none()
+                            {
+                                if save {
+                                    r.save_doc(true, cx);
+                                } else {
+                                    r.discard_doc(close, w, cx);
+                                }
+                            }
+                            cx.notify();
+                        });
+                    })
+            };
+            crate::chrome::style_dialog(dialog, w, cx, false)
+                .width(px(400.))
+                .centered()
+                .close_button(false)
+                .overlay_closable(true)
+                .title(if close {
+                    tr("关闭 {0}").replace("{0}", &name)
+                } else {
+                    tr("放弃修改？").into()
+                })
+                .child(tr("不保存将丢失当前修改。"))
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("cancel")
+                                .label(tr("取消"))
+                                .on_click(|_, w, cx| w.dispatch_action(Box::new(Cancel), cx)),
+                        )
+                        .child(action(false))
+                        .when(close, |row| row.child(action(true))),
+                )
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, _, cx| {
+                    let _ = cancel.update(cx, |r, cx| {
+                        r.confirm = None;
+                        cx.notify();
+                    });
+                })
+        });
+    }
+
+    fn discard_doc(&mut self, close: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.docs.iter().find(|doc| doc.key == self.active) else {
             return;
         };
         let part = doc.part;
         let id = self.active.clone();
-        let close = matches!(self.confirm, Some(Confirm::Close));
         if part != "templates" {
             self.cache(&id, Value::Null);
         }
@@ -749,6 +838,9 @@ impl Rules {
     }
 
     pub(crate) fn current_tab(&self) -> Page {
+        if !matches!(self.page.as_str(), "rules" | "resources" | "templates") {
+            return Page::Rules;
+        }
         self.docs
             .iter()
             .find(|doc| doc.key == self.active)
@@ -784,9 +876,7 @@ impl Rules {
         cx.notify()
     }
     pub(crate) fn pane(&mut self, tab: u64, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.current_tab() == Page::Document(tab)
-            && matches!(self.page.as_str(), "rules" | "resources" | "templates")
-        {
+        if self.current_tab() == Page::Document(tab) {
             return self.render(w, cx).into_any_element();
         }
         self.editor(Some(tab), Colors::new(w), cx)
@@ -843,6 +933,7 @@ impl Rules {
                     |r, _, cx| r.save_doc(false, cx),
                 )
                 .px(px(6.))
+                .primary()
                 .disabled(locked || !self.unsaved(doc) || (conflict && self.compare.is_none())),
             );
         match doc.part {
@@ -909,60 +1000,71 @@ impl Rules {
             } else if doc.part == "templates" {
                 root = root.child(
                     controls(c)
+                        .child(tr("存放路径"))
                         .child(
-                            Input::new(&doc.group)
-                                .bg(c.surface)
-                                .aria_label(tr("存放路径"))
-                                .small(),
+                            div().flex_1().min_w(px(120.)).child(
+                                Input::new(&doc.group)
+                                    .bg(c.surface)
+                                    .aria_label(tr("存放路径"))
+                                    .small(),
+                            ),
                         )
+                        .child(tr("名称"))
                         .child(
-                            Input::new(&doc.name)
-                                .bg(c.surface)
-                                .aria_label(tr("名称"))
-                                .small(),
+                            div().flex_1().min_w(px(120.)).child(
+                                Input::new(&doc.name)
+                                    .bg(c.surface)
+                                    .aria_label(tr("名称"))
+                                    .small(),
+                            ),
                         ),
                 );
             } else {
                 root = root.child(controls(c).h(px(36.)).child(path));
                 if !matches!(text(&doc.entry["kind"]), "javascript" | "python") {
                     let is_json = doc.entry["kind"] == "json";
-                    let weak = cx.weak_entity();
+                    let id = doc.body.entity_id();
                     root = root.child(
                         flow()
                             .justify_end()
                             .gap(px(4.))
                             .px(px(12.))
                             .pt(px(8.))
+                            .child(div().w(px(90.)).child(crate::settings::choice(
+                                "规则资源类型",
+                                if is_json { "json" } else { "text" },
+                                vec![
+                                    ("text".into(), "TXT".into()),
+                                    ("json".into(), "JSON".into()),
+                                ],
+                                None,
+                                locked,
+                                cx,
+                                move |r, kind, w, cx| {
+                                    if let Some(doc) =
+                                        r.docs.iter_mut().find(|doc| doc.body.entity_id() == id)
+                                        && doc.entry["kind"] != kind
+                                    {
+                                        doc.entry["kind"] = json!(kind);
+                                        doc.body.update(cx, |body, cx| {
+                                            body.set_highlighter(kind.to_owned(), cx)
+                                        });
+                                        doc.syntax.set(
+                                            highlight::syntax(
+                                                &doc.body.read(cx).value(),
+                                                kind,
+                                                Colors::new(w),
+                                            ),
+                                            cx,
+                                        );
+                                        r.change_doc(id, cx);
+                                    }
+                                },
+                            )))
                             .child(
-                                Button::new("resource-type")
-                                    .small()
-                                    .label(if is_json { "JSON" } else { "TXT" })
-                                    .dropdown_caret(true)
-                                    .dropdown_menu(move |mut menu, _, _| {
-                                        for (label, kind) in [("TXT", "text"), ("JSON", "json")] {
-                                            let weak = weak.clone();
-                                            menu = menu.item(PopupMenuItem::new(label).on_click(
-                                                move |_, _, cx| {
-                                                    let _ = weak.update(cx, |r, cx| {
-                                                        if let Some(doc) = r
-                                                            .docs
-                                                            .iter_mut()
-                                                            .find(|doc| doc.key == r.active)
-                                                        {
-                                                            doc.entry["kind"] = json!(kind);
-                                                            let id = doc.body.entity_id();
-                                                            r.change_doc(id, cx)
-                                                        }
-                                                    });
-                                                },
-                                            ));
-                                        }
-                                        menu
-                                    }),
-                            )
-                            .child(
-                                button(cx, "格式化", |r, w, cx| {
-                                    if let Some(doc) = r.docs.iter().find(|doc| doc.key == r.active)
+                                button(cx, "格式化", move |r, w, cx| {
+                                    if let Some(doc) =
+                                        r.docs.iter().find(|doc| doc.body.entity_id() == id)
                                     {
                                         match pretty_json(&doc.body.read(cx).value()) {
                                             Ok(formatted) => doc.body.update(cx, |s, cx| {
@@ -972,7 +1074,7 @@ impl Rules {
                                         }
                                     }
                                 })
-                                .disabled(!is_json),
+                                .disabled(locked || !is_json),
                             ),
                     );
                 }
@@ -1043,20 +1145,6 @@ impl Rules {
                             .small(),
                     ),
                 ),
-            );
-        }
-        if other.is_none() && self.confirm.is_some() {
-            root = root.child(
-                controls(c)
-                    .child(tr("放弃未保存的修改？"))
-                    .child(button(cx, "取消", |r, _, _| r.confirm = None))
-                    .child(button(cx, "不保存", Self::discard_doc).disabled(locked))
-                    .when(matches!(self.confirm, Some(Confirm::Close)), |el| {
-                        el.child(
-                            button(cx, "保存并关闭", |r, _, cx| r.save_doc(true, cx))
-                                .disabled(locked),
-                        )
-                    }),
             );
         }
         if conflict {
@@ -1228,7 +1316,7 @@ impl Rules {
                 root = root.child(controls(c).text_color(c.bad).child(format!(
                     "{}  {}",
                     diag["line"],
-                    text(&diag["message"])
+                    tr_message(text(&diag["message"]))
                 )));
             }
         }
@@ -1310,15 +1398,15 @@ impl Rules {
         }
     }
 
-    fn snippets(&self, c: Colors, path: Div, cx: &Context<Self>) -> Div {
+    fn snippets(&self, c: Colors, path: Div, cx: &Context<Self>) -> Stateful<Div> {
         use gpui_kit::component::toolbar::Toolbar;
         let mut toolbar = Toolbar::new("rule-snippet-toolbar")
             .w_full()
+            .flex_wrap()
+            .gap(px(4.))
             .px(px(12.))
             .py(px(6.))
-            .border_b_1()
-            .border_color(c.line)
-            .content(path.mr_auto().max_w(relative(0.6)));
+            .content(path.max_w(relative(0.6)).mr(px(8.)));
         let controls: &[(&'static str, &'static str)] = &[
             ("替换请求", "reqBody://{new-request-body}"),
             ("替换响应", "resBody://{new-response-body}"),
@@ -1348,7 +1436,6 @@ impl Rules {
                 toolbar = toolbar.content(
                     button(cx, label, move |r, w, cx| r.insert(snippet, w, cx))
                         .px(px(4.))
-                        .h(px(25.))
                         .tooltip(if snippet.starts_with("after") {
                             tr("仅修改抓包展示内容，不影响实际通信")
                         } else {
@@ -1362,7 +1449,7 @@ impl Rules {
                 Button::new(label)
                     .small()
                     .px(px(4.))
-                    .h(px(25.))
+                    .h(px(26.))
                     .label(tr(label))
                     .dropdown_caret(true)
                     .dropdown_menu(move |menu, w, cx| {
@@ -1504,7 +1591,15 @@ impl Rules {
                     }),
             );
         }
-        div().child(toolbar)
+        div()
+            .id("rule-snippet-scroll")
+            .w_full()
+            .flex_none()
+            .max_h(px(130.))
+            .overflow_y_scroll()
+            .border_b_1()
+            .border_color(c.line)
+            .child(toolbar)
     }
 }
 

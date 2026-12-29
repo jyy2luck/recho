@@ -9,7 +9,7 @@ pub(super) fn style_dialog(dialog: Dialog, w: &Window, cx: &mut App, settings: b
     }
     dialog
         .bg(if settings { c.surface } else { c.side })
-        .rounded(px(8.))
+        .rounded(px(12.))
 }
 
 // Kit AlertDialog ignores backdrop presses. Keep Kit's dialog actions and cancel path.
@@ -260,7 +260,7 @@ impl Colors {
         theme.font_size = px(16.);
         theme.mono_font_family = CODE.into();
         theme.mono_font_size = px(13.);
-        theme.radius = px(5.);
+        theme.radius = px(6.);
         let colors = &mut theme.colors;
         colors.table = c.surface;
         colors.table_head = c.chrome;
@@ -282,7 +282,8 @@ impl Colors {
         colors.accent = c.hover;
         colors.accent_foreground = c.text;
         colors.button = c.chrome;
-        colors.button_hover = c.hover;
+        // Aurora Light uses the same color for the tab bar and list hover.
+        colors.button_hover = crate::colors::ensure_contrast(c.hover, c.chrome, 1.1);
         colors.button_active = c.selected;
         colors.button_foreground = c.text;
         colors.button_primary = c.focus;
@@ -291,7 +292,7 @@ impl Colors {
         colors.button_primary_active = colors.button_primary_hover;
         colors.button_secondary = c.chrome;
         colors.button_secondary_foreground = c.text;
-        colors.button_secondary_hover = c.hover;
+        colors.button_secondary_hover = colors.button_hover;
         colors.button_secondary_active = c.selected;
         colors.button_danger = c.bad;
         colors.button_danger_foreground = c.surface;
@@ -467,6 +468,16 @@ mod tests {
                 theme.apply_config(cfg);
                 c.apply_to(&mut theme);
                 assert_eq!(theme.tokens.switch.background, c.switch.into());
+                assert_ne!(
+                    theme.colors.button, theme.colors.button_hover,
+                    "{}",
+                    cfg.name
+                );
+                assert_ne!(
+                    theme.colors.button_secondary, theme.colors.button_secondary_hover,
+                    "{}",
+                    cfg.name
+                );
                 let line = theme.highlight_theme.style.editor_active_line.unwrap();
                 assert_ne!(line.l, c.surface.l);
                 assert_eq!(line.l > c.surface.l, cfg.mode.is_dark(), "{}", cfg.name);
@@ -534,40 +545,27 @@ impl Render for Terminal {
         ]
         .map(|(k, v)| command_value(k, v, self.powershell))
         .join("\n");
-        let view = cx.weak_entity();
         div()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .child(div().w(px(204.)).child("Shell"))
-                    .child(
-                        Button::new("shell")
-                            .small()
-                            .flex_1()
-                            .label(if self.powershell {
-                                "PowerShell"
-                            } else {
-                                "Bash / Zsh"
-                            })
-                            .dropdown_menu(move |mut m, _, _| {
-                                for name in ["Bash / Zsh", "PowerShell"] {
-                                    let view = view.clone();
-                                    m = m.item(PopupMenuItem::new(name).on_click(
-                                        move |_, _, cx| {
-                                            let _ = view.update(cx, |v, cx| {
-                                                v.powershell = name == "PowerShell";
-                                                cx.notify()
-                                            });
-                                        },
-                                    ))
-                                }
-                                m
-                            }),
-                    ),
+                    .child(settings::choice(
+                        "Shell",
+                        if self.powershell { "pwsh" } else { "sh" },
+                        vec![
+                            ("sh".into(), "Bash / Zsh".into()),
+                            ("pwsh".into(), "PowerShell".into()),
+                        ],
+                        164.,
+                        false,
+                        cx,
+                        |v, value, _, _| v.powershell = value == "pwsh",
+                    )),
             )
             .child(
                 div()

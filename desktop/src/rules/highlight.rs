@@ -5,7 +5,7 @@ use gpui_kit::component::input::{
 use regex::Regex;
 use std::{ops::Range, rc::Rc};
 
-pub(super) fn syntax(value: &str, language: &str, c: Colors) -> Vec<TextDecoration> {
+pub(crate) fn syntax(value: &str, language: &str, c: Colors) -> Vec<TextDecoration> {
     static RULES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?m)(?P<comment>^[ \t]*#[^\n]*|[ \t]#[^\n]*)|(?P<fence>^[ \t]*\x60{3}[^\n]*)|(?P<keyword>\b(?:req\w+|res\w+|after\w+|includeFilter|excludeFilter|lineProps|breakpoint|host|method|delete|headerReplace|statusCode|file|urlParams)://)|(?P<string>\{[^{}\n]+\})").unwrap()
     });
@@ -18,7 +18,7 @@ pub(super) fn syntax(value: &str, language: &str, c: Colors) -> Vec<TextDecorati
     let regex = match language {
         "rules" => &*RULES,
         "json" => &*JSON,
-        "python" | "javascript" => &*CODE_TOKENS,
+        "python" | "javascript" | "code" => &*CODE_TOKENS,
         _ => return vec![],
     };
     let mark = |range, color| {

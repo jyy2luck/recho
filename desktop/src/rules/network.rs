@@ -1,6 +1,6 @@
 use super::*;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
+use gpui_kit::component::{checkbox::Checkbox, radio::Radio};
 
 const TOOLS: [(&str, &str, &str, &str, &str); 9] = [
     ("ssl", "SSL 配置", "sslProfiles", "", "activeSSLProfile"),
@@ -47,11 +47,16 @@ pub(super) struct Network {
     editor: Option<Form>,
     search: Option<Entity<InputState>>,
     selected: Option<usize>,
-    delete: Option<usize>,
     capture: Value,
-    discard: bool,
 }
 impl Network {
+    pub(super) fn translate(&self, w: &mut Window, cx: &mut App) {
+        if let Some(search) = &self.search {
+            search.update(cx, |f, cx| {
+                f.set_placeholder(tr("搜索配置名称或地址"), w, cx)
+            });
+        }
+    }
     pub fn dirty(&self) -> bool {
         self.editor.as_ref().is_some_and(|form| form.dirty)
     }
@@ -79,6 +84,9 @@ struct Field {
     label: &'static str,
     control: Control,
 }
+fn l4_mode(mode: &str) -> bool {
+    matches!(mode, "allow" | "bypass" | "blockRequest")
+}
 fn profile(kind: usize) -> Value {
     let mut value = match kind {
         0 => json!({"mode":"intercept","patterns":["*"],"hideBypassed":false}),
@@ -96,7 +104,7 @@ fn profile(kind: usize) -> Value {
         }
         _ => return Value::Null,
     };
-    value["name"] = json!(format!("{}{}", tr("新建"), tr(TOOLS[kind].1)));
+    value["name"] = json!(tr("新建{0}").replace("{0}", tr(TOOLS[kind].1)));
     value["id"] = json!(uid());
     value
 }
@@ -376,8 +384,11 @@ impl Rules {
         };
         if self.network.busy || self.network.dirty() {
             self.page = TOOLS[self.network.kind].0.into();
-            if self.network.dirty() && (self.network.kind != kind || kind >= 7) {
-                self.network.discard = true;
+            if !self.network.busy
+                && self.network.dirty()
+                && (self.network.kind != kind || kind >= 7)
+            {
+                self.confirm_network_discard(TOOLS[kind].0, capture, w, cx);
             }
             return;
         }
@@ -395,6 +406,32 @@ impl Rules {
         self.client
             .send(json!({"type":"tool_settings","kind":page}));
     }
+    fn confirm_network_discard(
+        &self,
+        page: &'static str,
+        capture: Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.weak_entity();
+        let kind = self.network.kind;
+        crate::settings::confirm(
+            "放弃未保存的修改？",
+            tr("不保存将丢失当前修改。").into(),
+            "放弃修改",
+            true,
+            w,
+            cx,
+            move |w, cx| {
+                let _ = view.update(cx, |r, cx| {
+                    if !r.network.busy && r.network.kind == kind && r.network.dirty() {
+                        r.network.editor = None;
+                        r.open(page, capture.clone(), w, cx);
+                    }
+                });
+            },
+        );
+    }
     pub(super) fn receive_network(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
         let kind = self.network.kind;
         if msg["kind"] != TOOLS[kind].0 {
@@ -406,9 +443,7 @@ impl Rules {
             return;
         }
         self.network.settings = msg["settings"].clone();
-        self.network.delete = None;
         self.network.editor = None;
-        self.network.discard = false;
         let key = TOOLS[kind].2;
         if kind >= 7 {
             self.network.editor = Some(Form::new(kind, msg["settings"][key].clone(), w, cx));
@@ -505,7 +540,7 @@ impl Rules {
             "复制" => {
                 let mut entry = list[i].clone();
                 entry["id"] = json!(uid());
-                entry["name"] = json!(format!("{} {}", text(&entry["name"]), tr("副本")));
+                entry["name"] = json!(format!("{}{}", text(&entry["name"]), tr(" 副本")));
                 if active.is_empty() {
                     entry["enabled"] = json!(false);
                 }
@@ -520,7 +555,26 @@ impl Rules {
                 self.network.selected = Some(i + 1);
             }
             "删除" => {
-                self.network.delete = Some(i);
+                let view = cx.weak_entity();
+                let target = list[i].clone();
+                crate::settings::confirm(
+                    "删除配置",
+                    tr("确定删除「{0}」？").replace("{0}", text(&target["name"])),
+                    "删除",
+                    true,
+                    w,
+                    cx,
+                    move |w, cx| {
+                        let _ = view.update(cx, |r, cx| {
+                            if r.network.kind == kind && r.network.settings[key][i] == target {
+                                r.profile_action(Some(i), "删除配置", w, cx);
+                            } else {
+                                r.error = tr("删除确认已失效，请重新选择").into();
+                            }
+                            cx.notify();
+                        });
+                    },
+                );
                 return;
             }
             "删除配置" => {
@@ -549,7 +603,7 @@ impl Rules {
         let (page, title, key, enable, active) = TOOLS[kind];
         let busy = network.busy || network.transferring;
         let mut nav = column()
-            .w(px(125.))
+            .w(px(if ENGLISH.get() { 216. } else { 144. }))
             .flex_none()
             .gap(px(4.))
             .pr(px(8.))
@@ -561,6 +615,7 @@ impl Rules {
                     .small()
                     .h(px(26.))
                     .accessibility_label(tr(label))
+                    .tooltip(tr(label))
                     .child(div().flex_1().min_w_0().truncate().child(tr(label)))
                     .on_click(cx.listener(move |r, _, w, cx| r.open(name, Value::Null, w, cx)))
                     .w_full()
@@ -573,7 +628,7 @@ impl Rules {
             .size_full()
             .text_size(px(13.))
             .flex()
-            .gap(px(10.))
+            .gap(px(12.))
             .min_w_0()
             .min_h_0()
             .child(nav);
@@ -591,17 +646,7 @@ impl Rules {
             .min_h_0()
             .overflow_y_scroll();
         if let Some(form) = &network.editor {
-            if network.discard {
-                bar = bar
-                    .child(tr("放弃未保存的修改？"))
-                    .child(button(cx, "继续编辑", |r, _, _| {
-                        r.network.discard = false
-                    }))
-                    .child(button(cx, "放弃修改", move |r, w, cx| {
-                        r.network.editor = None;
-                        r.open(page, Value::Null, w, cx);
-                    }));
-            } else if kind >= 7 {
+            if kind >= 7 {
                 bar = bar.child(
                     button(cx, "刷新配置", move |r, w, cx| {
                         r.open(page, Value::Null, w, cx)
@@ -610,15 +655,17 @@ impl Rules {
                 );
             } else {
                 bar = bar
-                    .child(button(cx, "保存配置", |r, _, cx| r.save_network(cx)).disabled(busy))
+                    .child(
+                        button(cx, "保存配置", |r, _, cx| r.save_network(cx))
+                            .primary()
+                            .disabled(busy),
+                    )
                     .child(
                         button(cx, "取消", move |r, w, cx| {
                             if r.network.dirty() {
-                                r.network.discard = true;
-                            } else if kind < 7 {
-                                r.network.editor = None;
+                                r.confirm_network_discard(page, Value::Null, w, cx);
                             } else {
-                                r.open(page, Value::Null, w, cx);
+                                r.network.editor = None;
                             }
                         })
                         .disabled(busy),
@@ -633,100 +680,74 @@ impl Rules {
                 let mut row = flow()
                     .mb(px(6.))
                     .child(div().w(relative(0.35)).child(label));
-                row = match &field.control {
-                    Control::Input(input) => row.child(
-                        div().flex_1().min_w(px(155.)).child(
-                            Input::new(input)
-                                .bg(c.surface)
-                                .small()
-                                .min_h(px(30.))
-                                .aria_label(label)
-                                .disabled(busy),
-                        ),
-                    ),
-                    Control::Lines(input) => row.child(
-                        div().flex_1().min_w(px(155.)).child(
-                            Textarea::new(input)
-                                .h(px(106.))
-                                .aria_label(label)
-                                .disabled(busy),
-                        ),
-                    ),
-                    Control::Flag => {
-                        let active = form.value[name] == true;
-                        row.child(
-                            Checkbox::new(name)
-                                .small()
-                                .accessibility_label(label)
-                                .checked(active)
-                                .disabled(busy)
-                                .on_change(cx.listener(move |r, _, _, cx| {
-                                    if let Some(f) = &mut r.network.editor {
-                                        f.value[name] = json!(!active);
-                                        f.dirty = true;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    }
-                    Control::Options(options) => {
-                        let options = *options;
-                        let weak = cx.weak_entity();
-                        let title = options
-                            .iter()
-                            .find(|(v, _)| form.value[name] == *v)
-                            .map(|(_, label)| tr(label))
-                            .unwrap_or("—");
-                        let l4 = name == "mode" && form.value["layer"] == "l4";
-                        row.child(
-                            div().flex_1().child(
-                                Button::new(name)
+                row =
+                    match &field.control {
+                        Control::Input(input) => row.child(
+                            div().flex_1().min_w(px(155.)).child(
+                                Input::new(input)
+                                    .bg(c.surface)
                                     .small()
-                                    .w_full()
                                     .h(px(26.))
-                                    .accessibility_label(label)
-                                    .dropdown_caret(true)
-                                    .label(title)
-                                    .disabled(busy)
-                                    .dropdown_menu(move |mut menu, _, _| {
-                                        for &(v, label) in options {
-                                            let weak = weak.clone();
-                                            menu = menu.item(
-                                                PopupMenuItem::new(tr(label))
-                                                    .disabled(
-                                                        l4 && !matches!(
-                                                            v,
-                                                            "allow" | "bypass" | "blockRequest"
-                                                        ),
-                                                    )
-                                                    .on_click(move |_, _, cx| {
-                                                        let _ = weak.update(cx, |r, cx| {
-                                                            if let Some(f) = &mut r.network.editor {
-                                                                f.value[name] = json!(v);
-                                                                f.dirty = true;
-                                                                if v == "l4"
-                                                                    && !matches!(
-                                                                        text(&f.value["mode"]),
-                                                                        "allow"
-                                                                            | "bypass"
-                                                                            | "blockRequest"
-                                                                    )
-                                                                {
-                                                                    f.value["mode"] =
-                                                                        json!("allow");
-                                                                }
-                                                                cx.notify();
-                                                            }
-                                                        });
-                                                    }),
-                                            );
-                                        }
-                                        menu
-                                    }),
+                                    .aria_label(label)
+                                    .disabled(busy),
                             ),
-                        )
-                    }
-                };
+                        ),
+                        Control::Lines(input) => row.child(
+                            div().flex_1().min_w(px(155.)).child(
+                                Textarea::new(input)
+                                    .h(px(106.))
+                                    .aria_label(label)
+                                    .disabled(busy),
+                            ),
+                        ),
+                        Control::Flag => {
+                            let active = form.value[name] == true;
+                            row.child(
+                                Checkbox::new(name)
+                                    .small()
+                                    .accessibility_label(label)
+                                    .checked(active)
+                                    .disabled(busy)
+                                    .on_change(cx.listener(move |r, _, _, cx| {
+                                        if let Some(f) = &mut r.network.editor {
+                                            f.value[name] = json!(!active);
+                                            f.dirty = true;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        }
+                        Control::Options(options) => {
+                            let l4 = name == "mode" && form.value["layer"] == "l4";
+                            let choices = options
+                                .iter()
+                                .filter(|(v, _)| !l4 || l4_mode(v))
+                                .map(|&(v, label)| (v.to_owned(), tr(label).to_owned()))
+                                .collect();
+                            row.child(div().flex_1().min_w(px(155.)).child(
+                                crate::settings::choice(
+                                    field.label,
+                                    text(&form.value[name]),
+                                    choices,
+                                    None,
+                                    busy,
+                                    cx,
+                                    move |r, value, _, _| {
+                                        if let Some(f) = &mut r.network.editor {
+                                            f.value[name] = json!(value);
+                                            f.dirty = true;
+                                            if name == "layer"
+                                                && value == "l4"
+                                                && !l4_mode(text(&f.value["mode"]))
+                                            {
+                                                f.value["mode"] = json!("allow");
+                                            }
+                                        }
+                                    },
+                                ),
+                            ))
+                        }
+                    };
                 list = list.child(row);
             }
             if kind == 4 {
@@ -819,10 +840,10 @@ impl Rules {
             }
             if kind >= 7 {
                 list = list.child(
-                    flow().mt(px(22.)).child(
+                    flow().mt(px(24.)).justify_end().child(
                         button(cx, "应用", |r, _, cx| r.save_network(cx))
-                            .when(kind == 8, |el| el.w_full())
-                            .disabled(busy || network.discard),
+                            .primary()
+                            .disabled(busy),
                     ),
                 );
             }
@@ -849,36 +870,34 @@ impl Rules {
             _ => format!("{}{}", tr("启用"), tr(title)),
         };
         bar = flow().flex_none().gap(px(10.)).child(
-            flow().gap(px(6.)).child(toggle.clone()).child(
-                Checkbox::new("enable-network")
-                    .small()
-                    .accessibility_label(toggle)
-                    .disabled(busy)
-                    .checked(enabled)
-                    .on_change(cx.listener(move |r, _, _, cx| {
-                        if kind == 0 {
-                            r.client.send(json!({"type":"tls","enabled":!enabled}));
-                        } else {
-                            r.patch_network(json!({(enable):!enabled}));
-                        }
-                        cx.notify()
-                    })),
-            ),
+            Switch::new("enable-network")
+                .small()
+                .label(toggle)
+                .label_side(gpui_kit::component::Side::Left)
+                .disabled(busy)
+                .checked(enabled)
+                .on_change(cx.listener(move |r, _, _, cx| {
+                    if kind == 0 {
+                        r.client.send(json!({"type":"tls","enabled":!enabled}));
+                    } else {
+                        r.patch_network(json!({(enable):!enabled}));
+                    }
+                    cx.notify()
+                })),
         );
         if kind == 0 {
             let ignore = network.settings["ignoreServerCertificateErrors"] == true;
             bar = bar.child(
-                flow().gap(px(6.)).child(tr("忽略服务器证书错误")).child(
-                    Checkbox::new("ignore-certificate-errors")
-                        .small()
-                        .accessibility_label(tr("忽略服务器证书错误"))
-                        .checked(ignore)
-                        .disabled(!enabled || busy)
-                        .on_change(cx.listener(move |r, _, _, cx| {
-                            r.patch_network(json!({"ignoreServerCertificateErrors":!ignore}));
-                            cx.notify()
-                        })),
-                ),
+                Switch::new("ignore-certificate-errors")
+                    .small()
+                    .label(tr("忽略服务器证书错误"))
+                    .label_side(gpui_kit::component::Side::Left)
+                    .checked(ignore)
+                    .disabled(!enabled || busy)
+                    .on_change(cx.listener(move |r, _, _, cx| {
+                        r.patch_network(json!({"ignoreServerCertificateErrors":!ignore}));
+                        cx.notify()
+                    })),
             );
             bar = bar.child(div().w_full().text_color(c.muted).child(tr(
                 "允许证书过期、域名不匹配或证书不受信任的连接，可能无法确认服务器身份。",
@@ -893,22 +912,21 @@ impl Rules {
                     .map(|entry| (text(&entry["id"]).into(), text(&entry["name"]).into())),
             );
             let current = text(&network.settings[active]);
-            bar =
-                bar.child(flow().gap(px(6.)).child(tr("当前配置")).child(
-                    div().w(px(if ENGLISH.get() { 150. } else { 94. })).child(
-                        crate::settings::choice(
-                            "当前配置",
-                            current,
-                            options,
-                            None,
-                            busy,
-                            cx,
-                            move |r, id, _, _| {
-                                r.patch_network(json!({(active):(!id.is_empty()).then_some(id)}))
-                            },
-                        ),
+            bar = bar.child(flow().gap(px(6.)).child(tr("当前配置")).child(
+                div().w(px(if ENGLISH.get() { 200. } else { 116. })).child(
+                    crate::settings::choice(
+                        "当前配置",
+                        current,
+                        options,
+                        None,
+                        busy,
+                        cx,
+                        move |r, id, _, _| {
+                            r.patch_network(json!({(active):(!id.is_empty()).then_some(id)}))
+                        },
                     ),
-                ));
+                ),
+            ));
         }
         let rule = matches!(kind, 4 | 5);
         if rule {
@@ -922,12 +940,8 @@ impl Rules {
                                 r.network.transferring = false;
                                 if data["count"].is_number() {
                                     r.open(page, Value::Null, w, cx);
-                                    r.notice = format!(
-                                        "{} {} {}",
-                                        tr("已导入"),
-                                        data["count"],
-                                        tr("条规则，导入的规则已停用")
-                                    );
+                                    r.notice = tr("已导入 {0} 条规则，导入的规则已停用")
+                                        .replace("{0}", &data["count"].to_string());
                                 } else {
                                     r.notice = text(&data["name"]).into();
                                 }
@@ -948,7 +962,7 @@ impl Rules {
                 div().w_full().child(
                     Input::new(search)
                         .bg(c.surface)
-                        .min_h(px(29.))
+                        .h(px(30.))
                         .aria_label(tr("搜索配置名称或地址"))
                         .cleanable(true)
                         .small(),
@@ -994,38 +1008,6 @@ impl Rules {
             "下移",
             "删除",
         ];
-        let mut actions = flow().gap(px(8.)).mt(px(6.));
-        let selected = network.selected;
-        for (i, label) in labels.into_iter().enumerate() {
-            actions = actions.child(
-                button(cx, label, move |r, w, cx| {
-                    r.profile_action(selected, label, w, cx)
-                })
-                .disabled(
-                    busy || i != 0
-                        && selected.is_none_or(|n| {
-                            n >= entries.len()
-                                || i == 3 && n == 0
-                                || i == 4 && n + 1 >= entries.len()
-                        }),
-                ),
-            );
-        }
-        if let Some(i) = network.delete
-            && let Some(v) = entries.get(i)
-        {
-            root = root.child(
-                controls(c)
-                    .child(text(&v["name"]).to_owned())
-                    .child(button(cx, "取消", |r, _, _| r.network.delete = None))
-                    .child(
-                        button(cx, "删除配置", move |r, w, cx| {
-                            r.profile_action(Some(i), "删除配置", w, cx)
-                        })
-                        .disabled(busy),
-                    ),
-            );
-        }
         for (i, entry) in entries.iter().enumerate() {
             let summary = match kind {
                 0 | 2 => items(&entry["patterns"])
@@ -1077,6 +1059,25 @@ impl Rules {
                 mode: profile_mode(kind, entry),
             });
         }
+        let mut actions = flow().gap(px(8.)).mt(px(6.));
+        let selected = network
+            .selected
+            .filter(|&i| rows.iter().any(|row| row.index == i));
+        for (i, label) in labels.into_iter().enumerate() {
+            actions = actions.child(
+                button(cx, label, move |r, w, cx| {
+                    r.profile_action(selected, label, w, cx)
+                })
+                .disabled(
+                    busy || i != 0
+                        && selected.is_none_or(|n| {
+                            n >= entries.len()
+                                || i == 3 && n == 0
+                                || i == 4 && n + 1 >= entries.len()
+                        }),
+                ),
+            );
+        }
         self.profiles.update(cx, |table, cx| {
             let data = table.delegate_mut();
             let refresh = data
@@ -1088,6 +1089,7 @@ impl Rules {
             data.rows = rows;
             data.labels = labels;
             data.busy = busy;
+            data.single = !active.is_empty();
             data.count = entries.len();
             if refresh {
                 table.refresh(cx);
@@ -1120,6 +1122,7 @@ pub(super) struct Profiles {
     rows: Vec<Profile>,
     count: usize,
     labels: [&'static str; 6],
+    single: bool,
     busy: bool,
 }
 impl Profiles {
@@ -1133,6 +1136,7 @@ impl Profiles {
                     rows: vec![],
                     count: 0,
                     labels: [""; 6],
+                    single: false,
                     busy: false,
                 },
                 w,
@@ -1192,26 +1196,45 @@ impl TableDelegate for Profiles {
         let value = match self.columns[col].key.as_ref() {
             "enabled" => {
                 let weak = self.view.clone();
-                return Checkbox::new(("profile-toggle", i))
-                    .small()
-                    .checked(p.enabled)
-                    .accessibility_label(p.name.clone())
-                    .disabled(self.busy)
-                    .on_change(move |_, w, cx| {
-                        cx.stop_propagation();
-                        let _ = weak.update(cx, |r, cx| {
-                            r.profile_action(Some(i), "启用", w, cx);
-                            cx.notify()
-                        });
-                    })
-                    .into_any_element();
+                let toggle = move |_: &bool, w: &mut Window, cx: &mut App| {
+                    cx.stop_propagation();
+                    let _ = weak.update(cx, |r, cx| {
+                        r.profile_action(Some(i), "启用", w, cx);
+                        cx.notify()
+                    });
+                };
+                return if self.single {
+                    Radio::new(("profile-toggle", i))
+                        .small()
+                        .checked(p.enabled)
+                        .accessibility_label(p.name.clone())
+                        .disabled(self.busy)
+                        .on_change(toggle)
+                        .into_any_element()
+                } else {
+                    Switch::new(("profile-toggle", i))
+                        .small()
+                        .checked(p.enabled)
+                        .accessibility_label(p.name.clone())
+                        .disabled(self.busy)
+                        .on_change(toggle)
+                        .into_any_element()
+                };
             }
             "name" => &p.name,
             "folder" => &p.folder,
             "address" => &p.address,
             _ => &p.mode,
         };
-        div().truncate().child(value.clone()).into_any_element()
+        let full = value.clone();
+        div()
+            .id((self.columns[col].key.clone(), i))
+            .truncate()
+            .child(value.clone())
+            .tooltip(move |w, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
+            })
+            .into_any_element()
     }
     fn context_menu(
         &mut self,
@@ -1235,6 +1258,9 @@ impl TableDelegate for Profiles {
         let rule = labels[0] == "新建规则";
         for label in labels.into_iter().skip(usize::from(!rule)) {
             let weak = weak.clone();
+            if label == "删除" {
+                menu = menu.separator();
+            }
             menu = menu.item(
                 PopupMenuItem::new(tr(label))
                     .disabled(busy || label == "上移" && i == 0 || label == "下移" && last)

@@ -42,7 +42,9 @@ impl Api {
             "编辑环境" => "environments",
             _ => return None,
         };
-        let label = if !entry["id"].is_string() {
+        let label = if kind == "environments" && entry["id"] == "global" {
+            tr("全局")
+        } else if !entry["id"].is_string() {
             tr("新建环境")
         } else {
             text(&entry["name"])
@@ -170,9 +172,10 @@ impl Api {
             bar = bar.child(
                 Button::new("method")
                     .small()
-                    .w(px(85.))
+                    .w(px(108.))
                     .h(px(26.))
                     .px(px(6.))
+                    .tooltip(selected.clone())
                     .accessibility_label(tr("方法"))
                     .child(
                         div()
@@ -244,55 +247,72 @@ impl Api {
             )
     }
 
+    fn confirm_clear_request(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        let tab = self.current().tab;
+        crate::settings::confirm(
+            "清除请求内容",
+            tr("清除 URL、参数、请求头、请求体和授权？").into(),
+            "清除",
+            true,
+            w,
+            cx,
+            move |_, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if this.requests.get(this.active).is_none_or(|r| r.tab != tab) {
+                        return;
+                    }
+                    let blank = this.client.draft(text(&this.current().draft["kind"]));
+                    let d = &mut this.edit().draft;
+                    for key in [
+                        "method",
+                        "url",
+                        "headers",
+                        "bodyMode",
+                        "body",
+                        "bodyFile",
+                        "bodyFields",
+                        "bodyMIME",
+                        "authorizationType",
+                        "authorizationUser",
+                        "authorizationSecret",
+                    ] {
+                        d[key] = blank[key].clone();
+                    }
+                    d["queryFields"] = json!([]);
+                    d["headerFields"] = json!([]);
+                    d["bodyIncomplete"] = json!(false);
+                    this.edit().fields.clear();
+                    this.changed(cx);
+                });
+            },
+        );
+    }
+
     fn top_bar(&mut self, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let http = matches!(text(&self.current().draft["kind"]), "http" | "rawHTTP");
-        let weak = cx.weak_entity();
-        let mut envs = vec![(Value::Null, tr("无环境").to_owned())];
+        let mut envs = vec![(String::new(), tr("无环境").to_owned())];
         envs.extend(
             items(&self.catalog["environments"])
                 .iter()
                 .filter(|e| e["id"] != "global")
-                .map(|e| (e["id"].clone(), text(&e["name"]).to_owned())),
+                .map(|e| (text(&e["id"]).to_owned(), text(&e["name"]).to_owned())),
         );
-        let selected = envs
-            .iter()
-            .find(|(id, _)| id == &self.catalog["active"])
-            .map_or(tr("无环境"), |(_, name)| name.as_str())
-            .to_owned();
-        let active_env = self.catalog["active"].clone();
-        let env = Button::new("env")
-            .small()
-            .h(px(26.))
-            .px(px(5.))
-            .dropdown_caret(true)
-            .label(selected)
-            .dropdown_menu(move |mut m, _, _| {
-                for (id, label) in &envs {
-                    let v = weak.clone();
-                    let id = id.clone();
-                    m = m.item(
-                        crate::chrome::icon_menu_item(
-                            if id == active_env {
-                                "\u{e834}"
-                            } else {
-                                "\u{e835}"
-                            },
-                            label.clone(),
-                            false,
-                            None,
-                        )
-                        .on_click(move |_, _, cx| {
-                            let _ = v.update(cx, |this, _| {
-                                this.collection(
-                                    json!({"type":"select_environment","id":id}),
-                                    Pending::Refresh,
-                                )
-                            });
-                        }),
-                    );
-                }
-                m
-            });
+        let selected = text(&self.catalog["active"]);
+        let env = crate::settings::choice(
+            "环境",
+            selected,
+            envs,
+            None,
+            false,
+            cx,
+            |this, id, _, _| {
+                this.collection(
+                    json!({"type":"select_environment","id":(!id.is_empty()).then_some(id)}),
+                    Pending::Refresh,
+                )
+            },
+        );
         let weak = cx.weak_entity();
         let request = self.current();
         let busy = request.sending.is_some()
@@ -324,13 +344,13 @@ impl Api {
                         _ => busy,
                     };
                     let v = weak.clone();
-                    menu = menu.item(crate::chrome::icon_menu_item(icon,tr(title),disabled,None).on_click(move |_, _, cx| {
+                    menu = menu.item(crate::chrome::icon_menu_item(icon,tr(title),disabled,None).on_click(move |_, w, cx| {
                         let _ = v.update(cx, |this, cx| {
                             match title {
-                                "另存 API" => this.save(true),
+                                "另存 API" => this.save(true,w,cx),
                                 "下载" => this.download(),
                                 "重置" => this.reset_request(cx),
-                                "清除" => this.show("清除请求内容", json!({})),
+                                "清除" => this.confirm_clear_request(w, cx),
                                 "管理 Cookie" => this.workspace(json!({"type":"cookie_jar","url":this.current().draft["url"]}), Pending::Cookies),
                                 "导入报文" | "导入 cURL" | "导入请求 JSON" => {
                                     let format = match title {"导入报文"=>"raw", "导入 cURL"=>"curl", _=>"json"};
@@ -375,8 +395,12 @@ impl Api {
                         }),
                 )
             })
-            .child(div().ml(px(-1.)).mr(px(-2.)).child(tr("环境")))
-            .child(env)
+            .child(tr("环境"))
+            .child(
+                div()
+                    .w(px(if crate::ENGLISH.get() { 168. } else { 136. }))
+                    .child(env),
+            )
             .child(
                 button("env-manager", "管理环境", cx, |_, _, cx| {
                     cx.emit(Navigate("environments", Value::Null))
@@ -465,7 +489,8 @@ impl Api {
             body = body
                 .child(form_row(
                     "校验 TLS 证书",
-                    self.check("verifyTLS", "", true, cx),
+                    self.check("verifyTLS", "", true, cx)
+                        .accessibility_label(tr("校验 TLS 证书")),
                 ))
                 .child(form_row(
                     "入口规范文件名（可选）",
@@ -512,7 +537,8 @@ impl Api {
                 .child(form_row("子协议", self.field("subprotocols", "", 1, w, cx)))
                 .child(form_row(
                     "通过 HTTP 代理连接",
-                    self.check("websocketUseProxy", "", false, cx),
+                    self.check("websocketUseProxy", "", false, cx)
+                        .accessibility_label(tr("通过 HTTP 代理连接")),
                 ))
                 .when(self.data()["websocketUseProxy"] == true, |el| {
                     el.child(form_row(
@@ -582,14 +608,11 @@ impl Api {
                         _ => 0,
                     };
                     tab(
-                        if title == "正文" {
-                            if kind == "rawHTTP" {
-                                "请求"
-                            } else {
-                                "请求体"
-                            }
-                        } else {
-                            title
+                        match title {
+                            "正文" if kind == "rawHTTP" => "请求",
+                            "正文" if !crate::ENGLISH.get() => "请求体",
+                            "请求头" if crate::ENGLISH.get() => "头部信息",
+                            _ => title,
                         },
                         selected == title,
                     )
@@ -958,10 +981,10 @@ impl Api {
                     )))
                 });
             if !r.error.is_empty() {
-                content = content.child(div().text_color(c.bad).child(r.error.clone()));
+                content = content.child(div().text_color(c.bad).child(error_message(&r.error)));
             }
             if let Some(err) = response["error"].as_str() {
-                content = content.child(div().text_color(c.bad).child(err.to_owned()));
+                content = content.child(div().text_color(c.bad).child(error_message(err)));
             }
             if r.result == "性能" && response.is_object() {
                 content = content.child(super::performance::performance(response, c, cx));
@@ -1085,7 +1108,8 @@ impl Api {
                     let Some(bounds) = children.first() else {
                         return;
                     };
-                    let next = bounds.size.width < px(658.);
+                    let next =
+                        bounds.size.width < px(if crate::ENGLISH.get() { 992. } else { 658. });
                     if next != narrow {
                         let view = view.clone();
                         w.on_next_frame(move |_, cx| {
@@ -1141,11 +1165,15 @@ impl Render for Api {
                         .px(px(12.))
                         .py(px(6.))
                         .text_color(if self.error { c.bad } else { c.muted })
-                        .child(self.notice.clone()),
+                        .child(if self.error {
+                            error_message(&self.notice)
+                        } else {
+                            crate::tr_message(&self.notice).to_owned()
+                        }),
                 )
             },
         );
-        main.on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+        main.on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
             if key.key == "s"
                 && (key.modifiers.control || key.modifiers.platform)
@@ -1159,7 +1187,7 @@ impl Render for Api {
                 && (key.modifiers.control || key.modifiers.platform)
             {
                 match key.key.as_str() {
-                    "s" => this.save(key.modifiers.shift),
+                    "s" => this.save(key.modifiers.shift, w, cx),
                     "enter"
                         if matches!(text(&this.current().draft["kind"]), "http" | "rawHTTP")
                             && this.current().sending.is_none() =>
@@ -1205,6 +1233,23 @@ mod tests {
         let tab = super::Api::sheet_tab(&sheet).unwrap();
         assert!(tab.dirty);
         assert_eq!(tab.label, "Staging");
+    }
+
+    #[test]
+    fn only_the_builtin_environment_title_is_localized() {
+        let mut sheet = super::Sheet {
+            title: "编辑环境",
+            value: serde_json::json!({"entry":{"id":"global","name":"全局"}}),
+            fields: Default::default(),
+            tab: Some(12),
+        };
+        let old = crate::ENGLISH.replace(true);
+        let builtin = super::Api::sheet_tab(&sheet).unwrap();
+        sheet.value["entry"]["id"] = serde_json::json!("custom");
+        let custom = super::Api::sheet_tab(&sheet).unwrap();
+        crate::ENGLISH.set(old);
+        assert_eq!(builtin.label, "Global");
+        assert_eq!(custom.label, "全局");
     }
 
     #[test]
