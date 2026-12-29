@@ -1,17 +1,6 @@
 use super::editor::{identity, key};
 use super::*;
 const SORTS: [&str; 4] = ["名称升序", "名称降序", "修改时间升序", "修改时间降序"];
-fn row_button(id: impl Into<ElementId>, icon: &'static str, label: String) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .px_0()
-        .w(px(25.))
-        .h(px(25.))
-        .child(glyph(icon))
-        .tooltip(label.clone())
-        .accessibility_label(label)
-}
 static BUILTINS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("templates.json")).expect("bundled script templates")
 });

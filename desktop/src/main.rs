@@ -113,6 +113,18 @@ fn list_row(id: impl Into<ElementId>) -> ListItem {
     ListItem::new(id).text_size(px(13.)).h(px(28.))
 }
 
+fn row_button(id: impl Into<ElementId>, icon: &'static str, label: String) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .px_0()
+        .w(px(25.))
+        .h(px(25.))
+        .child(glyph(icon))
+        .tooltip(label.clone())
+        .accessibility_label(label)
+}
+
 fn list_item(id: impl Into<ElementId>) -> ListItem {
     list_row(id)
         .px(px(8.))

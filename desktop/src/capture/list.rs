@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::component::{checkbox::Checkbox, list::ListItem, tooltip::Tooltip};
+use gpui_kit::component::{checkbox::Checkbox, tooltip::Tooltip};
 
 const COMMON_HEADERS: &[(&str, &str)] = &[
     ("request", "Content-Type"),
@@ -11,6 +11,47 @@ const COMMON_HEADERS: &[(&str, &str)] = &[
     ("response", "Content-Encoding"),
     ("response", "Location"),
 ];
+
+fn day_label(value: &str, today: chrono::NaiveDate) -> String {
+    use chrono::{Datelike, NaiveDate};
+    let Ok(day) = value.parse::<NaiveDate>() else {
+        return value.into();
+    };
+    let en = ENGLISH.get();
+    let month_day = day.format(if en { "%b %-d" } else { "%-m月%-d日" });
+    let prefix = match (today - day).num_days() {
+        0 => Some(tr("今天")),
+        1 => Some(tr("昨天")),
+        _ => None,
+    };
+    if day.year() != today.year() {
+        return if let Some(prefix) = prefix {
+            format!("{prefix} · {value}")
+        } else {
+            value.into()
+        };
+    }
+    if let Some(prefix) = prefix {
+        format!("{prefix} · {month_day}")
+    } else if en {
+        format!("{month_day} · {}", day.format("%a"))
+    } else {
+        let week = ["一", "二", "三", "四", "五", "六", "日"];
+        format!(
+            "{month_day} 周{}",
+            week[day.weekday().num_days_from_monday() as usize]
+        )
+    }
+}
+
+fn grouped_count(total: u64) -> String {
+    let mut count = total.to_string();
+    let len = count.len();
+    for i in (3..len).step_by(3) {
+        count.insert(len - i, ',');
+    }
+    count
+}
 
 fn common_header(side: &str, name: &str) -> Option<&'static str> {
     COMMON_HEADERS
@@ -1160,24 +1201,34 @@ impl Capture {
             .px(px(8.));
         let mut side = column().bg(c.side).border_r_1().border_color(c.line);
         if self.history_mode {
+            let count = self.selected_dates.len();
+            let batch =
+                count > 1 || count == 1 && self.date.as_ref() != self.selected_dates.first();
+            let title = if batch {
+                tr("已选 {0} 天").replace("{0}", &count.to_string())
+            } else {
+                tr("全部历史").to_owned()
+            };
             side = side.child(
-                strip(c)
-                    .h(px(37.))
-                    .pt(px(4.))
-                    .border_b_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("全部历史")),
+                strip(c).h(px(37.)).gap(px(4.)).border_b_0()
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .when(batch, |s| s
+                        .child(row_button("delete-dates", "\u{e872}", tr("删除所选").into())
+                            .on_click(cx.listener(|v, _, _, _| {
+                                v.client.send(json!({"type":"prepare_history_delete","dates":v.selected_dates}))
+                            })))
+                        .child(row_button("cancel-dates", "\u{e5cd}", tr("退出多选").into())
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.selected_dates = v.date.iter().cloned().collect();
+                                v.date_anchor = None;
+                                cx.notify();
+                            })))),
             );
             let mut days = div()
                 .id("dates")
                 .focusable()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .ml(px(6.))
-                .pl(px(8.))
-                .border_l_1()
-                .border_color(c.line)
                 .on_key_down(cx.listener(|v, e: &KeyDownEvent, _, cx| {
                     let k = &e.keystroke;
                     if (k.modifiers.control || k.modifiers.platform) && k.key == "a" {
@@ -1191,44 +1242,51 @@ impl Capture {
                     }
                 }))
                 .child(
-                    Button::new("delete-dates")
-                        .small()
-                        .w_full()
-                        .h(px(26.))
-                        .label(tr("删除所选"))
-                        .disabled(self.selected_dates.is_empty())
-                        .on_click(cx.listener(|v, _, _, _| {
-                            v.client.send(
-                                json!({"type":"prepare_history_delete","dates":v.selected_dates}),
-                            )
-                        })),
-                );
-            for (i, d) in std::iter::once(Value::Null)
-                .chain(self.dates.clone())
-                .enumerate()
-            {
-                let date = d["date"].as_str().map(String::from);
-                let label = date.as_ref().map_or_else(
-                    || tr("全部日期").into(),
-                    |s| format!("{s}  ({})", d["total"]),
-                );
-                let selected = date
-                    .as_ref()
-                    .is_some_and(|s| self.selected_dates.contains(s));
-                let delete = date.clone();
+                    list_item("all-dates")
+                        .selected(self.date.is_none() && count == 0)
+                        .child(tr("全部日期"))
+                        .on_click(cx.listener(|v, e, _, cx| v.select_date(0, None, e, cx))),
+                )
+                .child(div().my(px(4.)).h(px(1.)).bg(c.line));
+            let today = chrono::Local::now().date_naive();
+            for (i, d) in self.dates.iter().enumerate() {
+                let Some(date) = d["date"].as_str() else {
+                    continue;
+                };
+                let selected = self.selected_dates.contains(date);
+                let label = day_label(date, today);
+                let total = grouped_count(d["total"].as_u64().unwrap_or_default());
+                let day = date.to_owned();
+                let date = day.clone();
+                let client = self.client.clone();
                 days = days.child(
-                    div().id(("date-row",i)).group("day").flex().gap(px(5.)).items_center()
-                    .child(ListItem::new(("day", i))
-                        .h(px(28.))
-                        .flex_1()
+                    list_item(("day", i))
                         .selected(selected)
-                        .child(div().text_size(px(13.)).child(label))
-                        .on_click(cx.listener(move |v, e, _, cx| v.select_date(i.saturating_sub(1),date.clone(),e,cx))))
-                    .when_some(delete,|el,date|el.child(
-                        div().opacity(0.).group_hover("day",|s|s.opacity(1.)).child(
-                        Button::new(("remove-day",i)).small().label("×")
-                            .accessibility_label(format!("{} {date}",tr("删除")))
-                            .on_click(cx.listener(move |v,_,_,_|v.client.send(json!({"type":"prepare_history_delete","dates":[date]}))))))),
+                        .accessibility_label(format!("{day}  {total}"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .w_full()
+                                .gap(px(6.))
+                                .text_size(px(13.))
+                                .child(div().flex_1().min_w_0().truncate().child(label))
+                                .child(div().flex_none().text_color(c.muted).child(total)),
+                        )
+                        .on_click(cx.listener(move |v, e, _, cx| {
+                            v.select_date(i, Some(day.clone()), e, cx)
+                        }))
+                        .context_menu(move |menu, _, _| {
+                            let client = client.clone();
+                            let date = date.clone();
+                            menu.item(menu_item(tr("删除当天历史"), false, None).on_click(
+                                move |_, _, _| {
+                                    client.send(
+                                        json!({"type":"prepare_history_delete","dates":[date]}),
+                                    )
+                                },
+                            ))
+                        }),
                 );
             }
             items = items.child(days);
@@ -1475,7 +1533,7 @@ fn valid_name(name: &str) -> bool {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Filters, Row, path_nodes, valid_name};
+    use super::{Filters, Row, day_label, grouped_count, path_nodes, valid_name};
     #[test]
     fn path_tree_keeps_siblings_separate_and_duplicate_requests_reachable() {
         let entries = ["a-b", "a/item", "a/item"]
@@ -1498,6 +1556,16 @@ mod tests {
         assert_eq!(members["example.test/a"], ["1", "2"]);
         assert_eq!(members["example.test/a-b"], ["0"]);
     }
+    #[test]
+    fn history_dates_and_counts() {
+        let today = "2026-01-01".parse().unwrap();
+        assert_eq!(day_label("2026-01-01", today), "今天 · 1月1日");
+        assert_eq!(day_label("2025-12-31", today), "昨天 · 2025-12-31");
+        assert_eq!(day_label("2026-01-04", today), "1月4日 周日");
+        assert_eq!(grouped_count(999), "999");
+        assert_eq!(grouped_count(1_023_456), "1,023,456");
+    }
+
     #[test]
     fn header_names() {
         assert!(valid_name("X-Request-ID"));
