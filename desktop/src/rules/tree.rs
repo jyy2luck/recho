@@ -42,6 +42,7 @@ pub(super) fn builtins() -> &'static [Value] {
 }
 pub(super) struct Tree {
     query: HashMap<&'static str, Entity<InputState>>,
+    enabled_folds: Option<BTreeSet<String>>,
     folded: BTreeSet<String>,
     drop_target: Option<(String, DropZone)>,
     expand_task: Option<Task<()>>,
@@ -83,6 +84,7 @@ impl Tree {
             .collect();
         Self {
             query,
+            enabled_folds: None,
             folded: BTreeSet::new(),
             drop_target: None,
             expand_task: None,
@@ -96,6 +98,9 @@ impl Tree {
         }
     }
     pub fn reveal(&mut self, part: &str, group: &str, w: &mut Window, cx: &mut Context<Rules>) {
+        if part == "files" {
+            self.enabled_folds = None;
+        }
         self.query[part].update(cx, |s, cx| s.set_value("", w, cx));
         self.folded.retain(|p| !under(group, p));
         self.selected.clear();
@@ -132,6 +137,30 @@ pub(super) struct Node {
     dirty: bool,
     date: String,
 }
+fn filter_nodes(nodes: &mut Vec<Node>, query: &str, enabled: bool, folded: &BTreeSet<String>) {
+    if enabled || !query.is_empty() {
+        let matches_query = |n: &Node| {
+            (!enabled || n.enabled)
+                && (query.is_empty() || path(&n.group, &n.name).to_lowercase().contains(query))
+        };
+        let groups: BTreeSet<_> = nodes
+            .iter()
+            .filter(|n| matches_query(n))
+            .map(|n| n.group.clone())
+            .collect();
+        nodes.retain(|n| {
+            matches_query(n)
+                || n.folder && {
+                    let folder = path(&n.group, &n.name);
+                    groups.iter().any(|g| under(g, &folder))
+                }
+        });
+    }
+    if query.is_empty() {
+        nodes.retain(|n| !folded.iter().any(|p| under(&n.group, p)));
+    }
+}
+
 struct Drag(Node, usize);
 #[derive(Copy, Clone, PartialEq)]
 enum DropZone {
@@ -315,7 +344,7 @@ impl Rules {
         let mut nodes = Vec::new();
         let mut keys = BTreeSet::new();
         let mut folders = BTreeSet::new();
-        let mut add = |id: String, item: &Value, dirty| {
+        let mut add = |id: String, item: &Value, dirty, enabled| {
             if !keys.insert(id.clone()) {
                 return;
             }
@@ -326,7 +355,7 @@ impl Rules {
                 group,
                 name: text(&item["name"]).into(),
                 folder: false,
-                enabled: item["enabled"] == true,
+                enabled,
                 dirty,
                 date: text(&self.data[part]["modified"][identity(part, item)]).into(),
             });
@@ -342,12 +371,13 @@ impl Rules {
                     &draft["entry"]
                 },
                 !draft.is_null(),
+                entry["enabled"] == true,
             );
         }
         if let Some(map) = drafts.as_object() {
             for (id, draft) in map {
                 if draft["part"] == part {
-                    add(id.clone(), &draft["entry"], true);
+                    add(id.clone(), &draft["entry"], true, false);
                 }
             }
         }
@@ -389,6 +419,22 @@ impl Rules {
         nodes.sort_by_key(|n| ranks.get(n.key.as_str()).copied().unwrap_or(usize::MAX));
         list(nodes)
     }
+    fn folds(&self) -> &BTreeSet<String> {
+        if self.part() == "files"
+            && let Some(folds) = &self.tree.enabled_folds
+        {
+            return folds;
+        }
+        &self.tree.folded
+    }
+    fn folds_mut(&mut self) -> &mut BTreeSet<String> {
+        if self.part() == "files"
+            && let Some(folds) = &mut self.tree.enabled_folds
+        {
+            return folds;
+        }
+        &mut self.tree.folded
+    }
     fn visible(&self, cx: &App) -> Vec<Node> {
         let query = self.tree.query[self.part]
             .read(cx)
@@ -396,19 +442,8 @@ impl Rules {
             .trim()
             .to_lowercase();
         let mut nodes = self.nodes(self.part());
-        if query.is_empty() {
-            nodes.retain(|n| !self.tree.folded.iter().any(|p| under(&n.group, p)));
-        } else {
-            let matches: Vec<_> = nodes
-                .iter()
-                .filter(|n| path(&n.group, &n.name).to_lowercase().contains(&query))
-                .map(|n| n.group.clone())
-                .collect();
-            nodes.retain(|n| {
-                path(&n.group, &n.name).to_lowercase().contains(&query)
-                    || n.folder && matches.iter().any(|g| under(g, &path(&n.group, &n.name)))
-            });
-        }
+        let enabled = self.part() == "files" && self.tree.enabled_folds.is_some();
+        filter_nodes(&mut nodes, &query, enabled, self.folds());
         nodes
     }
     fn set_order(&mut self, part: &'static str, order: Vec<String>) {
@@ -804,7 +839,7 @@ impl Rules {
         }
         if zone == DropZone::Into && target.folder {
             let folder = path(&target.group, &target.name);
-            self.tree.folded.remove(&folder);
+            self.folds_mut().remove(&folder);
             self.move_nodes(&folder, None, None);
         } else {
             self.move_nodes(
@@ -1121,8 +1156,8 @@ impl Rules {
             self.tree.selected = BTreeSet::from([id.clone()]);
             if node.folder {
                 let folder = path(&node.group, &node.name);
-                if !self.tree.folded.remove(&folder) {
-                    self.tree.folded.insert(folder);
+                if !self.folds_mut().remove(&folder) {
+                    self.folds_mut().insert(folder);
                 }
             } else {
                 self.open_doc(self.part(), id.clone(), e.click_count() == 1, w, cx);
@@ -1182,10 +1217,10 @@ impl Rules {
             }
             "left" | "right" | "enter" if row.folder => {
                 let folder = path(&row.group, &row.name);
-                if name == "left" || name == "enter" && !self.tree.folded.contains(&folder) {
-                    self.tree.folded.insert(folder);
+                if name == "left" || name == "enter" && !self.folds().contains(&folder) {
+                    self.folds_mut().insert(folder);
                 } else {
-                    self.tree.folded.remove(&folder);
+                    self.folds_mut().remove(&folder);
                 }
             }
             "space" => self.toggle(&id),
@@ -1293,6 +1328,7 @@ impl Rules {
         };
         let mut sidebar = column().bg(c.side).px(px(8.)).py(px(8.));
         let compact = part == "files" && width < 220.;
+        let enabled_only = part == "files" && self.tree.enabled_folds.is_some();
         let caption = div()
             .flex()
             .items_center()
@@ -1305,45 +1341,92 @@ impl Rules {
                     .child(tr(title)),
             )
             .when(part == "files", |e| {
+                let count = self
+                    .stored("files")
+                    .iter()
+                    .filter(|file| file["enabled"] == true)
+                    .count();
+                let paused = self.data["files"]["enabled"] == false;
+                let status = tr(if paused { "已暂停" } else { "已启用" });
+                let tip = tr(if enabled_only {
+                    "显示全部规则"
+                } else {
+                    "只看已启用规则"
+                });
                 let view = cx.weak_entity();
-                e.child(div().flex_1())
-                    .child(
-                        row_button("refresh-rules", "\u{e5d5}", tr("刷新").into())
-                            .disabled(busy)
-                            .on_click(cx.listener(|r, _, _, cx| {
-                                r.sync();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        row_button("more-rules", "\u{e5d3}", tr("更多").into())
-                            .disabled(busy)
-                            .dropdown_menu(move |menu, w, cx| {
-                                let templates = view.clone();
-                                let tools = view.clone();
-                                let import = view.clone();
-                                let export = view.clone();
-                                menu.min_w(px(175.))
-                                    .submenu(tr("脚本模板"), w, cx, move |m, _, cx| {
-                                        Self::template_items(&templates, "files", m, cx)
-                                    })
-                                    .submenu(tr("规则工具"), w, cx, move |m, _, _| {
-                                        Self::tool_items(&tools, m)
-                                    })
-                                    .separator()
-                                    .submenu(tr("导入规则"), w, cx, move |m, _, _| {
-                                        Self::import_items(&import, m)
-                                    })
-                                    .item(menu_item(tr("导出规则"), false, None).on_click(
-                                        move |_, _, cx| {
-                                            let _ = export.update(cx, |r, cx| {
-                                                r.export_rules("files");
-                                                cx.notify();
-                                            });
-                                        },
-                                    ))
-                            }),
-                    )
+                e.child(
+                    Button::new("enabled-only")
+                        .small()
+                        .ghost()
+                        .h(px(22.))
+                        .px(px(4.))
+                        .min_w_0()
+                        .selected(enabled_only)
+                        .when(enabled_only, |b| {
+                            b.bg(c.selected).border_1().border_color(c.focus)
+                        })
+                        .when(!enabled_only && count > 0 && !paused, |b| {
+                            b.bg(c.ok.opacity(0.1))
+                        })
+                        .when(!enabled_only && (count == 0 || paused), |b| {
+                            b.bg(c.hover).text_color(c.muted)
+                        })
+                        .when(count > 0 && !paused, |b| {
+                            b.child(div().size(px(6.)).rounded_full().bg(c.ok))
+                        })
+                        .child(if compact && !paused {
+                            count.to_string()
+                        } else if compact {
+                            status.to_owned()
+                        } else {
+                            format!("{status} {count}")
+                        })
+                        .tooltip(format!("{status} {count} · {tip}"))
+                        .accessibility_label(format!("{status} {count} · {tip}"))
+                        .on_click(cx.listener(move |r, _, _, cx| {
+                            r.tree.enabled_folds = (!enabled_only).then(BTreeSet::new);
+                            r.tree.reset();
+                            cx.notify();
+                        })),
+                )
+                .child(div().flex_1())
+                .child(
+                    row_button("refresh-rules", "\u{e5d5}", tr("刷新").into())
+                        .disabled(busy)
+                        .on_click(cx.listener(|r, _, _, cx| {
+                            r.sync();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    row_button("more-rules", "\u{e5d3}", tr("更多").into())
+                        .disabled(busy)
+                        .dropdown_menu(move |menu, w, cx| {
+                            let templates = view.clone();
+                            let tools = view.clone();
+                            let import = view.clone();
+                            let export = view.clone();
+                            menu.min_w(px(175.))
+                                .submenu(tr("脚本模板"), w, cx, move |m, _, cx| {
+                                    Self::template_items(&templates, "files", m, cx)
+                                })
+                                .submenu(tr("规则工具"), w, cx, move |m, _, _| {
+                                    Self::tool_items(&tools, m)
+                                })
+                                .separator()
+                                .submenu(tr("导入规则"), w, cx, move |m, _, _| {
+                                    Self::import_items(&import, m)
+                                })
+                                .item(menu_item(tr("导出规则"), false, None).on_click(
+                                    move |_, _, cx| {
+                                        let _ = export.update(cx, |r, cx| {
+                                            r.export_rules("files");
+                                            cx.notify();
+                                        });
+                                    },
+                                ))
+                        }),
+                )
             });
         let view = cx.weak_entity();
         let control = |id: &'static str, label: &'static str, icon: &'static str| {
@@ -1629,6 +1712,18 @@ impl Rules {
             }
         }
         let nodes = self.visible(cx);
+        if enabled_only && !self.tree.selected.is_empty() {
+            let visible: BTreeSet<_> = nodes.iter().map(|n| n.key.as_str()).collect();
+            self.tree
+                .selected
+                .retain(|key| visible.contains(key.as_str()));
+            if !visible.contains(self.tree.anchor.as_str()) {
+                self.tree.anchor.clear();
+            }
+            if !visible.contains(self.tree.cursor.as_str()) {
+                self.tree.cursor.clear();
+            }
+        }
         let query = self.tree.query[self.part]
             .read(cx)
             .value()
@@ -1688,6 +1783,7 @@ impl Rules {
         };
         let mut has_legacy = false;
         if part != "templates"
+            && !enabled_only
             && let Some(drafts) = self.workspace["drafts"].as_object()
         {
             for (i, (id, draft)) in drafts.iter().enumerate() {
@@ -1726,6 +1822,8 @@ impl Rules {
             prefix = prefix.child(div().py(px(8.)).px(px(4.)).text_color(c.muted).child(tr(
                 if !query.is_empty() {
                     "没有符合搜索条件的条目"
+                } else if enabled_only {
+                    "暂无已启用规则"
                 } else if part == "values" {
                     "暂无规则资源"
                 } else {
@@ -1752,7 +1850,7 @@ impl Rules {
                         .expanded(
                             n.folder
                                 && (!query.is_empty()
-                                    || !self.tree.folded.contains(&path(&n.group, &n.name))),
+                                    || !self.folds().contains(&path(&n.group, &n.name))),
                         ),
                 )
             })
@@ -1825,7 +1923,7 @@ impl Rules {
             .focus_visible(move |s| s.border_color(c.focus));
         if n.folder {
             let closed = self.tree.query[part].read(cx).value().trim().is_empty()
-                && self.tree.folded.contains(&path(&n.group, &n.name));
+                && self.folds().contains(&path(&n.group, &n.name));
             row = row
                 .when(part == "files", |e| {
                     e.child(crate::disclosure_icon(!closed))
@@ -2027,7 +2125,7 @@ impl Rules {
             }
             r.tree.drop_target = Some((hover_key.clone(), next));
             r.tree.expand_task = None;
-            if next == DropZone::Into && r.tree.folded.contains(&directory) {
+            if next == DropZone::Into && r.folds().contains(&directory) {
                 let path = directory.clone();
                 let delay = cx
                     .background_executor()
@@ -2036,7 +2134,7 @@ impl Rules {
                     delay.await;
                     let _ = this.update(cx, |r, cx| {
                         if cx.has_active_drag() {
-                            r.tree.folded.remove(&path);
+                            r.folds_mut().remove(&path);
                             cx.notify();
                         }
                     });
@@ -2201,6 +2299,36 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::{json, key, under};
+    #[test]
+    fn enabled_filter_keeps_only_matching_ancestors_and_respects_its_own_folds() {
+        let node = |name: &str, group: &str, folder, enabled| super::Node {
+            key: name.into(),
+            name: name.into(),
+            group: group.into(),
+            folder,
+            enabled,
+            dirty: false,
+            date: String::new(),
+        };
+        let all = vec![
+            node("test", "", true, false),
+            node("on", "test", false, true),
+            node("off", "test", false, false),
+            node("other", "", true, false),
+        ];
+        let mut filtered = all.clone();
+        super::filter_nodes(&mut filtered, "", true, &Default::default());
+        assert_eq!(
+            filtered.iter().map(|n| n.key.as_str()).collect::<Vec<_>>(),
+            ["test", "on"]
+        );
+        super::filter_nodes(&mut filtered, "", true, &["test".into()].into());
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].key, "test");
+        let mut none = all;
+        super::filter_nodes(&mut none, "off", true, &Default::default());
+        assert!(none.is_empty());
+    }
     #[test]
     fn duplicates_keep_their_content_without_reusing_identity_or_enabling_rules() {
         let mut entry = json!({"name":"test","enabled":true,"text":"rule"});
