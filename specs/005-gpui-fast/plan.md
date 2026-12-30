@@ -29,7 +29,19 @@ cargo run --locked -p recho -- --isolated
 
 正式构建沿用 Windows 的 `scripts/build.ps1` 和 macOS 的 `scripts/build.sh`。发布命名、安装位置和更新清单遵循 [发布说明](../../docs/releases.md)。Windows 验证 ZIP 内的可执行文件和抓包引擎，macOS 验证通用包和更新流程。
 
-历史基线和 [逐项记录](review.json) 用于复查旧版行为。原生截图可用 `cargo run --locked -p recho --features parity -- --compare` 生成。使用独立数据目录，避免同时写入用户工作区。
+历史基线和 [逐项记录](review.json) 用于复查旧版行为。原生截图使用独立数据目录，避免同时写入用户工作区。
+
+### 本地自测
+
+日常检查覆盖实时抓包、规则新增与编辑、脚本注入和 MCP 控制。工具箱仅在全量检查中运行。持续集成使用全量脚本。
+
+| 入口 | 默认核心检查 | 全量检查 |
+|---|---|---|
+| Windows | `./scripts/check.ps1` | `./scripts/check.ps1 -Full` |
+| macOS | `./scripts/check.sh` | `./scripts/check.sh --full` |
+| 原生截图 | `cargo run --locked -p recho --features parity -- --compare` | `cargo run --locked -p recho --features parity -- --compare --full` |
+
+截图输出到 `app/build/parity/native`。精简运行保留以前的截图，可按修改时间核对本次输出。
 
 ## 交互回归
 

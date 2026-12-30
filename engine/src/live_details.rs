@@ -227,7 +227,7 @@ impl LiveDetails {
         }
         if let Some(bytes) = &view.body {
             let wire = std::mem::replace(&mut detail.bytes, bytes.clone());
-            if detail.original.bytes.is_some() {
+            if detail.original.bytes.is_some() || detail.original.body_notice.is_some() {
                 transmitted.bytes = Some(wire)
             } else {
                 detail.original.bytes = Some(wire)

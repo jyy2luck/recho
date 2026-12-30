@@ -672,17 +672,23 @@ impl Render for Inspector {
         }
         panel = panel.child(bar);
         if !self.notice.is_empty() {
+            let (color, message) = match self.notice.strip_prefix("正在接收原始响应… ") {
+                Some(size) => (c.muted, format!("{} {size}", tr("正在接收原始响应…"))),
+                None => (c.bad, crate::tr_message(&self.notice).to_owned()),
+            };
             panel = panel.child(
                 div()
                     .px(px(12.))
                     .py(px(6.))
-                    .text_color(c.bad)
-                    .child(crate::tr_message(&self.notice).to_owned()),
+                    .text_color(color)
+                    .child(message),
             );
         }
         if self.body.is_empty() {
             return panel
-                .child(div().p(px(12.)).text_color(c.muted).child(tr("无正文")))
+                .when(self.notice.is_empty(), |p| {
+                    p.child(div().p(px(12.)).text_color(c.muted).child(tr("无正文")))
+                })
                 .into_any_element();
         }
         if active != View::Tree {

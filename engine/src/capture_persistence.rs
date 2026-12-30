@@ -1766,6 +1766,62 @@ mod tests {
     }
 
     #[test]
+    fn replacement_original_refreshes_live_details_and_cancels_on_clear() {
+        use crate::native::Phase;
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = History::open(directory.path(), 200).unwrap();
+        store.enable_desktop_captures().unwrap();
+        let writer = store.capture_writer().unwrap();
+        let history = Arc::new(Mutex::new(store));
+        let start = || {
+            let mut record = Recording::new_hidden(
+                history.clone(),
+                "proxy",
+                "GET",
+                "http://localhost/",
+                Headers::new(),
+                64,
+                false,
+            );
+            record.response.add(b"after");
+            record.mark_original_body_unavailable(false);
+            let id = record.finish(None).id;
+            let (rx, _) = history.lock().unwrap().begin_original(&id).unwrap();
+            (id, rx)
+        };
+        let (id, _rx) = start();
+        let details = history.lock().unwrap().live_details.clone();
+        let response = || details.get(&id, Phase::Response).unwrap();
+        history.lock().unwrap().original_progress(&id, 42);
+        assert!(response().original.body_notice.unwrap().contains("42 B"));
+        let body = Capture::from_complete(b"before".to_vec(), 64);
+        history
+            .lock()
+            .unwrap()
+            .finish_original(&id, &body, None, &Headers::new());
+        assert_eq!(response().bytes, b"after");
+        assert_eq!(response().original.bytes.unwrap(), b"before");
+        writer.archive(&history, "default", None).unwrap();
+        let (other, mut cancelled) = start();
+        history.lock().unwrap().clear_live();
+        assert!(matches!(
+            cancelled.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        history
+            .lock()
+            .unwrap()
+            .finish_original(&other, &body, None, &Headers::new());
+        assert!(details.get(&other, Phase::Response).is_none());
+        let reopened = History::open(directory.path(), 200).unwrap();
+        let row = reopened.get(&id).unwrap().unwrap();
+        assert_eq!(
+            reopened.original_body(&row, true).unwrap().unwrap(),
+            b"before"
+        );
+    }
+
+    #[test]
     fn original_bodies_survive_reopen_and_follow_capture_privacy() {
         use crate::native::Phase;
 

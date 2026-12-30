@@ -770,6 +770,62 @@ where
 {
     Ok(read_body_with_trailers(body, limit, timeout).await?.0)
 }
+async fn receive_original<B: HttpBody<Data = Bytes> + Unpin>(
+    body: &mut B,
+    capture: &mut wire::Capture,
+    limit: usize,
+    timeout: Duration,
+    stream: bool,
+    private: bool,
+    mut progress: impl FnMut(usize),
+) -> std::result::Result<(), &'static str> {
+    use tokio::io::AsyncSeekExt;
+    let mut bytes = Vec::new();
+    let mut file = None;
+    let mut updated = Instant::now();
+    const DISK_ERROR: &str = "原始正文临时存储失败，仅保留预览。";
+    while let Some(frame) = tokio::time::timeout(timeout, body.frame())
+        .await
+        .map_err(|_| "原始响应接收超时，仅保留预览。")?
+    {
+        let frame = frame.map_err(|_| "原始响应中断，仅保留预览。")?;
+        let Some(chunk) = frame.data_ref().filter(|chunk| !chunk.is_empty()) else {
+            continue;
+        };
+        capture.add(chunk);
+        if stream {
+            return Err("流式响应，仅保留首段预览。");
+        }
+        if capture.length > limit {
+            return Err("原始响应超过归档上限，仅保留预览。");
+        }
+        if updated.elapsed() >= Duration::from_secs(1) {
+            progress(capture.length);
+            updated = Instant::now();
+        }
+        if !private && file.is_none() && capture.length > 256 * 1024 {
+            let mut spool =
+                tokio::fs::File::from_std(tempfile::tempfile().map_err(|_| DISK_ERROR)?);
+            spool.write_all(&bytes).await.map_err(|_| DISK_ERROR)?;
+            bytes = Vec::new();
+            file = Some(spool);
+        }
+        if let Some(file) = &mut file {
+            file.write_all(chunk).await.map_err(|_| DISK_ERROR)?;
+        } else {
+            bytes.extend_from_slice(chunk);
+        }
+    }
+    if let Some(mut file) = file {
+        file.flush().await.map_err(|_| DISK_ERROR)?;
+        file.rewind().await.map_err(|_| DISK_ERROR)?;
+        bytes.resize(capture.length, 0);
+        file.read_exact(&mut bytes).await.map_err(|_| DISK_ERROR)?;
+    }
+    *capture = wire::Capture::from_complete(bytes, capture.limit);
+    Ok(())
+}
+
 async fn read_body_with_trailers<B: HttpBody<Data = Bytes> + Unpin>(
     body: &mut B,
     limit: usize,
@@ -2552,6 +2608,8 @@ impl Engine {
             if !changes.is_empty() {
                 recording.intercepted_by("重写");
             }
+            recording.session.matched_rules =
+                selected.iter().map(|rule| rule.name.clone()).collect();
             for kind in selected.iter().flat_map(Rule::interceptors) {
                 recording.intercepted_by(kind);
             }
@@ -3331,9 +3389,6 @@ impl Engine {
         let (prepared, legacy, files, compiled) =
             self.rules.prepare_with_files(req, &mut changes)?;
         let (display, legacy): (Vec<_>, Vec<_>) = legacy.into_iter().partition(Rule::display_only);
-        if !display.is_empty() {
-            record.lock().unwrap().display = Some((self.rules.clone(), display));
-        }
         let mut matched = HttpRules {
             client_head,
             legacy,
@@ -3344,6 +3399,15 @@ impl Engine {
             let mut recording = record.lock().unwrap();
             if !changes.is_empty() {
                 recording.intercepted_by("重写");
+            }
+            recording.session.matched_rules = matched
+                .legacy
+                .iter()
+                .chain(&display)
+                .map(|rule| rule.name.clone())
+                .collect();
+            if !display.is_empty() {
+                recording.display = Some((self.rules.clone(), display));
             }
             for kind in matched.legacy.iter().flat_map(Rule::interceptors) {
                 recording.intercepted_by(kind);
@@ -3739,7 +3803,10 @@ impl Engine {
             body: None,
             binary_body: None,
         };
-        if matched.legacy.iter().any(Rule::response_body)
+        if matched
+            .legacy
+            .iter()
+            .any(|rule| rule.response_body() && !rule.replaces_response_body())
             || (matched.files.needs_body_edit(true) && !matched.files.replaces_response_body())
         {
             let (bytes, trailers) =
@@ -3748,27 +3815,46 @@ impl Engine {
             record.lock().unwrap().session.response_trailers = header_text(&trailers);
             self.buffered_response(&req, original, Some(bytes), matched, record, true)
                 .await
-        } else if matched.files.replaces_response_body() {
-            // The replacement does not depend on the upstream body, which may never finish.
-            let bytes = incoming.is_end_stream().then(Bytes::new);
-            self.buffered_response(&req, original, bytes, matched, record, true)
-                .await
+        } else if matched.files.replaces_response_body()
+            || matched.legacy.iter().any(Rule::replaces_response_body)
+        {
+            let empty = incoming.is_end_stream();
+            let headers = original.headers.clone();
+            let reply = self
+                .buffered_response(
+                    &req,
+                    original,
+                    empty.then(Bytes::new),
+                    matched,
+                    record.clone(),
+                    true,
+                )
+                .await?;
+            if !empty {
+                self.capture_original(&record, incoming, driver, headers);
+            }
+            Ok(reply)
         } else {
             let (mut changed, _) = matched
                 .response(&self.rules, &req, original.clone(), &record)
                 .await?;
             let suppresses_body = suppress_response_body(matched.client_head, &mut changed);
+            let suppressed = suppresses_body && !incoming.is_end_stream();
             {
                 let mut recording = record.lock().unwrap();
                 remember_response_original(&mut recording, &original, &changed, true, None);
                 let encoding_changed = original.headers.get("content-encoding")
                     != changed.headers.get("content-encoding");
-                if !incoming.is_end_stream() && (encoding_changed || suppresses_body) {
+                if suppressed || encoding_changed && !incoming.is_end_stream() {
                     recording.mark_original_body_unavailable(false);
                 }
             }
             if suppresses_body {
-                return bodyless_reply(&mut changed, &record);
+                let reply = bodyless_reply(&mut changed, &record)?;
+                if suppressed {
+                    self.capture_original(&record, incoming, driver, original.headers);
+                }
+                return Ok(reply);
             }
             {
                 let mut recording = record.lock().unwrap();
@@ -3810,6 +3896,57 @@ impl Engine {
             Ok(response)
         }
     }
+    fn capture_original(
+        &self,
+        record: &Record,
+        mut body: Incoming,
+        driver: Driver,
+        headers: wire::Headers,
+    ) {
+        let (id, private, preview) = {
+            let record = record.lock().unwrap();
+            (
+                record.session.id.clone(),
+                record.session.incognito,
+                record.request.limit,
+            )
+        };
+        let history = self.history.clone();
+        let Some((cancel, limit)) = history.lock().unwrap().begin_original(&id) else {
+            return;
+        };
+        let stream = headers
+            .get("content-type")
+            .and_then(Value::as_str)
+            .is_some_and(|mime| {
+                mime.split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("text/event-stream")
+            });
+        let timeout = self.config.timeout;
+        let shutdown = self.shutdown.clone();
+        self.tasks.spawn(async move {
+            // Keep the upstream connection alive after sending the replacement downstream.
+            let mut capture = wire::Capture::with_archive(preview, 0);
+            let notice = tokio::select! {
+                biased;
+                _ = cancel => return,
+                _ = shutdown.cancelled() => Some("采集已停止，仅保留原始响应预览。"),
+                result = receive_original(
+                    &mut body, &mut capture, limit, timeout, stream, private,
+                    |size| history.lock().unwrap().original_progress(&id, size),
+                ) => result.err(),
+            };
+            drop(driver);
+            history
+                .lock()
+                .unwrap()
+                .finish_original(&id, &capture, notice, &headers);
+        });
+    }
+
     async fn buffered_response(
         &self,
         req: &RequestData,
@@ -3822,7 +3959,9 @@ impl Engine {
         let before_rules = has_upstream.then(|| original.clone());
         let before_bytes = bytes.as_ref().filter(|_| has_upstream).cloned();
         let mut bytes = bytes.unwrap_or_default();
-        let (text, binary) = if matched.legacy.iter().any(Rule::response_body)
+        let (text, binary) = if has_upstream && before_bytes.is_none() {
+            (None, None)
+        } else if matched.legacy.iter().any(Rule::response_body)
             || (matched.files.needs_body_edit(true) && !matched.files.replaces_response_body())
         {
             wire::script_body(&bytes, &original.headers, self.config.request).or_else(|error| {
@@ -4401,6 +4540,38 @@ pub async fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn replacement_preserves_only_complete_originals() {
+        for (size, limit, private, stream, full) in [
+            (6, 6, false, false, true),
+            (6, 5, false, false, false),
+            (300_000, 300_000, false, false, true),
+            (300_000, 300_000, true, false, true),
+            (6, 6, false, true, false),
+        ] {
+            let bytes = Bytes::from(vec![b'a'; size]);
+            let mut body = Full::new(bytes.clone());
+            let mut capture = wire::Capture::with_archive(4, 0);
+            let result = receive_original(
+                &mut body,
+                &mut capture,
+                limit,
+                Duration::from_secs(1),
+                stream,
+                private,
+                |_| {},
+            )
+            .await;
+            assert_eq!(result.is_ok(), full);
+            if full {
+                assert_eq!(capture.archive(), bytes);
+            } else {
+                assert!(capture.archive().is_empty());
+                assert!(capture.preview(&wire::Headers::new()).starts_with("aaaa"));
+            }
+        }
+    }
 
     #[test]
     fn disconnected_response_with_exact_body_can_be_archived() {

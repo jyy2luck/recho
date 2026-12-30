@@ -2017,13 +2017,10 @@ impl Rules {
                         .small()
                         .checked(n.enabled)
                         .color(c.focus)
-                        .tooltip(tr(if n.dirty {
-                            "请先保存草稿"
-                        } else if n.enabled {
-                            "停用"
-                        } else {
-                            "启用"
-                        }))
+                        .when(n.dirty && !n.enabled, |s| s.rounded_full().bg(c.switch))
+                        .when(!n.dirty, |s| {
+                            s.tooltip(tr(if n.enabled { "停用" } else { "启用" }))
+                        })
                         .accessibility_label(format!("{} {}", tr("启用"), n.name))
                         .disabled(n.dirty || busy)
                         .on_change(cx.listener(move |r, _, _, cx| {

@@ -28,7 +28,7 @@ jobs:
         run: node --test scripts/*.test.mjs
       - name: Check macOS
         if: runner.os == 'macOS'
-        run: ./scripts/check.sh
+        run: ./scripts/check.sh --full
       - name: Check Windows
         if: runner.os == 'Windows'
-        run: ./scripts/check.ps1
+        run: ./scripts/check.ps1 -Full

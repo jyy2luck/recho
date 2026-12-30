@@ -106,7 +106,12 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 .save(dest.join(format!("{scene}.png")))
                 .unwrap();
         };
-        let cases: Value = serde_json::from_str(include_str!("../tests/toolbox.json")).unwrap();
+        let full = std::env::args().any(|arg| arg == "--full");
+        let cases: Value = if full {
+            serde_json::from_str(include_str!("../tests/toolbox.json")).unwrap()
+        } else {
+            Value::Null
+        };
         let mut order = vec![];
         for page in [
             "first-https",
@@ -179,6 +184,20 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "capture_detail",
             "request_editor",
         ] {
+            if !full
+                && !matches!(
+                    page,
+                    "live"
+                        | "rules"
+                        | "mcp"
+                        | "rule_editor"
+                        | "script_editor"
+                        | "capture_selected"
+                        | "capture_detail"
+                )
+            {
+                continue;
+            }
             if cx
                 .update(|w, cx| {
                     if w.has_active_dialog(cx) {
@@ -896,6 +915,10 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     .unwrap();
                 }
             }
+        }
+        if !full {
+            view.update_in(cx, |v, _, _| v.close(false)).unwrap();
+            return;
         }
         view.update_in(cx, |v, w, cx| {
             v.open("collections", Value::Null, w, cx);

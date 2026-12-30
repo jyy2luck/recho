@@ -365,7 +365,7 @@ impl Api {
             };
             self.fields().insert(key.to_owned(), field);
         }
-        let fill = key == "body" && self.get("kind") == "rawHTTP" || key == "description";
+        let fill = matches!(key, "body" | "description");
         let el = div().flex_1().min_w_0();
         let surface = Colors::new(window).surface;
         let label = tr(match key {

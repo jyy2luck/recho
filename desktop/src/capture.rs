@@ -3,8 +3,108 @@ use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{Disableable, Selectable};
+use gpui_kit::component::{tag::Tag, tooltip::Tooltip};
 use recho_core::native::{Condition, ConditionSet, Field, QuickFilters, RulePart};
 use std::collections::{BTreeMap, BTreeSet};
+
+fn rule_lines(row: &Row, side: Option<bool>, part: Option<RulePart>) -> Vec<String> {
+    let mut lines = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for change in &row.rule_changes {
+        if side.is_some_and(|side| side != change.response) {
+            continue;
+        }
+        for &p in &change.parts {
+            if part.is_some_and(|wanted| p != wanted) {
+                continue;
+            }
+            let label = match (change.response, p) {
+                (true, RulePart::StartLine) => "响应状态码",
+                (false, RulePart::StartLine) => "URL",
+                (true, RulePart::Headers) => "响应头",
+                (false, RulePart::Headers) => "请求头",
+                (true, RulePart::Body) => "响应体",
+                (false, RulePart::Body) => "请求体",
+            };
+            lines.entry(&change.name).or_default().insert(tr(label));
+        }
+    }
+    if side.is_none() && row.rule_hit {
+        for name in &row.matched_rules {
+            lines.entry(name).or_default();
+        }
+        if lines.is_empty() {
+            for name in &row.interceptors {
+                lines.entry(tr_message(name)).or_default();
+            }
+        }
+    }
+    lines
+        .into_iter()
+        .map(|(name, parts)| {
+            if parts.is_empty() {
+                format!("{name} · {}", tr("已命中"))
+            } else {
+                format!(
+                    "{name} · {}",
+                    parts.into_iter().collect::<Vec<_>>().join(", ")
+                )
+            }
+        })
+        .collect()
+}
+
+fn rule_marker(
+    row: &Row,
+    response: Option<bool>,
+    part: Option<RulePart>,
+    c: Colors,
+) -> Option<AnyElement> {
+    if !row.rule_hit {
+        return None;
+    }
+    let lines = rule_lines(row, response, part);
+    if lines.is_empty() {
+        return None;
+    }
+    let modified = !row.rule_changes.is_empty();
+    let color = if modified { c.ok } else { c.json[0] };
+    let tip = lines.join("\n");
+    let mark = div()
+        .id(format!("rules-{response:?}-{part:?}"))
+        .flex_none()
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
+    Some(
+        if part.is_some() {
+            mark.px(px(2.)).text_color(color).child("●")
+        } else {
+            mark.child(
+                Tag::custom(color.opacity(0.12), color, transparent_black())
+                    .small()
+                    .child(format!(
+                        "{} · {}",
+                        tr(if modified { "已修改" } else { "已命中" }),
+                        lines.len()
+                    )),
+            )
+        }
+        .into_any_element(),
+    )
+}
+
+fn detail_tab(row: &Row, label: &'static str, active: bool, c: Colors) -> Tab {
+    let tab = tab(label, active);
+    let (response, part) = match label {
+        "请求头" => (false, RulePart::Headers),
+        "请求体" => (false, RulePart::Body),
+        "响应头" => (true, RulePart::Headers),
+        "响应体" => (true, RulePart::Body),
+        _ => return tab,
+    };
+    match rule_marker(row, Some(response), Some(part), c) {
+        Some(dot) => tab.suffix(dot),
+        None => tab,
+    }
+}
 mod advanced;
 mod list;
 const MENU: &[(&str, &str)] = &[
@@ -601,6 +701,8 @@ pub struct Capture {
     response_tab: &'static str,
     request_id: u64,
     request_view: Entity<Inspector>,
+    request_data: Option<Box<recho_desktop::CaptureDetail>>,
+    request_stage: &'static str,
     stage: &'static str,
     detail: Entity<Inspector>,
     data: Option<Box<recho_desktop::CaptureDetail>>,
@@ -711,6 +813,8 @@ impl Capture {
             response_tab: "响应体",
             request_id: 0,
             request_view,
+            request_data: None,
+            request_stage: "",
             stage: "",
             detail,
             data: None,
@@ -1086,7 +1190,9 @@ impl Capture {
         );
     }
     fn reload_record(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.request_tab, "原始" | "Raw2" | "请求体") {
+        if matches!(self.request_tab, "原始" | "Raw2" | "请求体")
+            || self.rows.current().is_some_and(|r| r.rule_hit)
+        {
             self.load_request(cx)
         }
         self.detail(0, cx)
@@ -1130,46 +1236,69 @@ impl Capture {
         if !self.expects_detail(data.request) {
             return;
         }
-        if data.request == self.request_id {
-            self.request_view.update(cx, |d, cx| {
-                d.load(
-                    data.raw_head,
-                    data.preview.body.into_bytes(),
-                    data.preview.notice.unwrap_or_default(),
-                );
-                cx.notify()
-            });
+        // Display-only scripts report their changes when the detail is loaded.
+        if !data.rule_changes.is_empty()
+            && let Some(index) = self
+                .rows
+                .current
+                .as_ref()
+                .and_then(|id| self.rows.positions.get(id))
+        {
+            let row = &mut self.rows.entries[*index];
+            row.rule_hit = true;
+            for change in &data.rule_changes {
+                if !row.rule_changes.contains(change) {
+                    row.rule_changes.push(change.clone());
+                }
+            }
+        }
+        let request = data.request == self.request_id;
+        if request {
+            self.request_data = Some(data);
         } else {
             self.data = Some(data);
-            self.present(cx);
         }
+        self.present(request, cx);
         cx.notify()
     }
-    fn stage_data(&self) -> Option<&recho_desktop::OriginalMessage> {
-        let data = self.data.as_ref()?;
-        match self.stage {
+    fn stage_data(&self, request: bool) -> Option<&recho_desktop::OriginalMessage> {
+        let (data, stage) = if request {
+            (self.request_data.as_ref()?, self.request_stage)
+        } else {
+            (self.data.as_ref()?, self.stage)
+        };
+        match stage {
             "original" => Some(&data.original),
             "transmitted" => data.transmitted.as_ref(),
             _ => None,
         }
     }
-    fn preview(&self) -> Option<&recho_desktop::BodyPreview> {
-        match self.stage_data() {
-            Some(stage) => stage.preview.as_ref(),
-            None => Some(&self.data.as_ref()?.preview),
-        }
+    fn preview(&self, request: bool) -> Option<&recho_desktop::BodyPreview> {
+        let data = if request {
+            self.request_data.as_ref()?
+        } else {
+            self.data.as_ref()?
+        };
+        Some(
+            self.stage_data(request)
+                .and_then(|s| s.preview.as_ref())
+                .unwrap_or(&data.preview),
+        )
     }
-    fn present(&mut self, cx: &mut Context<Self>) {
-        let Some(data) = self.data.as_ref() else {
+    fn present(&self, request: bool, cx: &mut Context<Self>) {
+        let (data, view) = if request {
+            (&self.request_data, &self.request_view)
+        } else {
+            (&self.data, &self.detail)
+        };
+        let Some(data) = data else {
             return;
         };
-        let (raw, headers) = match self.stage_data() {
-            Some(stage) => (
-                &stage.raw_head,
-                stage.headers.as_deref().unwrap_or_default(),
-            ),
-            None => (&data.raw_head, data.headers.as_str()),
-        };
+        let stage = self.stage_data(request);
+        let raw = stage.map_or(&data.raw_head, |s| &s.raw_head);
+        let headers = stage
+            .and_then(|s| s.headers.as_deref())
+            .unwrap_or(&data.headers);
         let mut headers = if raw.is_empty() {
             headers.to_owned()
         } else {
@@ -1178,12 +1307,12 @@ impl Capture {
         if !data.trailers.is_empty() {
             headers.push_str(&format!("\n{}", data.trailers));
         }
-        let preview = self.preview();
+        let preview = self.preview(request);
         let body = preview
             .map(|v| v.body.as_bytes().to_vec())
             .unwrap_or_default();
         let notice = preview.and_then(|v| v.notice.clone()).unwrap_or_default();
-        self.detail.update(cx, |d, cx| {
+        view.update(cx, |d, cx| {
             d.load(headers, body, notice);
             cx.notify()
         });
@@ -1196,6 +1325,8 @@ impl Capture {
         self.rows.select(id, toggle, range);
 
         self.stage = "";
+        self.request_stage = "";
+        self.request_data = None;
         if self.phase == "protocol" {
             self.phase = "response";
             self.response_tab = "响应体"
@@ -1777,8 +1908,57 @@ impl Capture {
         }
         column().child(area)
     }
+    fn stage_tabs(&self, request: bool, c: Colors, cx: &mut Context<Self>) -> Option<Div> {
+        let (data, stage, id) = if request {
+            (
+                self.request_data.as_ref()?,
+                self.request_stage,
+                "request-stages",
+            )
+        } else {
+            (self.data.as_ref()?, self.stage, "response-stages")
+        };
+        let before = data.original.preview.is_some()
+            || data.original.headers.is_some()
+            || data.original.start_line.is_some();
+        if !before && data.transmitted.is_none() {
+            return None;
+        }
+        Some(
+            strip(c).h(px(32.)).child(crate::tab_bar(
+                id,
+                [
+                    ("", "修改后"),
+                    ("original", "修改前"),
+                    ("transmitted", "传输"),
+                ]
+                .into_iter()
+                .filter(|(k, _)| match *k {
+                    "original" => before,
+                    "transmitted" => data.transmitted.is_some(),
+                    _ => true,
+                })
+                .map(|(k, l)| {
+                    tab(l, stage == k).on_click(cx.listener(move |v, _, _, cx| {
+                        if request {
+                            v.request_stage = k;
+                        } else {
+                            v.stage = k;
+                        }
+                        v.present(request, cx);
+                        cx.notify()
+                    }))
+                }),
+            )),
+        )
+    }
     fn inspector(&self, r: &Row, c: Colors, cx: &mut Context<Self>) -> Div {
-        let url = r.url.clone();
+        let original = self.stage_data(true);
+        let (method, url) = original
+            .and_then(|s| s.start_line.as_deref())
+            .and_then(|s| s.split_once(' '))
+            .unwrap_or((&r.method, &r.url));
+        let url = url.to_owned();
         let url_text = base::SelectableText::new("detail-address", url.clone())
             .highlights(url_highlights(&url, c));
         let heading = |s| {
@@ -1817,7 +1997,7 @@ impl Capture {
             .px(px(8.))
             .children(
                 [
-                    ("方法", r.method.clone()),
+                    ("方法", method.to_owned()),
                     ("代理 → 上游协议", r.protocol.clone()),
                     (
                         "客户端 → 代理协议",
@@ -1841,28 +2021,33 @@ impl Capture {
                 .map(|(i, (k, v))| info(k, v, i)),
             )
             .overflow_y_scrollbar();
-        let mut req = column().child(heading("请求")).child(
-            strip(c)
-                .px(px(4.))
-                .gap(px(2.))
-                .pt(px(3.))
-                .h(px(29.))
-                .bg(c.chrome)
-                .child(crate::tab_bar(
-                    "request-tabs",
-                    ["总览", "原始", "Raw2", "查询参数", "请求头", "请求体"].map(|title| {
-                        tab(title, self.request_tab == title).on_click(cx.listener(
-                            move |v, _, _, cx| {
-                                v.request_tab = title;
-                                if matches!(title, "原始" | "Raw2" | "请求体") {
-                                    v.load_request(cx)
-                                }
-                                cx.notify()
-                            },
-                        ))
-                    }),
-                )),
-        );
+        let mut req = column()
+            .child(heading("请求").children(rule_marker(r, Some(false), None, c)))
+            .child(
+                strip(c)
+                    .px(px(4.))
+                    .gap(px(2.))
+                    .pt(px(3.))
+                    .h(px(29.))
+                    .bg(c.chrome)
+                    .child(crate::tab_bar(
+                        "request-tabs",
+                        ["总览", "原始", "Raw2", "查询参数", "请求头", "请求体"].map(|title| {
+                            detail_tab(r, title, self.request_tab == title, c).on_click(
+                                cx.listener(move |v, _, _, cx| {
+                                    if v.request_stage == "transmitted" && title == "Raw2" {
+                                        v.request_stage = "";
+                                    }
+                                    v.request_tab = title;
+                                    if matches!(title, "原始" | "Raw2" | "请求体") {
+                                        v.load_request(cx)
+                                    }
+                                    cx.notify()
+                                }),
+                            )
+                        }),
+                    )),
+            );
         let raw = |id: &'static str, value: String| {
             div()
                 .id(id)
@@ -1874,11 +2059,18 @@ impl Capture {
                 .overflow_scroll()
                 .child(base::SelectableText::new("detail-text", value))
         };
+        req = req.children(self.stage_tabs(true, c, cx));
         let request = self.request_view.read(cx);
         let content = match self.request_tab {
             "总览" => overview.into_any_element(),
             "请求体" => self.request_view.clone().into_any_element(),
-            "请求头" => raw("req-head", r.request_headers.clone()).into_any_element(),
+            "请求头" => raw(
+                "req-head",
+                original
+                    .and_then(|s| s.headers.clone())
+                    .unwrap_or_else(|| r.request_headers.clone()),
+            )
+            .into_any_element(),
             "查询参数" => raw(
                 "params",
                 url::Url::parse(&url)
@@ -1905,23 +2097,17 @@ impl Capture {
             tabs.push("消息")
         }
         let status = list::status_color(r, c);
-        let status_rules = self
-            .data
-            .iter()
-            .flat_map(|data| &data.rule_changes)
-            .filter(|change| change.response && change.parts.contains(&RulePart::StartLine))
-            .map(|change| change.name.as_str())
-            .collect::<BTreeSet<_>>();
-        let status_changed = !status_rules.is_empty();
-        let status_tip = if status_changed {
-            status_rules.into_iter().collect::<Vec<_>>().join("\n")
-        } else {
+        let status_tip = rule_lines(r, Some(true), Some(RulePart::StartLine));
+        let status_tip = if status_tip.is_empty() {
             tr("HTTP 状态码").to_owned()
+        } else {
+            status_tip.join("\n")
         };
         let weak = cx.weak_entity();
         let mut panel = column()
             .child(
                 heading("响应")
+                    .children(rule_marker(r, Some(true), None, c))
                     .gap(px(6.))
                     .child(
                         div()
@@ -1939,15 +2125,17 @@ impl Capture {
                             .px(px(6.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(status)
-                            .child(cell_text(r, "status"))
+                            .child(
+                                self.stage_data(false)
+                                    .and_then(|s| s.start_line.clone())
+                                    .unwrap_or_else(|| cell_text(r, "status")),
+                            )
                             .tooltip(move |w, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(status_tip.clone())
                                     .build(w, cx)
                             }),
                     )
-                    .when(status_changed, |heading| {
-                        heading.child(div().text_color(c.focus).child("*"))
-                    })
+                    .children(rule_marker(r, Some(true), Some(RulePart::StartLine), c))
                     .child(
                         Button::new("response-actions")
                             .small()
@@ -1962,7 +2150,7 @@ impl Capture {
                                 };
                                 let capture = view.read(cx);
                                 let headers = capture
-                                    .stage_data()
+                                    .stage_data(false)
                                     .and_then(|s| s.headers.clone())
                                     .or_else(|| capture.data.as_ref().map(|d| d.headers.clone()))
                                     .unwrap_or_default();
@@ -2014,8 +2202,8 @@ impl Capture {
                     .child(crate::tab_bar(
                         "response-tabs",
                         tabs.into_iter().map(|label| {
-                            tab(label, self.response_tab == label).on_click(cx.listener(
-                                move |v, _, _, cx| {
+                            detail_tab(r, label, self.response_tab == label, c).on_click(
+                                cx.listener(move |v, _, _, cx| {
                                     let previous = v.response_tab;
                                     v.response_tab = label;
                                     let phase = if label == "消息" {
@@ -2028,13 +2216,15 @@ impl Capture {
                                             && (label == "Raw2" || previous == "Raw2" || v.hex)
                                     {
                                         v.phase = phase;
-                                        v.stage = "";
+                                        if phase == "protocol" || v.stage == "transmitted" {
+                                            v.stage = "";
+                                        }
                                         v.data = None;
                                         v.detail(0, cx)
                                     }
                                     cx.notify()
-                                },
-                            ))
+                                }),
+                            )
                         }),
                     )),
             );
@@ -2052,26 +2242,8 @@ impl Capture {
                         .child(format!("{} bytes", r.response_bytes)),
                 ),
         );
-        if let Some(data) = &self.data
-            && (data.original.preview.is_some() || data.transmitted.is_some())
-        {
-            panel = panel.child(
-                strip(c).h(px(32.)).child(crate::tab_bar(
-                    "stage-tabs",
-                    [("", "当前"), ("original", "原始"), ("transmitted", "传输")]
-                        .into_iter()
-                        .filter(|(k, _)| *k != "transmitted" || data.transmitted.is_some())
-                        .map(|(k, l)| {
-                            tab(l, self.stage == k).on_click(cx.listener(move |v, _, _, cx| {
-                                v.stage = k;
-                                v.present(cx);
-                                cx.notify()
-                            }))
-                        }),
-                )),
-            );
-        }
-        if let Some(preview) = self.preview().filter(|p| p.limited) {
+        panel = panel.children(self.stage_tabs(false, c, cx));
+        if let Some(preview) = self.preview(false).filter(|p| p.limited) {
             let start = preview.byte_offset;
             let end = preview.byte_end;
             panel = panel.child(
@@ -2107,7 +2279,13 @@ impl Capture {
                     d.px(px(8.)).pt(px(4.))
                 })
                 .child(match self.response_tab {
-                    "响应头" => raw("resp-head", r.response_headers.clone()).into_any_element(),
+                    "响应头" => raw(
+                        "resp-head",
+                        self.stage_data(false)
+                            .and_then(|s| s.headers.clone())
+                            .unwrap_or_else(|| r.response_headers.clone()),
+                    )
+                    .into_any_element(),
                     "原始" | "Raw2" => raw(
                         "resp-raw",
                         format!("{}\n\n{}", response.headers, response.body),
@@ -2123,6 +2301,10 @@ impl Capture {
                     .px(px(8.))
                     .group("detail-url")
                     .child(div().flex_1().min_w_0().truncate().child(url_text))
+                    .children(rule_marker(r, Some(false), Some(RulePart::StartLine), c))
+                    .when(r.rule_hit && r.rule_changes.is_empty(), |el| {
+                        el.children(rule_marker(r, None, None, c))
+                    })
                     .child(
                         Button::new("copy-url")
                             .small()
@@ -2163,7 +2345,7 @@ impl Capture {
         if let Some(row) = self.rows.current() {
             let response = phase == "response";
             self.client.send(json!({"type":"capture_body","row":row,"phase":phase,
-                "original":response&&self.stage=="original","transmitted":response&&self.stage=="transmitted",
+                "original":if response { self.stage=="original" } else {self.request_stage=="original"},"transmitted":response&&self.stage=="transmitted",
                 "raw":false,"encoded":response&&self.hex&&key!="copy_response","action":key}))
         }
     }
@@ -2400,7 +2582,10 @@ impl Capture {
 
 #[cfg(test)]
 mod tests {
-    use super::{COLS, Filters, MENU, Row, Rows, allowed, cell_text, display_url, json, path_key};
+    use super::{
+        COLS, Filters, MENU, Row, Rows, RulePart, allowed, cell_text, display_url, json, path_key,
+        rule_lines, tr,
+    };
 
     #[test]
     fn pausing_filters_preserves_conditions_and_quick_filters() {
@@ -2418,6 +2603,27 @@ mod tests {
         assert_eq!(f.active_conditions().items[0].value, "recho.test");
     }
 
+    #[test]
+    fn rule_hints_group_names_and_isolate_changed_parts() {
+        let row = Row {
+            rule_hit: true,
+            matched_rules: vec!["A".into(), "B".into()],
+            rule_changes: vec![recho_core::native::RuleChange {
+                name: "A".into(),
+                script: false,
+                response: true,
+                parts: vec![RulePart::Body, RulePart::Headers],
+            }],
+            ..Default::default()
+        };
+        assert_eq!(rule_lines(&row, None, None).len(), 2);
+        assert!(rule_lines(&row, Some(false), None).is_empty());
+        assert_eq!(
+            rule_lines(&row, Some(true), Some(RulePart::Body)),
+            [format!("A · {}", tr("响应体"))]
+        );
+        assert!(rule_lines(&row, Some(true), Some(RulePart::StartLine)).is_empty());
+    }
     #[test]
     fn detail_drag_uses_the_current_pane_and_preserves_constrained_ratios() {
         let mut ratio = 0.41;

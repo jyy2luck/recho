@@ -479,6 +479,14 @@ pub struct Capture {
     archive_limit: usize,
 }
 impl Capture {
+    pub(crate) fn from_complete(bytes: Vec<u8>, limit: usize) -> Self {
+        Self {
+            length: bytes.len(),
+            archive_limit: bytes.len(),
+            bytes,
+            limit,
+        }
+    }
     pub fn with_archive(limit: usize, archive_limit: usize) -> Self {
         Self {
             limit,

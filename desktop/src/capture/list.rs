@@ -429,8 +429,12 @@ impl Capture {
                         .absolute()
                         .left(px(2.))
                         .top_0()
-                        .text_color(c.focus)
-                        .child("•"),
+                        .text_color(if row.rule_changes.is_empty() {
+                            c.json[0]
+                        } else {
+                            c.ok
+                        })
+                        .child("●"),
                 )
             });
         let cell = match key {
@@ -467,6 +471,11 @@ impl Capture {
                     .text_color(c.muted)
                 })),
             _ => cell.child(value.clone()),
+        };
+        let value = if key == "live_id" && row.rule_hit {
+            rule_lines(row, None, None).join("\n")
+        } else {
+            value
         };
         cell.when(value != "—", |e| {
             e.tooltip(move |w, cx| Tooltip::new(value.clone()).build(w, cx))

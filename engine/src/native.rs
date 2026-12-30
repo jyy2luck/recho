@@ -119,6 +119,10 @@ pub struct Row {
     pub incognito: bool,
     pub list_matches: BTreeMap<String, bool>,
     pub rule_hit: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rule_changes: Vec<RuleChange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matched_rules: Vec<String>,
     pub pending: bool,
     pub client_ip: Option<String>,
     pub client_port: Option<u16>,
@@ -301,12 +305,27 @@ impl From<&crate::storage::Session> for Row {
             response_finished_at: session.response_finished_at.clone(),
             request_headers: session.request_headers.clone(),
             response_headers: session.response_headers.clone(),
-            rule_hit: session.interceptors.iter().any(|name| {
-                matches!(
-                    name.as_str(),
-                    "重写" | "脚本" | "断点" | "规则文件" | "网关"
+            rule_changes: session.rule_changes.clone(),
+            matched_rules: session
+                .matched_rules
+                .iter()
+                .cloned()
+                .chain(
+                    session
+                        .rule_sources
+                        .iter()
+                        .map(|s| format!("{} · 第 {} 行", s.file, s.line)),
                 )
-            }),
+                .collect(),
+            rule_hit: !session.matched_rules.is_empty()
+                || !session.rule_changes.is_empty()
+                || !session.rule_sources.is_empty()
+                || session.interceptors.iter().any(|name| {
+                    matches!(
+                        name.as_str(),
+                        "重写" | "脚本" | "断点" | "规则文件" | "网关"
+                    )
+                }),
         }
     }
 }
@@ -480,7 +499,17 @@ impl OriginalDetail {
         decode_limit: usize,
         encoded: bool,
     ) -> Self {
-        let (bytes, body_notice) = if let Some(body) = body.filter(|_| encoded) {
+        let (bytes, body_notice) = if let Some(received) = snapshot.receiving {
+            (None, Some(format!("正在接收原始响应… {received} B")))
+        } else if let Some(notice) = snapshot.body_notice {
+            (
+                snapshot
+                    .body_preview
+                    .filter(|_| !encoded)
+                    .map(String::into_bytes),
+                Some(notice),
+            )
+        } else if let Some(body) = body.filter(|_| encoded) {
             (Some(body.to_vec()), None)
         } else if let Some(body) = body {
             let headers = snapshot

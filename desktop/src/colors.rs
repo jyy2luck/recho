@@ -150,7 +150,11 @@ fn bundled_themes() -> Vec<Palette> {
             }
             .map(|hex| readable(rgb(hex).into(), bg));
             let focus = readable(c.primary, bg);
-            let switch = c.switch.blend(focus.opacity(0.4));
+            let switch = [selected, c.sidebar, hover, c.background].into_iter().fold(
+                c.background
+                    .blend(c.switch.blend(focus.opacity(0.4)).opacity(0.5)),
+                |track, surface| ensure_contrast(track, surface, 1.5),
+            );
             let nav_active = if contrast(c.sidebar_primary, c.sidebar) >= 3. {
                 c.sidebar_primary
             } else {

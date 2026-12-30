@@ -148,6 +148,15 @@ test('five rewrite sample categories work through the proxy', async t => {
   assert.deepEqual(JSON.parse(seen[2].body), { name: 'sample', flag: '1' });
 });
 
+async function completedOriginal(api, id) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const original = (await api('/history/' + id)).value.originalResponse;
+    if (original?.bodyComplete || original?.bodyNotice) return original;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.fail('Original response was not published');
+}
+
 test('rule files apply atomically to real traffic and retain capture provenance', async t => {
   const { engine, api, restart } = await fixture(t);
   let upstreamHits = 0;
@@ -228,9 +237,9 @@ test('rule files apply atomically to real traffic and retain capture provenance'
     assert.equal(capture.responseBytes, 0);
     assert.equal(capture.error, null);
     if (path === '/empty') {
-      const original = (await api('/history/' + capture.id)).value.originalResponse;
+      const original = await completedOriginal(api, capture.id);
       assert.equal(original.startLine, '201 Created');
-      assert.equal(original.bodyComplete, false);
+      assert.equal(original.bodyPreview, 'upstream');
     }
   }
   const disabled = { ...workspace, enabled: false };
@@ -246,13 +255,25 @@ test('rule files apply atomically to real traffic and retain capture provenance'
 
 test('handwritten resBody replaces an unfinished upstream body and its stale headers', async t => {
   const { engine, api } = await fixture(t);
+  let slow, abandoned;
   const origin = http.createServer((req, res) => {
+    if (req.url === '/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: first\n\n');
+      return;
+    }
     if (req.method !== 'HEAD') res.setHeader('trailer', 'Digest');
     res.writeHead(202, {
       'content-type': 'text/plain', 'content-encoding': 'gzip', etag: '"upstream"',
     });
     if (req.method === 'HEAD') res.end();
-    else res.write(gzipSync('original chunk'));
+    else if (req.url === '/complete') {
+      slow = res;
+      res.flushHeaders();
+    } else {
+      abandoned = res;
+      res.write(gzipSync('original chunk'));
+    }
   });
   const authority = '127.0.0.1:' + await listen(origin);
   t.after(() => { origin.closeAllConnections(); origin.close(); });
@@ -264,8 +285,8 @@ test('handwritten resBody replaces an unfinished upstream body and its stale hea
   assert.equal((await api('/rule-files', 'PUT', {
     files, enabled: true, expected: { files: [], enabled: true },
   })).status, 200);
-  const send = method => fetch('http://127.0.0.1:' + engine.proxyPort, {
-    method, path: `http://${authority}/stream`, headers: { host: authority },
+  const send = (method, path = '/stream') => fetch('http://127.0.0.1:' + engine.proxyPort, {
+    method, path: `http://${authority}${path}`, headers: { host: authority },
   });
   const response = await send('GET');
   assert.equal(response.status, 202);
@@ -279,6 +300,24 @@ test('handwritten resBody replaces an unfinished upstream body and its stale hea
   const history = (await api('/history/' + capture.id)).value;
   assert.deepEqual(history.ruleSources, [{ file: 'migration', line: 1, text: text.split('\n')[0] }]);
   assert.equal(history.originalResponse.bodyComplete, false);
+  const closed = once(abandoned, 'close', { signal: AbortSignal.timeout(3000) });
+  assert.equal((await api('/history/' + capture.id, 'DELETE')).status, 200);
+  await closed;
+  // The client must get the replacement before the origin releases any bytes.
+  assert.equal(await (await send('GET', '/complete')).text(), replacement);
+  const completed = (await api('/state')).value.sessions[0];
+  await new Promise(resolve => setTimeout(resolve, 650));
+  assert.equal(slow.destroyed, false);
+  slow.end(gzipSync('complete original'));
+  const original = await completedOriginal(api, completed.id);
+  assert.equal(original.bodyComplete, true);
+  assert.equal(original.bodyPreview, 'complete original');
+  assert.equal(await (await send('GET', '/events')).text(), replacement);
+  const events = (await api('/state')).value.sessions[0];
+  const preview = await completedOriginal(api, events.id);
+  assert.equal(preview.bodyComplete, false);
+  assert.match(preview.bodyNotice, /流式响应/);
+  assert.match(preview.bodyPreview, /data: first/);
   const head = await send('HEAD');
   assert.equal(head.status, 202);
   assert.equal(await head.text(), '');

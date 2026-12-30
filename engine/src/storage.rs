@@ -184,6 +184,10 @@ pub(crate) struct OriginalMessage {
     pub body_encoding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_notice: Option<String>,
+    #[serde(skip)]
+    pub receiving: Option<usize>,
 }
 
 impl OriginalMessage {
@@ -272,6 +276,8 @@ pub struct Session {
     pub rule_sources: Vec<crate::text_rules::Source>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_changes: Vec<crate::rules::RuleChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_rules: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -350,6 +356,7 @@ pub struct History {
     pub(crate) capture_evictions: BTreeMap<String, usize>,
     next_live_ids: BTreeMap<String, u64>,
     inflight_captures: BTreeSet<String>,
+    original_reads: BTreeMap<String, tokio::sync::oneshot::Sender<()>>,
     protected_live_ids: BTreeSet<String>,
     pub capture_list_filters: crate::capture_filters::Filters,
     limit: usize,
@@ -428,6 +435,7 @@ impl History {
             capture_evictions: BTreeMap::new(),
             next_live_ids: BTreeMap::new(),
             inflight_captures: BTreeSet::new(),
+            original_reads: BTreeMap::new(),
             protected_live_ids: BTreeSet::new(),
             capture_list_filters: crate::capture_filters::Filters::load(directory)?,
             limit,
@@ -516,6 +524,7 @@ impl History {
         } else {
             for removed in self.sessions.drain(self.limit.min(self.sessions.len())..) {
                 self.session_revisions.remove(&removed.id);
+                self.original_reads.remove(&removed.id);
                 self.live_ids.remove(&removed.id);
             }
         }
@@ -580,6 +589,7 @@ impl History {
         }
         self.live_ids.clear();
         self.next_live_ids.clear();
+        self.original_reads.clear();
         self.inflight_captures.clear();
         self.protected_live_ids.clear();
         self.sessions.clear();
@@ -601,6 +611,7 @@ impl History {
             if remove {
                 self.live_details.remove(&session.id);
                 self.session_revisions.remove(&session.id);
+                self.original_reads.remove(&session.id);
                 self.live_ids.remove(&session.id);
             }
             !remove
@@ -699,6 +710,7 @@ impl History {
         self.live_ids.clear();
         self.next_live_ids.clear();
         self.capture_evictions.clear();
+        self.original_reads.clear();
         self.inflight_captures.clear();
         self.protected_live_ids.clear();
         self.volatile_bodies.clear();
@@ -878,6 +890,7 @@ impl History {
         self.drop_volatile_bodies(&removed);
         for id in removed {
             self.live_details.remove(&id);
+            self.original_reads.remove(&id);
             self.inflight_captures.remove(&id);
             self.protected_live_ids.remove(&id);
             self.session_revisions.remove(&id);
@@ -1018,6 +1031,87 @@ impl History {
             atomic_write(&self.body_path(&session.id, phase), capture.archive())?;
         }
         Ok(complete)
+    }
+
+    pub(crate) fn begin_original(
+        &mut self,
+        id: &str,
+    ) -> Option<(tokio::sync::oneshot::Receiver<()>, usize)> {
+        if !self.live_ids.contains_key(id) {
+            return None;
+        }
+        // Dropping the sender on deletion cancels a read even while the origin is idle.
+        if self.original_reads.len() >= 8 {
+            self.save_original(
+                id,
+                None,
+                Some("后台采集已满，未捕获原始正文。"),
+                &Headers::new(),
+            );
+            return None;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.original_reads.insert(id.to_owned(), tx);
+        self.original_progress(id, 0);
+        Some((rx, self.full_limit))
+    }
+
+    pub(crate) fn original_progress(&mut self, id: &str, received: usize) {
+        if self.desktop_updates.is_none() || !self.original_reads.contains_key(id) {
+            return;
+        }
+        if let Ok(Some(mut session)) = self.get(id) {
+            session.original_response.receiving = Some(received);
+            self.publish_capture(&session);
+        }
+    }
+
+    fn save_original(
+        &mut self,
+        id: &str,
+        body: Option<&Capture>,
+        notice: Option<&str>,
+        headers: &Headers,
+    ) {
+        if !self.live_ids.contains_key(id) {
+            return;
+        }
+        let mut session = match self.get(id) {
+            Ok(Some(session)) => session,
+            Ok(None) => return,
+            Err(err) => {
+                self.error = Some(err.to_string());
+                return;
+            }
+        };
+        let original = &mut session.original_response;
+        original.receiving = None;
+        original.body_complete = Some(false);
+        original.body_notice = notice.map(str::to_owned);
+        original.body_preview = body.map(|body| body.preview(headers));
+        original.body_encoding = headers
+            .get("content-encoding")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let complete = body.filter(|_| notice.is_none());
+        if self.pending_captures.is_some() {
+            self.save_desktop(&mut session, [None, None, None, complete], false);
+        } else {
+            self.archive_originals(&mut session, [None, complete]);
+            self.save(&session);
+        }
+    }
+
+    pub(crate) fn finish_original(
+        &mut self,
+        id: &str,
+        body: &Capture,
+        notice: Option<&str>,
+        headers: &Headers,
+    ) {
+        if self.original_reads.remove(id).is_some() {
+            self.save_original(id, Some(body), notice, headers);
+        }
     }
 
     fn archive_originals(&mut self, session: &mut Session, captures: [Option<&Capture>; 2]) {
@@ -1233,6 +1327,7 @@ impl Recording {
             interceptors: vec![],
             rule_sources: vec![],
             rule_changes: vec![],
+            matched_rules: vec![],
             notes: String::new(),
             grpc_messages: vec![],
             request_trailers: String::new(),

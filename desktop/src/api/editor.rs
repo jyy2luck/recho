@@ -835,7 +835,13 @@ impl Api {
                         .size(px(26.))
                         .tooltip(tr("JSON 格式化"))
                         .accessibility_label(tr("JSON 格式化"))
-                        .child(crate::glyph("\u{e236}"))
+                        .child(
+                            div()
+                                .font_family(CODE)
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("{}"),
+                        )
                         .on_click(cx.listener(|this, _, w, cx| {
                             let Some(Field::Code(editor)) = this.active_field("body") else {
                                 return;
@@ -875,7 +881,7 @@ impl Api {
                     )
                     .child(self.labeled("bodyMIME", "MIME", w, cx))
             }
-            _ => panel = panel.child(self.field("body", "请求体", 9, w, cx)),
+            _ => panel = panel.h_full().child(self.field("body", "请求体", 9, w, cx)),
         }
         panel
     }

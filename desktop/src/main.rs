@@ -1274,56 +1274,63 @@ impl Workbench {
                 _ => !self.hidden && self.active == key,
             };
             let hover = theme.sidebar_accent;
-            div().group("navigation-item").child(
-                Button::new(key)
-                    .small()
-                    .custom(
-                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                            .color(c.side)
-                            .foreground(theme.sidebar_foreground)
-                            .hover(c.side)
-                            .active(c.side)
-                            .shadow(false),
-                    )
-                    .h(px(size + 16.))
-                    .p_0()
-                    .w_full()
-                    .accessibility_label(tr(title))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .items_center()
-                            .child(
-                                div()
-                                    .size(px(size))
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(selected, |s| s.bg(c.nav_active).text_color(c.nav_text))
-                                    .when(!selected, |s| {
-                                        s.group_hover("navigation-item", move |s| s.bg(hover))
-                                    })
-                                    .child(glyph(icon).line_height(px(16.))),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(px(14.))
-                                    .when(selected, |s| s.font_weight(FontWeight::SEMIBOLD))
-                                    .child(tr(title)),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if key == "menu" {
-                            this.show_app_menu(w, cx);
-                        } else {
-                            this.open(key, Value::Null, w, cx);
-                        }
-                    })),
-            )
+            div()
+                .group("navigation-item")
+                .w_full()
+                .h(px(size + 16.))
+                .flex_none()
+                .child(
+                    Button::new(key)
+                        .small()
+                        .custom(
+                            gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                .color(c.side)
+                                .foreground(theme.sidebar_foreground)
+                                .hover(c.side)
+                                .active(c.side)
+                                .shadow(false),
+                        )
+                        .size_full()
+                        .cursor_pointer()
+                        .p_0()
+                        .accessibility_label(tr(title))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .size(px(size))
+                                        .rounded(px(6.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(selected, |s| {
+                                            s.bg(c.nav_active).text_color(c.nav_text)
+                                        })
+                                        .when(!selected, |s| {
+                                            s.group_hover("navigation-item", move |s| s.bg(hover))
+                                        })
+                                        .child(glyph(icon).line_height(px(16.))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .line_height(px(14.))
+                                        .when(selected, |s| s.font_weight(FontWeight::SEMIBOLD))
+                                        .child(tr(title)),
+                                ),
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if key == "menu" {
+                                this.show_app_menu(w, cx);
+                            } else {
+                                this.open(key, Value::Null, w, cx);
+                            }
+                        })),
+                )
         };
         // Kit reserves 12px at both edges of the sidebar header and footer.
         let section = || {
@@ -1646,6 +1653,11 @@ impl Workbench {
                 .clone()
             })
             .collect::<std::rc::Rc<[_]>>();
+        let dark = Colors::is_dark(w);
+        let highlight = w.use_keyed_state(("tab-highlight", side), cx, |_, _| {
+            Cell::new(None::<(Page, Bounds<Pixels>, Bounds<Pixels>, std::time::Instant)>)
+        });
+        let target = std::rc::Rc::new(Cell::new(None));
         let mut active_slot = 0;
         let tabs = self.tabs.sides[side]
             .iter()
@@ -1680,18 +1692,22 @@ impl Workbench {
                     .gap(px(6.))
                     .min_w(px(110.))
                     .px(px(10.))
-                    .border_x_1()
-                    .border_t_1()
+                    .border_1()
                     .border_color(transparent_black())
-                    .rounded_t(px(8.))
+                    .when(dark, |s| s.border_b_0().rounded_t(px(8.)))
+                    .when(!dark, |s| s.rounded(px(8.)))
                     .cursor_pointer()
                     .track_focus(&focuses[slot])
                     .when(selected, |el| {
-                        el.bg(c.surface)
-                            .text_color(c.focus)
-                            .border_t_1()
-                            .border_x_1()
-                            .border_color(c.line)
+                        let target = target.clone();
+                        el.text_color(c.focus).child(
+                            canvas(
+                                move |bounds, _, _| target.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
                     })
                     .when(!selected, |el| el.hover(move |s| s.bg(c.tab_hover)))
                     .focus_visible(move |s| s.border_2().border_color(c.focus))
@@ -1854,12 +1870,58 @@ impl Workbench {
         if previous.read(cx).replace(visible) != visible {
             scroll.scroll_to_item(active_slot)
         }
+        // Paint beneath all labels, including tabs crossed on the way to the target.
+        let clip = scroll.clone();
+        let layer = canvas(
+            |_, _, _| (),
+            move |_, _, w, cx| {
+                let Some(bounds) = target.get() else {
+                    return;
+                };
+                let now = std::time::Instant::now();
+                let state = highlight.read(cx);
+                let mut at = bounds;
+                let mut start = now;
+                let mut from = bounds;
+                if let Some((last, drawn, origin, since)) = state.get() {
+                    (from, start) = if last == active {
+                        (origin, since)
+                    } else {
+                        (drawn, now)
+                    };
+                    let t = now.duration_since(start).as_secs_f32() / 0.18;
+                    if t < 1. && from != bounds {
+                        let k = 1. - (1. - t).powi(5);
+                        at.origin.x = from.origin.x + (bounds.origin.x - from.origin.x) * k;
+                        at.size.width = from.size.width + (bounds.size.width - from.size.width) * k;
+                        w.request_animation_frame();
+                    }
+                }
+                state.set(Some((active, at, from, start)));
+                let mut shape = quad(at, px(8.), c.surface, px(1.), c.line, BorderStyle::Solid);
+                if dark {
+                    shape.corner_radii.bottom_left = px(0.);
+                    shape.corner_radii.bottom_right = px(0.);
+                    shape.border_widths.bottom = px(0.);
+                }
+                w.with_content_mask(
+                    Some(ContentMask {
+                        bounds: clip.bounds(),
+                    }),
+                    |w| w.paint_quad(shape),
+                );
+            },
+        )
+        .absolute()
+        .inset_0();
         strip(c)
             .id(("tab-strip", side))
+            .relative()
+            .child(layer)
             .flex_1()
             .min_w_0()
             .h(px(40.))
-            .pt(px(4.))
+            .when(dark, |el| el.pt(px(4.)))
             .border_b_0()
             .px(px(8.))
             .bg(if self.tabs.side == side {
