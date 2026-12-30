@@ -124,7 +124,7 @@ fn request_url(request: &Value, variables: &Map<String, Value>) -> Result<String
     Ok(url)
 }
 
-fn references(request: &Value) -> std::collections::BTreeSet<&str> {
+pub(crate) fn references(request: &Value) -> std::collections::BTreeSet<&str> {
     let mut fields = vec![text(request, "url")];
     if text(request, "kind") == "rawHTTP" {
         fields.push(text(request, "body"));

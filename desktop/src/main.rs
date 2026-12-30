@@ -6,6 +6,7 @@ mod api;
 mod capture;
 mod chrome;
 use chrome::{Sidebar, divider, menu_item};
+mod collection_runner;
 mod colors;
 use colors::Colors;
 mod inspector;
@@ -14,6 +15,7 @@ mod network_query;
 #[cfg(feature = "parity")]
 mod parity;
 mod rules;
+mod runner_cli;
 mod semantic_diff;
 mod settings;
 mod test_sessions;
@@ -360,6 +362,7 @@ const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("test_sessions", "测试会话"),
             ("network_query", "网络流量查询"),
             ("semantic_diff", "结构化流量对比"),
+            ("collection_runner", "集合运行"),
             ("clear", "清空捕获"),
             ("storage", "抓包与存储"),
             ("highlights", "自动高亮"),
@@ -435,6 +438,7 @@ enum Page {
     TestSessions,
     NetworkQuery,
     SemanticDiff,
+    CollectionRunner,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -449,6 +453,7 @@ impl Page {
             Self::TestSessions => "测试会话",
             Self::NetworkQuery => "网络流量查询",
             Self::SemanticDiff => "结构化流量对比",
+            Self::CollectionRunner => "集合运行",
         })
     }
 }
@@ -558,6 +563,7 @@ struct Workbench {
     test_sessions: Entity<test_sessions::TestSessions>,
     network_query: Entity<network_query::NetworkQuery>,
     semantic_diff: Entity<semantic_diff::SemanticDiff>,
+    collection_runner: Entity<collection_runner::CollectionRunner>,
     tabs: Tabs,
     middle: Option<Page>,
     status: Value,
@@ -616,6 +622,8 @@ impl Workbench {
             cx.new(|cx| network_query::NetworkQuery::new(client.clone(), window, cx));
         let semantic_diff =
             cx.new(|cx| semantic_diff::SemanticDiff::new(client.clone(), window, cx));
+        let collection_runner =
+            cx.new(|cx| collection_runner::CollectionRunner::new(client.clone(), window, cx));
         cx.subscribe_in(&library, window, |this, _, nav: &Navigate, w, cx| {
             this.open(nav.0, nav.1.clone(), w, cx)
         })
@@ -648,6 +656,11 @@ impl Workbench {
             cx.subscribe_in(&semantic_diff, window, |this, _, nav: &Navigate, w, cx| {
                 this.open(nav.0, nav.1.clone(), w, cx)
             }),
+            cx.subscribe_in(
+                &collection_runner,
+                window,
+                |this, _, nav: &Navigate, w, cx| this.open(nav.0, nav.1.clone(), w, cx),
+            ),
         ] {
             sub.detach()
         }
@@ -670,6 +683,12 @@ impl Workbench {
                         }
                         recho_desktop::UiEvent::Json(value) if value["type"] == "semantic_diff" => {
                             this.semantic_diff.update(cx, |v, cx| v.receive(value, cx));
+                        }
+                        recho_desktop::UiEvent::Json(value)
+                            if value["type"] == "collection_runner" =>
+                        {
+                            this.collection_runner
+                                .update(cx, |v, cx| v.receive(value, w, cx));
                         }
                         recho_desktop::UiEvent::Json(value) => this.receive(&value, w, cx),
                         recho_desktop::UiEvent::Detail(data) => {
@@ -747,6 +766,7 @@ impl Workbench {
             test_sessions,
             network_query,
             semantic_diff,
+            collection_runner,
             tabs,
             middle: None,
             status: Value::Null,
@@ -1140,7 +1160,12 @@ impl Workbench {
                     .update(cx, |v, cx| v.open(payload.as_str(), cx));
                 Page::SemanticDiff
             }
-            "network_query_evidence" | "semantic_diff_evidence" => {
+            "collection_runner" => {
+                self.collection_runner
+                    .update(cx, |v, cx| v.open(payload.as_str(), cx));
+                Page::CollectionRunner
+            }
+            "network_query_evidence" | "semantic_diff_evidence" | "collection_runner_evidence" => {
                 if let Ok(row) = serde_json::from_value(payload) {
                     self.test_sessions
                         .update(cx, |v, cx| v.show_evidence(row, w, cx));
@@ -1179,7 +1204,7 @@ impl Workbench {
             self.hidden = false;
         } else if matches!(
             action,
-            "library" | "test_sessions" | "network_query" | "semantic_diff"
+            "library" | "test_sessions" | "network_query" | "semantic_diff" | "collection_runner"
         ) || self.active == "live"
             && matches!(
                 action,
@@ -1590,6 +1615,7 @@ impl Workbench {
                     Page::TestSessions => "\u{e85d}",
                     Page::NetworkQuery => "\u{e8b6}",
                     Page::SemanticDiff => "\u{e3b9}",
+                    Page::CollectionRunner => "\u{e037}",
                     _ => "\u{e24d}",
                 });
             let label = format!(
@@ -1703,6 +1729,7 @@ impl Workbench {
             Page::TestSessions => self.test_sessions.clone().into_any_element(),
             Page::NetworkQuery => self.network_query.clone().into_any_element(),
             Page::SemanticDiff => self.semantic_diff.clone().into_any_element(),
+            Page::CollectionRunner => self.collection_runner.clone().into_any_element(),
         };
         let split_catalog = self.active == "collections"
             && self.tabs.selected.contains(&Some(Page::Live))
@@ -1731,6 +1758,7 @@ impl Workbench {
                             | Page::TestSessions
                             | Page::NetworkQuery
                             | Page::SemanticDiff
+                            | Page::CollectionRunner
                             | Page::Api
                             | Page::Request(_)
                     )) {
@@ -1873,6 +1901,7 @@ impl Workbench {
                     .when(p == Page::TestSessions, |e| e.child(glyph("\u{e85d}")))
                     .when(p == Page::NetworkQuery, |e| e.child(glyph("\u{e8b6}")))
                     .when(p == Page::SemanticDiff, |e| e.child(glyph("\u{e3b9}")))
+                    .when(p == Page::CollectionRunner, |e| e.child(glyph("\u{e037}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
                         e.child(glyph(n.2))
                     })
@@ -2419,7 +2448,12 @@ impl Render for Workbench {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mode = std::env::args().nth(1);
+    let mut arguments = std::env::args_os().skip(1);
+    let mode = arguments.next();
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--run-collection")) {
+        std::process::exit(runner_cli::run(arguments));
+    }
+    let mode = mode.and_then(|mode| mode.into_string().ok());
     let runtime = tokio::runtime::Runtime::new()?;
     if mode.as_deref() == Some("--mcp") {
         runtime.block_on(recho_core::run(true))?;

@@ -1,10 +1,13 @@
 mod catalog;
+mod collection_runner;
 mod engine;
 mod library;
 mod local_data;
 pub(crate) mod native;
 mod records;
 mod rule_workspace;
+mod runner_io;
+mod runner_tracking;
 mod test_sessions;
 mod toolbox_crypto;
 mod toolbox_media;
@@ -12,6 +15,7 @@ mod update;
 mod update_install;
 mod updates;
 
+pub use runner_io::run_collection_ci;
 pub(crate) use update::Source;
 pub use update_install::apply_pending_update;
 

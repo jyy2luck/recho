@@ -103,6 +103,25 @@ pm.test("Checkout confirmed", () => {
 - 支持 HTTP、原始 HTTP、WebSocket 消息收发，以及加载 Protobuf 规范后调用 gRPC 方法。
 - 可以对比两次抓包、复制 cURL、导入导出 HAR。分享前请移除凭证等敏感信息。
 
+### 在 CI 中运行集合
+
+从「集合运行」导出计划。可用 `--env` 加载环境变量 JSON 对象，例如 `{"baseUrl":"http://127.0.0.1:8080"}`。`--report` 将脱敏后的 JSON 报告保存到文件，省略时输出到标准输出。
+
+Windows 下等待桌面程序退出，并将它的退出码传给 CI。
+
+```powershell
+$rechoRun = Start-Process -FilePath '.\recho.exe' -ArgumentList '--run-collection "checkout plan.json" --env "test env.json" --report "report.json"' -Wait -PassThru -ErrorAction Stop
+exit $rechoRun.ExitCode
+```
+
+macOS 下直接调用应用包中的可执行文件。
+
+```sh
+./recho.app/Contents/MacOS/recho --run-collection "checkout plan.json" --env "test env.json" --report "report.json"
+```
+
+退出码 `0` 表示通过，`1` 表示有步骤失败，`2` 表示配置校验、文件读取或报告写入等错误。埋点批次在发出的请求体中时，将 `tracking.source` 设为 `request`。
+
 ## 性能实测
 
 在本机 HTTP 回环测试中，Windows x64 正式构建 [`069452f`](https://github.com/jyy2luck/recho/commit/069452f9aa495a981b112e464c5b54c48695298b) 三轮吞吐量的中位数约为 **2,066 次请求/秒**。每次响应都与发送的数据逐字节一致。

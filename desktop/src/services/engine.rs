@@ -1,7 +1,7 @@
 use super::{
     catalog, library,
     records::{self, LibrarySave},
-    rule_workspace, test_sessions,
+    rule_workspace, runner_io, test_sessions,
 };
 use crate::body::{Content, response};
 use crate::platform::{ProxyOwner, ProxyPreferences};
@@ -84,6 +84,12 @@ pub(super) enum Command {
         input: Value,
     },
     SemanticDiff {
+        request: u64,
+        action: String,
+        #[serde(default)]
+        input: Value,
+    },
+    CollectionRunner {
         request: u64,
         action: String,
         #[serde(default)]
@@ -290,6 +296,11 @@ enum FileAction {
         action: String,
         operation: test_sessions::File,
     },
+    Runner {
+        request: u64,
+        action: String,
+        document: Option<Value>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -452,6 +463,12 @@ pub(super) enum Message {
         error: Option<String>,
     },
     SemanticDiff {
+        request: u64,
+        action: String,
+        result: Option<Value>,
+        error: Option<String>,
+    },
+    CollectionRunner {
         request: u64,
         action: String,
         result: Option<Value>,
@@ -887,6 +904,21 @@ async fn run(
                         publish(test_sessions_message(request, action, result));
                         Ok(())
                     }
+                    Some(Ok((FileAction::Runner { request, action, document }, selected))) => {
+                        let result = match (selected, document) {
+                            (Ok(Some(path)), Some(document)) => {
+                                serde_json::to_vec_pretty(&document)
+                                    .map_err(|error| error.to_string())
+                                    .and_then(|bytes| recho_core::native::write_local_file(&path, &bytes))
+                                    .map(|()| json!({"saved":true}))
+                            }
+                            (Ok(Some(path)), None) => runner_io::load_plan(&path).await,
+                            (Ok(None), _) => Ok(json!({"saved":false})),
+                            (Err(error), _) => Err(error),
+                        };
+                        publish(runner_message(request, action, result));
+                        Ok(())
+                    }
                     Some(Ok((action, Ok(Some(path))))) => match action {
                         FileAction::Import(_converted) => records::import_har(&engine, &path).map(|(name, group, count)| {
                             publish(Message::HarImported { name, group, count });
@@ -894,7 +926,7 @@ async fn run(
                         FileAction::Export(ids) => records::export_har(&engine, &path, &ids).map(|count| {
                             publish(Message::Notice { message: format!("已导出 {count} 条 HAR 记录") });
                         }),
-                        FileAction::Library { .. } | FileAction::TestSession { .. } => unreachable!(),
+                        FileAction::Library { .. } | FileAction::TestSession { .. } | FileAction::Runner { .. } => unreachable!(),
                     },
                     Some(Ok((_, Ok(None)))) | None => Ok(()),
                     Some(Ok((_, Err(error)))) => Err(error),
@@ -1054,6 +1086,35 @@ async fn run(
                         };
                         Message::SemanticDiff { request, action, result, error }
                     }));
+                    Ok(())
+                }
+                Some(Command::CollectionRunner { request, action, input }) => {
+                    if matches!(action.as_str(), "import_plan" | "export_plan" | "export_report") {
+                        let file = if !file_picker.is_empty() || body_save.is_some() || composer_save.is_some() {
+                            Err("Close the open file dialog first".into())
+                        } else if action == "import_plan" {
+                            Ok((crate::files::pick("json", false), None))
+                        } else {
+                            runner_io::export_data(&action, &input).map(|(name, document)| {
+                                (crate::files::pick_named("json", name.into()), Some(document))
+                            })
+                        };
+                        match file {
+                            Ok((picker, document)) => {
+                                file_picker.spawn(async move {
+                                    let selected = picker.await.map_err(|error| error.to_string()).and_then(|result| result);
+                                    (FileAction::Runner { request, action, document }, selected)
+                                });
+                            }
+                            Err(error) => publish(runner_message(request, action, Err(error))),
+                        }
+                    } else {
+                        let engine = &engine;
+                        reports.push(Box::pin(async move {
+                            let result = runner_io::action(engine, &action, input).await;
+                            runner_message(request, action, result)
+                        }));
+                    }
                     Ok(())
                 }
                 Some(Command::HistoryRetention { previous, days }) => {
@@ -1715,6 +1776,19 @@ fn test_sessions_message(request: u64, action: String, result: Result<Value, Str
         Err(error) => (None, Some(error)),
     };
     Message::TestSessions {
+        request,
+        action,
+        result,
+        error,
+    }
+}
+
+fn runner_message(request: u64, action: String, result: Result<Value, String>) -> Message {
+    let (result, error) = match result {
+        Ok(result) => (Some(result), None),
+        Err(error) => (None, Some(error)),
+    };
+    Message::CollectionRunner {
         request,
         action,
         result,

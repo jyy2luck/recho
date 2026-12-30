@@ -64,4 +64,5 @@ pub fn options() -> Result<(PathBuf, Option<u16>), String> {
 pub use services::{
     BodyPreview, CaptureDetail, OriginalMessage, apply_pending_update,
     native::{Client, UiEvent, reset},
+    run_collection_ci,
 };

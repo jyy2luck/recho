@@ -103,6 +103,25 @@ pm.test("Checkout confirmed", () => {
 - Send HTTP and raw HTTP requests, exchange WebSocket messages, or load Protobuf definitions to call gRPC methods.
 - Compare captures, copy a request as cURL, or import and export HAR files. Remove credentials before sharing.
 
+### Run a collection in CI
+
+Export a plan from **Collection Runner**. Pass an optional `--env` JSON object of variable values, such as `{"baseUrl":"http://127.0.0.1:8080"}`. `--report` saves the redacted JSON report to disk. Without it, the runner writes the report to standard output.
+
+On Windows, wait for the desktop executable and return its exit code from the CI step.
+
+```powershell
+$rechoRun = Start-Process -FilePath '.\recho.exe' -ArgumentList '--run-collection "checkout plan.json" --env "test env.json" --report "report.json"' -Wait -PassThru -ErrorAction Stop
+exit $rechoRun.ExitCode
+```
+
+On macOS, invoke the executable inside the app bundle.
+
+```sh
+./recho.app/Contents/MacOS/recho --run-collection "checkout plan.json" --env "test env.json" --report "report.json"
+```
+
+Exit code `0` means the run passed, `1` means a step failed, and `2` means the runner could not read, validate, or write its inputs or report. For tracking checks, set `tracking.source` to `request` when the event batch is in the outgoing body.
+
 ## Performance
 
 The Windows x64 release build at [`069452f`](https://github.com/jyy2luck/recho/commit/069452f9aa495a981b112e464c5b54c48695298b) handled **about 2,066 requests/s** in a local HTTP echo test, measured as the median of three runs. Every response matched the payload sent.

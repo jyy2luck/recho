@@ -150,7 +150,7 @@ fn short_id(value: &str) -> &str {
     &value[..value.floor_char_boundary(value.len().min(8))]
 }
 
-fn value_preview(value: &Value, present: bool) -> String {
+pub(super) fn value_preview(value: &Value, present: bool) -> String {
     if !present {
         return tr("字段缺失").to_owned();
     }

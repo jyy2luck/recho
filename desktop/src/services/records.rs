@@ -249,7 +249,7 @@ pub(super) fn open_script_in_vscode(
     Ok(json!({}))
 }
 
-async fn composer_archive(engine: &DesktopEngine) -> Result<Value, String> {
+pub(super) async fn composer_archive(engine: &DesktopEngine) -> Result<Value, String> {
     let archive = engine.request("GET", WORKSPACE, Value::Null).await?;
     Ok(archive["document"].clone())
 }
@@ -1871,8 +1871,10 @@ async fn send_http(
     redirect_limit: u64,
     progress: Option<Progress>,
     mut digest: Option<(String, String)>,
+    cookies: Option<&recho_core::native::ComposerCookies>,
 ) -> Result<Value, String> {
-    let send = |request: Value| Box::pin(engine.compose(request, progress.clone()));
+    let send =
+        |request: Value| Box::pin(engine.compose_with_cookies(request, progress.clone(), cookies));
     for redirect_count in 0..=redirect_limit {
         let previous = url::Url::parse(body["url"].as_str().unwrap_or_default())
             .map_err(|error| error.to_string())?;
@@ -1983,16 +1985,14 @@ async fn send_http(
     unreachable!()
 }
 
-pub(super) async fn send(
+pub(super) async fn send_draft(
     engine: &DesktopEngine,
-    mut draft: Value,
+    draft: &Value,
+    variables: &serde_json::Map<String, Value>,
     progress: Option<Progress>,
-) -> Result<RequestResponse, String> {
-    let archive = composer_archive(engine).await?;
-    let variables = composer::environments(&archive);
-    composer::collection_settings::apply(&archive, &mut draft, None);
-    let mut body = payload(&draft, &variables)?;
-    let keep_download = progress.is_some();
+    cookies: Option<&recho_core::native::ComposerCookies>,
+) -> Result<Value, String> {
+    let mut body = payload(draft, variables)?;
     body["useCookies"] = json!(draft["useCookies"] == true);
     body["direct"] = json!(draft["proxyMode"] == "direct");
     if draft["proxyMode"] == "custom" {
@@ -2005,37 +2005,50 @@ pub(super) async fn send(
         body["verifyTLS"] = json!(draft["verifyTLS"] != false);
         body["autoSaveHistory"] = json!(draft["autoSaveHistory"] != false);
     }
-    let mut response = if raw {
-        Box::pin(engine.request("POST", "/request/raw", body)).await?
+    if raw {
+        Box::pin(engine.request("POST", "/request/raw", body)).await
     } else {
         let timeout = draft["requestTimeout"].as_f64().unwrap_or_default();
         if !(0.0..=3600.0).contains(&timeout) {
             return Err("HTTP 请求超时必须在 0 到 3600 秒之间".into());
         }
-        let redirect_limit = composer::payload::redirect_limit(&draft)?;
+        let redirect_limit = composer::payload::redirect_limit(draft)?;
         let digest = if draft["authorizationType"] == "Digest" {
             Some((
                 render(
                     draft["authorizationUser"].as_str().unwrap_or_default(),
-                    &variables,
+                    variables,
                 )?,
                 render(
                     draft["authorizationSecret"].as_str().unwrap_or_default(),
-                    &variables,
+                    variables,
                 )?,
             ))
         } else {
             None
         };
-        let request = send_http(engine, body, redirect_limit, progress, digest);
+        let request = send_http(engine, body, redirect_limit, progress, digest, cookies);
         if timeout > 0.0 {
             tokio::time::timeout(std::time::Duration::from_secs_f64(timeout), request)
                 .await
-                .map_err(|_| format!("HTTP 请求在 {timeout} 秒后超时"))??
+                .map_err(|_| format!("HTTP 请求在 {timeout} 秒后超时"))?
         } else {
-            request.await?
+            request.await
         }
-    };
+    }
+}
+
+pub(super) async fn send(
+    engine: &DesktopEngine,
+    mut draft: Value,
+    progress: Option<Progress>,
+) -> Result<RequestResponse, String> {
+    let archive = composer_archive(engine).await?;
+    let variables = composer::environments(&archive);
+    composer::collection_settings::apply(&archive, &mut draft, None);
+    let raw = draft["kind"] == "rawHTTP";
+    let keep_download = progress.is_some();
+    let mut response = send_draft(engine, &draft, &variables, progress, None).await?;
     if let Some(next) = response["variables"]
         .as_object()
         .filter(|next| *next != &variables)

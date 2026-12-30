@@ -637,6 +637,14 @@ impl Api {
                     .child(title),
             )
             .child(
+                crate::settings::btn("集合运行").on_click(cx.listener(|v, _, _, cx| {
+                    cx.emit(crate::Navigate(
+                        "collection_runner",
+                        v.get("/entry/id").clone(),
+                    ));
+                })),
+            )
+            .child(
                 action("保存集合设置", cx, |v| v.save_entry("collections"))
                     .disabled(!dirty)
                     .primary()

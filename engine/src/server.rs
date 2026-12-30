@@ -892,7 +892,7 @@ pub(crate) struct Engine {
     authority: Authority,
     client_tls: Arc<rustls::ClientConfig>,
     client_roots: rustls::RootCertStore,
-    composer_cookies: Mutex<std::collections::HashMap<url::Origin, cookie_store::CookieStore>>,
+    composer_cookies: native::CookieStores,
     history: Arc<Mutex<History>>,
     rules: Arc<Rules>,
     settings: SettingsStore,
@@ -2960,18 +2960,18 @@ impl Engine {
                 let observer = options
                     .as_ref()
                     .and_then(|options| options.observer.as_ref())
-                    .and_then(|observer| observer.0.as_ref())
+                    .and_then(|observer| observer.progress.as_ref())
                     .filter(|_| events && plain);
                 let status = response.status().as_u16();
                 let mut preview = BytesMut::new();
                 let mut truncated = false;
-                if options.as_ref().is_some_and(|options| options.use_cookies) {
+                if let Some(options) = options.as_ref().filter(|options| options.use_cookies) {
                     let recording = record.lock().unwrap();
                     if let Ok(url) = parse_url(&recording.session.url)
                         && let Some(values) = recording.response_headers.get("set-cookie")
                         && let Ok(headers) = wire::header_values(values)
                     {
-                        let mut stores = self.composer_cookies.lock().unwrap();
+                        let mut stores = self.composer_cookie_stores(Some(options)).lock().unwrap();
                         let origin = url.origin();
                         if stores.contains_key(&origin) || stores.len() < 256 {
                             let store = stores.entry(origin).or_default();
@@ -3533,7 +3533,11 @@ impl Engine {
         let url = parse_url(&req.url)?;
         if options.is_some_and(|options| options.use_cookies)
             && !req.headers.contains_key("cookie")
-            && let Some(store) = self.composer_cookies.lock().unwrap().get(&url.origin())
+            && let Some(store) = self
+                .composer_cookie_stores(options)
+                .lock()
+                .unwrap()
+                .get(&url.origin())
         {
             let cookie = store
                 .get_request_values(&url)
@@ -4305,6 +4309,16 @@ impl Running {
 }
 
 impl Engine {
+    fn composer_cookie_stores<'a>(
+        &'a self,
+        options: Option<&'a ApiExecution>,
+    ) -> &'a native::CookieStores {
+        options
+            .and_then(|options| options.observer.as_ref())
+            .and_then(|observer| observer.cookies.as_ref())
+            .map_or(&self.composer_cookies, |cookies| cookies.0.as_ref())
+    }
+
     async fn send_report(&self, endpoint: &str, payload: Vec<u8>) -> Result<()> {
         let url = parse_url(endpoint)?;
         let host = url.host_str().unwrap();

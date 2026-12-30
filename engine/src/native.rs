@@ -556,10 +556,17 @@ pub struct ComposerProgress {
     pub truncated: bool,
 }
 
+pub(super) type CookieStores =
+    Mutex<std::collections::HashMap<url::Origin, cookie_store::CookieStore>>;
+
+#[derive(Clone, Default)]
+pub struct ComposerCookies(pub(super) Arc<CookieStores>);
+
 #[derive(Clone)]
-pub(super) struct ComposerObserver(
-    pub Option<(u64, tokio::sync::mpsc::Sender<(u64, ComposerProgress)>)>,
-);
+pub(super) struct ComposerObserver {
+    pub progress: Option<(u64, tokio::sync::mpsc::Sender<(u64, ComposerProgress)>)>,
+    pub cookies: Option<ComposerCookies>,
+}
 
 impl DesktopEngine {
     pub fn last_request_variables(&self) -> Vec<String> {
@@ -686,8 +693,25 @@ impl DesktopEngine {
         body: Value,
         progress: Option<(u64, tokio::sync::mpsc::Sender<(u64, ComposerProgress)>)>,
     ) -> std::result::Result<Value, String> {
-        self.request_inner("POST", "/request", body, Some(ComposerObserver(progress)))
-            .await
+        self.compose_with_cookies(body, progress, None).await
+    }
+
+    pub async fn compose_with_cookies(
+        &self,
+        body: Value,
+        progress: Option<(u64, tokio::sync::mpsc::Sender<(u64, ComposerProgress)>)>,
+        cookies: Option<&ComposerCookies>,
+    ) -> std::result::Result<Value, String> {
+        self.request_inner(
+            "POST",
+            "/request",
+            body,
+            Some(ComposerObserver {
+                progress,
+                cookies: cookies.cloned(),
+            }),
+        )
+        .await
     }
 
     async fn request_inner(
@@ -1375,6 +1399,58 @@ impl DesktopEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn collection_runner_keeps_cookies_within_the_dataset_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start_loopback(directory.path().into())
+            .await
+            .unwrap();
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = origin.local_addr().unwrap();
+        let fixture = tokio::spawn(async move {
+            for (index, cookie) in [None, Some("run=first"), None, None]
+                .into_iter()
+                .enumerate()
+            {
+                let (mut stream, _) = origin.accept().await.unwrap();
+                let mut input = Vec::new();
+                while !input.ends_with(b"\r\n\r\n") && input.len() < 8192 {
+                    assert_ne!(stream.read_buf(&mut input).await.unwrap(), 0);
+                }
+                let input = String::from_utf8(input).unwrap();
+                let observed = input.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("cookie").then(|| value.trim())
+                });
+                assert_eq!(observed, cookie);
+                let header = if index == 0 {
+                    "Set-Cookie: run=first; Path=/\r\n"
+                } else {
+                    ""
+                };
+                stream.write_all(
+                    format!("HTTP/1.1 200 OK\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+                ).await.unwrap();
+            }
+        });
+        let first_row = ComposerCookies::default();
+        let next_row = ComposerCookies::default();
+        let body =
+            json!({"url":format!("http://{address}/fixture"),"useCookies":true,"direct":true});
+        for jar in [Some(&first_row), Some(&first_row), Some(&next_row), None] {
+            let response = tokio::time::timeout(
+                Duration::from_secs(5),
+                engine.compose_with_cookies(body.clone(), None, jar),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(response["status"], 200);
+        }
+        fixture.await.unwrap();
+        engine.stop().await;
+    }
 
     #[tokio::test]
     async fn test_session_opens_only_its_own_capture_evidence() {
