@@ -43,6 +43,7 @@ pub struct Inspector {
     copied: Option<usize>,
     feedback: Option<Task<()>>,
     pub pending_copy: bool,
+    pub archived: bool,
     find: Option<Entity<InputState>>,
     find_label: &'static str,
     search_scope: Option<Range<usize>>,
@@ -616,7 +617,7 @@ impl Render for Inspector {
                 );
             }
         }
-        if self.response {
+        if self.response || self.archived {
             tabs.push(tab("Hex", self.hex).on_click(cx.listener(|s, _, _, cx| {
                 if !s.hex {
                     cx.emit(BodyAction("hex"));
@@ -647,6 +648,9 @@ impl Render for Inspector {
             );
             for (key, label, icon) in [("copy", "复制", "\u{e14d}"), ("save", "下载", "\u{e2c4}")]
             {
+                if self.archived && key == "save" {
+                    continue;
+                }
                 bar = bar.child(
                     Button::new(key)
                         .small()

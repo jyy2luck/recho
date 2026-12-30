@@ -2,6 +2,7 @@ use super::drag::{DragItem, DragRow};
 use super::*;
 use crate::glyph;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{WindowExt, tooltip::Tooltip};
 
 fn request_count(folders: &[Value], path: &str) -> usize {
@@ -269,6 +270,7 @@ impl Api {
                     );
                     return pane.child(
                         div()
+                            .mr(px(-8.))
                             .id("catalog-list")
                             .flex_1()
                             .min_h_0()
@@ -344,13 +346,16 @@ impl Api {
             div()
                 .flex_1()
                 .min_h_0()
+                .mr(px(-8.))
+                .pr(px(12.))
                 .id("catalog-list")
                 .when(self.sidebar == "集合", |list| {
                     list.on_drop(cx.listener(Self::drop_root))
                 })
                 .track_scroll(scroll)
                 .overflow_y_scroll()
-                .child(list),
+                .child(list)
+                .vertical_scrollbar(scroll),
         )
     }
 
@@ -777,7 +782,7 @@ impl Api {
                                                 .p(px(16.))
                                                 .id("collection-preview")
                                                 .max_h(px(420.))
-                                                .overflow_y_scroll()
+                                                .overflow_y_scrollbar()
                                                 .child(
                                                     gpui_kit::component::text::TextView::markdown(
                                                         "collection-markdown",
@@ -814,7 +819,7 @@ impl Api {
                 .p(px(16.))
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .child(content),
         )
     }
@@ -933,7 +938,7 @@ impl Api {
                         .id("environment-rows")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .child(self.pairs("/entry/variables", false, window, cx)),
                 );
             }
@@ -1181,7 +1186,7 @@ impl Api {
                     .id("request-sheet")
                     .min_h_0()
                     .flex_1()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(body),
             )
     }

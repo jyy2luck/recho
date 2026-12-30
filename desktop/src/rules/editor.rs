@@ -1,6 +1,7 @@
 use super::*;
 use gpui_kit::component::input::{Redo, Undo};
 use gpui_kit::component::input::{TextDecoration, TextDecorationCollection};
+use gpui_kit::component::scroll::ScrollableElement as _;
 
 #[derive(Clone, Copy)]
 pub(super) enum Confirm {
@@ -1398,7 +1399,7 @@ impl Rules {
         }
     }
 
-    fn snippets(&self, c: Colors, cx: &Context<Self>) -> Stateful<Div> {
+    fn snippets(&self, c: Colors, cx: &Context<Self>) -> impl IntoElement + use<> {
         use gpui_kit::component::toolbar::Toolbar;
         let mut toolbar = Toolbar::new("rule-snippet-toolbar")
             .w_full()
@@ -1595,7 +1596,7 @@ impl Rules {
             .w_full()
             .flex_none()
             .max_h(px(130.))
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .border_b_1()
             .border_color(c.line)
             .child(toolbar)

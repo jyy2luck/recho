@@ -1,5 +1,6 @@
 use super::*;
 use crate::chrome::form_row;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{WindowExt, menu::DropdownMenu};
 
 fn authorization_range(body: &str) -> std::ops::Range<usize> {
@@ -193,15 +194,10 @@ impl Api {
                             let v = weak.clone();
                             let method = method.to_owned();
                             m = m.item(
-                                crate::chrome::icon_menu_item(
-                                    if method == selected {
-                                        "\u{e834}"
-                                    } else {
-                                        "\u{e835}"
-                                    },
+                                crate::chrome::check_menu_item(
                                     method.clone(),
+                                    method == selected,
                                     false,
-                                    None,
                                 )
                                 .on_click(move |_, _, cx| {
                                     let _ = v.update(cx, |this, cx| {
@@ -213,7 +209,7 @@ impl Api {
                         let v = weak.clone();
                         let selected = selected.clone();
                         m.item(
-                            crate::chrome::check_menu_item("自定义", false, false).on_click(
+                            crate::chrome::check_menu_item(tr("自定义"), false, false).on_click(
                                 move |_, w, cx| {
                                     let _ = v.update(cx, |this, cx| {
                                         this.edit_name(
@@ -574,7 +570,7 @@ impl Api {
                 .id("protocol-scroll")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .child(body),
         )
     }
@@ -692,7 +688,7 @@ impl Api {
                 .id("request-options")
                 .min_h_0()
                 .flex_1()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .p(px(8.))
                 .child(editor),
         )
@@ -721,18 +717,117 @@ impl Api {
                 }),
             );
         }
-        stack().child(controls).child(self.field(field,if python{"Python"}else{"JavaScript"},11,w,cx))
-            .child(row().flex_wrap()
-                .child(button("script-help","脚本语法帮助",cx,|_,_,cx|cx.emit(Navigate("script_help",Value::Null))))
-                .child(button("script-templates","脚本模板",cx,move|this,_,_|this.show("脚本模板",json!({"field":field}))))
-                .child(action("保存为模板",cx,move |this|this.show("保存为模板",json!({"field":field,"name":this.current().draft["name"]})))
-                    .disabled(text(&self.data()[field]).trim().is_empty()))
-                .child(button("script-load","导入脚本文件",cx,move |this,_,cx|this.pick_source(field,cx)))
-                .child(button("script-copy","复制脚本源码",cx,move |this,_,cx|cx.write_to_clipboard(ClipboardItem::new_string(text(&this.data()[field]).to_owned())))))
-            .child(row().flex_wrap().child(action("复制分享脚本",cx,|this|this.workspace(json!({"type":"copy_script","draft":this.current().draft}),Pending::Copy)))
-                .child(action("导入分享脚本",cx,|this|this.show("导入分享脚本",json!({}))))
-                .child(action("保存脚本",cx,move |this|this.workspace(json!({"type":"save_script","draft":this.current().draft,"field":field}),Pending::Ack)))
-                .child(action("在 VS Code 中打开",cx,move |this|this.workspace(json!({"type":"open_script_in_vscode","draft":this.current().draft,"field":field}),Pending::Ack))))
+        let help = self.current().script_help;
+        controls = controls.child(div().flex_1()).child(
+            button(
+                "script-help",
+                "脚本语法帮助",
+                cx,
+                move |this, _, _| this.edit().script_help = !help,
+            )
+            .ghost(),
+        );
+        let mut tools = row().flex_wrap();
+        for (title, options) in [
+            ("脚本模板", ["脚本模板", "保存为模板"]),
+            ("导入", ["导入脚本文件", "导入分享脚本"]),
+            ("复制", ["复制脚本源码", "复制分享脚本"]),
+        ] {
+            let view = cx.weak_entity();
+            let empty = text(&self.data()[field]).trim().is_empty();
+            tools=tools.child(Button::new(title).small().label(tr(title)).child(crate::disclosure_icon(true))
+                .dropdown_menu(move|mut menu,_,_|{
+                    for label in options {
+                        let view=view.clone();
+                        menu=menu.item(crate::menu_item(tr(label),empty && label=="保存为模板",None).on_click(move|_,_,cx|{
+                            let _=view.update(cx,|this,cx|{
+                                match label {
+                                    "脚本模板"=>this.show(label,json!({"field":field})),
+                                    "保存为模板"=>this.show(label,json!({"field":field,"name":this.current().draft["name"]})),
+                                    "导入脚本文件"=>this.pick_source(field,cx),
+                                    "导入分享脚本"=>this.show(label,json!({})),
+                                    "复制脚本源码"=>cx.write_to_clipboard(ClipboardItem::new_string(text(&this.data()[field]).to_owned())),
+                                    "复制分享脚本"=>this.workspace(json!({"type":"copy_script","draft":this.current().draft}),Pending::Copy),
+                                    _=>unreachable!()
+                                }
+                                cx.notify();
+                            });
+                        }));
+                    }
+                    menu
+                }));
+        }
+        stack().h_full().child(controls).child(self.field(field,if python{"Python"}else{"JavaScript"},11,w,cx))
+            .child(tools.child(action("在 VS Code 中打开",cx,move |this|this.workspace(json!({"type":"open_script_in_vscode","draft":this.current().draft,"field":field}),Pending::Ack)))
+                .child(div().flex_1())
+                .child(action("保存脚本",cx,move |this|this.workspace(json!({"type":"save_script","draft":this.current().draft,"field":field}),Pending::Ack)).primary()))
+    }
+
+    fn script_guide(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let python = self.data()["scriptLanguage"] != "javascript";
+        let examples = if python {
+            [
+                "def onRequest(context, request):\n    request.headers['X-Example'] = 'demo'\n    return request",
+                "def onResponse(context, response):\n    print(response.body)\n    return response",
+            ]
+        } else {
+            [
+                "console.log(request.method, request.url);\nrequest.headers['X-Example'] = 'demo';",
+                "test('HTTP 2xx', () => assert(\n    response.status >= 200 && response.status < 300\n));",
+            ]
+        };
+        let mut guide = stack().p(px(12.)).child(tr(if python {
+            "在同一脚本中定义两个函数，返回修改后的请求或响应。"
+        } else {
+            "将示例分别放入请求前和响应后编辑器。"
+        }));
+        for (i, code) in examples.into_iter().enumerate() {
+            guide = guide
+                .child(
+                    row()
+                        .child(tr(["请求前", "响应后"][i]))
+                        .child(div().flex_1())
+                        .child(button(
+                            ("copy-example", i),
+                            "复制",
+                            cx,
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(code.into()))
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .font_family(CODE)
+                        .bg(c.side)
+                        .rounded(px(4.))
+                        .p(px(8.))
+                        .child(code),
+                );
+        }
+        column()
+            .child(
+                strip(c)
+                    .child(tr("脚本语法帮助"))
+                    .child(if python { "Python" } else { "JavaScript" })
+                    .child(div().flex_1())
+                    .child(
+                        crate::row_button("close-guide", "\u{e5cd}", tr("关闭").into()).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.edit().script_help = false;
+                                cx.notify()
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("script-guide")
+                    .flex_1()
+                    .min_h_0()
+                    .child(guide)
+                    .overflow_y_scrollbar(),
+            )
     }
 
     fn pick_source(&mut self, field: &'static str, cx: &mut Context<Self>) {
@@ -1105,8 +1200,8 @@ impl Api {
                     .id("request-results")
                     .min_h_0()
                     .flex_1()
-                    .overflow_scroll()
-                    .child(content),
+                    .child(content)
+                    .overflow_scrollbar(),
             )
     }
 
@@ -1139,7 +1234,11 @@ impl Api {
         }
         main = main.child(self.request_bar(c, window, cx));
         let request = self.request_view(c, window, cx);
-        let result = self.result_view(c, cx);
+        let result = if self.current().panel == "脚本" && self.current().script_help {
+            self.script_guide(c, cx)
+        } else {
+            self.result_view(c, cx)
+        };
         let narrow = self.current().narrow;
         let tab = self.current().tab;
         let view = cx.weak_entity();
@@ -1222,7 +1321,14 @@ impl Render for Api {
         );
         main.on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
-            if key.key == "s"
+            if key.key == "escape"
+                && this.sheet.is_none()
+                && !this.requests.is_empty()
+                && this.current().panel == "脚本"
+                && this.current().script_help
+            {
+                this.edit().script_help = false;
+            } else if key.key == "s"
                 && (key.modifiers.control || key.modifiers.platform)
                 && let Some(meta) = this.catalog_tab()
             {

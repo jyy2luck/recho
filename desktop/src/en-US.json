@@ -1998,5 +1998,16 @@
   "OpenAPI 缺少 paths 对象": "The OpenAPI document is missing a paths object.",
   "不支持此版本的 Insomnia 导出文件": "Unsupported Insomnia export version.",
   "Insomnia 导出文件缺少工作区": "Missing workspace in the Insomnia export.",
-  "Insomnia 请求的集合层级无效": "Invalid collection hierarchy for the Insomnia request."
+  "Insomnia 请求的集合层级无效": "Invalid collection hierarchy for the Insomnia request.",
+  "在同一脚本中定义两个函数，返回修改后的请求或响应。": "Define both functions in the same script. Return the updated request or response.",
+  "将示例分别放入请求前和响应后编辑器。": "Use each example in the corresponding before-request or after-response editor.",
+  "搜索名称、域名或 URL": "Search names, domains or URLs",
+  "在抓包列表中选择两条请求进行对比，或添加到对比池。": "Select two requests in Capture to compare them, or add requests to the comparison pool.",
+  "在抓包列表中右键请求，选择「添加书签」。": "Right-click a request in Capture and choose Add bookmark.",
+  "文件夹名称无效或已存在": "The folder name is invalid or already in use.",
+  "交换": "Swap A/B",
+  "并排": "Side by side",
+  "统一视图": "Unified",
+  "仅显示差异": "Changes only",
+  "没有差异": "No differences"
 }

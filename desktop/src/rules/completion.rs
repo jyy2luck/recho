@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use regex::Regex;
 use std::ops::Range;
 
@@ -274,6 +275,7 @@ impl Rules {
             .p(px(4.))
             .max_h(px(208.))
             .overflow_y_scroll()
+            .vertical_scrollbar(&popup.scroll)
             .track_scroll(&popup.scroll);
         for (i, choice) in popup.choices.iter().enumerate() {
             menu = menu.child(

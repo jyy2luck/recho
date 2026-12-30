@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{checkbox::Checkbox, radio::Radio};
 
@@ -644,7 +645,7 @@ impl Rules {
             .id("network-content")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .overflow_y_scrollbar();
         if let Some(form) = &network.editor {
             if kind >= 7 {
                 bar = bar.child(

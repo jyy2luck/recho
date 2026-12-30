@@ -1,6 +1,8 @@
 #[cfg(any(windows, target_os = "macos"))]
 mod body;
 #[cfg(any(windows, target_os = "macos"))]
+pub use body::hex_row;
+#[cfg(any(windows, target_os = "macos"))]
 mod capture_spaces;
 #[cfg(any(windows, target_os = "macos"))]
 mod composer;

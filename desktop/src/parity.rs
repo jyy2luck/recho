@@ -160,7 +160,6 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "gateway",
             "mirror",
             "reverse",
-            "proxy_terminal",
             "highlights",
             "toolbox_aes",
             "toolbox_base64",
@@ -183,6 +182,8 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             "capture_selected",
             "capture_detail",
             "request_editor",
+            "request_script",
+            "proxy_terminal",
         ] {
             if !full
                 && !matches!(
@@ -194,6 +195,10 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         | "script_editor"
                         | "capture_selected"
                         | "capture_detail"
+                        | "library"
+                        | "proxy_terminal"
+                        | "request_script"
+                        | "templates"
                 )
             {
                 continue;
@@ -367,6 +372,9 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         );
                     } else if page == "live" {
                         v.hidden = false;
+                    } else if page == "request_script" {
+                        v.open("rawHTTP", Value::Null, w, cx);
+                        v.api.update(cx, |api, cx| api.script_fixture(cx));
                     } else if page == "proxy_terminal" {
                         v.open("terminal", Value::Null, w, cx)
                     } else if page == "request_editor" {
@@ -453,6 +461,77 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 );
             }
             cx.update(|w, cx| snapshot(page, w, cx)).unwrap();
+            if page == "library" {
+                for (compare, name) in [(false, "bookmark_tree"), (true, "pair_diff")] {
+                    view.update_in(cx, |v, w, cx| {
+                        v.library.update(cx, |lib, cx| lib.fixture(compare, w, cx))
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(250))
+                        .await;
+                    cx.update(|w, cx| snapshot(name, w, cx)).unwrap();
+                    if !compare {
+                        let scroll = view
+                            .update_in(cx, |v, _, cx| v.library.read(cx).fixture_scroll(cx))
+                            .unwrap();
+                        cx.update(|w, cx| {
+                            let position = scroll.bounds().center();
+                            w.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position,
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                            w.dispatch_event(
+                                PlatformInput::Scroll(ScrollEvent {
+                                    position,
+                                    delta: ScrollDelta::Lines(point(0., -4.)),
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                        })
+                        .unwrap();
+                        cx.background_executor()
+                            .timer(Duration::from_millis(300))
+                            .await;
+                        cx.update(|w, cx| snapshot("bookmark_scroll", w, cx))
+                            .unwrap();
+                        assert!(
+                            scroll.offset().y < px(0.),
+                            "the mouse wheel must scroll the bookmark tree"
+                        );
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1000))
+                            .await;
+                        cx.update(|w, cx| {
+                            snapshot("bookmark_idle", w, cx);
+                            let bounds = scroll.bounds();
+                            w.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position: point(
+                                        bounds.right() - px(7.),
+                                        bounds.top() + px(160.),
+                                    ),
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                            w.draw(cx).clear(cx);
+                        })
+                        .unwrap();
+                        cx.background_executor()
+                            .timer(Duration::from_millis(350))
+                            .await;
+                        cx.update(|w, cx| {
+                            snapshot("bookmark_hover", w, cx);
+                        })
+                        .unwrap();
+                    }
+                }
+            }
             if page == "capture_detail" {
                 cx.update(|w, cx| {
                     let live = view.upgrade().unwrap().read(cx).live.clone();

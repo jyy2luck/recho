@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::scroll::ScrollableElement as _;
 
 #[derive(Default)]
 pub(super) struct DebugPanel {
@@ -258,7 +259,7 @@ impl Rules {
             .child(self.log_body(None, c))
     }
 
-    pub(super) fn log_body(&self, id: Option<&str>, c: Colors) -> Stateful<Div> {
+    pub(super) fn log_body(&self, id: Option<&str>, c: Colors) -> impl IntoElement + use<> {
         let stream = self.debug.streams.get(&id.map(str::to_owned));
         let logs = stream.map_or(&[][..], |stream| items(&stream.logs));
         let mut view = div()
@@ -267,7 +268,7 @@ impl Rules {
             .min_h_0()
             .px(px(8.))
             .py(px(6.))
-            .overflow_y_scroll();
+            .overflow_y_scrollbar();
         if let Some(error) = stream.and_then(|s| s.error.as_ref()) {
             view = view.child(div().text_color(c.bad).child(tr_message(error).to_owned()));
         } else if logs.is_empty() {
@@ -388,7 +389,7 @@ impl Rules {
             .id("breakpoint-queue")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .p(px(16.));
         if let Some(b) = &self.debug.active {
             let phase = text(&b.source["phase"]);
@@ -549,7 +550,7 @@ impl Rules {
             .id("rule-preview")
             .min_h_0()
             .flex_1()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .p(px(16.));
         let preview = &import.preview;
         let mut ready =

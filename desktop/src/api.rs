@@ -99,6 +99,7 @@ struct Request {
     preview: bool,
     fields: HashMap<String, Field>,
     script: &'static str,
+    script_help: bool,
     draft: Value,
     original: Value,
     private: bool,
@@ -135,6 +136,7 @@ impl Request {
         Self {
             tab,
             script: "beforeScript",
+            script_help: false,
             original: draft.clone(),
             draft,
             panel,
@@ -260,6 +262,13 @@ impl Api {
             .into_any_element()
     }
 
+    #[cfg(feature = "parity")]
+    pub fn script_fixture(&mut self, cx: &mut Context<Self>) {
+        let r = self.edit();
+        r.panel = "脚本";
+        r.script_help = true;
+        cx.notify();
+    }
     #[cfg(feature = "parity")]
     pub fn body_fixture(&mut self, cx: &mut Context<Self>) {
         let r = self.edit();

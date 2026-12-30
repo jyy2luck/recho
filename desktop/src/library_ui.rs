@@ -3,7 +3,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io::Read};
 
-const DIFF_LIMIT: usize = 1024 * 1024;
+pub(crate) const DIFF_LIMIT: usize = 1024 * 1024;
 const EXPORT_LIMIT: u64 = 64 * 1024 * 1024;
 
 pub(super) fn import_archive(path: &std::path::Path, next: &mut Value) -> Result<(), String> {
@@ -77,33 +77,33 @@ pub(super) fn incomplete(value: &Value) -> bool {
     value["requestBodyComplete"] != true || value["responseBodyComplete"] != true
 }
 
-pub(super) fn message(value: &Value) -> String {
-    let body = |stage: &str| {
-        let preview = label(&value[format!("{stage}Body")]);
-        if let Some(encoded) = value[format!("{stage}BodyBase64")].as_str() {
-            // shortcut: very large snapshot bodies use the archived preview until block-wise decoding is available.
-            if encoded.len() > DIFF_LIMIT {
-                return format!("{preview}\n[完整正文超过显示上限]");
-            }
-            if let Ok(bytes) = STANDARD.decode(encoded) {
-                if !bytes.contains(&0)
-                    && let Ok(text) = std::str::from_utf8(&bytes)
-                {
-                    return text.to_owned();
-                }
-            }
-            return format!("[Base64]\n{encoded}");
+pub(super) fn snapshot_body(value: &Value, stage: &str) -> String {
+    let preview = label(&value[format!("{stage}Body")]);
+    if let Some(encoded) = value[format!("{stage}BodyBase64")].as_str() {
+        // shortcut: very large snapshot bodies use the archived preview until block-wise decoding is available.
+        if encoded.len() > DIFF_LIMIT {
+            return format!("{preview}\n[完整正文超过显示上限]");
         }
-        preview.to_owned()
-    };
+        if let Ok(bytes) = STANDARD.decode(encoded) {
+            if !bytes.contains(&0)
+                && let Ok(text) = std::str::from_utf8(&bytes)
+            {
+                return text.to_owned();
+            }
+        }
+        return format!("[Base64]\n{encoded}");
+    }
+    preview.to_owned()
+}
+pub(super) fn message(value: &Value) -> String {
     format!(
         "{}\n{}\n\n{}\n\n状态 {}\n{}\n\n{}",
         title(value),
         label(&value["requestHeaders"]),
-        body("request"),
+        snapshot_body(value, "request"),
         value["status"],
         label(&value["responseHeaders"]),
-        body("response")
+        snapshot_body(value, "response")
     )
 }
 

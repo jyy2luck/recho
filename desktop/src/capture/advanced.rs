@@ -524,6 +524,7 @@ impl Capture {
             .min_h(px(56.))
             .track_scroll(&self.filter_scroll)
             .overflow_y_scroll()
+            .vertical_scrollbar(&self.filter_scroll)
             .bg(c.side)
             .px(px(10.))
             .py(px(7.));

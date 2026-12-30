@@ -9,7 +9,15 @@ const ARCHIVE: &str = "/library/archive";
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Action {
-    List,
+    List {
+        #[serde(default)]
+        section: String,
+    },
+    SwapPair,
+    RenameFolder {
+        name: String,
+        target: String,
+    },
     Preview {
         id: String,
     },
@@ -64,7 +72,50 @@ pub(super) async fn file(engine: &DesktopEngine, path: &Path, export: bool) -> R
     save(engine, previous, &next).await
 }
 
-fn list(document: &Value, key: &str) -> Result<Value, String> {
+fn comparison_text(session: &Value, section: &str) -> String {
+    match section {
+        "request" => {
+            return format!(
+                "{}\n{}\n\n{}",
+                title(session),
+                session["requestHeaders"].as_str().unwrap_or_default(),
+                crate::library_ui::snapshot_body(session, "request")
+            );
+        }
+        "response" => {
+            return format!(
+                "{}\n{}\n\n{}",
+                session["status"],
+                session["responseHeaders"].as_str().unwrap_or_default(),
+                crate::library_ui::snapshot_body(session, "response")
+            );
+        }
+        "headers" => {
+            return format!(
+                "{}\n{}\n\n{}\n{}",
+                title(session),
+                session["requestHeaders"].as_str().unwrap_or_default(),
+                session["status"],
+                session["responseHeaders"].as_str().unwrap_or_default()
+            );
+        }
+        "body" | "json" => {
+            return ["request", "response"]
+                .map(|key| {
+                    let body = crate::library_ui::snapshot_body(session, key);
+                    if section == "json" {
+                        crate::body::response::prepare_json(body.as_bytes()).unwrap_or(body)
+                    } else {
+                        body
+                    }
+                })
+                .join("\n\n");
+        }
+        _ => return message(session),
+    }
+}
+
+fn list(document: &Value, key: &str, section: &str) -> Result<Value, String> {
     let folders = document["folders"]
         .as_array()
         .into_iter()
@@ -79,7 +130,7 @@ fn list(document: &Value, key: &str) -> Result<Value, String> {
         .collect::<BTreeSet<_>>();
     let bookmarks = entries(document, "bookmarks")?
         .iter()
-        .map(|item| json!({"id":item["id"],"name":item["name"],"folder":item["folder"]}))
+        .map(|item| json!({"id":item["id"],"name":item["name"],"folder":item["folder"],"method":item["session"]["method"],"url":item["session"]["url"]}))
         .collect::<Vec<_>>();
     let pool = entries(document, key)?;
     let pair: Vec<_> = document["comparisonPair"]
@@ -89,7 +140,10 @@ fn list(document: &Value, key: &str) -> Result<Value, String> {
         .filter_map(|id| pool.iter().find(|item| item["id"] == *id))
         .collect();
     let diff = if let [left, right] = pair.as_slice() {
-        let (before, after) = (message(left), message(right));
+        let (before, after) = (
+            comparison_text(left, section),
+            comparison_text(right, section),
+        );
         let partial = incomplete(left) || incomplete(right);
         match line_diff(&before, &after) {
             Some(text) => json!({"text":text,"partial":partial}),
@@ -103,7 +157,7 @@ fn list(document: &Value, key: &str) -> Result<Value, String> {
         "pool":pool.iter().map(|item| json!({"id":item["id"],"name":title(item)})).collect::<Vec<_>>(),
         "folders":folders,
         "pair":document["comparisonPair"],
-        "diff":diff,
+        "diff":diff,"section":section,
     }))
 }
 
@@ -131,12 +185,32 @@ const POOL: &str = "comparisonPool";
 
 pub(super) async fn action(engine: &DesktopEngine, action: Action) -> Result<Value, String> {
     let previous = load(engine).await?;
-    if matches!(action, Action::List) {
-        return list(&previous, POOL);
+    if let Action::List { section } = &action {
+        return list(&previous, POOL, section);
     }
     if let Action::Preview { id } = &action {
-        let session = &entry(&previous, "bookmarks", id)?["session"];
-        return Ok(json!({"text":message(session),"partial":incomplete(session)}));
+        let source = &entry(&previous, "bookmarks", id)?["session"];
+        let mut session =
+            json!({"method":source["method"],"url":source["url"],"status":source["status"]});
+        let mut partial = incomplete(source);
+        for stage in ["request", "response"] {
+            let headers = format!("{stage}Headers");
+            session[&headers] = source[&headers].clone();
+            let base64 = format!("{stage}BodyBase64");
+            let body = format!("{stage}Body");
+            if let Some(encoded) = source[&base64].as_str()
+                && encoded.len() <= crate::library_ui::DIFF_LIMIT
+            {
+                session[&base64] = json!(encoded);
+            } else {
+                partial |= source[&base64].is_string();
+                let preview = source[&body].as_str().unwrap_or_default();
+                let len = preview.floor_char_boundary(crate::library_ui::DIFF_LIMIT);
+                partial |= len < preview.len();
+                session[&body] = json!(&preview[..len]);
+            }
+        }
+        return Ok(json!({"partial":partial,"session":session}));
     }
     if let Action::Replay { id, compare } = &action {
         let session = if *compare {
@@ -168,11 +242,48 @@ pub(super) async fn action(engine: &DesktopEngine, action: Action) -> Result<Val
     let mut next = previous.clone();
     mutate(&mut next, action)?;
     save(engine, previous, &next).await?;
-    list(&next, POOL)
+    list(&next, POOL, "")
 }
 
 fn mutate(next: &mut Value, action: Action) -> Result<(), String> {
     match action {
+        Action::SwapPair => {
+            if let Some(pair) = next["comparisonPair"].as_array_mut()
+                && pair.len() == 2
+            {
+                pair.swap(0, 1);
+            }
+        }
+        Action::RenameFolder { name, target } => {
+            let target = target.trim().trim_matches('/');
+            if name.is_empty()
+                || target.is_empty()
+                || within(target, &name)
+                || entries(next, "bookmarks")?
+                    .iter()
+                    .any(|item| within(item["folder"].as_str().unwrap_or_default(), target))
+                || next["folders"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|p| within(p.as_str().unwrap_or_default(), target))
+            {
+                return Err("文件夹名称无效或已存在".into());
+            }
+            let rename = |v: &mut Value| {
+                if let Some(p) = v.as_str()
+                    && within(p, &name)
+                {
+                    *v = json!(format!("{target}{}", &p[name.len()..]));
+                }
+            };
+            for folder in next["folders"].as_array_mut().into_iter().flatten() {
+                rename(folder);
+            }
+            for item in entries_mut(next, "bookmarks")? {
+                rename(&mut item["folder"]);
+            }
+        }
         Action::AddFolder { name } => {
             let name = name.trim().trim_matches('/');
             if name.is_empty() {
@@ -245,6 +356,26 @@ fn mutate(next: &mut Value, action: Action) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn folder_rename_and_swap_preserve_siblings() {
+        let mut doc = json!({"folders":["a","a/b","ab"],"bookmarks":[{"folder":"a/b"}],"comparisonPair":["1","2"]});
+        mutate(
+            &mut doc,
+            Action::RenameFolder {
+                name: "a".into(),
+                target: "x".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(doc["folders"], json!(["x", "x/b", "ab"]));
+        assert_eq!(doc["bookmarks"][0]["folder"], "x/b");
+        mutate(&mut doc, Action::SwapPair).unwrap();
+        assert_eq!(doc["comparisonPair"], json!(["2", "1"]));
+        assert_eq!(
+            comparison_text(&json!({"responseBody":"ok"}), "body"),
+            "\n\nok"
+        );
+    }
     #[test]
     fn removal_updates_both_library_index_and_comparison_pair() {
         let mut archive = json!({

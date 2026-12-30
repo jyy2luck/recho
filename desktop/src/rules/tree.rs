@@ -1,5 +1,6 @@
 use super::editor::{identity, key};
 use super::*;
+use gpui_kit::component::scroll::ScrollableElement as _;
 const SORTS: [&str; 4] = ["名称升序", "名称降序", "修改时间升序", "修改时间降序"];
 static BUILTINS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("templates.json")).expect("bundled script templates")
@@ -54,6 +55,7 @@ pub(super) struct Tree {
     anchor: String,
     cursor: String,
     state: Entity<TreeState>,
+    extras: ScrollHandle,
     focus: FocusHandle,
     pub prompt: Option<(&'static str, Entity<InputState>)>,
     undo: BTreeMap<&'static str, Vec<String>>,
@@ -111,6 +113,7 @@ impl Tree {
             selected: BTreeSet::new(),
             anchor: String::new(),
             cursor: String::new(),
+            extras: ScrollHandle::new(),
             state: cx.new(|cx| TreeState::new(cx).multiple(true)),
             focus: cx.focus_handle(),
             prompt: None,
@@ -1757,7 +1760,9 @@ impl Rules {
         let mut prefix = div()
             .id("rule-extras")
             .max_h(relative(0.5))
-            .overflow_y_scroll();
+            .track_scroll(&self.tree.extras)
+            .overflow_y_scroll()
+            .pr(px(12.));
         if part == "templates" {
             let heading = |title| {
                 div()
@@ -1781,7 +1786,7 @@ impl Rules {
                 prefix = prefix.child(
                     crate::list_item(("builtin", i))
                         .selected(self.active == key(part, entry))
-                        .child(name.to_owned())
+                        .child(crate::SidebarLabel(name.to_owned()))
                         .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
                             r.open_builtin(i, e.click_count() == 1, w, cx)
                         })),
@@ -1826,7 +1831,7 @@ impl Rules {
                 let id = id.clone();
                 prefix = prefix.child(
                     crate::list_item(("legacy", i))
-                        .child(div().truncate().child(label))
+                        .child(crate::SidebarLabel(label))
                         .on_click(cx.listener(move |r, _, w, cx| r.open_legacy(part, &id, w, cx))),
                 );
             }
@@ -1848,7 +1853,7 @@ impl Rules {
                 },
             )));
         }
-        rows = rows.child(prefix);
+        rows = rows.child(prefix.vertical_scrollbar(&self.tree.extras));
         let mut selected = vec![];
         let entries = nodes
             .iter()
@@ -1884,7 +1889,7 @@ impl Rules {
             },
         );
         sidebar
-            .child(rows.pr(px(8.)).child(div().flex_1().min_h_0().child(tree)))
+            .child(rows.mr(px(-8.)).child(div().flex_1().min_h_0().child(tree)))
             .on_key_down(cx.listener(|r, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" && r.tree.prompt.take().is_some() {
                     w.focus(&r.tree.focus, cx);

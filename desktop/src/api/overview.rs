@@ -1,5 +1,6 @@
 use super::*;
 use crate::settings::btn;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{WindowExt, tooltip::Tooltip};
 
 fn is_collection(source: &str) -> bool {
@@ -254,7 +255,7 @@ impl Api {
                 div()
                     .id("overview-scroll")
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(table),
             )
             .child(

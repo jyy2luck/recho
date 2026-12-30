@@ -1,5 +1,6 @@
 use super::*;
 use crate::settings::{btn, choice};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     WindowExt,
     dialog::DialogId,
@@ -208,7 +209,7 @@ impl Api {
                     div()
                         .id("request-variables")
                         .max_h(w.viewport_size().height * 0.6)
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .child(body),
                 )
                 .footer(
@@ -432,7 +433,7 @@ impl Render for Save {
                     .h(px(164.).min(w.viewport_size().height * 0.21))
                     .bg(c.surface)
                     .rounded(px(6.))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(paths),
             )
             .when(!self.error.is_empty(), |e| {

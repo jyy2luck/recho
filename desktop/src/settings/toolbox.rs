@@ -161,6 +161,7 @@ impl Settings {
                     .min_h_0()
                     .track_scroll(scroll)
                     .overflow_y_scroll()
+                    .vertical_scrollbar(scroll)
                     .child(content),
             )
             .into_any_element()
@@ -892,12 +893,12 @@ impl Render for Tool {
                     .rounded(px(5.))
                     .p(px(8.))
                     .bg(c.chrome)
-                    .overflow_scroll()
                     .flex()
                     .when(px(width as f32 * scale) <= max_width, |el| {
                         el.justify_center()
                     })
-                    .child(image),
+                    .child(image)
+                    .overflow_scrollbar(),
             );
         } else if !matches!(self.kind, "qr" | "image" | "color")
             && (self.kind != "ip" || !self.output.read(cx).value().is_empty())
@@ -931,7 +932,7 @@ impl Render for Tool {
                     && self.error.is_empty(),
                 |el| el.pb(px(44.)),
             )
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .child(ui.children(controls))
             .text_size(crate::ui_font())
             .when(!self.error.is_empty(), |el| {

@@ -247,7 +247,7 @@ impl Capture {
                 };
                 self.client.send(json!({"type":"save_records","kind":kind,"ids":selected.iter().filter(|r|!r.incognito).map(|r|&r.id).collect::<Vec<_>>()}));
                 if key == "compare" {
-                    cx.emit(Navigate("library", Value::Null))
+                    cx.emit(Navigate("library", json!("compare")))
                 }
             }
             "create-file-rule" | "add-rewrite" | "add-breakpoint" | "add-script" | "add-mirror"
@@ -285,10 +285,11 @@ impl Capture {
             let weak = cx.weak_entity();
             let record = id.to_string();
             menu = menu.item(
-                crate::chrome::capture_menu_item(tr(label), !allowed(key, row, &selected))
-                    .on_click(move |_, w, cx| {
+                crate::menu_item(tr(label), !allowed(key, row, &selected), None).on_click(
+                    move |_, w, cx| {
                         let _ = weak.update(cx, |this, cx| this.perform(key, &record, w, cx));
-                    }),
+                    },
+                ),
             );
         }
         menu
@@ -357,7 +358,6 @@ impl Capture {
         let state = status_color(row, c);
         div()
             .id(("row", index))
-            .group("capture-row")
             .when(active, |e| e.track_focus(&self.focus))
             .relative()
             .w_full()
@@ -402,7 +402,6 @@ impl Capture {
                     .inset_0()
                     .rounded(px(5.))
                     .border_color(c.focus)
-                    .group_hover("capture-row", |s| s.border_1())
                     .when(
                         active && self.focus.is_focused(w) && w.last_input_was_keyboard(),
                         |e| e.border_2(),
@@ -705,7 +704,6 @@ impl Capture {
             .max_w((screen.width - px(8.)).max(px(1.)))
             .w(px(360.))
             .max_h((screen.height - px(8.)).max(px(1.)))
-            .overflow_y_scroll()
             .bg(c.surface)
             .border_1()
             .border_color(c.line)
@@ -912,7 +910,7 @@ impl Capture {
             anchored()
                 .position(pos)
                 .snap_to_window_with_margin(px(4.))
-                .child(menu),
+                .child(menu.overflow_y_scrollbar()),
         )
         .with_priority(3)
         .into_any_element()
@@ -938,9 +936,7 @@ impl Capture {
             .min_w_0()
             .px(px(3.))
             .rounded(px(5.))
-            .border_1()
-            .border_color(transparent_black())
-            .hover(move |s| s.bg(c.hover).border_color(c.focus))
+            .hover(move |s| s.bg(c.hover))
             .w(relative(if header { 1. } else { 0.5 }))
             .child(
                 div().flex_1().min_w_0().truncate().child(
@@ -1338,7 +1334,8 @@ impl Capture {
             .min_h_0()
             .track_scroll(scroll)
             .overflow_y_scroll()
-            .px(px(8.));
+            .pl(px(8.))
+            .pr(component::scroll::Scrollbar::width() + px(4.));
         let mut side = column().bg(c.side).border_r_1().border_color(c.line);
         if self.history_mode {
             let count = self.selected_dates.len();
@@ -1623,7 +1620,15 @@ impl Capture {
                 items = items.child(group.content(options));
             }
         }
-        side.child(items)
+        side.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(items)
+                .vertical_scrollbar(scroll),
+        )
     }
 }
 

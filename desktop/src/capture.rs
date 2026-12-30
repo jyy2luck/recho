@@ -2078,8 +2078,8 @@ impl Capture {
                 .when(matches!(id, "req-raw" | "resp-raw"), |el| {
                     el.font_family(CODE)
                 })
-                .overflow_scroll()
                 .child(base::SelectableText::new("detail-text", value))
+                .overflow_scrollbar()
         };
         req = req.children(self.stage_tabs(true, c, cx));
         let request = self.request_view.read(cx);

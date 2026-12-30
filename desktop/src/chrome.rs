@@ -1,5 +1,6 @@
 use super::*;
-use gpui_kit::component::{Theme, ThemeMode, dialog::Dialog};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{Theme, ThemeMode, WindowExt, dialog::Dialog};
 
 pub(super) fn style_dialog(dialog: Dialog, w: &Window, cx: &mut App, settings: bool) -> Dialog {
     let c = Colors::new(w);
@@ -146,19 +147,18 @@ pub(super) fn form_row(label: &'static str, field: impl IntoElement) -> Div {
 }
 
 pub(super) fn clear_menu_item(disabled: bool) -> PopupMenuItem {
-    PopupMenuItem::element(|_, _| {
-        div()
-            .flex()
-            .flex_1()
-            .items_center()
-            .justify_between()
-            .child(tr("清空捕获"))
-            .child(gpui_kit::component::kbd::Kbd::new(
-                capture::Capture::clear_key(),
-            ))
-    })
-    .accessibility_label(tr("清空捕获"))
-    .disabled(disabled)
+    menu_item(
+        tr("清空捕获"),
+        disabled,
+        Some(
+            if cfg!(target_os = "macos") {
+                "⌘X"
+            } else {
+                "Ctrl+X"
+            }
+            .into(),
+        ),
+    )
 }
 
 pub(super) fn menu_item(
@@ -166,7 +166,7 @@ pub(super) fn menu_item(
     disabled: bool,
     shortcut: Option<String>,
 ) -> PopupMenuItem {
-    icon_menu_item("", label, disabled, shortcut)
+    menu_row(label.into(), disabled, shortcut, None)
 }
 
 pub(super) fn icon_menu_item(
@@ -178,17 +178,15 @@ pub(super) fn icon_menu_item(
     menu_row(label.into(), disabled, shortcut, Some(icon))
 }
 
-pub(super) fn check_menu_item(label: &'static str, checked: bool, disabled: bool) -> PopupMenuItem {
-    icon_menu_item(
-        if checked { "\u{e834}" } else { "\u{e835}" },
-        tr(label),
-        disabled,
-        None,
-    )
-}
-
-pub(super) fn capture_menu_item(label: impl Into<SharedString>, disabled: bool) -> PopupMenuItem {
-    menu_row(label.into(), disabled, None, None)
+pub(super) fn check_menu_item(
+    label: impl Into<SharedString>,
+    checked: bool,
+    disabled: bool,
+) -> PopupMenuItem {
+    // Kit allocates the leading column only when a check or icon is present.
+    menu_item(label, disabled, None)
+        .checked(checked)
+        .when(!checked, |item| item.icon(component::Icon::empty()))
 }
 
 fn menu_row(
@@ -205,16 +203,10 @@ fn menu_row(
             .flex_1()
             .items_center()
             // PopupMenu already adds a 2px gap and 8px horizontal padding.
-            .h(px(if icon.is_none() { 27. } else { 28. }))
+            .h(px(28.))
             .text_size(crate::ui_font())
             .when_some(icon, |el, icon| {
-                el.pr(px(10.)).child(
-                    glyph(icon)
-                        .w(px(20.))
-                        .flex_none()
-                        .when(icon == "\u{e834}", |el| el.text_color(c.focus))
-                        .when(icon == "\u{e835}", |el| el.text_color(c.muted)),
-                )
+                el.child(glyph(icon).w(px(20.)).flex_none())
             })
             .child(div().flex_1().child(label.clone()))
             .when_some(shortcut.clone(), |e, text| {
@@ -262,6 +254,8 @@ impl Colors {
         theme.mono_font_family = CODE.into();
         theme.mono_font_size = crate::content_font();
         theme.radius = px(6.);
+        // Kit 1.2 virtual trees consume wheel events before the scrollbar's bubble listener.
+        theme.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Always;
         let colors = &mut theme.colors;
         colors.table = c.surface;
         colors.table_head = c.chrome;
@@ -310,6 +304,8 @@ impl Colors {
         colors.list_active_border = c.focus;
         colors.list_hover = c.hover;
         colors.list_highlight_foreground = c.focus;
+        colors.scrollbar_thumb = c.muted.opacity(0.5);
+        colors.scrollbar_thumb_hover = c.muted.opacity(0.85);
         colors.switch = c.switch;
         colors.switch_thumb = c.surface;
         colors.popover = c.side;
@@ -525,6 +521,7 @@ pub(super) struct Terminal {
     pub port: u64,
     pub path: String,
     pub powershell: bool,
+    pub copied: bool,
 }
 fn command_value(name: &str, value: &str, powershell: bool) -> String {
     if powershell {
@@ -554,7 +551,7 @@ impl Render for Terminal {
                 div()
                     .flex()
                     .items_center()
-                    .child(div().w(px(204.)).child("Shell"))
+                    .child(div().mr(px(12.)).child("Shell"))
                     .child(settings::choice(
                         "Shell",
                         if self.powershell { "pwsh" } else { "sh" },
@@ -565,28 +562,46 @@ impl Render for Terminal {
                         164.,
                         false,
                         cx,
-                        |v, value, _, _| v.powershell = value == "pwsh",
+                        |v, value, _, _| {
+                            v.powershell = value == "pwsh";
+                            v.copied = false;
+                        },
                     )),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .child(div().w(px(204.)).child(tr("命令")))
+                    .justify_between()
+                    .child(tr("命令"))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_family(CODE)
-                            .border_1()
-                            .border_color(c.line)
-                            .rounded(px(5.))
-                            .p(px(6.))
-                            .id("command")
-                            .h(px(92.))
-                            .overflow_scroll()
-                            .child(command.clone()),
+                        crate::row_button(
+                            "copy-command",
+                            if self.copied { "\u{e5ca}" } else { "\u{e14d}" },
+                            tr("复制命令").into(),
+                        )
+                        .on_click(cx.listener({
+                            let command = command.clone();
+                            move |v, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                                v.copied = true;
+                                cx.notify();
+                            }
+                        })),
                     ),
+            )
+            .child(
+                div()
+                    .id("command")
+                    .font_family(CODE)
+                    .text_size(content_font())
+                    .border_1()
+                    .border_color(c.line)
+                    .rounded(px(5.))
+                    .p(px(8.))
+                    .whitespace_nowrap()
+                    .children(command.lines().map(|line| div().child(line.to_owned())))
+                    .overflow_x_scrollbar(),
             )
             .child(
                 div()
@@ -594,21 +609,27 @@ impl Render for Terminal {
                     .child(tr("在专用终端运行。关闭该终端即可清除这些环境变量。")),
             )
             .child(
-                Button::new("launch")
-                    .small()
-                    .label(tr("打开代理终端"))
-                    .on_click(cx.listener(|v, _, _, _| {
-                        v.client
-                            .send(json!({"type":"proxy_terminal","port":v.port}))
-                    })),
-            )
-            .child(
-                Button::new("copy-command")
-                    .small()
-                    .label(tr("复制命令"))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
-                    }),
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("cancel")
+                            .small()
+                            .label(tr("取消"))
+                            .on_click(|_, w, cx| w.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("launch")
+                            .small()
+                            .primary()
+                            .label(tr("打开代理终端"))
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.client
+                                    .send(json!({"type":"proxy_terminal","port":v.port}));
+                                w.close_dialog(cx)
+                            })),
+                    ),
             )
     }
 }

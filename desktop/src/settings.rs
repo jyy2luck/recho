@@ -1,3 +1,4 @@
+use gpui_kit::component::scroll::ScrollableElement as _;
 mod certificate;
 mod mcp;
 mod toolbox;
@@ -232,6 +233,7 @@ impl RenderOnce for Choice {
             })
             .child(
                 Select::new(&state)
+                    .menu_max_h(window.viewport_size().height)
                     .id(self.id)
                     .small()
                     .size_full()
@@ -462,7 +464,7 @@ impl Settings {
                         .id("settings-modal")
                         .text_size(crate::ui_font())
                         .max_h(w.viewport_size().height * 0.65)
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .child(body),
                 );
             if !small || view.read(cx).isolated {
@@ -639,7 +641,7 @@ impl Settings {
         } else {
             self.status["proxy_preferences"][key] == true
         };
-        chrome::check_menu_item(title, checked, disabled)
+        chrome::check_menu_item(tr(title), checked, disabled)
     }
     pub(super) fn toggle_proxy(
         &mut self,
@@ -1171,7 +1173,7 @@ impl Settings {
                         div()
                             .id("licenses")
                             .max_h(px(430.))
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .child(entries.on_toggle_click(move |indices, w, _| {
                                 open.set(indices.first().copied());
                                 w.refresh();
@@ -1210,7 +1212,7 @@ impl Settings {
                         div()
                             .id("settings-guide")
                             .max_h(px(380.))
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .child(guide),
                     )
             });
@@ -1307,7 +1309,8 @@ impl Settings {
         let mut panel = column()
             .id("settings-page")
             .overflow_y_scroll()
-            .track_scroll(&self.settings_scroll);
+            .track_scroll(&self.settings_scroll)
+            .vertical_scrollbar(&self.settings_scroll);
         for (name, body) in [
             ("连接与代理", self.connection(c, cx)),
             ("主题", self.appearance(cx)),

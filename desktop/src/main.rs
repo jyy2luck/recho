@@ -31,6 +31,7 @@ use gpui_kit::{
     *,
 };
 use inspector::Inspector;
+mod wheel;
 use recho_core::native::Row;
 use recho_desktop::Client;
 use serde_json::{Value, json};
@@ -1031,7 +1032,8 @@ impl Workbench {
                     port,
                     path,
                     client,
-                    powershell: false,
+                    powershell: cfg!(windows),
+                    copied: false,
                 });
                 w.open_dialog(cx, move |dialog, w, cx| {
                     crate::chrome::style_dialog(dialog, w, cx, false)
@@ -1039,14 +1041,6 @@ impl Workbench {
                         .width(px(600.))
                         .title(tr("代理终端"))
                         .child(terminal.clone())
-                        .footer(
-                            div().flex().justify_end().child(
-                                Button::new("close")
-                                    .small()
-                                    .label(tr("关闭"))
-                                    .on_click(|_, w, cx| w.close_dialog(cx)),
-                            ),
-                        )
                 });
                 return;
             }
@@ -1065,7 +1059,12 @@ impl Workbench {
                 Page::History
             }
             "library" => {
-                self.library.update(cx, |v, cx| v.list(cx));
+                self.library.update(cx, |v, cx| {
+                    if payload == "compare" {
+                        v.show_compare();
+                    }
+                    v.list(cx)
+                });
                 Page::Library
             }
             "collection_overview" => Page::Collections,
@@ -1098,17 +1097,12 @@ impl Workbench {
                 .update(cx, |v, cx| v.open("collections", Value::Null, w, cx));
             self.active = "collections";
             self.hidden = false;
-        } else if self.active == "live"
-            && matches!(
-                action,
-                "edit_request"
-                    | "replay"
-                    | "settings"
-                    | "storage"
-                    | "connection"
-                    | "about"
-                    | "library"
-            )
+        } else if action == "library"
+            || self.active == "live"
+                && matches!(
+                    action,
+                    "edit_request" | "replay" | "settings" | "storage" | "connection" | "about"
+                )
         {
             self.hidden = true;
         }
@@ -1148,7 +1142,7 @@ impl Workbench {
         for &(key, title) in entries {
             menu = menu.item(Self::action_item(
                 key,
-                chrome::capture_menu_item(tr(title), false),
+                menu_item(tr(title), false, None),
                 weak,
             ));
         }
@@ -1170,7 +1164,9 @@ impl Workbench {
                     for &(key, title) in items {
                         let item = match key {
                             "clear" => chrome::clear_menu_item(false),
-                            "toggle_sidebar" => chrome::check_menu_item(title, !self.hidden, false),
+                            "toggle_sidebar" => {
+                                chrome::check_menu_item(tr(title), !self.hidden, false)
+                            }
                             "system_proxy" | "restore" | "proxy_http" | "proxy_https"
                             | "proxy_socks" | "proxy_auto" => {
                                 self.settings.read(cx).proxy_item(key, title)
@@ -1286,10 +1282,10 @@ impl Workbench {
                 .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu,_,_|{
                     for host in &hosts {
                         let label=format!("{host}:{port}");
-                        let icon=if label==address {"\u{e5ca}"}else{""};
+                        let checked=label==address;
                         let view=proxy.clone();
                         let host=host.clone();
-                        menu=menu.item(chrome::icon_menu_item(icon,label,false,None).on_click(move |_,_,cx|{
+                        menu=menu.item(chrome::check_menu_item(label,checked,false).on_click(move |_,_,cx|{
                             let _=view.update(cx,|v,cx|{v.preferred_host=host.clone();cx.notify()});
                         }));
                     }
@@ -1303,7 +1299,7 @@ impl Workbench {
             .child(button("certificate").tooltip(ca_tip.clone()).accessibility_label(ca_tip.clone())
                 .child(if trust=="系统已信任" {glyph("\u{e8e8}").text_color(c.ok)}else{glyph("\u{e002}").text_color(c.bad)})
                 .child(tr("证书")).dropdown_menu_with_anchor(Anchor::BottomLeft,move|menu,w,cx|{
-                    let menu=menu.item(chrome::capture_menu_item(ca_tip.clone(),true)).separator();
+                    let menu=menu.item(menu_item(ca_tip.clone(),true,None)).separator();
                     let menu=Self::menu(menu,&[("certificate","安装到本机"),("android","安装到 Android 设备"),("ios","安装到 iOS 设备")],&ca);
                     let view=ca.clone();
                     let menu=menu.submenu(tr("更多安装方式"),w,cx,move|m,_,_|Self::menu(m,&[("firefox","Firefox"),("java","Java VM"),("magisk","Magisk")],&view));
@@ -2082,7 +2078,14 @@ impl Workbench {
                     .child(
                         Button::new("new")
                             .small()
-                            .ghost()
+                            .custom(
+                                component::button::ButtonCustomVariant::new(cx)
+                                    .color(transparent_black())
+                                    .foreground(c.text)
+                                    .hover(c.tab_hover)
+                                    .active(c.selected)
+                                    .shadow(false),
+                            )
                             .w(px(30.))
                             .h(px(30.))
                             .mb(px(4.))
@@ -2269,6 +2272,8 @@ impl Render for Workbench {
                 }
                 cx.stop_propagation()
             }))
+            // Kit virtual lists consume wheel input during capture, in paint order.
+            .child(wheel::listener(w, cx))
             .child(
                 gpui_kit::component::TitleBar::new()
                     .h(px(40.))

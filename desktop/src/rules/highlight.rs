@@ -7,7 +7,7 @@ use std::{ops::Range, rc::Rc};
 
 pub(crate) fn syntax(value: &str, language: &str, c: Colors) -> Vec<TextDecoration> {
     static RULES: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)(?P<comment>^[ \t]*#[^\n]*|[ \t]#[^\n]*)|(?P<fence>^[ \t]*\x60{3}[^\n]*)|(?P<keyword>\b(?:req\w+|res\w+|after\w+|includeFilter|excludeFilter|lineProps|breakpoint|host|method|delete|headerReplace|statusCode|file|urlParams)://)|(?P<string>\{[^{}\n]+\})").unwrap()
+        Regex::new(r"(?m)(?P<comment>^[ \t]*#[^\n]*|[ \t]#[^\n]*)|(?P<fence>^[ \t]*\x60{3}[^\n]*)|(?P<keyword>\b(?:req\w+|res\w+|after\w+|includeFilter|excludeFilter|lineProps|breakpoint|host|method|delete|headerReplace|replaceStatus|statusCode|file|urlParams)://)|(?P<string>\{[^{}\n]+\})").unwrap()
     });
     static JSON: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?P<string>"(?:[^"\\]|\\.)*")|(?P<keyword>\b(?:true|false|null)\b)|(?P<number>-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)"#).unwrap()
@@ -50,6 +50,10 @@ pub(crate) fn syntax(value: &str, language: &str, c: Colors) -> Vec<TextDecorati
             } else {
                 literal
             }
+        } else if language == "rules" && cap.name("keyword").is_some() {
+            c.ok
+        } else if language == "rules" && cap.name("string").is_some() {
+            c.key
         } else if cap.name("keyword").is_some() {
             c.key
         } else if cap.name("comment").is_some() {
@@ -226,6 +230,12 @@ mod tests {
     fn rule_tokens_follow_theme_color_roles() {
         for dark in [false, true] {
             let palette = super::Colors::palette("berry", dark);
+            let rule = "api.example.com/search resScript://{AES 解密} # 备注";
+            let tokens = super::syntax(rule, "rules", palette);
+            assert_eq!(&rule[tokens[0].range.clone()], "resScript://");
+            assert_eq!(tokens[0].style.color, Some(palette.ok));
+            assert_eq!(tokens[1].style.color, Some(palette.key));
+            assert_eq!(tokens[2].style.color, Some(palette.muted));
             let source = "def 演示(): return 42";
             let marks = super::syntax(source, "python", palette);
             let colors: Vec<_> = marks
