@@ -28,10 +28,13 @@ Click **MCP → Configure MCP client** in the status bar, choose your client, an
 | Goal | Ask your assistant |
 | --- | --- |
 | Diagnose a failure | Find the latest `POST /v1/checkout` that returned `409`. Which item was short on stock, and by how much? |
+| Find slow endpoints | In this test session, find endpoints called more than five times with an average duration above one second. Show the query and capture IDs. |
 | Reproduce an outage | Create a disabled rule that returns `503` only for POST requests to `api.shop.test/v1/checkout`. |
 | Add debugging hooks | For `api.shop.test/v1/checkout`, add an `X-Debug` request header with Python and an `X-Recho` response header with JavaScript. Save both with a new rule and leave it disabled. |
 
 The MCP tool `rule_workspace_create` saves a rule and its referenced scripts together. Rules created this way default to **off**, so you can review them before enabling them. Connected clients can read sensitive traffic and send requests. Grant access only to clients you trust.
+
+Use `network_query` to turn a question about a test session into an editable expression such as `duration > 1s AND method = POST`. Set `validateOnly` to `true` to check the expression without reading captures. A **Test sessions (read-only)** access token can run these queries within an explicitly selected non-incognito session.
 
 ## Advanced filters
 

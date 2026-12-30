@@ -10,6 +10,7 @@ mod colors;
 use colors::Colors;
 mod inspector;
 mod library;
+mod network_query;
 #[cfg(feature = "parity")]
 mod parity;
 mod rules;
@@ -356,6 +357,7 @@ const MENUS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("capture", "启动调试"),
             ("test_sessions", "测试会话"),
+            ("network_query", "网络流量查询"),
             ("clear", "清空捕获"),
             ("storage", "抓包与存储"),
             ("highlights", "自动高亮"),
@@ -429,6 +431,7 @@ enum Page {
     Settings,
     Library,
     TestSessions,
+    NetworkQuery,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -441,6 +444,7 @@ impl Page {
             Self::Settings => "设置",
             Self::Library => "书签与对比池",
             Self::TestSessions => "测试会话",
+            Self::NetworkQuery => "网络流量查询",
         })
     }
 }
@@ -548,6 +552,7 @@ struct Workbench {
     settings: Entity<settings::Settings>,
     library: Entity<library::Library>,
     test_sessions: Entity<test_sessions::TestSessions>,
+    network_query: Entity<network_query::NetworkQuery>,
     tabs: Tabs,
     middle: Option<Page>,
     status: Value,
@@ -602,6 +607,8 @@ impl Workbench {
         let library = cx.new(|cx| library::Library::new(client.clone(), window, cx));
         let test_sessions =
             cx.new(|cx| test_sessions::TestSessions::new(client.clone(), window, cx));
+        let network_query =
+            cx.new(|cx| network_query::NetworkQuery::new(client.clone(), window, cx));
         cx.subscribe_in(&library, window, |this, _, nav: &Navigate, w, cx| {
             this.open(nav.0, nav.1.clone(), w, cx)
         })
@@ -625,6 +632,12 @@ impl Workbench {
             cx.subscribe_in(&settings, window, |this, _, nav: &Navigate, w, cx| {
                 this.open(nav.0, nav.1.clone(), w, cx)
             }),
+            cx.subscribe_in(&test_sessions, window, |this, _, nav: &Navigate, w, cx| {
+                this.open(nav.0, nav.1.clone(), w, cx)
+            }),
+            cx.subscribe_in(&network_query, window, |this, _, nav: &Navigate, w, cx| {
+                this.open(nav.0, nav.1.clone(), w, cx)
+            }),
         ] {
             sub.detach()
         }
@@ -642,6 +655,9 @@ impl Workbench {
             while let Some(msg) = rx.recv().await {
                 if view
                     .update_in(cx, |this, w, cx| match msg {
+                        recho_desktop::UiEvent::Json(value) if value["type"] == "network_query" => {
+                            this.network_query.update(cx, |v, cx| v.receive(value, cx));
+                        }
                         recho_desktop::UiEvent::Json(value) => this.receive(&value, w, cx),
                         recho_desktop::UiEvent::Detail(data) => {
                             if this.test_sessions.read(cx).expects_detail(data.request, cx) {
@@ -716,6 +732,7 @@ impl Workbench {
             settings,
             library,
             test_sessions,
+            network_query,
             tabs,
             middle: None,
             status: Value::Null,
@@ -1099,6 +1116,18 @@ impl Workbench {
                 self.test_sessions.update(cx, |v, cx| v.refresh(cx));
                 Page::TestSessions
             }
+            "network_query" => {
+                self.network_query
+                    .update(cx, |v, cx| v.open(payload.as_str(), cx));
+                Page::NetworkQuery
+            }
+            "network_query_evidence" => {
+                if let Ok(row) = serde_json::from_value(payload) {
+                    self.test_sessions
+                        .update(cx, |v, cx| v.show_evidence(row, w, cx));
+                }
+                return;
+            }
             "collection_overview" => Page::Collections,
             "clipboard" | "protobuf" => {
                 self.api.update(cx, |v, cx| v.open(action, payload, w, cx));
@@ -1129,7 +1158,7 @@ impl Workbench {
                 .update(cx, |v, cx| v.open("collections", Value::Null, w, cx));
             self.active = "collections";
             self.hidden = false;
-        } else if matches!(action, "library" | "test_sessions")
+        } else if matches!(action, "library" | "test_sessions" | "network_query")
             || self.active == "live"
                 && matches!(
                     action,
@@ -1538,6 +1567,7 @@ impl Workbench {
                     Page::Settings => "\u{e8b8}",
                     Page::History | Page::Day(_) => "\u{e889}",
                     Page::TestSessions => "\u{e85d}",
+                    Page::NetworkQuery => "\u{e8b6}",
                     _ => "\u{e24d}",
                 });
             let label = format!(
@@ -1649,6 +1679,7 @@ impl Workbench {
             Page::Settings => self.settings.clone().into_any_element(),
             Page::Library => self.library.clone().into_any_element(),
             Page::TestSessions => self.test_sessions.clone().into_any_element(),
+            Page::NetworkQuery => self.network_query.clone().into_any_element(),
         };
         let split_catalog = self.active == "collections"
             && self.tabs.selected.contains(&Some(Page::Live))
@@ -1675,6 +1706,7 @@ impl Workbench {
                         Page::Settings
                             | Page::Library
                             | Page::TestSessions
+                            | Page::NetworkQuery
                             | Page::Api
                             | Page::Request(_)
                     )) {
@@ -1815,6 +1847,7 @@ impl Workbench {
                     .focus_visible(move |s| s.border_2().border_color(c.focus))
                     .when(p == Page::Live, |e| e.w(px(144.)).child(glyph("\u{e1b8}")))
                     .when(p == Page::TestSessions, |e| e.child(glyph("\u{e85d}")))
+                    .when(p == Page::NetworkQuery, |e| e.child(glyph("\u{e8b6}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
                         e.child(glyph(n.2))
                     })

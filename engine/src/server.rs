@@ -1984,6 +1984,14 @@ impl Engine {
                     )?;
                     Ok(json_reply(200, result))
                 }
+                ("POST", "/network-query") => {
+                    let input = self.read_json(&mut request).await?;
+                    let history = self.history.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        crate::storage::capture_query::network_query(&history, input)
+                    }).await.map_err(Error::bad)??;
+                    Ok(json_reply(200, result))
+                }
                 ("GET", "/captures" | "/captures/by-id") => {
                     let query: BTreeMap<_, _> =
                         url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).collect();

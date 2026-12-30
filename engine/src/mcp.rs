@@ -487,6 +487,20 @@ fn tools() -> Value {
             false,
         ),
         (
+            "network_query",
+            "Filter or aggregate captures within one public test session, with no history fallback. Translate natural-language requests to an editable expression and show the expression and time window to the user. Use status, duration (ms), size (total bytes), requestSize, responseSize, method, host, path, url or response.json.<dot path>. Operators: =, !=, >, >=, <, <=, AND, OR, NOT and parentheses. Quote strings with double quotes; methods can be unquoted. Durations accept ms/s and sizes accept bytes or units such as MB. Examples: status >= 400; duration > 1s AND method = POST; response.json.code != 0. Use aggregate to group by host, method and path. minCalls and minAverageMs are strictly greater-than thresholds. If a group's recordIdsTruncated is true, add its endpoint to the expression and paginate the matching records. The full session is used unless since/until or minutes limits it. validateOnly checks a draft without reading captures or requiring a session UUID",
+            schema(
+                json!({"captureSessionId":string,"expression":string,"validateOnly":{"type":"boolean"},
+                    "since":{"type":"string","format":"date-time"},"until":{"type":"string","format":"date-time"},
+                    "minutes":{"type":"integer","minimum":1,"maximum":525600,"description":"Relative window ending at until (if supplied) or now"},"aggregate":{"type":"boolean"},
+                    "minCalls":{"type":"integer","minimum":0},"minAverageMs":{"type":"number","minimum":0},
+                    "limit":{"type":"integer","minimum":1,"maximum":100,"description":"Page size for each result list, default 50"},"offset":{"type":"integer","minimum":0,"description":"Page offset applied to each result list"}}),
+                &["expression"],
+            ),
+            true,
+            false,
+        ),
+        (
             "history_delete",
             "Delete one saved request by ID",
             schema(json!({"id":string}), &["id"]),
@@ -915,6 +929,7 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             "object" => value.is_object(),
             "array" => value.is_array(),
             "integer" => value.is_u64(),
+            "number" => value.is_number(),
             _ => false,
         };
         let kind = &property["type"];
@@ -1065,6 +1080,7 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             };
             api(directory, "POST", path, Some(args.clone())).await
         }
+        "network_query" => api(directory, "POST", "/network-query", Some(args.clone())).await,
         "history_list" => {
             let offset = args["offset"].as_u64().unwrap_or(0);
             let limit = args["limit"].as_u64().unwrap_or(200);
@@ -1240,7 +1256,10 @@ impl Scope {
         }
     }
     fn contains(self, name: &str) -> bool {
-        if matches!(name, "test_sessions_list" | "test_session_records") {
+        if matches!(
+            name,
+            "test_sessions_list" | "test_session_records" | "network_query"
+        ) {
             return true;
         }
         if self == Self::TestSessions {
@@ -1308,9 +1327,9 @@ pub async fn dispatch(message: Value, scope: Scope, directory: &Path) -> Option<
                 HTTP_PROTOCOLS.last().unwrap()
             };
             let instructions = if scope == Scope::TestSessions {
-                "Read public test sessions using test_sessions_list and test_session_records. Use the capture session UUID and its record UUIDs for evidence. A failed match never falls back to unrelated captures."
+                "Read public test sessions using test_sessions_list and test_session_records. Use network_query to translate questions into a visible, editable query expression; ask for a test session UUID before running it. Use the capture session UUID and its record UUIDs for evidence. A failed match never falls back to unrelated captures."
             } else {
-                "Debug the connected Recho instance. Keep the target application running. API requests can change remote services. Use only user-authorized destinations. Use test_session_records for a specified test session, without history fallback. When the user does not specify a scope, use capture_live_get_by_id for a numeric ID or session UUID and capture_search for text. These tools search live captures first and fall back to saved history only on a miss. For explicit live queries, set liveOnly=true for ID lookups or use capture_live_filter for text. For explicit history queries, use history_get_by_id with the date and numeric ID shown on the History page or use history_list for text."
+                "Debug the connected Recho instance. Keep the target application running. API requests can change remote services. Use only user-authorized destinations. Use test_session_records or network_query for a specified test session, without history fallback. Show the editable expression and time window for network_query. For unscoped capture lookups, use capture_live_get_by_id for a numeric ID or session UUID and capture_search for text. These tools search live captures first and fall back to saved history only on a miss. For explicit live queries, set liveOnly=true for ID lookups or use capture_live_filter for text. For explicit history queries, use history_get_by_id with the date and numeric ID shown on the History page or use history_list for text."
             };
             json!({"protocolVersion":protocol,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":crate::identity::SLUG,"version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
         }
@@ -1850,7 +1869,14 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["test_sessions_list", "test_session_records"]);
+        assert_eq!(
+            names,
+            [
+                "test_sessions_list",
+                "test_session_records",
+                "network_query"
+            ]
+        );
         let call = async |name, args: Value| {
             rpc("tools/call", json!({"name":name,"arguments":args})).await
         };
@@ -1895,6 +1921,49 @@ mod tests {
             call(
                 "test_session_records",
                 json!({"captureSessionId":private["id"]})
+            )
+            .await["result"]["isError"],
+            true
+        );
+        let expression = "status >= 200 AND response.json.code = 0";
+        let draft = read(
+            "network_query",
+            json!({"expression":expression,"validateOnly":true}),
+        )
+        .await;
+        assert_eq!(draft, json!({"valid":true,"expression":expression}));
+        let query = read(
+            "network_query",
+            json!({"captureSessionId":session_id,"expression":expression,"aggregate":true}),
+        )
+        .await;
+        assert_eq!(query["expression"], expression);
+        assert_eq!(query["matchedCount"], 1);
+        assert_eq!(query["groupCount"], 1);
+        assert_eq!(query["groups"][0]["count"], 1);
+        assert_eq!(query["groups"][0]["recordIds"], json!([capture["id"]]));
+        assert!(!query.to_string().contains("secret=query"));
+        assert!(!query.to_string().contains("\"private\""));
+        let page = read(
+            "network_query",
+            json!({"captureSessionId":session_id,"expression":expression,"aggregate":true,"offset":1,"limit":1}),
+        ).await;
+        assert_eq!(page["matchedCount"], 1);
+        assert_eq!(page["records"], json!([]));
+        assert_eq!(page["groups"], json!([]));
+        let threshold = read("network_query", json!({"captureSessionId":session_id,"expression":expression,"aggregate":true,"minCalls":1,"minAverageMs":0.5})).await;
+        assert_eq!(threshold["groupCount"], 0);
+        let miss = read(
+            "network_query",
+            json!({"captureSessionId":empty["id"],"expression":"status = 200"}),
+        )
+        .await;
+        assert_eq!(miss["matchedCount"], 0);
+        assert_eq!(miss["historyFallback"], false);
+        assert_eq!(
+            call(
+                "network_query",
+                json!({"captureSessionId":private["id"],"expression":"status = 200"})
             )
             .await["result"]["isError"],
             true

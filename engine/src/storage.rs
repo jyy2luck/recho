@@ -24,6 +24,8 @@ mod capture_persistence;
 pub(crate) mod capture_query;
 #[path = "desktop_history.rs"]
 pub(crate) mod desktop_history;
+#[path = "network_query.rs"]
+pub(crate) mod network_query;
 #[path = "test_sessions.rs"]
 mod test_sessions;
 pub(crate) use capture_persistence::MAX_RECORDS as MAX_PENDING_CAPTURE_RECORDS;
@@ -407,6 +409,7 @@ impl History {
         )?;
         Self::initialize_history_ids(&db)?;
         test_sessions::initialize(&db)?;
+        network_query::initialize(&db)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS capture_bodies (
                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,

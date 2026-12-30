@@ -237,7 +237,8 @@ impl Client {
                 "save_tool_settings" => "tool_settings",
                 "window_close" => "close_failed",
                 "collection" | "record_workspace" | "rule_workspace" | "library" | "history"
-                | "mcp_config" | "tool_settings" | "certificate" | "test_sessions" => kind,
+                | "mcp_config" | "tool_settings" | "certificate" | "test_sessions"
+                | "network_query" => kind,
                 _ => "error",
             };
             let _ = self

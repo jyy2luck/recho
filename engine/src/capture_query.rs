@@ -82,7 +82,9 @@ const TEST_SESSION_RECORD_FIELDS: &[&str] = &[
     "responseFinishedAt",
     "requestBytes",
     "responseBytes",
+    "totalBytes",
     "pending",
+    "lifecycle",
     "protocol",
     "requestBodyComplete",
     "responseBodyComplete",
@@ -213,6 +215,79 @@ pub(crate) fn test_sessions_query(
         }
     }
     Ok(result)
+}
+
+pub(crate) fn network_query(history: &Mutex<History>, mut input: Value) -> Result<Value> {
+    const GROUP_FIELDS: &[&str] = &[
+        "host",
+        "method",
+        "path",
+        "count",
+        "avgDurationMs",
+        "maxDurationMs",
+        "recordIds",
+    ];
+    let expression = input["expression"]
+        .as_str()
+        .ok_or_else(|| Error::bad("Missing network query expression"))?
+        .to_owned();
+    if input["validateOnly"] == true {
+        let mut result = super::network_query::query(history, "validate", &input)?;
+        result["expression"] = json!(expression);
+        return Ok(result);
+    }
+    let id = input["captureSessionId"]
+        .as_str()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .ok_or_else(|| Error::bad("A test session UUID is required to run a network query"))?;
+    let limit = input["limit"].as_u64().unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(Error::bad("limit must be 1–100"));
+    }
+    let offset = usize::try_from(input["offset"].as_u64().unwrap_or(0))
+        .map_err(|_| Error::bad("Invalid network query offset"))?;
+    input["sessionId"] = json!(id.to_string());
+    input["publicOnly"] = json!(true);
+    let mut result = super::network_query::query(history, "run", &input)?;
+    let mut response = json!({
+        "expression":expression, "captureSessionId":id.to_string(), "source":"test-session",
+        "historyFallback":false, "since":result["since"], "until":result["until"],
+        "missingCount":result["missingCount"],
+    });
+    let mut has_more = false;
+    for (key, total, fields) in [
+        ("records", "matchedCount", TEST_SESSION_RECORD_FIELDS),
+        ("pendingRecords", "pendingCount", TEST_SESSION_RECORD_FIELDS),
+        ("unknownRecords", "unknownCount", TEST_SESSION_RECORD_FIELDS),
+        ("groups", "groupCount", GROUP_FIELDS),
+        ("skippedBodies", "skippedBodyCount", &["id", "reason"][..]),
+    ] {
+        let items = result
+            .get_mut(key)
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        response[total] = json!(items.len());
+        has_more |= offset.saturating_add(limit as usize) < items.len();
+        let page: Vec<_> = items
+            .into_iter()
+            .skip(offset)
+            .take(limit as usize)
+            .map(|mut item| {
+                test_session_metadata(&mut item, fields);
+                if let Some(record_ids) = item.get_mut("recordIds").and_then(Value::as_array_mut)
+                    && record_ids.len() > 100
+                {
+                    record_ids.truncate(100);
+                    item["recordIdsTruncated"] = json!(true);
+                }
+                item
+            })
+            .collect();
+        response[key] = json!(page);
+    }
+    response["hasMore"] = json!(has_more);
+    Ok(response)
 }
 
 pub(crate) async fn query(history: Arc<Mutex<History>>, args: Value, max: usize) -> Result<Value> {

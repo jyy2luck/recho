@@ -77,6 +77,12 @@ pub(super) enum Command {
         #[serde(default)]
         input: Value,
     },
+    NetworkQuery {
+        request: u64,
+        action: String,
+        #[serde(default)]
+        input: Value,
+    },
     HistoryRetention {
         previous: u32,
         days: u32,
@@ -433,6 +439,12 @@ pub(super) enum Message {
         result: Option<Value>,
         error: Option<String>,
     },
+    NetworkQuery {
+        request: u64,
+        action: String,
+        result: Option<Value>,
+        error: Option<String>,
+    },
     HistoryDeletePlan {
         token: String,
         count: usize,
@@ -747,6 +759,7 @@ async fn run(
     let mut history_delete: Option<(String, HistoryDeletePlan)> = None;
     let mut temporary = json!({"requests":[]});
     let mut pending_requests = FuturesUnordered::new();
+    let mut network_queries = FuturesUnordered::new();
     let mut details = FuturesUnordered::new();
     let mut response_downloads = BTreeMap::<String, records::ResponseDownload>::new();
     let mut request_code_preview: Option<(u64, &'static str, String)> = None;
@@ -829,6 +842,14 @@ async fn run(
                     };
                     publish(Message::RequestResult { request, response, error });
                 }
+                Ok(())
+            }
+            Some((request, action, response)) = network_queries.next(), if !network_queries.is_empty() => {
+                let (result, error) = match response {
+                    Ok(result) => (Some(result), None),
+                    Err(error) => (None, Some(error)),
+                };
+                publish(Message::NetworkQuery { request, action, result, error });
                 Ok(())
             }
             Some((request, progress)) = progress_in.recv() => {
@@ -1006,6 +1027,14 @@ async fn run(
                         let result = engine.test_sessions(&action, input);
                         publish(test_sessions_message(request, action, result));
                     }
+                    Ok(())
+                }
+                Some(Command::NetworkQuery { request, action, input }) => {
+                    let engine = &engine;
+                    network_queries.push(async move {
+                        let result = engine.network_query(&action, input).await;
+                        (request, action, result)
+                    });
                     Ok(())
                 }
                 Some(Command::HistoryRetention { previous, days }) => {
@@ -1567,6 +1596,7 @@ async fn run(
         eprintln!("Could not restore the system proxy before exit: {error}");
     }
     drop(pending_requests);
+    drop(network_queries);
     drop(repeating);
     drop(pending_rule);
     engine.stop().await;

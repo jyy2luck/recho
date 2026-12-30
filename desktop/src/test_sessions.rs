@@ -1,5 +1,5 @@
 use crate::{
-    Colors, column,
+    Colors, Navigate, column,
     inspector::{BodyAction, Inspector},
     list_item, row_button,
     settings::{btn, confirm},
@@ -67,6 +67,8 @@ pub struct TestSessions {
     error: String,
     saved: bool,
 }
+
+impl EventEmitter<Navigate> for TestSessions {}
 
 impl TestSessions {
     pub fn new(client: Client, w: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -231,7 +233,7 @@ impl TestSessions {
         cx.notify();
     }
 
-    fn show_evidence(&mut self, row: Row, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_evidence(&mut self, row: Row, w: &mut Window, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let evidence = cx.new(|cx| Evidence::new(client, row, cx));
         self.evidence = Some(evidence.clone());
@@ -483,6 +485,9 @@ impl TestSessions {
                         }))))
                     .child(btn("添加截图").disabled(busy).on_click(cx.listener(|s, _, _, cx| {
                         s.send("attach", json!({"id":s.selected}), cx);
+                    })))
+                    .child(btn("查询流量").disabled(busy).on_click(cx.listener(|s, _, _, cx| {
+                        cx.emit(Navigate("network_query", json!(s.selected)));
                     })))
                     .child(btn("导出脱敏报告").disabled(busy || active).on_click(cx.listener(|_, _, w, cx| {
                         let view = cx.weak_entity();

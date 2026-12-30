@@ -764,6 +764,30 @@ impl DesktopEngine {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn network_query(
+        &self,
+        action: &str,
+        input: Value,
+    ) -> std::result::Result<Value, String> {
+        match action {
+            "sessions" => self.test_sessions("list", json!({})),
+            "evidence" => self.test_sessions(
+                "evidence",
+                json!({"id":input["sessionId"],"recordId":input["recordId"]}),
+            ),
+            _ => {
+                let action = action.to_owned();
+                let history = self.running.engine.history.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::storage::network_query::query(&history, &action, &input)
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())?
+            }
+        }
+    }
+
     pub fn rule_workspace_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.running.engine.rules.workspace_changes()
     }
