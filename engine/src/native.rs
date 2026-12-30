@@ -60,6 +60,39 @@ pub fn write_local_file(path: &std::path::Path, bytes: &[u8]) -> std::result::Re
     crate::storage::atomic_write(path, bytes).map_err(|error| error.to_string())
 }
 
+fn rule_preview_draft(path: &std::path::Path, action: &str, input: &Value) -> Result<Value> {
+    const LIMIT: usize = 512 * 1024;
+    if action == "save_draft" {
+        let name = input["sourceName"].as_str().unwrap_or_default();
+        let source = input["source"]
+            .as_str()
+            .filter(|source| source.len() <= LIMIT)
+            .ok_or_else(|| Error::bad("Rule draft source must be text up to 512 KiB"))?;
+        if name.len() > 256 {
+            return Err(Error::bad("Rule draft name exceeds 256 bytes"));
+        }
+        let document = json!({"sourceName":name,"source":source});
+        let bytes = serde_json::to_vec(&document)?;
+        if bytes.len() > LIMIT {
+            return Err(Error::bad("Rule draft file exceeds 512 KiB"));
+        }
+        crate::storage::atomic_write(path, &bytes)?;
+        return Ok(document);
+    }
+    use std::io::Read as _;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Null),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT {
+        return Err(Error::bad("Rule draft file exceeds 512 KiB"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 pub fn parse_header_lines(text: &str) -> std::result::Result<Value, String> {
     wire::parse_headers(text)
         .and_then(|headers| Ok(serde_json::to_value(headers)?))
@@ -866,6 +899,52 @@ impl DesktopEngine {
         }
     }
 
+    pub async fn rule_preview(
+        &self,
+        action: &str,
+        input: Value,
+    ) -> std::result::Result<Value, String> {
+        match action {
+            "sessions" => return self.test_sessions("list", json!({})),
+            "evidence" => {
+                return self.test_sessions(
+                    "evidence",
+                    json!({"id":input["sessionId"],"recordId":input["recordId"]}),
+                );
+            }
+            _ => {}
+        }
+        let action = action.to_owned();
+        let rules = self.running.engine.rules.clone();
+        let history = self.running.engine.history.clone();
+        let draft = self
+            .running
+            .engine
+            .config
+            .directory
+            .join("rule-preview-draft.json");
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let result = match action.as_str() {
+                "run" => runtime.block_on(rules.run_rule_preview(&history, &input)),
+                "status" => Ok(rules.rule_preview_status()),
+                "enable" => input["previewId"]
+                    .as_str()
+                    .ok_or_else(|| Error::bad("Run the rule preview before enabling the draft"))
+                    .and_then(|id| rules.enable_rule_preview(id)),
+                "rollback" => input["id"]
+                    .as_str()
+                    .ok_or_else(|| Error::bad("Select an active rule preview"))
+                    .and_then(|id| rules.rollback_rule_preview(id)),
+                "load_draft" | "save_draft" => rule_preview_draft(&draft, &action, &input),
+                _ => Err(Error::bad("Unknown rule preview action")),
+            };
+            result.map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
     pub fn rule_workspace_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.running.engine.rules.workspace_changes()
     }
@@ -1424,6 +1503,97 @@ impl DesktopEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_preview_draft_persists_only_source_and_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("draft.json");
+        assert!(
+            rule_preview_draft(&path, "load_draft", &Value::Null)
+                .unwrap()
+                .is_null()
+        );
+        let saved = rule_preview_draft(
+            &path,
+            "save_draft",
+            &json!({"sourceName":"Test","source":"example.test statusCode://201","sessionId":"fixture"}),
+        ).unwrap();
+        assert_eq!(
+            rule_preview_draft(&path, "load_draft", &Value::Null).unwrap(),
+            saved
+        );
+        assert!(saved.get("sessionId").is_none());
+    }
+
+    #[tokio::test]
+    async fn rule_preview_activates_and_rolls_back_at_the_proxy_entry_point() {
+        async fn get(port: u16, address: std::net::SocketAddr) -> String {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            client.write_all(
+                format!("GET http://{address}/checkout HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            ).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            String::from_utf8(response).unwrap()
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start_loopback(directory.path().into())
+            .await
+            .unwrap();
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = origin.local_addr().unwrap();
+        let fixture = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut stream, _) = origin.accept().await.unwrap();
+                let mut input = vec![0; 1024];
+                assert!(stream.read(&mut input).await.unwrap() > 0);
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let port = engine.status().await.port;
+        let session = engine.test_sessions("start", json!({})).unwrap();
+        assert!(get(port, address).await.starts_with("HTTP/1.1 200"));
+        engine
+            .test_sessions("stop", json!({"id":session["id"]}))
+            .unwrap();
+        let report = engine
+            .rule_preview(
+                "run",
+                json!({
+                    "sessionId":session["id"],
+                    "source":"127.0.0.1 statusCode://201",
+                    "sourceName":"Loopback status",
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report["hitCount"], 1, "{report}");
+        assert!(engine.rule_preview("status", json!({})).await.unwrap()["active"].is_null());
+        let enabled = engine
+            .rule_preview("enable", json!({"previewId":report["previewId"]}))
+            .await
+            .unwrap();
+        assert!(get(port, address).await.starts_with("HTTP/1.1 201"));
+        let rolled = engine
+            .rule_preview("rollback", json!({"id":enabled["active"]["id"]}))
+            .await
+            .unwrap();
+        assert!(rolled["active"].is_null());
+        assert!(get(port, address).await.starts_with("HTTP/1.1 200"));
+        fixture.abort();
+        let _ = fixture.await;
+        engine.stop().await;
+    }
 
     #[test]
     fn ai_inspector_summary_retains_timings_without_payloads() {

@@ -238,7 +238,8 @@ impl Client {
                 "window_close" => "close_failed",
                 "collection" | "record_workspace" | "rule_workspace" | "library" | "history"
                 | "mcp_config" | "tool_settings" | "certificate" | "test_sessions"
-                | "network_query" | "semantic_diff" | "collection_runner" | "ai_inspector" => kind,
+                | "network_query" | "semantic_diff" | "collection_runner" | "ai_inspector"
+                | "rule_preview" => kind,
                 _ => "error",
             };
             let _ = self

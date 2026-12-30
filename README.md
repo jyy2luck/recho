@@ -40,6 +40,8 @@ Use `compare_test_sessions` to compare two test sessions and `compare_capture_fi
 
 Use `inspect_ai_session` to summarize observed model stream timings, tool links, and token usage for one test session. The summary contains capture IDs and timeline metadata.
 
+Use `preview_rules` to test a rule draft offline against original evidence in one test session. It reports hits, overlaps, conflicts, and operations skipped during simulation.
+
 ## Advanced filters
 
 A checkout fails intermittently. Open **Filters** and combine conditions to catch both HTTP errors and failures reported inside a successful response.

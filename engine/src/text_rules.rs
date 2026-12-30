@@ -211,6 +211,31 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
+    pub(crate) fn preview_requires_local_file(&self) -> bool {
+        matches!(self.direct, Some(Direct::Local(_)))
+    }
+
+    pub(crate) fn preview_without_body(&mut self, response: bool) {
+        let (body, edits) = if response {
+            (&mut self.response_body, &mut self.response_edits)
+        } else {
+            (&mut self.request_body, &mut self.request_edits)
+        };
+        *body = None;
+        edits.retain_mut(|(edit, _)| {
+            if let MessageEdit::Edits(items) = edit {
+                *items = items
+                    .iter()
+                    .filter(|item| item.r#type != "body")
+                    .cloned()
+                    .collect();
+                !items.is_empty()
+            } else {
+                !edit.needs_body()
+            }
+        });
+    }
+
     pub(crate) fn rewrite_url(
         &self,
         request: &mut RequestData,
@@ -485,6 +510,99 @@ pub(crate) struct Compiled {
     pub(crate) diagnostics: Vec<RuleFileDiagnostic>,
     // Include inactive files so the editor can show their shared references.
     references: Vec<(Source, HashSet<(String, String)>)>,
+}
+
+#[derive(PartialEq)]
+pub(crate) enum PreviewAssignment<'a> {
+    Json(&'a Value),
+    Text(&'a str),
+    Status(u16),
+    Removed,
+}
+
+pub(crate) struct PreviewMatch<'a> {
+    pub source: &'a Source,
+    pub operations: Vec<&'static str>,
+    pub assignments: BTreeMap<String, PreviewAssignment<'a>>,
+    pub skipped: BTreeSet<&'static str>,
+}
+
+impl<'a> PreviewMatch<'a> {
+    fn add(&mut self, action: &'a Action) {
+        self.operations.push(action.name());
+        match action {
+            Action::RequestHeaders(headers) | Action::ResponseHeaders(headers) => {
+                let phase = if matches!(action, Action::RequestHeaders(_)) {
+                    "request"
+                } else {
+                    "response"
+                };
+                for (name, value) in headers.iter() {
+                    self.assignments.insert(
+                        format!("{phase}.headers/{name}"),
+                        PreviewAssignment::Json(value),
+                    );
+                }
+            }
+            Action::RequestBody(body) => {
+                self.assignments
+                    .insert("request.body".into(), PreviewAssignment::Text(body));
+            }
+            Action::ResponseBody(body) | Action::File { body, .. } => {
+                self.assignments
+                    .insert("response.body".into(), PreviewAssignment::Text(body));
+            }
+            Action::Status(status) | Action::ReplaceStatus(status) => {
+                self.assignments
+                    .insert("response.status".into(), PreviewAssignment::Status(*status));
+            }
+            Action::Redirect(RedirectTarget::Url(url)) => {
+                self.assignments
+                    .insert("request.url".into(), PreviewAssignment::Text(url.as_str()));
+            }
+            Action::RequestEdit(_, edit) => self.edit("request", edit),
+            Action::ResponseEdit(_, edit) => self.edit("response", edit),
+            Action::LocalFile(_) => {
+                self.skipped.insert("localFile");
+            }
+            Action::Host(_) => {
+                self.skipped.insert("hostRouting");
+            }
+            Action::RequestDelay(_) | Action::ResponseDelay(_) => {
+                self.skipped.insert("delay");
+            }
+            _ => {}
+        }
+    }
+
+    fn edit(&mut self, phase: &str, edit: &'a MessageEdit) {
+        match edit {
+            MessageEdit::Method(method) => {
+                self.assignments
+                    .insert("request.method".into(), PreviewAssignment::Text(method));
+            }
+            MessageEdit::DeleteHeader(name) => {
+                self.assignments.insert(
+                    format!("{phase}.headers/{name}"),
+                    PreviewAssignment::Removed,
+                );
+            }
+            MessageEdit::Merge(patch) => self.merge(&format!("{phase}.body"), patch),
+            _ => {}
+        }
+    }
+
+    fn merge(&mut self, prefix: &str, patch: &'a Map<String, Value>) {
+        for (name, value) in patch {
+            let path = format!("{prefix}/{}", name.replace('~', "~0").replace('/', "~1"));
+            if let Some(nested) = value.as_object().filter(|nested| !nested.is_empty()) {
+                self.merge(&path, nested);
+            } else {
+                self.assignments
+                    .insert(path, PreviewAssignment::Json(value));
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1615,6 +1733,60 @@ impl Compiled {
             .filter(|line| line.matches(url, &req.method, Some(req)))
             .flat_map(|line| line.script.iter().cloned())
             .collect()
+    }
+
+    pub(crate) fn preview_matches(
+        &self,
+        req: &RequestData,
+        rewrite_enabled: bool,
+    ) -> Vec<PreviewMatch<'_>> {
+        let Ok(url) = Url::parse(&req.url) else {
+            return Vec::new();
+        };
+        self.lines
+            .iter()
+            .filter(|line| line.matches(&url, &req.method, Some(req)))
+            .filter_map(|line| {
+                let mut matched = PreviewMatch {
+                    source: &line.source,
+                    operations: line
+                        .script
+                        .iter()
+                        .flat_map(Rule::script_operations)
+                        .collect(),
+                    assignments: BTreeMap::new(),
+                    skipped: BTreeSet::new(),
+                };
+                for action in line.actions.iter().take_while(|_| rewrite_enabled) {
+                    matched.add(action);
+                }
+                (!matched.operations.is_empty()).then_some(matched)
+            })
+            .collect()
+    }
+
+    pub(crate) fn preview_draft_matches(
+        &self,
+        req: &RequestData,
+        draft: &RuleFile,
+        rewrite_enabled: bool,
+        allow_unknown_body: bool,
+    ) -> bool {
+        let Ok(url) = Url::parse(&req.url) else {
+            return false;
+        };
+        self.lines.iter().any(|line| {
+            line.source.file == draft.name
+                && line.source.group == draft.group
+                && (!line.script.is_empty() || rewrite_enabled && !line.actions.is_empty())
+                && (line.matches(&url, &req.method, Some(req))
+                    || allow_unknown_body
+                        && line.filters.needs_body()
+                        && line
+                            .patterns
+                            .iter()
+                            .any(|pattern| pattern.matches(&url, false)))
+        })
     }
 
     #[cfg(test)]

@@ -531,6 +531,39 @@ pub fn redacted_ai_stream(stream: Value) -> Value {
     })
 }
 
+pub(crate) fn rule_preview_summary(mut report: Value, limit: usize, offset: usize) -> Value {
+    let mut records = report["records"]
+        .as_array_mut()
+        .map(std::mem::take)
+        .unwrap_or_default();
+    records.retain(|row| {
+        row["hit"] == true
+            || row["overlap"] == true
+            || row["conflict"] == true
+            || row["skippedReasons"]
+                .as_array()
+                .is_some_and(|reasons| !reasons.is_empty())
+    });
+    let count = records.len();
+    let records = records.into_iter().skip(offset).take(limit).map(|row| {
+        let size = |key: &str| row[key].as_array().map_or(0, Vec::len);
+        let status = |side: &str| row[side]["response"]["status"].as_u64().or_else(|| row[side]["status"].as_u64());
+        json!({
+            "id":row["id"],"hit":row["hit"],"overlap":row["overlap"],"conflict":row["conflict"],
+            "originalStatus":status("original"),"previewStatus":status("preview"),
+            "stepCount":size("steps"),"changeCount":size("changes"),"skippedReasonCount":size("skippedReasons"),
+        })
+    }).collect::<Vec<_>>();
+    json!({
+        "total":report["total"],"hitCount":report["hitCount"],"overlapCount":report["overlapCount"],
+        "conflictCount":report["conflictCount"],"skippedCount":report["skippedCount"],
+        "evaluatedCount":report["evaluatedCount"],"missingCount":report["missingCount"],
+        "omittedRecordCount":report["omittedRecordCount"],
+        "records":records,"recordCount":count,"hasMore":offset.saturating_add(limit) < count,
+        "historyFallback":false,
+    })
+}
+
 pub(crate) async fn query(history: Arc<Mutex<History>>, args: Value, max: usize) -> Result<Value> {
     if args["cursorOnly"] == true {
         return Ok(json!({"sessionCursor":history.lock().unwrap().cursor()}));

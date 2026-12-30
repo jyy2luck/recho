@@ -16,7 +16,9 @@ use uuid::Uuid;
 mod crypto;
 #[path = "rule_edits.rs"]
 mod edits;
+mod preview;
 pub(crate) mod script_files;
+mod temporary;
 mod transfer;
 pub const MAX_RULE_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) use edits::Modification;
@@ -1413,6 +1415,7 @@ pub struct Rules {
     js_slots: Arc<Semaphore>,
     python_workers: crate::python::WorkerPool,
     settings: Mutex<crate::settings::Settings>,
+    temporary: Mutex<temporary::State>,
 }
 struct PauseGuard {
     rules: Arc<Rules>,
@@ -1506,6 +1509,7 @@ impl Rules {
             js_slots: Arc::new(Semaphore::new(4)),
             python_workers: crate::python::WorkerPool::default(),
             settings: Mutex::new(crate::settings::Settings::default()),
+            temporary: Mutex::new(temporary::State::default()),
         })
     }
     #[cfg(test)]
@@ -1646,6 +1650,7 @@ impl Rules {
                 modified: (!modified.is_empty()).then_some(&modified),
             })?,
         )?;
+        self.temporary.lock().unwrap().invalidate_previews();
         self.changes.send_replace(());
         Ok(modified)
     }
@@ -1751,13 +1756,28 @@ impl Rules {
         Ok(json!({"id":id,"enabled":enabled}))
     }
     pub fn configure(&self, settings: &crate::settings::Settings) {
-        *self.settings.lock().unwrap() = settings.clone();
+        let mut current = self.settings.lock().unwrap();
+        if (
+            current.rewrite_enabled,
+            current.script_enabled,
+            current.breakpoint_enabled,
+        ) != (
+            settings.rewrite_enabled,
+            settings.script_enabled,
+            settings.breakpoint_enabled,
+        ) {
+            self.temporary.lock().unwrap().invalidate_previews();
+        }
+        *current = settings.clone();
     }
     fn snapshot(&self) -> (Vec<Rule>, Arc<Compiled>) {
-        let settings = self.settings.lock().unwrap().clone();
+        let settings = self.settings.lock().unwrap();
         let saved = self.saved.lock().unwrap();
-        let legacy = saved
-            .rules
+        let legacy = Self::snapshot_legacy(&saved.rules, &settings);
+        (legacy, self.temporary.lock().unwrap().effective(&saved))
+    }
+    fn snapshot_legacy(rules: &[Rule], settings: &crate::settings::Settings) -> Vec<Rule> {
+        rules
             .iter()
             .filter(|rule| settings.script_enabled || rule.script_text.is_none())
             .cloned()
@@ -1798,8 +1818,7 @@ impl Rules {
                 }
                 rule
             })
-            .collect();
-        (legacy, saved.compiled.clone())
+            .collect()
     }
     pub(crate) fn prepare_with_files(
         &self,
@@ -1823,16 +1842,18 @@ impl Rules {
     }
     pub(crate) fn needs_filter_body(&self, req: &RequestData) -> bool {
         let saved = self.saved.lock().unwrap();
-        let (rules, files) = (&saved.rules, &saved.compiled);
+        let files = self.temporary.lock().unwrap().effective(&saved);
         url::Url::parse(&req.url).is_ok_and(|url| {
             files.needs_filter_body(&url)
-                || rules
+                || saved
+                    .rules
                     .iter()
                     .any(|r| r.enabled && r.compiled_scripts.iter().any(|l| l.needs_body(&url)))
         })
     }
     pub(crate) fn compiled_files(&self) -> Arc<Compiled> {
-        self.saved.lock().unwrap().compiled.clone()
+        let saved = self.saved.lock().unwrap();
+        self.temporary.lock().unwrap().effective(&saved)
     }
     #[cfg(test)]
     pub(crate) fn resolve_files(&self, req: &RequestData) -> Resolved {

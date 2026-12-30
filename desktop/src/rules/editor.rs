@@ -959,9 +959,23 @@ impl Rules {
             );
         match doc.part {
             "files" => {
+                let body = doc.body.clone();
+                let name = doc.name.clone();
                 tools = tools
                     .child(self.templates_menu(doc.part, cx))
                     .child(self.rule_menu(cx))
+                    .child(
+                        button(cx, "离线预览规则", move |_, _, cx| {
+                            cx.emit(Navigate(
+                                "rule_preview",
+                                json!({
+                                    "source":body.read(cx).value().as_ref(),
+                                    "sourceName":name.read(cx).value().as_ref(),
+                                }),
+                            ));
+                        })
+                        .disabled(locked),
+                    )
             }
             "templates" => {
                 tools = tools

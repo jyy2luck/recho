@@ -101,6 +101,12 @@ pub(super) enum Command {
         #[serde(default)]
         input: Value,
     },
+    RulePreview {
+        request: u64,
+        action: String,
+        #[serde(default)]
+        input: Value,
+    },
     HistoryRetention {
         previous: u32,
         days: u32,
@@ -481,6 +487,12 @@ pub(super) enum Message {
         error: Option<String>,
     },
     AiInspector {
+        request: u64,
+        action: String,
+        result: Option<Value>,
+        error: Option<String>,
+    },
+    RulePreview {
         request: u64,
         action: String,
         result: Option<Value>,
@@ -1137,6 +1149,17 @@ async fn run(
                             Err(error) => (None, Some(error)),
                         };
                         Message::AiInspector { request, action, result, error }
+                    }));
+                    Ok(())
+                }
+                Some(Command::RulePreview { request, action, input }) => {
+                    let engine = &engine;
+                    reports.push(Box::pin(async move {
+                        let (result, error) = match engine.rule_preview(&action, input).await {
+                            Ok(result) => (Some(result), None),
+                            Err(error) => (None, Some(error)),
+                        };
+                        Message::RulePreview { request, action, result, error }
                     }));
                     Ok(())
                 }

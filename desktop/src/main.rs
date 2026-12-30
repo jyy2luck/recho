@@ -15,6 +15,7 @@ mod library;
 mod network_query;
 #[cfg(feature = "parity")]
 mod parity;
+mod rule_preview;
 mod rules;
 mod runner_cli;
 mod semantic_diff;
@@ -365,6 +366,7 @@ const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("semantic_diff", "结构化流量对比"),
             ("collection_runner", "集合运行"),
             ("ai_inspector", "AI 应用调试"),
+            ("rule_preview", "规则沙盒"),
             ("clear", "清空捕获"),
             ("storage", "抓包与存储"),
             ("highlights", "自动高亮"),
@@ -442,6 +444,7 @@ enum Page {
     SemanticDiff,
     CollectionRunner,
     AiInspector,
+    RulePreview,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -458,6 +461,7 @@ impl Page {
             Self::SemanticDiff => "结构化流量对比",
             Self::CollectionRunner => "集合运行",
             Self::AiInspector => "AI 应用调试",
+            Self::RulePreview => "规则沙盒",
         })
     }
 }
@@ -569,6 +573,7 @@ struct Workbench {
     semantic_diff: Entity<semantic_diff::SemanticDiff>,
     collection_runner: Entity<collection_runner::CollectionRunner>,
     ai_inspector: Entity<ai_inspector::AiInspector>,
+    rule_preview: Entity<rule_preview::RulePreview>,
     tabs: Tabs,
     middle: Option<Page>,
     status: Value,
@@ -630,6 +635,7 @@ impl Workbench {
         let collection_runner =
             cx.new(|cx| collection_runner::CollectionRunner::new(client.clone(), window, cx));
         let ai_inspector = cx.new(|_| ai_inspector::AiInspector::new(client.clone()));
+        let rule_preview = cx.new(|cx| rule_preview::RulePreview::new(client.clone(), window, cx));
         cx.subscribe_in(&library, window, |this, _, nav: &Navigate, w, cx| {
             this.open(nav.0, nav.1.clone(), w, cx)
         })
@@ -670,6 +676,9 @@ impl Workbench {
             cx.subscribe_in(&ai_inspector, window, |this, _, nav: &Navigate, w, cx| {
                 this.open(nav.0, nav.1.clone(), w, cx)
             }),
+            cx.subscribe_in(&rule_preview, window, |this, _, nav: &Navigate, w, cx| {
+                this.open(nav.0, nav.1.clone(), w, cx)
+            }),
         ] {
             sub.detach()
         }
@@ -695,6 +704,10 @@ impl Workbench {
                         }
                         recho_desktop::UiEvent::Json(value) if value["type"] == "ai_inspector" => {
                             this.ai_inspector.update(cx, |v, cx| v.receive(value, cx));
+                        }
+                        recho_desktop::UiEvent::Json(value) if value["type"] == "rule_preview" => {
+                            this.rule_preview
+                                .update(cx, |v, cx| v.receive(value, w, cx));
                         }
                         recho_desktop::UiEvent::Json(value)
                             if value["type"] == "collection_runner" =>
@@ -780,6 +793,7 @@ impl Workbench {
             semantic_diff,
             collection_runner,
             ai_inspector,
+            rule_preview,
             tabs,
             middle: None,
             status: Value::Null,
@@ -1183,10 +1197,15 @@ impl Workbench {
                     .update(cx, |v, cx| v.open(payload.as_str(), cx));
                 Page::AiInspector
             }
+            "rule_preview" => {
+                self.rule_preview.update(cx, |v, cx| v.open(payload, w, cx));
+                Page::RulePreview
+            }
             "network_query_evidence"
             | "semantic_diff_evidence"
             | "collection_runner_evidence"
-            | "ai_inspector_evidence" => {
+            | "ai_inspector_evidence"
+            | "rule_preview_evidence" => {
                 if let Ok(row) = serde_json::from_value(payload) {
                     self.test_sessions
                         .update(cx, |v, cx| v.show_evidence(row, w, cx));
@@ -1231,6 +1250,7 @@ impl Workbench {
                 | "semantic_diff"
                 | "collection_runner"
                 | "ai_inspector"
+                | "rule_preview"
         ) || self.active == "live"
             && matches!(
                 action,
@@ -1643,6 +1663,7 @@ impl Workbench {
                     Page::SemanticDiff => "\u{e3b9}",
                     Page::CollectionRunner => "\u{e037}",
                     Page::AiInspector => "\u{e8b6}",
+                    Page::RulePreview => "\u{e85d}",
                     _ => "\u{e24d}",
                 });
             let label = format!(
@@ -1758,6 +1779,7 @@ impl Workbench {
             Page::SemanticDiff => self.semantic_diff.clone().into_any_element(),
             Page::CollectionRunner => self.collection_runner.clone().into_any_element(),
             Page::AiInspector => self.ai_inspector.clone().into_any_element(),
+            Page::RulePreview => self.rule_preview.clone().into_any_element(),
         };
         let split_catalog = self.active == "collections"
             && self.tabs.selected.contains(&Some(Page::Live))
@@ -1788,6 +1810,7 @@ impl Workbench {
                             | Page::SemanticDiff
                             | Page::CollectionRunner
                             | Page::AiInspector
+                            | Page::RulePreview
                             | Page::Api
                             | Page::Request(_)
                     )) {
@@ -1932,6 +1955,7 @@ impl Workbench {
                     .when(p == Page::SemanticDiff, |e| e.child(glyph("\u{e3b9}")))
                     .when(p == Page::CollectionRunner, |e| e.child(glyph("\u{e037}")))
                     .when(p == Page::AiInspector, |e| e.child(glyph("\u{e8b6}")))
+                    .when(p == Page::RulePreview, |e| e.child(glyph("\u{e85d}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
                         e.child(glyph(n.2))
                     })

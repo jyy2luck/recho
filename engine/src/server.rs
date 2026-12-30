@@ -2010,6 +2010,28 @@ impl Engine {
                     }).await.map_err(Error::bad)??;
                     Ok(json_reply(200, result))
                 }
+                ("POST", "/test-sessions/rule-preview") => {
+                    let input = self.read_json(&mut request).await?;
+                    let limit = input["limit"].as_u64().unwrap_or(40);
+                    if !(1..=100).contains(&limit) {
+                        return Err(Error::bad("limit must be 1–100"));
+                    }
+                    let offset = usize::try_from(input["offset"].as_u64().unwrap_or(0))
+                        .map_err(|_| Error::bad("Invalid rule preview offset"))?;
+                    let rules = self.rules.clone();
+                    let history = self.history.clone();
+                    let runtime = tokio::runtime::Handle::current();
+                    let result = tokio::task::spawn_blocking(move || {
+                        let scoped = json!({
+                            "sessionId":input["sessionId"],"sourceName":input["sourceName"],"source":input["source"],
+                            "publicOnly":true,"register":false,
+                        });
+                        runtime.block_on(rules.run_rule_preview(&history, &scoped)).map(|report| {
+                            crate::storage::capture_query::rule_preview_summary(report, limit as usize, offset)
+                        })
+                    }).await.map_err(Error::bad)??;
+                    Ok(json_reply(200, result))
+                }
                 ("GET", "/captures" | "/captures/by-id") => {
                     let query: BTreeMap<_, _> =
                         url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).collect();

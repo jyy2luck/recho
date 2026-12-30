@@ -1001,6 +1001,45 @@ impl History {
             .transpose()
     }
 
+    pub(crate) fn body_size(
+        &self,
+        session: &Session,
+        response: bool,
+        original: bool,
+    ) -> Result<usize> {
+        let index = 2 * usize::from(original) + usize::from(response);
+        let phase = CAPTURE_BODY_PHASES[index];
+        let id = &session.id;
+        if let Some(body) = self
+            .pending_captures
+            .as_ref()
+            .and_then(|pending| pending.entries.get(id))
+            .and_then(|entry| entry.bodies[index].as_ref())
+        {
+            return Ok(body.len());
+        }
+        if session.incognito {
+            return self
+                .volatile_bodies
+                .get(&(id.clone(), phase.into()))
+                .map(|body| body.len())
+                .ok_or_else(|| crate::wire::Error::new(404, "Incognito body has expired"));
+        }
+        if let Some(size) = self
+            .db
+            .query_row(
+                "SELECT original_len FROM capture_bodies WHERE session_id = ?1 AND phase = ?2",
+                params![id, phase],
+                |row| row.get(0),
+            )
+            .optional()?
+        {
+            return Ok(size);
+        }
+        usize::try_from(fs::metadata(self.body_path(id, phase))?.len())
+            .map_err(crate::wire::Error::bad)
+    }
+
     fn body_bytes(&self, id: &str, index: usize, incognito: bool) -> Result<Vec<u8>> {
         let phase = CAPTURE_BODY_PHASES[index];
         if let Some(body) = self

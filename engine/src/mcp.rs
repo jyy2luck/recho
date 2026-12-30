@@ -543,6 +543,17 @@ fn tools() -> Value {
             false,
         ),
         (
+            "preview_rules",
+            "Simulate Recho rule source against original evidence in one selected public test session. Reports scoped hits, overlaps, conflicts and skipped work for explaining the draft. Runs offline without activation and returns record IDs and statuses",
+            schema(
+                json!({"sessionId":string,"source":string,"sourceName":string,
+                    "limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
+                &["sessionId", "source"],
+            ),
+            true,
+            false,
+        ),
+        (
             "history_delete",
             "Delete one saved request by ID",
             schema(json!({"id":string}), &["id"]),
@@ -1134,6 +1145,15 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
         "inspect_ai_session" => {
             api(directory, "POST", "/test-sessions/ai", Some(args.clone())).await
         }
+        "preview_rules" => {
+            api(
+                directory,
+                "POST",
+                "/test-sessions/rule-preview",
+                Some(args.clone()),
+            )
+            .await
+        }
         "history_list" => {
             let offset = args["offset"].as_u64().unwrap_or(0);
             let limit = args["limit"].as_u64().unwrap_or(200);
@@ -1317,6 +1337,7 @@ impl Scope {
                 | "compare_test_sessions"
                 | "compare_capture_fields"
                 | "inspect_ai_session"
+                | "preview_rules"
         ) {
             return true;
         }
@@ -1935,7 +1956,8 @@ mod tests {
                 "network_query",
                 "compare_test_sessions",
                 "compare_capture_fields",
-                "inspect_ai_session"
+                "inspect_ai_session",
+                "preview_rules"
             ]
         );
         let call = async |name, args: Value| {
@@ -1958,6 +1980,14 @@ mod tests {
             call("inspect_ai_session", json!({"sessionId":private["id"]})).await["result"]["isError"],
             true
         );
+        let preview = read(
+            "preview_rules",
+            json!({"sessionId":empty["id"],"source":"127.0.0.1 statusCode://201"}),
+        )
+        .await;
+        assert_eq!(preview["hitCount"], 0);
+        assert_eq!(preview["historyFallback"], false);
+        assert!(preview.get("previewId").is_none());
         let list = read("test_sessions_list", json!({})).await;
         assert_eq!(list["matchedCount"], 2);
         assert!(

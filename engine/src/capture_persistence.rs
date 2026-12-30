@@ -453,7 +453,7 @@ pub(super) enum StoredBody {
 }
 
 impl StoredBody {
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         match self {
             Self::Memory(bytes) => bytes.len(),
             Self::Scratch(body) => body.len,
