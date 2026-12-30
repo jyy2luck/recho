@@ -588,6 +588,8 @@ fn canonical_input(protocol: Protocol, request: &Value) -> Option<(u8, Vec<u8>)>
     for key in ["model", "stream", "stream_options", "request_id"] {
         body.remove(key);
     }
+    let mut body = Value::Object(body);
+    body.sort_all_objects();
     serde_json::to_vec(&body)
         .ok()
         .map(|bytes| (protocol as u8, bytes))
