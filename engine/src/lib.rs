@@ -1,3 +1,4 @@
+mod ai_inspector;
 mod api_scripts;
 mod application;
 mod capture_filters;

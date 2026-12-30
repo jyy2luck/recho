@@ -689,8 +689,8 @@ impl HttpBody for ObservedBody {
                 self.timer = None;
                 if let Some(bytes) = frame.data_ref() {
                     let mut record = self.record.lock().unwrap();
-                    if self.response {
-                        record.response.add(bytes);
+                    let sse_preview_due = if self.response {
+                        record.observe_response_data(bytes)
                     } else {
                         record.request.add(bytes);
                         if record.request.length > self.limit {
@@ -699,7 +699,8 @@ impl HttpBody for ObservedBody {
                                 format!("Request body exceeds {} bytes", self.limit),
                             ))));
                         }
-                    }
+                        false
+                    };
                     let first_protocol_response = self.response
                         && record.response.length == bytes.len()
                         && record
@@ -710,7 +711,7 @@ impl HttpBody for ObservedBody {
                                 mime.starts_with("text/event-stream")
                                     || mime.starts_with("application/grpc")
                             });
-                    record.publish_preview(first_protocol_response);
+                    record.publish_preview(first_protocol_response || sse_preview_due);
                 }
                 if let Some(trailers) = frame.trailers_ref() {
                     let mut record = self.record.lock().unwrap();
@@ -1998,6 +1999,14 @@ impl Engine {
                     let detail = endpoint.ends_with("/diff");
                     let result = tokio::task::spawn_blocking(move || {
                         crate::storage::capture_query::semantic_diff(&history, input, detail)
+                    }).await.map_err(Error::bad)??;
+                    Ok(json_reply(200, result))
+                }
+                ("POST", "/test-sessions/ai") => {
+                    let input = self.read_json(&mut request).await?;
+                    let history = self.history.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        crate::storage::capture_query::ai_summary(&history, input)
                     }).await.map_err(Error::bad)??;
                     Ok(json_reply(200, result))
                 }
@@ -3891,6 +3900,7 @@ impl Engine {
                 recording.session.status = changed.status;
                 recording.session.response_headers = header_text(&changed.headers);
                 recording.response_headers = changed.headers.clone();
+                recording.enable_sse_timing(&original.headers);
                 if incoming.is_end_stream() {
                     recording.finish(None);
                 } else {
@@ -4581,6 +4591,122 @@ pub async fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn proxy_observes_split_sse_frame_timing_and_persists_it() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config =
+            Config::embedded(directory.path().into(), Some(0), "test-token".into()).unwrap();
+        config.desktop_captures = true;
+        config.proxy_host = std::net::Ipv4Addr::LOCALHOST;
+        let running = start(config).await.unwrap();
+        let history = running.engine.history.clone();
+        let proxy_port = running.ready["proxyPort"].as_u64().unwrap() as u16;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin_port = listener.local_addr().unwrap().port();
+        let first = b"data: first\r\n\r";
+        let last = b"data: second\n\ndata: final\r\r";
+        let (complete_frame, wait_for_frame) = tokio::sync::oneshot::channel();
+        let (complete_body, wait_for_body) = tokio::sync::oneshot::channel();
+        let origin = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.set_nodelay(true).unwrap();
+            let mut request = [0; 2048];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                first.len() + 1 + last.len(),
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(first).await.unwrap();
+            wait_for_frame.await.unwrap();
+            socket.write_all(b"\n").await.unwrap();
+            wait_for_body.await.unwrap();
+            socket.write_all(last).await.unwrap();
+        });
+        let mut socket = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        socket.write_all(format!(
+            "GET http://127.0.0.1:{origin_port}/events HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nConnection: close\r\n\r\n"
+        ).as_bytes()).await.unwrap();
+        let (id, completed) = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut client = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert!(client.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut initial = vec![0; first.len()];
+            client.read_exact(&mut initial).await.unwrap();
+            assert_eq!(&initial, first);
+            let id = {
+                let store = history.lock().unwrap();
+                let record = &store.sessions[0];
+                assert!(record.pending && record.response_started_at.is_some());
+                assert!(record.response_first_byte_ms.is_some());
+                assert!(record.response_frame_timings.is_empty());
+                record.id.clone()
+            };
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            complete_frame.send(()).unwrap();
+            assert_eq!(client.read_u8().await.unwrap(), b'\n');
+            let frame = {
+                let live = history.lock().unwrap().get(&id).unwrap().unwrap();
+                assert!(live.pending);
+                assert_eq!(live.response_frame_timings.len(), 1);
+                let frame = live.response_frame_timings[0].clone();
+                assert_eq!(frame.end, first.len() + 1);
+                assert!(frame.elapsed_ms > live.response_first_byte_ms.unwrap());
+                frame
+            };
+            complete_body.send(()).unwrap();
+            let mut tail = Vec::new();
+            client.read_to_end(&mut tail).await.unwrap();
+            assert_eq!(&tail, last);
+            let session = history.lock().unwrap().get(&id).unwrap().unwrap();
+            assert_eq!(session.response_body_complete, Some(true));
+            assert!(!session.response_frame_timings_truncated);
+            assert_eq!(session.response_frame_timings[0], frame);
+            assert_eq!(
+                session
+                    .response_frame_timings
+                    .iter()
+                    .map(|frame| frame.end)
+                    .collect::<Vec<_>>(),
+                [
+                    first.len() + 1,
+                    first.len() + 1 + b"data: second\n\n".len(),
+                    first.len() + 1 + last.len()
+                ]
+            );
+            (id, session)
+        })
+        .await
+        .unwrap();
+        origin.await.unwrap();
+        let writer = history.lock().unwrap().capture_writer().unwrap();
+        writer
+            .archive(&history, "default", Some(std::slice::from_ref(&id)))
+            .unwrap();
+        running.stop().await;
+        let reopened = History::open(directory.path(), 200).unwrap();
+        let saved = reopened.get(&id).unwrap().unwrap();
+        assert_eq!(
+            saved.response_frame_timings,
+            completed.response_frame_timings
+        );
+        assert_eq!(
+            saved.response_first_byte_ms,
+            completed.response_first_byte_ms
+        );
+        assert_eq!(
+            reopened.body(&id, "response").unwrap().0,
+            [first.as_slice(), b"\n", last.as_slice()].concat()
+        );
+    }
 
     #[tokio::test]
     async fn replacement_preserves_only_complete_originals() {

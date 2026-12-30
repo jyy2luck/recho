@@ -38,6 +38,8 @@ MCP 工具 `rule_workspace_create` 可以一次保存规则和它引用的脚本
 
 用 `compare_test_sessions` 对比两次测试会话，用 `compare_capture_fields` 按字段路径查看两条已定位的请求或响应。
 
+用 `inspect_ai_session` 汇总指定测试会话中的模型流耗时、工具调用关联和 Token 用量。摘要附带抓包 ID 和时间线元数据。
+
 ## 抓包列表高级筛选
 
 同一个结账接口，有时返回 `409`，有时 HTTP 状态码是 `200`，错误却写在响应体里。打开「条件筛选」，用两层条件把两种失败都找出来。

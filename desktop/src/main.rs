@@ -2,6 +2,7 @@
 
 extern crate gpui_kit as gpui;
 
+mod ai_inspector;
 mod api;
 mod capture;
 mod chrome;
@@ -363,6 +364,7 @@ const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("network_query", "网络流量查询"),
             ("semantic_diff", "结构化流量对比"),
             ("collection_runner", "集合运行"),
+            ("ai_inspector", "AI 应用调试"),
             ("clear", "清空捕获"),
             ("storage", "抓包与存储"),
             ("highlights", "自动高亮"),
@@ -439,6 +441,7 @@ enum Page {
     NetworkQuery,
     SemanticDiff,
     CollectionRunner,
+    AiInspector,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -454,6 +457,7 @@ impl Page {
             Self::NetworkQuery => "网络流量查询",
             Self::SemanticDiff => "结构化流量对比",
             Self::CollectionRunner => "集合运行",
+            Self::AiInspector => "AI 应用调试",
         })
     }
 }
@@ -564,6 +568,7 @@ struct Workbench {
     network_query: Entity<network_query::NetworkQuery>,
     semantic_diff: Entity<semantic_diff::SemanticDiff>,
     collection_runner: Entity<collection_runner::CollectionRunner>,
+    ai_inspector: Entity<ai_inspector::AiInspector>,
     tabs: Tabs,
     middle: Option<Page>,
     status: Value,
@@ -624,6 +629,7 @@ impl Workbench {
             cx.new(|cx| semantic_diff::SemanticDiff::new(client.clone(), window, cx));
         let collection_runner =
             cx.new(|cx| collection_runner::CollectionRunner::new(client.clone(), window, cx));
+        let ai_inspector = cx.new(|_| ai_inspector::AiInspector::new(client.clone()));
         cx.subscribe_in(&library, window, |this, _, nav: &Navigate, w, cx| {
             this.open(nav.0, nav.1.clone(), w, cx)
         })
@@ -661,6 +667,9 @@ impl Workbench {
                 window,
                 |this, _, nav: &Navigate, w, cx| this.open(nav.0, nav.1.clone(), w, cx),
             ),
+            cx.subscribe_in(&ai_inspector, window, |this, _, nav: &Navigate, w, cx| {
+                this.open(nav.0, nav.1.clone(), w, cx)
+            }),
         ] {
             sub.detach()
         }
@@ -683,6 +692,9 @@ impl Workbench {
                         }
                         recho_desktop::UiEvent::Json(value) if value["type"] == "semantic_diff" => {
                             this.semantic_diff.update(cx, |v, cx| v.receive(value, cx));
+                        }
+                        recho_desktop::UiEvent::Json(value) if value["type"] == "ai_inspector" => {
+                            this.ai_inspector.update(cx, |v, cx| v.receive(value, cx));
                         }
                         recho_desktop::UiEvent::Json(value)
                             if value["type"] == "collection_runner" =>
@@ -767,6 +779,7 @@ impl Workbench {
             network_query,
             semantic_diff,
             collection_runner,
+            ai_inspector,
             tabs,
             middle: None,
             status: Value::Null,
@@ -1165,7 +1178,15 @@ impl Workbench {
                     .update(cx, |v, cx| v.open(payload.as_str(), cx));
                 Page::CollectionRunner
             }
-            "network_query_evidence" | "semantic_diff_evidence" | "collection_runner_evidence" => {
+            "ai_inspector" => {
+                self.ai_inspector
+                    .update(cx, |v, cx| v.open(payload.as_str(), cx));
+                Page::AiInspector
+            }
+            "network_query_evidence"
+            | "semantic_diff_evidence"
+            | "collection_runner_evidence"
+            | "ai_inspector_evidence" => {
                 if let Ok(row) = serde_json::from_value(payload) {
                     self.test_sessions
                         .update(cx, |v, cx| v.show_evidence(row, w, cx));
@@ -1204,7 +1225,12 @@ impl Workbench {
             self.hidden = false;
         } else if matches!(
             action,
-            "library" | "test_sessions" | "network_query" | "semantic_diff" | "collection_runner"
+            "library"
+                | "test_sessions"
+                | "network_query"
+                | "semantic_diff"
+                | "collection_runner"
+                | "ai_inspector"
         ) || self.active == "live"
             && matches!(
                 action,
@@ -1616,6 +1642,7 @@ impl Workbench {
                     Page::NetworkQuery => "\u{e8b6}",
                     Page::SemanticDiff => "\u{e3b9}",
                     Page::CollectionRunner => "\u{e037}",
+                    Page::AiInspector => "\u{e8b6}",
                     _ => "\u{e24d}",
                 });
             let label = format!(
@@ -1730,6 +1757,7 @@ impl Workbench {
             Page::NetworkQuery => self.network_query.clone().into_any_element(),
             Page::SemanticDiff => self.semantic_diff.clone().into_any_element(),
             Page::CollectionRunner => self.collection_runner.clone().into_any_element(),
+            Page::AiInspector => self.ai_inspector.clone().into_any_element(),
         };
         let split_catalog = self.active == "collections"
             && self.tabs.selected.contains(&Some(Page::Live))
@@ -1759,6 +1787,7 @@ impl Workbench {
                             | Page::NetworkQuery
                             | Page::SemanticDiff
                             | Page::CollectionRunner
+                            | Page::AiInspector
                             | Page::Api
                             | Page::Request(_)
                     )) {
@@ -1902,6 +1931,7 @@ impl Workbench {
                     .when(p == Page::NetworkQuery, |e| e.child(glyph("\u{e8b6}")))
                     .when(p == Page::SemanticDiff, |e| e.child(glyph("\u{e3b9}")))
                     .when(p == Page::CollectionRunner, |e| e.child(glyph("\u{e037}")))
+                    .when(p == Page::AiInspector, |e| e.child(glyph("\u{e8b6}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
                         e.child(glyph(n.2))
                     })

@@ -492,6 +492,9 @@ impl TestSessions {
                     .child(btn("对比会话").disabled(busy).on_click(cx.listener(|s, _, _, cx| {
                         cx.emit(Navigate("semantic_diff", json!(s.selected)));
                     })))
+                    .child(btn("AI 应用调试").disabled(busy).on_click(cx.listener(|s, _, _, cx| {
+                        cx.emit(Navigate("ai_inspector", json!(s.selected)));
+                    })))
                     .child(btn("导出脱敏报告").disabled(busy || active).on_click(cx.listener(|_, _, w, cx| {
                         let view = cx.weak_entity();
                         confirm(

@@ -218,6 +218,14 @@ impl OriginalMessage {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponseFrameTiming {
+    /// Exclusive end offset in the identity-coded response body.
+    pub end: usize,
+    pub elapsed_ms: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -239,6 +247,13 @@ pub struct Session {
     pub request_finished_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_started_at: Option<String>,
+    /// First non-empty streamed body chunk observed by capture, measured from Recording start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_first_byte_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_frame_timings: Vec<ResponseFrameTiming>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub response_frame_timings_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_finished_at: Option<String>,
     pub duration: u64,
@@ -1164,6 +1179,59 @@ impl History {
     }
 }
 
+const MAX_SSE_TIMING_BYTES: usize = 1024 * 1024;
+const MAX_SSE_FRAME_TIMINGS: usize = 256;
+
+#[derive(Default)]
+struct SseTiming {
+    pending_cr_ms: Option<u64>,
+    line_has_content: bool,
+    frame_has_content: bool,
+}
+
+impl SseTiming {
+    fn line_end(&mut self, session: &mut Session, end: usize, elapsed_ms: u64) {
+        if !self.line_has_content && self.frame_has_content {
+            if session.response_frame_timings.len() == MAX_SSE_FRAME_TIMINGS {
+                session.response_frame_timings_truncated = true;
+            } else {
+                session
+                    .response_frame_timings
+                    .push(ResponseFrameTiming { end, elapsed_ms });
+            }
+            self.frame_has_content = false;
+        }
+        self.line_has_content = false;
+    }
+
+    fn observe(&mut self, session: &mut Session, byte: u8, end: usize, elapsed_ms: u64) {
+        if let Some(cr_ms) = self.pending_cr_ms.take() {
+            if byte == b'\n' {
+                self.line_end(session, end, elapsed_ms);
+                return;
+            }
+            self.line_end(session, end - 1, cr_ms);
+        }
+        match byte {
+            b'\r' => self.pending_cr_ms = Some(elapsed_ms),
+            b'\n' => self.line_end(session, end, elapsed_ms),
+            _ => {
+                self.line_has_content = true;
+                self.frame_has_content = true;
+            }
+        }
+    }
+}
+
+fn is_identity_coding(headers: &Headers) -> bool {
+    headers.get("content-encoding").is_none_or(|encoding| {
+        encoding.as_str().is_some_and(|value| {
+            let value = value.trim();
+            value.is_empty() || value.eq_ignore_ascii_case("identity")
+        })
+    })
+}
+
 pub struct Recording {
     pub(crate) display: Option<(Arc<crate::rules::Rules>, Vec<crate::rules::Rule>)>,
     pub session: Session,
@@ -1173,6 +1241,7 @@ pub struct Recording {
     desktop: bool,
     pub request: Capture,
     pub response: Capture,
+    sse_timing: Option<SseTiming>,
     original_bodies: [Option<Capture>; 2],
     pub request_headers: Headers,
     pub response_headers: Headers,
@@ -1327,6 +1396,9 @@ impl Recording {
             started_at: now(),
             request_finished_at: None,
             response_started_at: None,
+            response_first_byte_ms: None,
+            response_frame_timings: Vec::new(),
+            response_frame_timings_truncated: false,
             response_finished_at: None,
             duration: 0,
             request_bytes: 0,
@@ -1390,6 +1462,7 @@ impl Recording {
             desktop,
             request: Capture::with_archive(preview, full_limit),
             response: Capture::with_archive(preview, full_limit),
+            sse_timing: None,
             original_bodies: [None, None],
             request_headers: headers,
             response_headers: Headers::new(),
@@ -1435,6 +1508,60 @@ impl Recording {
             .collect();
         true
     }
+    pub(crate) fn enable_sse_timing(&mut self, original_headers: &Headers) {
+        if !self.suppressed
+            && self
+                .response_headers
+                .get("content-type")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|mime| {
+                    mime.split(';')
+                        .next()
+                        .unwrap()
+                        .trim()
+                        .eq_ignore_ascii_case("text/event-stream")
+                })
+            && is_identity_coding(original_headers)
+            && is_identity_coding(&self.response_headers)
+        {
+            self.sse_timing = Some(SseTiming::default());
+        }
+    }
+
+    pub(crate) fn observe_response_data(&mut self, bytes: &[u8]) -> bool {
+        let offset = self.response.length;
+        let elapsed_ms =
+            (!bytes.is_empty() && !self.suppressed && (offset == 0 || self.sse_timing.is_some()))
+                .then(|| self.began.elapsed().as_millis() as u64);
+        self.response.add(bytes);
+        let Some(elapsed_ms) = elapsed_ms else {
+            return false;
+        };
+        if offset == 0 {
+            self.session.response_first_byte_ms = Some(elapsed_ms);
+        }
+        let Some(mut timing) = self.sse_timing.take() else {
+            return false;
+        };
+        let had_frames = !self.session.response_frame_timings.is_empty();
+        let retained = self.response.archive();
+        let end = retained.len().min(MAX_SSE_TIMING_BYTES);
+        if let Some(bytes) = retained.get(offset..end) {
+            for (index, byte) in bytes.iter().enumerate() {
+                timing.observe(&mut self.session, *byte, offset + index + 1, elapsed_ms);
+                if self.session.response_frame_timings_truncated {
+                    break;
+                }
+            }
+        }
+        // shortcut: time the retained first 1 MiB or 256 frames, raise these bounds if long sessions need more samples.
+        self.session.response_frame_timings_truncated |= end < self.response.length;
+        if !self.session.response_frame_timings_truncated {
+            self.sse_timing = Some(timing);
+        }
+        offset == 0 || !had_frames && !self.session.response_frame_timings.is_empty()
+    }
+
     pub fn replace_response(&mut self, mut response: crate::wire::ResponseData) -> Result<()> {
         let bytes = response
             .binary_body
@@ -1446,6 +1573,9 @@ impl Recording {
             serde_json::json!(bytes.len().to_string()),
         );
         self.response.reset(&bytes);
+        self.sse_timing = None;
+        self.session.response_frame_timings.clear();
+        self.session.response_frame_timings_truncated = false;
         self.response_headers = response.headers;
         self.session.status = response.status;
         self.session.response_headers = crate::wire::header_text(&self.response_headers);
@@ -1566,6 +1696,11 @@ impl Recording {
         if !self.finished {
             if error.is_none() {
                 self.match_list_filters();
+                if let Some(mut timing) = self.sse_timing.take()
+                    && let Some(cr_ms) = timing.pending_cr_ms.take()
+                {
+                    timing.line_end(&mut self.session, self.response.length, cr_ms);
+                }
             }
             self.finished = true;
             self.session.pending = false;
@@ -1665,6 +1800,61 @@ impl Drop for Recording {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sse_timing_is_bounded_and_does_not_scan_encoded_responses() {
+        let directory = tempfile::tempdir().unwrap();
+        let history = Arc::new(Mutex::new(History::open(directory.path(), 200).unwrap()));
+        let capture = || {
+            Recording::new_hidden(
+                history.clone(),
+                "proxy",
+                "GET",
+                "http://example.test/events",
+                Headers::new(),
+                64,
+                false,
+            )
+        };
+        let mut record = capture();
+        let headers = Headers::from([(
+            "content-type".into(),
+            json!("Text/Event-Stream; charset=utf-8"),
+        )]);
+        record.response_headers = headers.clone();
+        record.enable_sse_timing(&headers);
+        let sample = b"data: hello\n\n";
+        let body = sample.repeat(MAX_SSE_FRAME_TIMINGS + 1);
+        assert!(record.observe_response_data(&body));
+        assert!(record.session.response_first_byte_ms.is_some());
+        assert_eq!(
+            record.session.response_frame_timings.len(),
+            MAX_SSE_FRAME_TIMINGS
+        );
+        assert_eq!(
+            record.session.response_frame_timings.last().unwrap().end,
+            MAX_SSE_FRAME_TIMINGS * sample.len()
+        );
+        assert!(record.session.response_frame_timings_truncated);
+
+        let mut encoded = capture();
+        encoded.response_headers = headers.clone();
+        let mut original = headers;
+        original.insert("content-encoding".into(), json!("gzip"));
+        encoded.enable_sse_timing(&original);
+        assert!(!encoded.observe_response_data(sample));
+        assert!(encoded.session.response_first_byte_ms.is_some());
+        assert!(encoded.session.response_frame_timings.is_empty());
+        assert!(!encoded.session.response_frame_timings_truncated);
+
+        let legacy = serde_json::to_value(Session::default()).unwrap();
+        assert!(legacy.get("responseFirstByteMs").is_none());
+        assert!(legacy.get("responseFrameTimings").is_none());
+        let legacy: Session = serde_json::from_value(legacy).unwrap();
+        assert!(
+            legacy.response_first_byte_ms.is_none() && legacy.response_frame_timings.is_empty()
+        );
+    }
 
     #[test]
     fn rule_sources_survive_reopen_and_stay_in_capture_details() {

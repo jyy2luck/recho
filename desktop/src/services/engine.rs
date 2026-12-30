@@ -95,6 +95,12 @@ pub(super) enum Command {
         #[serde(default)]
         input: Value,
     },
+    AiInspector {
+        request: u64,
+        action: String,
+        #[serde(default)]
+        input: Value,
+    },
     HistoryRetention {
         previous: u32,
         days: u32,
@@ -469,6 +475,12 @@ pub(super) enum Message {
         error: Option<String>,
     },
     CollectionRunner {
+        request: u64,
+        action: String,
+        result: Option<Value>,
+        error: Option<String>,
+    },
+    AiInspector {
         request: u64,
         action: String,
         result: Option<Value>,
@@ -1115,6 +1127,17 @@ async fn run(
                             runner_message(request, action, result)
                         }));
                     }
+                    Ok(())
+                }
+                Some(Command::AiInspector { request, action, input }) => {
+                    let engine = &engine;
+                    reports.push(Box::pin(async move {
+                        let (result, error) = match engine.ai_inspector(&action, input).await {
+                            Ok(result) => (Some(result), None),
+                            Err(error) => (None, Some(error)),
+                        };
+                        Message::AiInspector { request, action, result, error }
+                    }));
                     Ok(())
                 }
                 Some(Command::HistoryRetention { previous, days }) => {

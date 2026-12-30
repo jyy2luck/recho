@@ -438,6 +438,99 @@ pub(crate) fn semantic_diff(
     }))
 }
 
+pub(crate) fn ai_summary(history: &Mutex<History>, input: Value) -> Result<Value> {
+    let id = |key: &str| {
+        input[key]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .map(|id| id.to_string())
+            .ok_or_else(|| Error::bad(format!("{key} must be a UUID")))
+    };
+    let session = id("sessionId")?;
+    let stream = input.get("streamId").map(|_| id("streamId")).transpose()?;
+    let limit = input["limit"].as_u64().unwrap_or(10);
+    if !(1..=30).contains(&limit) {
+        return Err(Error::bad("limit must be 1–30"));
+    }
+    let offset = usize::try_from(input["offset"].as_u64().unwrap_or(0))
+        .map_err(|_| Error::bad("Invalid AI inspector offset"))?;
+    let mut report =
+        crate::ai_inspector::inspect(history, &json!({"sessionId":session,"publicOnly":true}))?;
+    let mut streams = report["streams"]
+        .as_array_mut()
+        .map(std::mem::take)
+        .unwrap_or_default();
+    if let Some(stream) = &stream {
+        streams.retain(|item| item["id"] == stream.as_str());
+    }
+    let count = streams.len();
+    let selected = streams
+        .into_iter()
+        .skip(offset)
+        .take(limit as usize)
+        .map(redacted_ai_stream)
+        .collect::<Vec<_>>();
+    let unassociated = report["unassociated"].as_array().map_or(0, Vec::len);
+    Ok(json!({
+        "sessionId":session,"streams":selected,"matchedCount":count,"unassociatedCount":unassociated,
+        "missingCount":report["missingCount"],"skippedCount":report["skippedCount"],
+        "hasMore":offset.saturating_add(limit as usize) < count,"historyFallback":false,
+    }))
+}
+
+pub fn redacted_ai_stream(stream: Value) -> Value {
+    let count = |key| stream[key].as_array().map_or(0, Vec::len);
+    let id = |value: &Value| {
+        value
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .map(|id| id.to_string())
+    };
+    let label = |value: &Value| {
+        value
+            .as_str()
+            .filter(|label| {
+                !label.is_empty()
+                    && label.len() <= 128
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"./_:@-".contains(&byte))
+            })
+            .map(str::to_owned)
+    };
+    let selected = stream["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(100)
+        .map(|event| {
+            json!({
+                "kind":label(&event["kind"]), "elapsedMs":event["elapsedMs"].as_u64(),
+                "recordId":id(&event["recordId"]), "eventIndex":event["eventIndex"].as_u64(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let record_ids = stream["recordIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(id)
+        .take(100)
+        .collect::<Vec<_>>();
+    let started_at = stream["startedAt"]
+        .as_str()
+        .filter(|time| chrono::DateTime::parse_from_rfc3339(time).is_ok());
+    json!({
+        "id":id(&stream["id"]), "provider":label(&stream["provider"]), "model":label(&stream["model"]),
+        "recordIds":record_ids, "startedAt":started_at, "durationMs":stream["durationMs"].as_u64(),
+        "complete":stream["complete"].as_bool(), "firstByteMs":stream["firstByteMs"].as_u64(),
+        "firstTextMs":stream["firstTextMs"].as_u64(), "firstTokenMs":stream["firstTokenMs"].as_u64(),
+        "usage":{"inputTokens":stream["usage"]["inputTokens"].as_u64(),"outputTokens":stream["usage"]["outputTokens"].as_u64()},
+        "events":selected,
+        "counts":{"messages":count("messages"),"tools":count("tools"),"events":count("events"),"warnings":count("warnings")},
+    })
+}
+
 pub(crate) async fn query(history: Arc<Mutex<History>>, args: Value, max: usize) -> Result<Value> {
     if args["cursorOnly"] == true {
         return Ok(json!({"sessionCursor":history.lock().unwrap().cursor()}));

@@ -16,6 +16,7 @@ pub use crate::rules::{
     template_rule_line,
 };
 pub use crate::settings::ToolKind;
+pub use crate::storage::capture_query::redacted_ai_stream as ai_stream_summary;
 
 pub use crate::storage::desktop_history::{
     CaptureBatch, HistoryDay, HistoryDeletePlan, HistoryDeletion, HistoryPage,
@@ -841,6 +842,30 @@ impl DesktopEngine {
         }
     }
 
+    pub async fn ai_inspector(
+        &self,
+        action: &str,
+        input: Value,
+    ) -> std::result::Result<Value, String> {
+        match action {
+            "sessions" => self.test_sessions("list", json!({})),
+            "evidence" => self.test_sessions(
+                "evidence",
+                json!({"id":input["sessionId"],"recordId":input["recordId"]}),
+            ),
+            "inspect" => {
+                let history = self.running.engine.history.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::ai_inspector::inspect(&history, &input)
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())?
+            }
+            _ => Err("Unknown AI inspector action".into()),
+        }
+    }
+
     pub fn rule_workspace_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.running.engine.rules.workspace_changes()
     }
@@ -1399,6 +1424,92 @@ impl DesktopEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_inspector_summary_retains_timings_without_payloads() {
+        let record = "12345678-0000-4000-8000-000000000042";
+        let summary = ai_stream_summary(json!({
+            "id":record,"provider":"openai","model":"model","firstByteMs":14,
+            "firstTextMs":21,"usage":{"inputTokens":7,"outputTokens":null,"raw":"private"},
+            "recordIds":[record,"private"],
+            "messages":[{"role":"user","text":"private"}],
+            "tools":[{"arguments":"private","result":"private"}],
+            "events":[{"kind":"text","text":"private","recordId":record,"elapsedMs":21}],
+        }));
+        assert!(!summary.to_string().contains("private"));
+        assert_eq!(summary["recordIds"], json!([record]));
+        assert_eq!(summary["firstTextMs"], 21);
+        assert_eq!(summary["usage"]["inputTokens"], 7);
+        assert!(summary["firstTokenMs"].is_null());
+        assert_eq!(summary["counts"]["tools"], 1);
+    }
+
+    #[tokio::test]
+    async fn ai_inspector_reads_observed_timings_from_a_proxied_stream() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start_loopback(directory.path().into())
+            .await
+            .unwrap();
+        let session = engine
+            .test_sessions("start", json!({"testCase":"AI fixture"}))
+            .unwrap();
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = origin.local_addr().unwrap();
+        let prompt = r#"{"model":"fixture-model","stream":true,"messages":[{"role":"user","content":"Check the fixture"}]}"#;
+        let fixture = tokio::spawn(async move {
+            let (mut stream, _) = origin.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request
+                .windows(prompt.len())
+                .any(|bytes| bytes == prompt.as_bytes())
+                && request.len() < 8192
+            {
+                assert_ne!(stream.read_buf(&mut request).await.unwrap(), 0);
+            }
+            stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            ).await.unwrap();
+            let first = b"data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"model\":\"fixture-model\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Hello\"}}]}\n\n";
+            let usage = b"data: {\"id\":\"chatcmpl-fixture\",\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n";
+            for chunk in [&first[..24], &first[24..], usage.as_slice()] {
+                stream
+                    .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                    .await
+                    .unwrap();
+                stream.write_all(chunk).await.unwrap();
+                stream.write_all(b"\r\n").await.unwrap();
+            }
+            stream.write_all(b"0\r\n\r\n").await.unwrap();
+        });
+        let mut client = TcpStream::connect(("127.0.0.1", engine.status().await.port))
+            .await
+            .unwrap();
+        client.write_all(format!(
+            "POST http://{address}/v1/chat/completions HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{prompt}",
+            prompt.len(),
+        ).as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        fixture.await.unwrap();
+        engine
+            .test_sessions("stop", json!({"id":session["id"]}))
+            .unwrap();
+        let report = engine
+            .ai_inspector("inspect", json!({"sessionId":session["id"]}))
+            .await
+            .unwrap();
+        let stream = &report["streams"][0];
+        assert_eq!(stream["model"], "fixture-model");
+        assert_eq!(stream["usage"]["inputTokens"], 7, "{stream}");
+        assert_eq!(stream["usage"]["outputTokens"], 2);
+        assert!(stream["firstTextMs"].as_u64().unwrap() >= stream["firstByteMs"].as_u64().unwrap());
+        assert!(stream["firstTokenMs"].is_null());
+        assert!(stream["complete"].as_bool().unwrap());
+        engine.stop().await;
+    }
 
     #[tokio::test]
     async fn collection_runner_keeps_cookies_within_the_dataset_row() {

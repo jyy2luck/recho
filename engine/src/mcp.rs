@@ -532,6 +532,17 @@ fn tools() -> Value {
             false,
         ),
         (
+            "inspect_ai_session",
+            "Summarize observed model stream timings, usage and linked tool events in one selected public test session. Optionally select a single stream using its capture UUID. Returns timing and capture evidence metadata with redacted messages and tool payloads. Unknown values remain unknown",
+            schema(
+                json!({"sessionId":string,"streamId":string,
+                    "limit":{"type":"integer","minimum":1,"maximum":30},"offset":{"type":"integer","minimum":0}}),
+                &["sessionId"],
+            ),
+            true,
+            false,
+        ),
+        (
             "history_delete",
             "Delete one saved request by ID",
             schema(json!({"id":string}), &["id"]),
@@ -1120,6 +1131,9 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             };
             api(directory, "POST", path, Some(args.clone())).await
         }
+        "inspect_ai_session" => {
+            api(directory, "POST", "/test-sessions/ai", Some(args.clone())).await
+        }
         "history_list" => {
             let offset = args["offset"].as_u64().unwrap_or(0);
             let limit = args["limit"].as_u64().unwrap_or(200);
@@ -1302,6 +1316,7 @@ impl Scope {
                 | "network_query"
                 | "compare_test_sessions"
                 | "compare_capture_fields"
+                | "inspect_ai_session"
         ) {
             return true;
         }
@@ -1919,7 +1934,8 @@ mod tests {
                 "test_session_records",
                 "network_query",
                 "compare_test_sessions",
-                "compare_capture_fields"
+                "compare_capture_fields",
+                "inspect_ai_session"
             ]
         );
         let call = async |name, args: Value| {
@@ -1935,6 +1951,13 @@ mod tests {
             assert_eq!(result["isError"], false, "{result}");
             serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap()
         };
+        let no_ai = read("inspect_ai_session", json!({"sessionId":empty["id"]})).await;
+        assert_eq!(no_ai["matchedCount"], 0);
+        assert_eq!(no_ai["historyFallback"], false);
+        assert_eq!(
+            call("inspect_ai_session", json!({"sessionId":private["id"]})).await["result"]["isError"],
+            true
+        );
         let list = read("test_sessions_list", json!({})).await;
         assert_eq!(list["matchedCount"], 2);
         assert!(

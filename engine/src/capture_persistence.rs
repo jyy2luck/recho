@@ -724,6 +724,10 @@ impl PendingCaptures {
             saved.script_logs.clear();
             saved.tests.clear();
             saved.variables = None;
+            if !saved.response_frame_timings.is_empty() {
+                saved.response_frame_timings.clear();
+                saved.response_frame_timings_truncated = true;
+            }
         }
         if previews_over_budget
             || (document.len() > MAX_SUMMARY_BYTES / MAX_RECORDS
