@@ -83,34 +83,35 @@ impl WebConfig {
                     .into_iter()
                     .flatten()
                     .find(|item| item["id"].as_str() == Some(id))
-                    .and_then(|item| item["token"].as_str())
-                    .filter(|token| !token.is_empty())
+                    .filter(|item| {
+                        item["token"]
+                            .as_str()
+                            .is_some_and(|token| !token.is_empty())
+                    })
                     .ok_or("访问令牌不存在")
             })
             .transpose()?;
+        let secret = selected_token.and_then(|item| item["token"].as_str());
         let token = match self.action {
-            Preview => selected_token.unwrap_or("<ACCESS_TOKEN>"),
-            _ => selected_token.ok_or("请选择访问令牌")?,
+            Preview => secret.unwrap_or("<ACCESS_TOKEN>"),
+            _ => secret.ok_or("请选择访问令牌")?,
+        };
+        let scope = if selected_token.is_some_and(|item| item["scope"] == "test-sessions") {
+            "test-sessions"
+        } else {
+            scope(self.all_tools)
         };
         let executable = std::env::current_exe().ok();
         let path = executable.as_deref().and_then(Path::to_str);
-        let config = Config::new(
-            self.client,
-            self.http,
-            host,
-            port,
-            scope(self.all_tools),
-            path,
-            token,
-        )
-        .ok_or("等待代理端口或 Stdio 辅助程序可用")?;
+        let config = Config::new(self.client, self.http, host, port, scope, path, token)
+            .ok_or("等待代理端口或 Stdio 辅助程序可用")?;
         match self.action {
             Preview => Ok(json!({
                 "instructions": self.client.config_instructions(self.http),
                 "command": config.command(),
                 "config": config.text(),
                 "address": if self.http {
-                    config.connection_url(selected_token)
+                    config.connection_url(secret)
                 } else {
                     path.unwrap_or_default().to_owned()
                 },

@@ -361,12 +361,16 @@ fn record_with_originals(
     );
     let id = recording.session.id.clone();
     let incognito = recording.session.incognito;
+    let auto_save = recording.session.auto_save;
+    let test_session_only = recording.session.test_session_only;
     let capture_group = recording.session.capture_group.clone();
     let capture_list_matches = std::mem::take(&mut recording.session.capture_list_matches);
     recording.session = original.clone();
     recording.session.capture_list_matches = capture_list_matches;
     recording.session.id = id.clone();
     recording.session.incognito = incognito;
+    recording.session.auto_save = auto_save;
+    recording.session.test_session_only = test_session_only;
     recording.session.capture_group = capture_group.clone();
     recording.request_headers = request_headers;
     recording.response_headers = response_headers;

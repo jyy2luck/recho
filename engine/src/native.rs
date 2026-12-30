@@ -736,6 +736,34 @@ impl DesktopEngine {
             .map_err(|error| error.to_string())
     }
 
+    pub fn test_sessions(
+        &self,
+        action: &str,
+        mut input: Value,
+    ) -> std::result::Result<Value, String> {
+        if action == "start" && input.is_object() {
+            input["rules"] = self.running.engine.rules.test_session_snapshot();
+        }
+        let mut history = self.running.engine.history.lock().unwrap();
+        if action == "evidence" {
+            let scoped = history
+                .test_sessions("records", &input)
+                .map_err(|error| error.to_string())?;
+            let id = input["recordId"]
+                .as_str()
+                .filter(|id| scoped["records"][0]["id"].as_str() == Some(*id))
+                .ok_or("Capture evidence is unavailable in this test session")?;
+            let session = history
+                .get(id)
+                .map_err(|error| error.to_string())?
+                .ok_or("Capture evidence is no longer available")?;
+            return Ok(json!(history.capture_row(&session)));
+        }
+        history
+            .test_sessions(action, &input)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn rule_workspace_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.running.engine.rules.workspace_changes()
     }
@@ -1294,6 +1322,74 @@ impl DesktopEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn test_session_opens_only_its_own_capture_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start_loopback(directory.path().into())
+            .await
+            .unwrap();
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = origin.local_addr().unwrap();
+        let fixture = tokio::spawn(async move {
+            let (mut stream, _) = origin.accept().await.unwrap();
+            let mut input = [0; 1024];
+            assert!(stream.read(&mut input).await.unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .await
+                .unwrap();
+        });
+
+        let session = engine
+            .test_sessions("start", json!({"testCase":"Home"}))
+            .unwrap();
+        assert!(session["rules"]["workspace"].is_object());
+        let mut client = TcpStream::connect(("127.0.0.1", engine.status().await.port))
+            .await
+            .unwrap();
+        client
+            .write_all(
+                format!("GET http://{address}/home HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), fixture)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut reply = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut reply))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(reply.ends_with(b"OK"));
+        let stopped = engine
+            .test_sessions("stop", json!({"id":session["id"]}))
+            .unwrap();
+        assert_eq!(stopped["recordCount"], 1);
+        let report = engine
+            .test_sessions("records", json!({"id":session["id"]}))
+            .unwrap();
+        let record = &report["records"][0];
+        let input = json!({"id":session["id"],"recordId":record["id"]});
+        assert_eq!(
+            engine.test_sessions("evidence", input).unwrap()["url"],
+            record["url"]
+        );
+        let other = engine.test_sessions("start", json!({})).unwrap();
+        assert!(
+            engine
+                .test_sessions(
+                    "evidence",
+                    json!({"id":other["id"],"recordId":record["id"]})
+                )
+                .is_err()
+        );
+        drop(client);
+        engine.stop().await;
+    }
 
     #[test]
     fn sse_events_preserve_data_lines_and_ids_without_dispatching_partial_events() {

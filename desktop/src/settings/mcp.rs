@@ -29,6 +29,7 @@ pub(super) struct Mcp {
     notice: String,
     name: Entity<InputState>,
     editing: Option<String>,
+    test_sessions_only: bool,
 }
 fn token_name(value: &str) -> Option<&str> {
     let name = value.trim();
@@ -66,6 +67,7 @@ impl Mcp {
             notice: String::new(),
             name: cx.new(|cx| InputState::new(window, cx).placeholder(tr("令牌名称"))),
             editing: None,
+            test_sessions_only: false,
         }
     }
     pub(super) fn open(&mut self, page: &str, client: &Client) {
@@ -89,6 +91,11 @@ impl Mcp {
     }
     fn tokens(&self) -> &[Value] {
         self.access["tokens"].as_array().map_or(&[], Vec::as_slice)
+    }
+    fn selected_token_is_read_only(&self) -> bool {
+        self.tokens().iter().any(|token| {
+            token["id"].as_str() == self.token.as_deref() && token["test_sessions_only"] == true
+        })
     }
     fn edit(&mut self, cmd: Value, kind: &'static str, client: &Client) {
         if self.busy() {
@@ -215,6 +222,7 @@ impl Settings {
     fn edit_token(&mut self, id: String, name: String, w: &mut Window, cx: &mut Context<Self>) {
         self.mcp.error.clear();
         self.mcp.editing = Some(id);
+        self.mcp.test_sessions_only = false;
         self.mcp.name.update(cx, |input, cx| {
             input.set_placeholder(tr("令牌名称"), w, cx);
             input.set_value(name, w, cx);
@@ -228,6 +236,24 @@ impl Settings {
         let mut body = stack();
         if m.editing.is_some() {
             return body
+                .when(m.editing.as_deref() == Some(""), |el| {
+                    el.child(row().child(tr("访问范围")).child(choice(
+                        "访问范围",
+                        if m.test_sessions_only {
+                            "test-sessions"
+                        } else {
+                            "all"
+                        },
+                        vec![
+                            ("all".into(), tr("全部工具").into()),
+                            ("test-sessions".into(), tr("测试会话（只读）").into()),
+                        ],
+                        196.,
+                        m.busy(),
+                        cx,
+                        |s, value, _, _| s.mcp.test_sessions_only = value == "test-sessions",
+                    )))
+                })
                 .child(
                     row()
                         .child(
@@ -260,7 +286,8 @@ impl Settings {
                                             "rename_access_token"
                                         };
                                         s.mcp.edit(
-                                            json!({"type":command,"id":s.mcp.editing,"name":name}),
+                                            json!({"type":command,"id":s.mcp.editing,"name":name,
+                                                "test_sessions_only":s.mcp.test_sessions_only}),
                                             command,
                                             &s.client,
                                         );
@@ -299,6 +326,9 @@ impl Settings {
                     .flex_1()
                     .gap(px(4.))
                     .child(name.clone())
+                    .when(item["test_sessions_only"] == true, |el| {
+                        el.child(div().text_color(c.muted).child(tr("测试会话（只读）")))
+                    })
                     .child(
                         div()
                             .font_family(CODE)
@@ -569,21 +599,27 @@ impl Settings {
             .child(
                 row()
                     .child(tr("工具范围"))
-                    .child(choice(
-                        "工具范围",
-                        if m.all { "all" } else { "minimal" },
-                        vec![
-                            ("minimal".into(), tr("minimal · 常用工具").into()),
-                            ("all".into(), tr("all · 全部工具").into()),
-                        ],
-                        196.,
-                        m.busy(),
-                        cx,
-                        |s, v, _, _| {
-                            s.mcp.all = v == "all";
-                            s.mcp.request("preview", &s.client);
+                    .when_else(
+                        m.selected_token_is_read_only(),
+                        |el| el.child(tr("测试会话（只读）")),
+                        |el| {
+                            el.child(choice(
+                                "工具范围",
+                                if m.all { "all" } else { "minimal" },
+                                vec![
+                                    ("minimal".into(), tr("minimal · 常用工具").into()),
+                                    ("all".into(), tr("all · 全部工具").into()),
+                                ],
+                                196.,
+                                m.busy(),
+                                cx,
+                                |s, v, _, _| {
+                                    s.mcp.all = v == "all";
+                                    s.mcp.request("preview", &s.client);
+                                },
+                            ))
                         },
-                    ))
+                    )
                     .child(tr("连接地址"))
                     .child(choice(
                         "连接地址",

@@ -14,6 +14,7 @@ mod library;
 mod parity;
 mod rules;
 mod settings;
+mod test_sessions;
 #[cfg(any(feature = "parity", test))]
 mod traffic;
 
@@ -354,6 +355,7 @@ const MENUS: &[(&str, &[(&str, &str)])] = &[
         "调试",
         &[
             ("capture", "启动调试"),
+            ("test_sessions", "测试会话"),
             ("clear", "清空捕获"),
             ("storage", "抓包与存储"),
             ("highlights", "自动高亮"),
@@ -426,6 +428,7 @@ enum Page {
     Document(u64),
     Settings,
     Library,
+    TestSessions,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -437,6 +440,7 @@ impl Page {
             Self::Rules | Self::Document(_) => "规则",
             Self::Settings => "设置",
             Self::Library => "书签与对比池",
+            Self::TestSessions => "测试会话",
         })
     }
 }
@@ -543,6 +547,7 @@ struct Workbench {
     network: Entity<rules::Rules>,
     settings: Entity<settings::Settings>,
     library: Entity<library::Library>,
+    test_sessions: Entity<test_sessions::TestSessions>,
     tabs: Tabs,
     middle: Option<Page>,
     status: Value,
@@ -595,6 +600,8 @@ impl Workbench {
         })
         .detach();
         let library = cx.new(|cx| library::Library::new(client.clone(), window, cx));
+        let test_sessions =
+            cx.new(|cx| test_sessions::TestSessions::new(client.clone(), window, cx));
         cx.subscribe_in(&library, window, |this, _, nav: &Navigate, w, cx| {
             this.open(nav.0, nav.1.clone(), w, cx)
         })
@@ -637,7 +644,10 @@ impl Workbench {
                     .update_in(cx, |this, w, cx| match msg {
                         recho_desktop::UiEvent::Json(value) => this.receive(&value, w, cx),
                         recho_desktop::UiEvent::Detail(data) => {
-                            if let Some(target) = [&this.live, &this.history]
+                            if this.test_sessions.read(cx).expects_detail(data.request, cx) {
+                                this.test_sessions
+                                    .update(cx, |v, cx| v.apply_detail(data, cx));
+                            } else if let Some(target) = [&this.live, &this.history]
                                 .into_iter()
                                 .chain(this.days.values())
                                 .find(|v| v.read(cx).expects_detail(data.request))
@@ -705,6 +715,7 @@ impl Workbench {
             network,
             settings,
             library,
+            test_sessions,
             tabs,
             middle: None,
             status: Value::Null,
@@ -786,6 +797,16 @@ impl Workbench {
                 return;
             }
             "close_failed" | "error" | "notice" => {
+                if kind == "error"
+                    && msg["request"].as_u64().is_some_and(|request| {
+                        self.test_sessions.read(cx).expects_detail(request, cx)
+                    })
+                {
+                    self.test_sessions.update(cx, |v, cx| {
+                        v.detail_error(msg["message"].as_str().unwrap_or_default(), cx);
+                    });
+                    return;
+                }
                 if kind == "close_failed" {
                     self.closing = false;
                     self.reset.set(false);
@@ -793,7 +814,14 @@ impl Workbench {
                 self.notice = msg["message"].as_str().unwrap_or_default().to_owned();
                 self.error = kind != "notice";
             }
-            "status" => self.status = msg.clone(),
+            "status" => {
+                self.status = msg.clone();
+                self.test_sessions.update(cx, |v, cx| v.status(msg, cx));
+            }
+            "test_sessions" => {
+                self.test_sessions.update(cx, |v, cx| v.receive(msg, w, cx));
+                return;
+            }
             "clipboard" => {
                 if let Some(text) = msg["text"].as_str() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
@@ -1067,6 +1095,10 @@ impl Workbench {
                 });
                 Page::Library
             }
+            "test_sessions" => {
+                self.test_sessions.update(cx, |v, cx| v.refresh(cx));
+                Page::TestSessions
+            }
             "collection_overview" => Page::Collections,
             "clipboard" | "protobuf" => {
                 self.api.update(cx, |v, cx| v.open(action, payload, w, cx));
@@ -1097,7 +1129,7 @@ impl Workbench {
                 .update(cx, |v, cx| v.open("collections", Value::Null, w, cx));
             self.active = "collections";
             self.hidden = false;
-        } else if action == "library"
+        } else if matches!(action, "library" | "test_sessions")
             || self.active == "live"
                 && matches!(
                     action,
@@ -1505,6 +1537,7 @@ impl Workbench {
                     Page::Live => "\u{e1b8}",
                     Page::Settings => "\u{e8b8}",
                     Page::History | Page::Day(_) => "\u{e889}",
+                    Page::TestSessions => "\u{e85d}",
                     _ => "\u{e24d}",
                 });
             let label = format!(
@@ -1615,6 +1648,7 @@ impl Workbench {
             Page::Rules => self.rules.clone().into_any_element(),
             Page::Settings => self.settings.clone().into_any_element(),
             Page::Library => self.library.clone().into_any_element(),
+            Page::TestSessions => self.test_sessions.clone().into_any_element(),
         };
         let split_catalog = self.active == "collections"
             && self.tabs.selected.contains(&Some(Page::Live))
@@ -1638,7 +1672,11 @@ impl Workbench {
                 || self.active != "live"
                     && !matches!(
                         active,
-                        Page::Settings | Page::Library | Page::Api | Page::Request(_)
+                        Page::Settings
+                            | Page::Library
+                            | Page::TestSessions
+                            | Page::Api
+                            | Page::Request(_)
                     )) {
             let panel = &self.panels[panel_key];
             let scroll = &panel.scroll;
@@ -1776,6 +1814,7 @@ impl Workbench {
                     .when(!selected, |el| el.hover(move |s| s.bg(c.tab_hover)))
                     .focus_visible(move |s| s.border_2().border_color(c.focus))
                     .when(p == Page::Live, |e| e.w(px(144.)).child(glyph("\u{e1b8}")))
+                    .when(p == Page::TestSessions, |e| e.child(glyph("\u{e85d}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
                         e.child(glyph(n.2))
                     })

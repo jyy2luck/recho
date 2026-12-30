@@ -5,6 +5,7 @@ mod local_data;
 pub(crate) mod native;
 mod records;
 mod rule_workspace;
+mod test_sessions;
 mod toolbox_crypto;
 mod toolbox_media;
 mod update;

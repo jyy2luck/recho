@@ -24,6 +24,8 @@ mod capture_persistence;
 pub(crate) mod capture_query;
 #[path = "desktop_history.rs"]
 pub(crate) mod desktop_history;
+#[path = "test_sessions.rs"]
+mod test_sessions;
 pub(crate) use capture_persistence::MAX_RECORDS as MAX_PENDING_CAPTURE_RECORDS;
 use capture_persistence::PendingCaptures;
 
@@ -304,6 +306,8 @@ pub struct Session {
     pub incognito: bool,
     #[serde(skip)]
     pub(crate) auto_save: bool,
+    #[serde(skip)]
+    pub(crate) test_session_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_body_complete: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -374,6 +378,7 @@ pub struct History {
     volatile_body_bytes: usize,
     desktop_updates: Option<desktop_history::CaptureUpdates>,
     pending_captures: Option<PendingCaptures>,
+    test_sessions: test_sessions::TestSessions,
     report_server: crate::settings::ReportServer,
     report_since: String,
     reports: VecDeque<String>,
@@ -401,6 +406,7 @@ impl History {
              CREATE INDEX IF NOT EXISTS sessions_started_at ON sessions(started_at DESC);",
         )?;
         Self::initialize_history_ids(&db)?;
+        test_sessions::initialize(&db)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS capture_bodies (
                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -453,6 +459,7 @@ impl History {
             volatile_body_bytes: 0,
             desktop_updates: None,
             pending_captures: None,
+            test_sessions: Default::default(),
             report_server: Default::default(),
             report_since: String::new(),
             reports: VecDeque::new(),
@@ -767,6 +774,7 @@ impl History {
         for session in sessions {
             if session.incognito
                 || session.pending
+                || session.test_session_only
                 || session.source != "proxy"
                 || session.method == "CONNECT"
                 || session.started_at <= self.report_since
@@ -1265,11 +1273,22 @@ impl Recording {
         suppressed: bool,
         application: Option<crate::application::Application>,
     ) -> Self {
-        let (incognito, auto_save, capture_group, full_limit, desktop, capture_list_filters) = {
-            let history = history.lock().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let (
+            incognito,
+            auto_save,
+            test_session_only,
+            capture_group,
+            full_limit,
+            desktop,
+            capture_list_filters,
+        ) = {
+            let mut history = history.lock().unwrap();
+            let scoped = !suppressed && history.add_test_session_record(&id);
             (
                 history.incognito,
-                !history.incognito && history.auto_save_captures,
+                !history.incognito && (history.auto_save_captures || scoped),
+                scoped && !history.auto_save_captures,
                 history.capture_group.clone(),
                 history.full_limit,
                 history.pending_captures.is_some(),
@@ -1289,7 +1308,7 @@ impl Recording {
             None
         };
         let session = Session {
-            id: Uuid::new_v4().to_string(),
+            id,
             source: source.into(),
             method: method.into(),
             url: url.into(),
@@ -1340,6 +1359,7 @@ impl Recording {
             protocol: String::new(),
             incognito,
             auto_save,
+            test_session_only,
             capture_group,
             request_body_complete: None,
             response_body_complete: None,

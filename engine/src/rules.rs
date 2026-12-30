@@ -1528,6 +1528,11 @@ impl Rules {
         (saved.workspace_reply(), saved.values_reply())
     }
 
+    pub(crate) fn test_session_snapshot(&self) -> Value {
+        let saved = self.saved.lock().unwrap();
+        json!({"workspace": saved.workspace_reply(), "legacy": saved.rules_reply()})
+    }
+
     pub(crate) fn workspace_changes(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
     }

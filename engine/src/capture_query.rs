@@ -68,6 +68,153 @@ fn detail(history: &Mutex<History>, id: &str, args: &Value, max: usize) -> Resul
     Ok(record)
 }
 
+const TEST_SESSION_FIELDS: &[&str] = &["id", "startedAt", "stoppedAt", "recordCount"];
+const TEST_SESSION_RECORD_FIELDS: &[&str] = &[
+    "id",
+    "host",
+    "path",
+    "method",
+    "status",
+    "durationMs",
+    "startedAt",
+    "requestFinishedAt",
+    "responseStartedAt",
+    "responseFinishedAt",
+    "requestBytes",
+    "responseBytes",
+    "pending",
+    "protocol",
+    "requestBodyComplete",
+    "responseBodyComplete",
+    "historyDate",
+    "historyId",
+    "liveId",
+];
+
+fn test_session_metadata(value: &mut Value, fields: &[&str]) {
+    if let Some(object) = value.as_object_mut() {
+        object.retain(|key, _| fields.contains(&key.as_str()));
+    }
+}
+
+pub(crate) fn test_sessions_query(
+    history: &Mutex<History>,
+    args: &Value,
+    list: bool,
+    max: usize,
+) -> Result<Value> {
+    let limit = args["limit"].as_u64().unwrap_or(200);
+    let offset = args["offset"].as_u64().unwrap_or(0);
+    if !(1..=200).contains(&limit) {
+        return Err(Error::bad("limit must be 1–200"));
+    }
+    let offset = usize::try_from(offset).map_err(|_| Error::bad("Invalid test session offset"))?;
+    let paginate = |items: &mut Vec<Value>, fields| {
+        let count = items.len();
+        let items: Vec<_> = std::mem::take(items)
+            .into_iter()
+            .skip(offset)
+            .take(limit as usize)
+            .map(|mut value| {
+                test_session_metadata(&mut value, fields);
+                value
+            })
+            .collect();
+        (items, count, offset.saturating_add(limit as usize) < count)
+    };
+    if list {
+        let mut value = history
+            .lock()
+            .unwrap()
+            .test_sessions("list", &json!({"publicOnly":true}))?;
+        let (sessions, count, has_more) =
+            paginate(value.as_array_mut().unwrap(), TEST_SESSION_FIELDS);
+        return Ok(json!({"sessions":sessions,"matchedCount":count,"hasMore":has_more}));
+    }
+
+    let uuid = |value: &Value| {
+        value
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .map(|id| id.to_string())
+            .ok_or_else(|| Error::bad("Expected a test session or capture record UUID"))
+    };
+    let id = uuid(&args["captureSessionId"])?;
+    let record_id = args.get("recordId").map(uuid).transpose()?;
+    let pointer = args["jsonPointer"].as_str();
+    if let Some(pointer) = pointer {
+        if record_id.is_none() || offset != 0 {
+            return Err(Error::bad(
+                "A JSON Pointer requires a record UUID without pagination",
+            ));
+        }
+        if !pointer.starts_with('/')
+            || pointer
+                .split('~')
+                .skip(1)
+                .any(|part| !part.starts_with(['0', '1']))
+        {
+            return Err(Error::bad("Expected a nonempty RFC 6901 JSON Pointer"));
+        }
+    } else if args.get("body").is_some() {
+        return Err(Error::bad("body requires a JSON Pointer"));
+    }
+    let mut input = json!({"id":id,"publicOnly":true});
+    if let Some(record_id) = &record_id {
+        input["recordId"] = json!(record_id);
+    }
+    let phase = args["body"].as_str().unwrap_or("response");
+    let (mut result, body) = {
+        let mut history = history.lock().unwrap();
+        let result = history.test_sessions("records", &input)?;
+        let body = if let (Some(_), Some(record_id)) = (pointer, &record_id) {
+            result["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|record| record["id"] == *record_id)
+                .then(|| history.body(record_id, phase))
+        } else {
+            None
+        };
+        (result, body)
+    };
+    test_session_metadata(&mut result["session"], TEST_SESSION_FIELDS);
+    let (records, count, has_more) = paginate(
+        result["records"].as_array_mut().unwrap(),
+        TEST_SESSION_RECORD_FIELDS,
+    );
+    let mut result = json!({
+        "session":result["session"].take(), "records":records, "missingCount":result["missingCount"],
+        "source":"test-session", "captureSessionId":id, "matchedCount":count, "hasMore":has_more,
+        "historyFallback":false,
+    });
+    if let (Some(pointer), Some(body)) = (pointer, body) {
+        let mut value = (|| {
+            let (bytes, headers) = body?;
+            let decoded = wire::decoded(&bytes, &headers, max)?;
+            let mut document: Value = serde_json::from_slice(&decoded)?;
+            document
+                .pointer_mut(pointer)
+                .map(Value::take)
+                .ok_or_else(|| Error::bad("JSON pointer not found"))
+        })();
+        if value
+            .as_ref()
+            .is_ok_and(|value| value.to_string().len() > 64 * 1024)
+        {
+            value = Err(Error::bad(
+                "JSON value exceeds 64 KiB; choose a narrower path",
+            ));
+        }
+        match value {
+            Ok(value) => result["jsonValue"] = value,
+            Err(error) => result["jsonValueError"] = json!(error.to_string()),
+        }
+    }
+    Ok(result)
+}
+
 pub(crate) async fn query(history: Arc<Mutex<History>>, args: Value, max: usize) -> Result<Value> {
     if args["cursorOnly"] == true {
         return Ok(json!({"sessionCursor":history.lock().unwrap().cursor()}));

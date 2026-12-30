@@ -25,6 +25,8 @@ pub struct AccessToken {
     pub id: String,
     pub name: String,
     pub token: String,
+    #[serde(default, skip_serializing_if = "Scope::is_all")]
+    pub scope: Scope,
     #[serde(
         default,
         rename = "lastUsedAt",
@@ -80,6 +82,7 @@ impl AccessTokens {
                 id: uuid::Uuid::new_v4().to_string(),
                 name: "默认令牌".into(),
                 token: token.into(),
+                scope: Scope::All,
                 last_used_at: None,
             });
             store.save(&store.items)?;
@@ -119,16 +122,14 @@ impl AccessTokens {
         )
     }
 
-    pub fn authorized_token(&self, supplied: &[u8]) -> Option<&str> {
+    pub fn authorized_token(&self, supplied: &[u8]) -> Option<&AccessToken> {
         use subtle::{ConditionallySelectable, ConstantTimeEq};
         let mut matched = 0;
         for (index, item) in self.items.iter().enumerate() {
             let equal = supplied.ct_eq(format!("Bearer {}", item.token).as_bytes());
             matched = u32::conditional_select(&matched, &(index as u32 + 1), equal);
         }
-        self.items
-            .get((matched as usize).wrapping_sub(1))
-            .map(|item| item.id.as_str())
+        self.items.get((matched as usize).wrapping_sub(1))
     }
 
     pub fn record_access(&mut self, id: &str) -> Result<()> {
@@ -154,7 +155,11 @@ impl AccessTokens {
         let fields = input
             .as_object()
             .ok_or_else(|| Error::bad("MCP token object required"))?;
-        let allowed: &[&str] = if method == "DELETE" { &[] } else { &["name"] };
+        let allowed: &[&str] = match method {
+            "POST" => &["name", "scope"],
+            "DELETE" => &[],
+            _ => &["name"],
+        };
         if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
             return Err(Error::bad("Unexpected MCP token field"));
         }
@@ -168,6 +173,14 @@ impl AccessTokens {
                     id: uuid::Uuid::new_v4().to_string(),
                     name: token_name(&input)?,
                     token: uuid::Uuid::new_v4().simple().to_string(),
+                    scope: match input.get("scope") {
+                        None => Scope::All,
+                        Some(Value::String(scope)) if scope == "all" => Scope::All,
+                        Some(Value::String(scope)) if scope == "test-sessions" => {
+                            Scope::TestSessions
+                        }
+                        _ => return Err(Error::bad("Invalid MCP token scope")),
+                    },
                     last_used_at: None,
                 });
             }
@@ -447,6 +460,28 @@ fn tools() -> Value {
             schema(
                 json!({"date":{"type":"string","format":"date","description":"Local date shown in the History sidebar (YYYY-MM-DD)"},"id":{"type":"integer","minimum":1,"description":"Numeric ID shown for that date"}}),
                 &["date", "id"],
+            ),
+            true,
+            false,
+        ),
+        (
+            "test_sessions_list",
+            "List public test sessions by capture session UUID and time window. Optional limit and offset paginate the results. Returns session metadata only",
+            schema(
+                json!({"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}}),
+                &[],
+            ),
+            true,
+            false,
+        ),
+        (
+            "test_session_records",
+            "Read captures belonging to one public test session. Use the captureSessionId from test_sessions_list, and optionally a record UUID from this session. A missing member returns zero results without searching other sessions. A nonempty JSON Pointer retrieves a single value for an explicitly selected record; body defaults to response",
+            schema(
+                json!({"captureSessionId":string,"recordId":string,"jsonPointer":string,
+                    "body":{"type":"string","enum":["request","response"]},
+                    "limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}}),
+                &["captureSessionId"],
             ),
             true,
             false,
@@ -1022,6 +1057,14 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             .await
         }
         "capture_live_clear" => api(directory, "DELETE", "/sessions", None).await,
+        "test_sessions_list" | "test_session_records" => {
+            let path = if name == "test_sessions_list" {
+                "/test-sessions/list"
+            } else {
+                "/test-sessions/records"
+            };
+            api(directory, "POST", path, Some(args.clone())).await
+        }
         "history_list" => {
             let offset = args["offset"].as_u64().unwrap_or(0);
             let limit = args["limit"].as_u64().unwrap_or(200);
@@ -1166,9 +1209,12 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Scope {
     Minimal,
+    TestSessions,
+    #[default]
     All,
 }
 
@@ -1176,11 +1222,30 @@ impl Scope {
     pub fn parse(value: &str) -> Result<Self> {
         match value {
             "minimal" => Ok(Self::Minimal),
+            "test-sessions" => Ok(Self::TestSessions),
             "all" => Ok(Self::All),
-            _ => Err(Error::bad("MCP scope must be minimal or all")),
+            _ => Err(Error::bad(
+                "MCP scope must be minimal, test-sessions or all",
+            )),
+        }
+    }
+    fn is_all(&self) -> bool {
+        *self == Self::All
+    }
+    pub fn restrict(self, requested: Self) -> Self {
+        match (self, requested) {
+            (Self::TestSessions, _) | (_, Self::TestSessions) => Self::TestSessions,
+            (Self::Minimal, _) | (_, Self::Minimal) => Self::Minimal,
+            _ => Self::All,
         }
     }
     fn contains(self, name: &str) -> bool {
+        if matches!(name, "test_sessions_list" | "test_session_records") {
+            return true;
+        }
+        if self == Self::TestSessions {
+            return false;
+        }
         self == Self::All
             || scoped_settings_tool(name).is_some_and(|(_, read)| read)
             || matches!(
@@ -1242,7 +1307,12 @@ pub async fn dispatch(message: Value, scope: Scope, directory: &Path) -> Option<
             } else {
                 HTTP_PROTOCOLS.last().unwrap()
             };
-            json!({"protocolVersion":protocol,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":crate::identity::SLUG,"version":env!("CARGO_PKG_VERSION")},"instructions":"Debug the connected Recho instance. Keep the target application running. API requests can change remote services. Use only user-authorized destinations. When the user does not specify a scope, use capture_live_get_by_id for a numeric ID or session UUID and capture_search for text. These tools search live captures first and fall back to saved history only on a miss. For explicit live queries, set liveOnly=true for ID lookups or use capture_live_filter for text. For explicit history queries, use history_get_by_id with the date and numeric ID shown on the History page or use history_list for text."})
+            let instructions = if scope == Scope::TestSessions {
+                "Read public test sessions using test_sessions_list and test_session_records. Use the capture session UUID and its record UUIDs for evidence. A failed match never falls back to unrelated captures."
+            } else {
+                "Debug the connected Recho instance. Keep the target application running. API requests can change remote services. Use only user-authorized destinations. Use test_session_records for a specified test session, without history fallback. When the user does not specify a scope, use capture_live_get_by_id for a numeric ID or session UUID and capture_search for text. These tools search live captures first and fall back to saved history only on a miss. For explicit live queries, set liveOnly=true for ID lookups or use capture_live_filter for text. For explicit history queries, use history_get_by_id with the date and numeric ID shown on the History page or use history_list for text."
+            };
+            json!({"protocolVersion":protocol,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":crate::identity::SLUG,"version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
         }
         "ping" => json!({}),
         "tools/list" => {
@@ -1255,7 +1325,7 @@ pub async fn dispatch(message: Value, scope: Scope, directory: &Path) -> Option<
             if !scope.contains(name) {
                 return Some(failure(
                     -32602,
-                    "Tool is unavailable in minimal scope; use --scope all",
+                    "Tool is unavailable in the effective MCP scope",
                 ));
             }
             let arguments = message["params"]
@@ -1292,7 +1362,7 @@ pub async fn run() -> Result<()> {
     while let Some(option) = arguments.next() {
         if option == "--help" {
             eprintln!(
-                "Usage: mcp-server [--host HOST] [--port PORT] [--scope minimal|all]\nSet RECHO_TOKEN to the target application's MCP access token. Defaults: 127.0.0.1, local proxy port or 9988, minimal."
+                "Usage: mcp-server [--host HOST] [--port PORT] [--scope minimal|test-sessions|all]\nSet RECHO_TOKEN to the target application's MCP access token. Defaults: 127.0.0.1, local proxy port or 9988, minimal."
             );
             return Ok(());
         }
@@ -1475,7 +1545,9 @@ mod tests {
         assert_eq!(store.items.len(), 1);
         assert_eq!(store.items[0].name, "Codex");
         assert_eq!(
-            store.authorized_token(format!("Bearer {}", item.token).as_bytes()),
+            store
+                .authorized_token(format!("Bearer {}", item.token).as_bytes())
+                .map(|token| token.id.as_str()),
             Some(item.id.as_str())
         );
         fs::remove_dir(&store.path).unwrap();
@@ -1691,6 +1763,143 @@ mod tests {
             assert_eq!(error.status, status, "{query}: {error}");
         }
         running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn test_session_token_limits_tools_records_and_body_extraction() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let engine = crate::native::DesktopEngine::start_loopback(directory.path().into())
+            .await
+            .unwrap();
+        let access = engine
+            .request(
+                "POST",
+                "/mcp-access",
+                json!({"name":"Session test","scope":"test-sessions"}),
+            )
+            .await
+            .unwrap();
+        let token = access["tokens"][0]["token"].as_str().unwrap();
+        assert_eq!(
+            AccessTokens::load(directory.path()).unwrap().items[0].scope,
+            Scope::TestSessions
+        );
+        let session = engine
+            .test_sessions(
+                "start",
+                json!({"project":"private project text","notes":"private notes"}),
+            )
+            .unwrap();
+        let session_id = &session["id"];
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!(
+            "http://{}/fixture?secret=query",
+            origin.local_addr().unwrap()
+        );
+        let fixture = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            socket.read(&mut [0; 4096]).await.unwrap();
+            let body = br#"{"code":0,"private":"fixture"}"#;
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(body).await.unwrap();
+        });
+        let capture = engine
+            .request("POST", "/request", json!({"method":"GET","url":target}))
+            .await
+            .unwrap();
+        fixture.await.unwrap();
+        engine
+            .test_sessions("stop", json!({"id":session_id}))
+            .unwrap();
+        let empty = engine.test_sessions("start", json!({})).unwrap();
+        engine
+            .test_sessions("stop", json!({"id":empty["id"]}))
+            .unwrap();
+        engine
+            .request("PATCH", "/settings", json!({"incognito":true}))
+            .await
+            .unwrap();
+        let private = engine.test_sessions("start", json!({})).unwrap();
+
+        let endpoint = url::Url::parse(&format!(
+            "http://127.0.0.1:{}/mcp?scope=all",
+            engine.status().await.port
+        ))
+        .unwrap();
+        let rpc = async |method, params: Value| {
+            request_json(
+                &endpoint,
+                token,
+                "POST",
+                Some(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        let tools = rpc("tools/list", json!({})).await;
+        let names: Vec<_> = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["test_sessions_list", "test_session_records"]);
+        let call = async |name, args: Value| {
+            rpc("tools/call", json!({"name":name,"arguments":args})).await
+        };
+        assert_eq!(
+            call("capture_search", json!({"query":""})).await["error"]["code"],
+            -32602
+        );
+        let read = async |name, args: Value| {
+            let response = call(name, args).await;
+            let result = &response["result"];
+            assert_eq!(result["isError"], false, "{result}");
+            serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let list = read("test_sessions_list", json!({})).await;
+        assert_eq!(list["matchedCount"], 2);
+        assert!(
+            list["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|session| session.get("notes").is_none() && session.get("project").is_none())
+        );
+        let exact = read(
+            "test_session_records",
+            json!({"captureSessionId":session_id,"recordId":capture["id"],"jsonPointer":"/code"}),
+        )
+        .await;
+        assert_eq!(exact["matchedCount"], 1);
+        assert_eq!(exact["jsonValue"], 0);
+        assert_eq!(exact["records"][0]["path"], "/fixture");
+        assert!(!exact.to_string().contains("secret=query"));
+        for args in [
+            json!({"captureSessionId":empty["id"]}),
+            json!({"captureSessionId":empty["id"],"recordId":capture["id"],"jsonPointer":"/code"}),
+        ] {
+            let miss = read("test_session_records", args).await;
+            assert_eq!(miss["matchedCount"], 0);
+            assert_eq!(miss["historyFallback"], false);
+            assert!(miss.get("jsonValue").is_none());
+        }
+        assert_eq!(
+            call(
+                "test_session_records",
+                json!({"captureSessionId":private["id"]})
+            )
+            .await["result"]["isError"],
+            true
+        );
+        engine.stop().await;
     }
 
     #[tokio::test]

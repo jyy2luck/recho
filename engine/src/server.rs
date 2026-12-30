@@ -1683,12 +1683,12 @@ impl Engine {
                 query_bearer = format!("Bearer {token}");
                 query_bearer.as_bytes()
             };
-            let token_id = self
+            let (token_id, token_scope) = self
                 .mcp_tokens
                 .lock()
                 .unwrap()
                 .authorized_token(supplied)
-                .map(str::to_owned)
+                .map(|token| (token.id.clone(), token.scope))
                 .ok_or_else(|| Error::new(401, "Unauthorized MCP token"))?;
             let mut scope = crate::mcp::Scope::All;
             let mut scope_seen = false;
@@ -1758,7 +1758,9 @@ impl Engine {
                 message["params"]["protocolVersion"] =
                     json!(crate::mcp::HTTP_PROTOCOLS.last().unwrap());
             }
-            match crate::mcp::dispatch(message, scope, &self.config.directory).await {
+            match crate::mcp::dispatch(message, token_scope.restrict(scope), &self.config.directory)
+                .await
+            {
                 Some(value) => {
                     let status = if value["error"]["code"] == -32600 {
                         400
@@ -1973,6 +1975,13 @@ impl Engine {
                 ("POST", "/captures/query") => {
                     let input = self.read_json(&mut request).await?;
                     let result = crate::storage::capture_query::query(self.history.clone(), input, self.config.request).await?;
+                    Ok(json_reply(200, result))
+                }
+                ("POST", endpoint @ ("/test-sessions/list" | "/test-sessions/records")) => {
+                    let input = self.read_json(&mut request).await?;
+                    let result = crate::storage::capture_query::test_sessions_query(
+                        &self.history, &input, endpoint.ends_with("/list"), self.config.request,
+                    )?;
                     Ok(json_reply(200, result))
                 }
                 ("GET", "/captures" | "/captures/by-id") => {
@@ -4261,7 +4270,8 @@ impl Running {
 
     async fn prepare_close(&self) -> Result<()> {
         self.quiesce().await;
-        self.engine.flush_captures(true).await
+        self.engine.flush_captures(true).await?;
+        self.engine.history.lock().unwrap().finish_test_sessions()
     }
 
     pub async fn stop(self) {

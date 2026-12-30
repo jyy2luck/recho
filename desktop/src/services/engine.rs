@@ -1,7 +1,7 @@
 use super::{
     catalog, library,
     records::{self, LibrarySave},
-    rule_workspace,
+    rule_workspace, test_sessions,
 };
 use crate::body::{Content, response};
 use crate::platform::{ProxyOwner, ProxyPreferences};
@@ -71,6 +71,12 @@ pub(super) enum Command {
         #[serde(default)]
         quick: WireQuick,
     },
+    TestSessions {
+        request: u64,
+        action: String,
+        #[serde(default)]
+        input: Value,
+    },
     HistoryRetention {
         previous: u32,
         days: u32,
@@ -131,6 +137,8 @@ pub(super) enum Command {
     AccessTokens,
     CreateAccessToken {
         name: String,
+        #[serde(default)]
+        test_sessions_only: bool,
     },
     RenameAccessToken {
         id: String,
@@ -258,10 +266,18 @@ impl From<WireQuick> for QuickFilters {
     }
 }
 
-enum HarAction {
+enum FileAction {
     Import(Option<tempfile::TempDir>),
     Export(Vec<String>),
-    Library { request: u64, export: bool },
+    Library {
+        request: u64,
+        export: bool,
+    },
+    TestSession {
+        request: u64,
+        action: String,
+        operation: test_sessions::File,
+    },
 }
 
 #[derive(Deserialize)]
@@ -381,6 +397,7 @@ pub(super) struct CatalogItem {
 pub(super) struct AccessTokenSummary {
     id: String,
     name: String,
+    test_sessions_only: bool,
     last_used_at: Option<String>,
     masked: String,
 }
@@ -408,6 +425,12 @@ pub(super) enum Message {
         rows: Vec<Row>,
         days: Vec<HistoryDay>,
         has_more: bool,
+        error: Option<String>,
+    },
+    TestSessions {
+        request: u64,
+        action: String,
+        result: Option<Value>,
         error: Option<String>,
     },
     HistoryDeletePlan {
@@ -719,7 +742,7 @@ async fn run(
     let mut previous_status = None;
     let mut feed = CaptureFeed::new(&engine);
     let mut previous_error = None;
-    let mut file_picker = JoinSet::<(HarAction, Result<Option<PathBuf>, String>)>::new();
+    let mut file_picker = JoinSet::<(FileAction, Result<Option<PathBuf>, String>)>::new();
     let mut body_save: Option<response::SaveHandle> = None;
     let mut history_delete: Option<(String, HistoryDeletePlan)> = None;
     let mut temporary = json!({"requests":[]});
@@ -816,7 +839,7 @@ async fn run(
             }
             selected = file_picker.join_next(), if !file_picker.is_empty() => {
                 match selected {
-                    Some(Ok((HarAction::Library { request, export }, selected))) => {
+                    Some(Ok((FileAction::Library { request, export }, selected))) => {
                         let result = match selected {
                             Ok(Some(path)) => library::file(&engine, &path, export).await.map(|()| Some(json!({"written": true}))),
                             Ok(None) => Ok(None),
@@ -829,14 +852,23 @@ async fn run(
                         publish(Message::Library { request, data, error });
                         Ok(())
                     }
+                    Some(Ok((FileAction::TestSession { request, action, operation }, selected))) => {
+                        let result = match selected {
+                            Ok(Some(path)) => operation.finish(&engine, path).await,
+                            Ok(None) => Ok(json!({"saved":false})),
+                            Err(error) => Err(error),
+                        };
+                        publish(test_sessions_message(request, action, result));
+                        Ok(())
+                    }
                     Some(Ok((action, Ok(Some(path))))) => match action {
-                        HarAction::Import(_converted) => records::import_har(&engine, &path).map(|(name, group, count)| {
+                        FileAction::Import(_converted) => records::import_har(&engine, &path).map(|(name, group, count)| {
                             publish(Message::HarImported { name, group, count });
                         }),
-                        HarAction::Export(ids) => records::export_har(&engine, &path, &ids).map(|count| {
+                        FileAction::Export(ids) => records::export_har(&engine, &path, &ids).map(|count| {
                             publish(Message::Notice { message: format!("已导出 {count} 条 HAR 记录") });
                         }),
-                        HarAction::Library { .. } => unreachable!(),
+                        FileAction::Library { .. } | FileAction::TestSession { .. } => unreachable!(),
                     },
                     Some(Ok((_, Ok(None)))) | None => Ok(()),
                     Some(Ok((_, Err(error)))) => Err(error),
@@ -953,6 +985,28 @@ async fn run(
                     );
                     publish(history_page(request, page));
                     continue;
+                }
+                Some(Command::TestSessions { request, action, input }) => {
+                    if matches!(action.as_str(), "attach" | "export" | "save_attachment") {
+                        let operation = if file_picker.is_empty() && composer_save.is_none() && body_save.is_none() {
+                            test_sessions::File::pick(&engine, &action, input)
+                        } else {
+                            Err("Close the open file dialog first".into())
+                        };
+                        match operation {
+                            Ok((operation, picker)) => {
+                                file_picker.spawn(async move {
+                                    let selected = picker.await.map_err(|error| error.to_string()).and_then(|result| result);
+                                    (FileAction::TestSession { request, action, operation }, selected)
+                                });
+                            }
+                            Err(error) => publish(test_sessions_message(request, action, Err(error))),
+                        }
+                    } else {
+                        let result = engine.test_sessions(&action, input);
+                        publish(test_sessions_message(request, action, result));
+                    }
+                    Ok(())
                 }
                 Some(Command::HistoryRetention { previous, days }) => {
                     previous_status = None;
@@ -1081,8 +1135,9 @@ async fn run(
                     publish(access_token_message(engine.request("GET", MCP_ACCESS, Value::Null).await));
                     continue;
                 }
-                Some(Command::CreateAccessToken { name }) => {
-                    publish(access_token_message(engine.request("POST", MCP_ACCESS, json!({ "name": name })).await));
+                Some(Command::CreateAccessToken { name, test_sessions_only }) => {
+                    let scope = if test_sessions_only { "test-sessions" } else { "all" };
+                    publish(access_token_message(engine.request("POST", MCP_ACCESS, json!({ "name": name, "scope": scope })).await));
                     Ok(())
                 }
                 Some(Command::RenameAccessToken { id, name }) => {
@@ -1133,9 +1188,9 @@ async fn run(
                             Err(error) => Err(error),
                         };
                         match selection {
-                            Ok(Some((path, converted))) => (HarAction::Import(converted), Ok(Some(path))),
-                            Ok(None) => (HarAction::Import(None), Ok(None)),
-                            Err(error) => (HarAction::Import(None), Err(error)),
+                            Ok(Some((path, converted))) => (FileAction::Import(converted), Ok(Some(path))),
+                            Ok(None) => (FileAction::Import(None), Ok(None)),
+                            Err(error) => (FileAction::Import(None), Err(error)),
                         }
                     });
                     Ok(())
@@ -1144,7 +1199,7 @@ async fn run(
                     if !(1..=MAX_HAR_ENTRIES).contains(&ids.len()) {
                         Err(format!("请选择 1 至 {MAX_HAR_ENTRIES} 条记录"))
                     } else {
-                        file_picker.spawn(async move { (HarAction::Export(ids), records::choose_har(true).await) });
+                        file_picker.spawn(async move { (FileAction::Export(ids), records::choose_har(true).await) });
                         Ok(())
                     }
                 }
@@ -1168,7 +1223,7 @@ async fn run(
                         let picker = crate::files::pick("json", export);
                         file_picker.spawn(async move {
                             let selected = picker.await.map_err(|error| error.to_string()).and_then(|result| result);
-                            (HarAction::Library { request, export }, selected)
+                            (FileAction::Library { request, export }, selected)
                         });
                     } else {
                         publish(Message::Library { request, data: None, error: Some("请先关闭文件选择窗口".into()) });
@@ -1605,6 +1660,19 @@ fn history_page(request: u64, page: Result<recho_core::native::HistoryPage, Stri
     }
 }
 
+fn test_sessions_message(request: u64, action: String, result: Result<Value, String>) -> Message {
+    let (result, error) = match result {
+        Ok(result) => (Some(result), None),
+        Err(error) => (None, Some(error)),
+    };
+    Message::TestSessions {
+        request,
+        action,
+        result,
+        error,
+    }
+}
+
 async fn catalog_page(engine: &DesktopEngine, kind: CatalogKind, offset: usize) -> Message {
     let path = match kind {
         CatalogKind::Collections | CatalogKind::Environments => "/workspace/archive",
@@ -1766,6 +1834,7 @@ fn access_token_message(result: Result<Value, String>) -> Message {
             AccessTokenSummary {
                 id: catalog_text(&item["id"]),
                 name: catalog_text(&item["name"]),
+                test_sessions_only: item["scope"] == "test-sessions",
                 last_used_at: item["lastUsedAt"].as_str().map(str::to_owned),
                 masked: format!("••••••••{end}"),
             }
