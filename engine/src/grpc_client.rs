@@ -255,7 +255,7 @@ async fn compile_in_background(input: &mut Value) -> Result<DescriptorPool> {
         .map_err(fail)?
 }
 
-pub(crate) fn compile(input: &Value) -> Result<DescriptorPool> {
+fn compile(input: &Value) -> Result<DescriptorPool> {
     let sources = input["sources"]
         .as_array()
         .ok_or("请选择或导入 Proto 规范文件")?;

@@ -605,18 +605,55 @@ fn descriptor_pool(schema: &Value) -> Result<DescriptorPool> {
         .filter(|sources| (1..=32).contains(&sources.len()))
         .ok_or_else(conflict)?;
     let mut total = 0;
+    let mut files = BTreeMap::new();
     for source in sources {
         let name = source["name"]
             .as_str()
-            .filter(|name| name.len() <= 512)
-            .ok_or_else(conflict)?;
+            .filter(|name| name.len() <= 512 && name.ends_with(".proto"))
+            .ok_or_else(conflict)?
+            .replace('\\', "/");
         let code = source["source"].as_str().ok_or_else(conflict)?;
         total += name.len() + code.len();
         if total > DESCRIPTOR_LIMIT {
             return Err(Error::bad("Protobuf sources exceed 1 MiB"));
         }
+        if files.insert(name, code.to_owned()).is_some() {
+            return Err(Error::bad("Duplicate Protobuf source name"));
+        }
     }
-    crate::grpc_client::compile(schema).map_err(Error::bad)
+    let roots = match schema["root"].as_str().filter(|root| !root.is_empty()) {
+        Some(root) => {
+            let root = root.replace('\\', "/");
+            if !files.contains_key(&root) {
+                return Err(Error::bad(
+                    "Protobuf root must be among the supplied sources",
+                ));
+            }
+            vec![root]
+        }
+        None => files.keys().cloned().collect(),
+    };
+    let mut resolver = protox::file::ChainFileResolver::new();
+    resolver.add(SchemaFiles(files));
+    resolver.add(protox::file::GoogleFileResolver::new());
+    let mut compiler = protox::Compiler::with_file_resolver(resolver);
+    compiler
+        .include_imports(true)
+        .open_files(roots)
+        .map_err(Error::bad)?;
+    DescriptorPool::from_file_descriptor_set(compiler.file_descriptor_set()).map_err(Error::bad)
+}
+
+struct SchemaFiles(BTreeMap<String, String>);
+
+impl protox::file::FileResolver for SchemaFiles {
+    fn open_file(&self, name: &str) -> std::result::Result<protox::file::File, protox::Error> {
+        let source = self
+            .0
+            .get(name)
+            .ok_or_else(|| protox::Error::file_not_found(name))?;
+        protox::file::File::from_source(name, source)
+    }
 }
 
 fn message_descriptor(
@@ -889,5 +926,35 @@ mod tests {
                 .is_none()
         );
         assert!(report.partial);
+    }
+
+    #[test]
+    fn semantic_protobuf_sources_resolve_submitted_and_builtin_imports() {
+        let mut schema = json!({"root":"api.proto","sources":[
+            {"name":"api.proto","source":r#"
+                syntax = "proto3";
+                package fixture;
+                import "schema/item.proto";
+                import "google/protobuf/timestamp.proto";
+                message Result { Item item = 1; google.protobuf.Timestamp time = 2; }
+            "#},
+            {"name":"schema/item.proto","source":r#"
+                syntax = "proto3";
+                package fixture;
+                message Item { string name = 1; }
+            "#},
+        ]});
+        let pool = descriptor_pool(&schema).unwrap();
+        assert!(pool.get_message_by_name("fixture.Item").is_some());
+        assert!(pool.get_message_by_name("fixture.Result").is_some());
+        assert!(
+            pool.get_message_by_name("google.protobuf.Timestamp")
+                .is_some()
+        );
+
+        schema["sources"].as_array_mut().unwrap().pop();
+        let error = descriptor_pool(&schema).unwrap_err();
+        assert_eq!(error.status, 400);
+        assert!(error.to_string().contains("schema/item.proto"));
     }
 }
