@@ -26,6 +26,8 @@ pub(crate) mod capture_query;
 pub(crate) mod desktop_history;
 #[path = "network_query.rs"]
 pub(crate) mod network_query;
+#[path = "semantic_diff.rs"]
+pub(crate) mod semantic_diff;
 #[path = "test_sessions.rs"]
 mod test_sessions;
 pub(crate) use capture_persistence::MAX_RECORDS as MAX_PENDING_CAPTURE_RECORDS;

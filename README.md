@@ -36,6 +36,8 @@ The MCP tool `rule_workspace_create` saves a rule and its referenced scripts tog
 
 Use `network_query` to turn a question about a test session into an editable expression such as `duration > 1s AND method = POST`. Set `validateOnly` to `true` to check the expression without reading captures. A **Test sessions (read-only)** access token can run these queries within an explicitly selected non-incognito session.
 
+Use `compare_test_sessions` to compare two test sessions and `compare_capture_fields` to inspect a scoped request or response pair by field path.
+
 ## Advanced filters
 
 A checkout fails intermittently. Open **Filters** and combine conditions to catch both HTTP errors and failures reported inside a successful response.

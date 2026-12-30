@@ -788,6 +788,35 @@ impl DesktopEngine {
         }
     }
 
+    pub async fn semantic_diff(
+        &self,
+        action: &str,
+        input: Value,
+    ) -> std::result::Result<Value, String> {
+        match action {
+            "sessions" => self.test_sessions("list", json!({})),
+            "evidence" => self.test_sessions(
+                "evidence",
+                json!({"id":input["sessionId"],"recordId":input["recordId"]}),
+            ),
+            "compare" | "detail" => {
+                let detail = action == "detail";
+                let history = self.running.engine.history.clone();
+                tokio::task::spawn_blocking(move || {
+                    if detail {
+                        crate::semantic_detail::detail(&history, &input)
+                    } else {
+                        crate::storage::semantic_diff::compare(&history, &input)
+                    }
+                    .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())?
+            }
+            _ => Err("Unknown traffic comparison action".into()),
+        }
+    }
+
     pub fn rule_workspace_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.running.engine.rules.workspace_changes()
     }

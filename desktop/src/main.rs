@@ -14,6 +14,7 @@ mod network_query;
 #[cfg(feature = "parity")]
 mod parity;
 mod rules;
+mod semantic_diff;
 mod settings;
 mod test_sessions;
 #[cfg(any(feature = "parity", test))]
@@ -358,6 +359,7 @@ const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("capture", "启动调试"),
             ("test_sessions", "测试会话"),
             ("network_query", "网络流量查询"),
+            ("semantic_diff", "结构化流量对比"),
             ("clear", "清空捕获"),
             ("storage", "抓包与存储"),
             ("highlights", "自动高亮"),
@@ -432,6 +434,7 @@ enum Page {
     Library,
     TestSessions,
     NetworkQuery,
+    SemanticDiff,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -445,6 +448,7 @@ impl Page {
             Self::Library => "书签与对比池",
             Self::TestSessions => "测试会话",
             Self::NetworkQuery => "网络流量查询",
+            Self::SemanticDiff => "结构化流量对比",
         })
     }
 }
@@ -553,6 +557,7 @@ struct Workbench {
     library: Entity<library::Library>,
     test_sessions: Entity<test_sessions::TestSessions>,
     network_query: Entity<network_query::NetworkQuery>,
+    semantic_diff: Entity<semantic_diff::SemanticDiff>,
     tabs: Tabs,
     middle: Option<Page>,
     status: Value,
@@ -609,6 +614,8 @@ impl Workbench {
             cx.new(|cx| test_sessions::TestSessions::new(client.clone(), window, cx));
         let network_query =
             cx.new(|cx| network_query::NetworkQuery::new(client.clone(), window, cx));
+        let semantic_diff =
+            cx.new(|cx| semantic_diff::SemanticDiff::new(client.clone(), window, cx));
         cx.subscribe_in(&library, window, |this, _, nav: &Navigate, w, cx| {
             this.open(nav.0, nav.1.clone(), w, cx)
         })
@@ -638,6 +645,9 @@ impl Workbench {
             cx.subscribe_in(&network_query, window, |this, _, nav: &Navigate, w, cx| {
                 this.open(nav.0, nav.1.clone(), w, cx)
             }),
+            cx.subscribe_in(&semantic_diff, window, |this, _, nav: &Navigate, w, cx| {
+                this.open(nav.0, nav.1.clone(), w, cx)
+            }),
         ] {
             sub.detach()
         }
@@ -657,6 +667,9 @@ impl Workbench {
                     .update_in(cx, |this, w, cx| match msg {
                         recho_desktop::UiEvent::Json(value) if value["type"] == "network_query" => {
                             this.network_query.update(cx, |v, cx| v.receive(value, cx));
+                        }
+                        recho_desktop::UiEvent::Json(value) if value["type"] == "semantic_diff" => {
+                            this.semantic_diff.update(cx, |v, cx| v.receive(value, cx));
                         }
                         recho_desktop::UiEvent::Json(value) => this.receive(&value, w, cx),
                         recho_desktop::UiEvent::Detail(data) => {
@@ -733,6 +746,7 @@ impl Workbench {
             library,
             test_sessions,
             network_query,
+            semantic_diff,
             tabs,
             middle: None,
             status: Value::Null,
@@ -1121,7 +1135,12 @@ impl Workbench {
                     .update(cx, |v, cx| v.open(payload.as_str(), cx));
                 Page::NetworkQuery
             }
-            "network_query_evidence" => {
+            "semantic_diff" => {
+                self.semantic_diff
+                    .update(cx, |v, cx| v.open(payload.as_str(), cx));
+                Page::SemanticDiff
+            }
+            "network_query_evidence" | "semantic_diff_evidence" => {
                 if let Ok(row) = serde_json::from_value(payload) {
                     self.test_sessions
                         .update(cx, |v, cx| v.show_evidence(row, w, cx));
@@ -1158,12 +1177,14 @@ impl Workbench {
                 .update(cx, |v, cx| v.open("collections", Value::Null, w, cx));
             self.active = "collections";
             self.hidden = false;
-        } else if matches!(action, "library" | "test_sessions" | "network_query")
-            || self.active == "live"
-                && matches!(
-                    action,
-                    "edit_request" | "replay" | "settings" | "storage" | "connection" | "about"
-                )
+        } else if matches!(
+            action,
+            "library" | "test_sessions" | "network_query" | "semantic_diff"
+        ) || self.active == "live"
+            && matches!(
+                action,
+                "edit_request" | "replay" | "settings" | "storage" | "connection" | "about"
+            )
         {
             self.hidden = true;
         }
@@ -1568,6 +1589,7 @@ impl Workbench {
                     Page::History | Page::Day(_) => "\u{e889}",
                     Page::TestSessions => "\u{e85d}",
                     Page::NetworkQuery => "\u{e8b6}",
+                    Page::SemanticDiff => "\u{e3b9}",
                     _ => "\u{e24d}",
                 });
             let label = format!(
@@ -1680,6 +1702,7 @@ impl Workbench {
             Page::Library => self.library.clone().into_any_element(),
             Page::TestSessions => self.test_sessions.clone().into_any_element(),
             Page::NetworkQuery => self.network_query.clone().into_any_element(),
+            Page::SemanticDiff => self.semantic_diff.clone().into_any_element(),
         };
         let split_catalog = self.active == "collections"
             && self.tabs.selected.contains(&Some(Page::Live))
@@ -1707,6 +1730,7 @@ impl Workbench {
                             | Page::Library
                             | Page::TestSessions
                             | Page::NetworkQuery
+                            | Page::SemanticDiff
                             | Page::Api
                             | Page::Request(_)
                     )) {
@@ -1848,6 +1872,7 @@ impl Workbench {
                     .when(p == Page::Live, |e| e.w(px(144.)).child(glyph("\u{e1b8}")))
                     .when(p == Page::TestSessions, |e| e.child(glyph("\u{e85d}")))
                     .when(p == Page::NetworkQuery, |e| e.child(glyph("\u{e8b6}")))
+                    .when(p == Page::SemanticDiff, |e| e.child(glyph("\u{e3b9}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
                         e.child(glyph(n.2))
                     })

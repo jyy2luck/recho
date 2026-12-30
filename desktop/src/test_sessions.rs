@@ -489,6 +489,9 @@ impl TestSessions {
                     .child(btn("查询流量").disabled(busy).on_click(cx.listener(|s, _, _, cx| {
                         cx.emit(Navigate("network_query", json!(s.selected)));
                     })))
+                    .child(btn("对比会话").disabled(busy).on_click(cx.listener(|s, _, _, cx| {
+                        cx.emit(Navigate("semantic_diff", json!(s.selected)));
+                    })))
                     .child(btn("导出脱敏报告").disabled(busy || active).on_click(cx.listener(|_, _, w, cx| {
                         let view = cx.weak_entity();
                         confirm(
@@ -569,7 +572,7 @@ impl TestSessions {
     }
 }
 
-fn virtual_rows(state: &ListState, rows: impl IntoElement) -> Div {
+pub(super) fn virtual_rows(state: &ListState, rows: impl IntoElement) -> Div {
     div()
         .relative()
         .flex_1()
@@ -668,7 +671,7 @@ impl Render for TestSessions {
     }
 }
 
-fn open_json(label: &'static str, value: &Value, w: &mut Window, cx: &mut App) {
+pub(super) fn open_json(label: &'static str, value: &Value, w: &mut Window, cx: &mut App) {
     let value = serde_json::to_string_pretty(value).unwrap_or_default();
     let editor = cx.new(|cx| {
         EditorState::new(w, cx)

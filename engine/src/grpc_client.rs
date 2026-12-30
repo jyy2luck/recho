@@ -255,7 +255,7 @@ async fn compile_in_background(input: &mut Value) -> Result<DescriptorPool> {
         .map_err(fail)?
 }
 
-fn compile(input: &Value) -> Result<DescriptorPool> {
+pub(crate) fn compile(input: &Value) -> Result<DescriptorPool> {
     let sources = input["sources"]
         .as_array()
         .ok_or("请选择或导入 Proto 规范文件")?;
@@ -305,7 +305,7 @@ fn compile(input: &Value) -> Result<DescriptorPool> {
     let descriptors = protox::compile(files, [root]).map_err(|e| format!("Proto 编译失败：{e}"))?;
     DescriptorPool::from_file_descriptor_set(descriptors).map_err(fail)
 }
-fn find_method(pool: &DescriptorPool, name: &str) -> Result<MethodDescriptor> {
+pub(crate) fn find_method(pool: &DescriptorPool, name: &str) -> Result<MethodDescriptor> {
     let name = name.trim_start_matches('/');
     pool.services()
         .flat_map(|s| s.methods().collect::<Vec<_>>())

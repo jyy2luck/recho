@@ -115,7 +115,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
 
-fn session_label(session: &Value) -> String {
+pub(super) fn session_label(session: &Value) -> String {
     ["project", "version", "testCase", "startedAt"]
         .map(|key| {
             let value = text(session, key);

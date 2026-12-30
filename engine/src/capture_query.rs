@@ -290,6 +290,154 @@ pub(crate) fn network_query(history: &Mutex<History>, mut input: Value) -> Resul
     Ok(response)
 }
 
+pub(crate) fn semantic_diff(
+    history: &Mutex<History>,
+    mut input: Value,
+    detail: bool,
+) -> Result<Value> {
+    let limit = input["limit"].as_u64().unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(Error::bad("limit must be 1–100"));
+    }
+    let offset = usize::try_from(input["offset"].as_u64().unwrap_or(0))
+        .map_err(|_| Error::bad("Invalid comparison offset"))?;
+    if !input.is_object() {
+        return Err(Error::bad("Comparison arguments must be an object"));
+    }
+    input["publicOnly"] = json!(true);
+    let page = |items: &mut Value| {
+        let items = items.as_array_mut().map(std::mem::take).unwrap_or_default();
+        let count = items.len();
+        let page = items
+            .into_iter()
+            .skip(offset)
+            .take(limit as usize)
+            .collect::<Vec<_>>();
+        (count, page)
+    };
+    if detail {
+        if input["phase"].is_null() {
+            input["phase"] = json!("response");
+        }
+        let mut report = crate::semantic_detail::detail(history, &input)?;
+        let (change_count, mut changes) = page(&mut report["changes"]);
+        let (header_count, mut headers) = page(&mut report["headerChanges"]);
+        for change in &mut changes {
+            for (value, presence, truncated, kind) in [
+                ("left", "leftPresent", "leftValueTruncated", "leftType"),
+                ("right", "rightPresent", "rightValueTruncated", "rightType"),
+            ] {
+                if change[truncated] == true {
+                    change[kind] = json!("unknown");
+                    continue;
+                }
+                let name = match change.get(value).filter(|_| change[presence] != false) {
+                    None => "missing",
+                    Some(Value::Null) => "null",
+                    Some(Value::Bool(_)) => "boolean",
+                    Some(Value::Number(_)) => "number",
+                    Some(Value::String(_)) => "string",
+                    Some(Value::Array(_)) => "array",
+                    Some(Value::Object(_)) => "object",
+                };
+                change[kind] = json!(name);
+            }
+            test_session_metadata(
+                change,
+                &[
+                    "path",
+                    "leftPresent",
+                    "rightPresent",
+                    "kind",
+                    "leftType",
+                    "rightType",
+                ],
+            );
+        }
+        for header in &mut headers {
+            test_session_metadata(
+                header,
+                &["path", "name", "leftPresent", "rightPresent", "kind"],
+            );
+        }
+        let mut binary = report["binary"].take();
+        test_session_metadata(
+            &mut binary,
+            &[
+                "leftLength",
+                "rightLength",
+                "differentBytes",
+                "firstOffsets",
+            ],
+        );
+        return Ok(json!({
+            "leftSessionId":input["leftSessionId"], "rightSessionId":input["rightSessionId"],
+            "leftRecordId":input["leftRecordId"], "rightRecordId":input["rightRecordId"],
+            "phase":input["phase"], "format":report["format"], "partial":report["partial"],
+            "leftBodyComplete":report["leftBodyComplete"], "rightBodyComplete":report["rightBodyComplete"],
+            "ignoredPaths":report["ignoredPaths"], "binary":binary,
+            "changes":changes,"changeCount":change_count, "headerChanges":headers,"headerChangeCount":header_count,
+            "hasMore":offset.saturating_add(limit as usize) < change_count.max(header_count),
+        }));
+    }
+
+    let mut report = super::semantic_diff::compare(history, &input)?;
+    let (count, mut groups) = page(&mut report["groups"]);
+    for group in &mut groups {
+        test_session_metadata(
+            group,
+            &[
+                "id",
+                "host",
+                "leftHost",
+                "rightHost",
+                "method",
+                "path",
+                "leftCount",
+                "rightCount",
+                "leftStatuses",
+                "rightStatuses",
+                "leftAvgMs",
+                "rightAvgMs",
+                "deltaMs",
+                "leftCompletedCount",
+                "rightCompletedCount",
+                "leftUnpairedCount",
+                "rightUnpairedCount",
+                "pairingSkipped",
+                "kinds",
+                "leftRecords",
+                "rightRecords",
+                "pairs",
+                "ambiguous",
+            ],
+        );
+        for (key, fields) in [
+            ("leftRecords", TEST_SESSION_RECORD_FIELDS),
+            ("rightRecords", TEST_SESSION_RECORD_FIELDS),
+            ("pairs", &["leftId", "rightId"][..]),
+        ] {
+            if let Some(items) = group[key].as_array_mut() {
+                let truncated = items.len() > 50;
+                items.truncate(50);
+                for item in items {
+                    test_session_metadata(item, fields);
+                }
+                if truncated {
+                    group[format!("{key}Truncated")] = json!(true);
+                }
+            }
+        }
+    }
+    test_session_metadata(&mut report["left"], TEST_SESSION_FIELDS);
+    test_session_metadata(&mut report["right"], TEST_SESSION_FIELDS);
+    Ok(json!({
+        "left":report["left"],"right":report["right"],"groups":groups,"groupCount":count,
+        "leftMissingCount":report["leftMissingCount"],"rightMissingCount":report["rightMissingCount"],
+        "hasMore":offset.saturating_add(limit as usize) < count, "historyFallback":false,
+    }))
+}
+
 pub(crate) async fn query(history: Arc<Mutex<History>>, args: Value, max: usize) -> Result<Value> {
     if args["cursorOnly"] == true {
         return Ok(json!({"sessionCursor":history.lock().unwrap().cursor()}));

@@ -36,6 +36,8 @@ MCP 工具 `rule_workspace_create` 可以一次保存规则和它引用的脚本
 
 用 `network_query` 把针对测试会话的问题转成可编辑的表达式，例如 `duration > 1s AND method = POST`。将 `validateOnly` 设为 `true` 可以在读取抓包前先校验表达式。「测试会话（只读）」令牌可以在指定的常规测试会话内运行查询。
 
+用 `compare_test_sessions` 对比两次测试会话，用 `compare_capture_fields` 按字段路径查看两条已定位的请求或响应。
+
 ## 抓包列表高级筛选
 
 同一个结账接口，有时返回 `409`，有时 HTTP 状态码是 `200`，错误却写在响应体里。打开「条件筛选」，用两层条件把两种失败都找出来。

@@ -501,6 +501,37 @@ fn tools() -> Value {
             false,
         ),
         (
+            "compare_test_sessions",
+            "Compare two public test sessions by host, method and path. Shows additions, missing captures, counts, HTTP status and observed timing changes with capture IDs. Use pairBy as an optional JSON Pointer for repeated requests and pairSide to select the request or response. Ambiguous requests are left unpaired. Explain timing changes as observations and check cache, network, and retries before concluding a regression",
+            schema(
+                json!({"leftSessionId":string,"rightSessionId":string,"pairBy":string,
+                    "pairSide":{"type":"string","enum":["request","response"]},
+                    "hostMappings":{"type":"array","items":{"type":"object","properties":{"leftHost":string,"rightHost":string},"required":["leftHost","rightHost"],"additionalProperties":false}},
+                    "limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
+                &["leftSessionId", "rightSessionId"],
+            ),
+            true,
+            false,
+        ),
+        (
+            "compare_capture_fields",
+            "Compare fields and header names of two explicitly scoped capture records. Read the presence and paths of changes plus partial status. Exact values can be inspected individually with test_session_records using a JSON Pointer",
+            schema(
+                json!({"leftSessionId":string,"rightSessionId":string,"leftRecordId":string,"rightRecordId":string,
+                    "phase":{"type":"string","enum":["request","response"]},
+                    "ignorePaths":{"type":"array","items":string},"arrayKeys":{"type":"object","additionalProperties":string},
+                    "limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
+                &[
+                    "leftSessionId",
+                    "rightSessionId",
+                    "leftRecordId",
+                    "rightRecordId",
+                ],
+            ),
+            true,
+            false,
+        ),
+        (
             "history_delete",
             "Delete one saved request by ID",
             schema(json!({"id":string}), &["id"]),
@@ -1081,6 +1112,14 @@ async fn call_tool(directory: &Path, name: &str, args: &Value) -> Result<Value> 
             api(directory, "POST", path, Some(args.clone())).await
         }
         "network_query" => api(directory, "POST", "/network-query", Some(args.clone())).await,
+        "compare_test_sessions" | "compare_capture_fields" => {
+            let path = if name == "compare_test_sessions" {
+                "/test-sessions/compare"
+            } else {
+                "/test-sessions/diff"
+            };
+            api(directory, "POST", path, Some(args.clone())).await
+        }
         "history_list" => {
             let offset = args["offset"].as_u64().unwrap_or(0);
             let limit = args["limit"].as_u64().unwrap_or(200);
@@ -1258,7 +1297,11 @@ impl Scope {
     fn contains(self, name: &str) -> bool {
         if matches!(
             name,
-            "test_sessions_list" | "test_session_records" | "network_query"
+            "test_sessions_list"
+                | "test_session_records"
+                | "network_query"
+                | "compare_test_sessions"
+                | "compare_capture_fields"
         ) {
             return true;
         }
@@ -1327,7 +1370,7 @@ pub async fn dispatch(message: Value, scope: Scope, directory: &Path) -> Option<
                 HTTP_PROTOCOLS.last().unwrap()
             };
             let instructions = if scope == Scope::TestSessions {
-                "Read public test sessions using test_sessions_list and test_session_records. Use network_query to translate questions into a visible, editable query expression; ask for a test session UUID before running it. Use the capture session UUID and its record UUIDs for evidence. A failed match never falls back to unrelated captures."
+                "Read public test sessions using test_sessions_list and test_session_records. Use network_query to translate questions into a visible, editable query expression; ask for a test session UUID before running it. Use compare_test_sessions for two specified sessions and compare_capture_fields for an identified capture pair. Cite session and record UUIDs as evidence. A failed match never falls back to unrelated captures."
             } else {
                 "Debug the connected Recho instance. Keep the target application running. API requests can change remote services. Use only user-authorized destinations. Use test_session_records or network_query for a specified test session, without history fallback. Show the editable expression and time window for network_query. For unscoped capture lookups, use capture_live_get_by_id for a numeric ID or session UUID and capture_search for text. These tools search live captures first and fall back to saved history only on a miss. For explicit live queries, set liveOnly=true for ID lookups or use capture_live_filter for text. For explicit history queries, use history_get_by_id with the date and numeric ID shown on the History page or use history_list for text."
             };
@@ -1874,7 +1917,9 @@ mod tests {
             [
                 "test_sessions_list",
                 "test_session_records",
-                "network_query"
+                "network_query",
+                "compare_test_sessions",
+                "compare_capture_fields"
             ]
         );
         let call = async |name, args: Value| {
@@ -1960,6 +2005,32 @@ mod tests {
         .await;
         assert_eq!(miss["matchedCount"], 0);
         assert_eq!(miss["historyFallback"], false);
+        let comparison = read(
+            "compare_test_sessions",
+            json!({"leftSessionId":session_id,"rightSessionId":empty["id"]}),
+        )
+        .await;
+        assert_eq!(comparison["groupCount"], 1);
+        assert!(
+            comparison["groups"][0]["kinds"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("missing"))
+        );
+        assert_eq!(
+            comparison["groups"][0]["leftRecords"][0]["id"],
+            capture["id"]
+        );
+        assert!(!comparison.to_string().contains("secret=query"));
+        assert_eq!(
+            call(
+                "compare_capture_fields",
+                json!({"leftSessionId":session_id,"rightSessionId":empty["id"],
+                    "leftRecordId":capture["id"],"rightRecordId":capture["id"],"phase":"response"})
+            )
+            .await["result"]["isError"],
+            true
+        );
         assert_eq!(
             call(
                 "network_query",

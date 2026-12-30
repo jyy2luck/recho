@@ -1992,6 +1992,15 @@ impl Engine {
                     }).await.map_err(Error::bad)??;
                     Ok(json_reply(200, result))
                 }
+                ("POST", endpoint @ ("/test-sessions/compare" | "/test-sessions/diff")) => {
+                    let input = self.read_json(&mut request).await?;
+                    let history = self.history.clone();
+                    let detail = endpoint.ends_with("/diff");
+                    let result = tokio::task::spawn_blocking(move || {
+                        crate::storage::capture_query::semantic_diff(&history, input, detail)
+                    }).await.map_err(Error::bad)??;
+                    Ok(json_reply(200, result))
+                }
                 ("GET", "/captures" | "/captures/by-id") => {
                     let query: BTreeMap<_, _> =
                         url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).collect();

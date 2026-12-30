@@ -14,6 +14,7 @@ mod python;
 mod raw_client;
 mod rules;
 mod script_console;
+mod semantic_detail;
 mod server;
 mod settings;
 mod storage;

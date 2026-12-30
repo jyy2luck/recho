@@ -7,7 +7,7 @@ use crate::body::{Content, response};
 use crate::platform::{ProxyOwner, ProxyPreferences};
 use futures_util::{
     StreamExt as _,
-    future::{AbortHandle, Abortable},
+    future::{AbortHandle, Abortable, LocalBoxFuture},
     stream::FuturesUnordered,
 };
 use recho_core::native::{
@@ -78,6 +78,12 @@ pub(super) enum Command {
         input: Value,
     },
     NetworkQuery {
+        request: u64,
+        action: String,
+        #[serde(default)]
+        input: Value,
+    },
+    SemanticDiff {
         request: u64,
         action: String,
         #[serde(default)]
@@ -445,6 +451,12 @@ pub(super) enum Message {
         result: Option<Value>,
         error: Option<String>,
     },
+    SemanticDiff {
+        request: u64,
+        action: String,
+        result: Option<Value>,
+        error: Option<String>,
+    },
     HistoryDeletePlan {
         token: String,
         count: usize,
@@ -759,7 +771,7 @@ async fn run(
     let mut history_delete: Option<(String, HistoryDeletePlan)> = None;
     let mut temporary = json!({"requests":[]});
     let mut pending_requests = FuturesUnordered::new();
-    let mut network_queries = FuturesUnordered::new();
+    let mut reports = FuturesUnordered::<LocalBoxFuture<'_, Message>>::new();
     let mut details = FuturesUnordered::new();
     let mut response_downloads = BTreeMap::<String, records::ResponseDownload>::new();
     let mut request_code_preview: Option<(u64, &'static str, String)> = None;
@@ -844,14 +856,7 @@ async fn run(
                 }
                 Ok(())
             }
-            Some((request, action, response)) = network_queries.next(), if !network_queries.is_empty() => {
-                let (result, error) = match response {
-                    Ok(result) => (Some(result), None),
-                    Err(error) => (None, Some(error)),
-                };
-                publish(Message::NetworkQuery { request, action, result, error });
-                Ok(())
-            }
+            Some(message) = reports.next() => { publish(message); Ok(()) }
             Some((request, progress)) = progress_in.recv() => {
                 if request_handles.contains_key(&request) {
                     publish(Message::RequestProgress { request, progress });
@@ -1031,10 +1036,24 @@ async fn run(
                 }
                 Some(Command::NetworkQuery { request, action, input }) => {
                     let engine = &engine;
-                    network_queries.push(async move {
-                        let result = engine.network_query(&action, input).await;
-                        (request, action, result)
-                    });
+                    reports.push(Box::pin(async move {
+                        let (result, error) = match engine.network_query(&action, input).await {
+                            Ok(result) => (Some(result), None),
+                            Err(error) => (None, Some(error)),
+                        };
+                        Message::NetworkQuery { request, action, result, error }
+                    }));
+                    Ok(())
+                }
+                Some(Command::SemanticDiff { request, action, input }) => {
+                    let engine = &engine;
+                    reports.push(Box::pin(async move {
+                        let (result, error) = match engine.semantic_diff(&action, input).await {
+                            Ok(result) => (Some(result), None),
+                            Err(error) => (None, Some(error)),
+                        };
+                        Message::SemanticDiff { request, action, result, error }
+                    }));
                     Ok(())
                 }
                 Some(Command::HistoryRetention { previous, days }) => {
@@ -1596,7 +1615,7 @@ async fn run(
         eprintln!("Could not restore the system proxy before exit: {error}");
     }
     drop(pending_requests);
-    drop(network_queries);
+    drop(reports);
     drop(repeating);
     drop(pending_rule);
     engine.stop().await;
