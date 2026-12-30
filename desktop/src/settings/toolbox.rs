@@ -113,7 +113,7 @@ impl Settings {
                     .child(
                         stack()
                             .items_center()
-                            .text_size(px(13.))
+                            .text_size(crate::ui_font())
                             .line_height(px(17.))
                             .gap(px(4.))
                             .child(glyph(icon).line_height(px(16.)))
@@ -134,7 +134,11 @@ impl Settings {
                     .pt(px(14.))
                     .pb(px(6.))
                     .flex_none()
-                    .child(label("工具箱").flex_1().text_size(px(14.)))
+                    .child(
+                        label("工具箱")
+                            .flex_1()
+                            .text_size(crate::ui_font() + px(1.)),
+                    )
                     .child(
                         Button::new("close-tools")
                             .ghost()
@@ -198,6 +202,11 @@ impl Settings {
         } else if kind != "timestamp" {
             tool.input.clone().update(cx, |s, cx| s.focus(window, cx));
         }
+    }
+    #[cfg(feature = "parity")]
+    pub fn color_hex_field(&self, cx: &App) -> Entity<InputState> {
+        let tool = self.tool.as_ref().unwrap().upgrade().unwrap();
+        tool.read(cx).fields["HEX"].clone()
     }
     #[cfg(feature = "parity")]
     pub fn check_tool(&self, input: &str, expected: &Value, cx: &App) {
@@ -674,7 +683,7 @@ impl Render for Tool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(window);
         let busy = self.pending.is_some();
-        let mut ui = stack().gap(px(6.)).text_size(px(13.));
+        let mut ui = stack().gap(px(6.)).text_size(crate::ui_font());
         if self.kind != "aes" && !methods(self.kind).is_empty() {
             ui = ui.child(self.operation(cx));
         }
@@ -924,7 +933,7 @@ impl Render for Tool {
             )
             .overflow_y_scroll()
             .child(ui.children(controls))
-            .text_size(px(13.))
+            .text_size(crate::ui_font())
             .when(!self.error.is_empty(), |el| {
                 el.child(
                     div()

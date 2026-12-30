@@ -1,11 +1,14 @@
 use super::drag::DragItem;
 use super::*;
-use gpui_kit::component::input::EditorState;
+use gpui_kit::component::input::{EditorState, TextDecorationCollection};
 
 pub(super) enum Field {
     Line(Entity<InputState>),
     Multi(Entity<TextareaState>),
-    Code(Entity<EditorState>),
+    Code(
+        Entity<EditorState>,
+        Option<(Option<[Hsla; 4]>, TextDecorationCollection)>,
+    ),
 }
 
 pub(super) fn pretty(v: &Value) -> String {
@@ -329,6 +332,7 @@ impl Api {
                 };
                 let state = cx.new(|cx| {
                     EditorState::new(window, cx)
+                        .scroll_beyond_last_line(Some(1))
                         .language(language)
                         .searchable(true)
                         .line_number(true)
@@ -338,13 +342,22 @@ impl Api {
                 });
                 cx.subscribe(&state, move |this, f, e: &InputEvent, cx| {
                     if matches!(e, InputEvent::Change)
-                        && matches!(this.active_field(&k), Some(Field::Code(s)) if *s==f)
+                        && matches!(this.active_field(&k), Some(Field::Code(s, ..)) if *s==f)
                     {
+                        if let Some(Field::Code(_, Some((palette, _)))) = this.fields().get_mut(&k)
+                        {
+                            *palette = None;
+                        }
                         this.set(&k, Value::String(f.read(cx).value().to_string()), cx);
                     }
                 })
                 .detach();
-                Field::Code(state)
+                let highlight = (language == "json").then(|| {
+                    state.update(cx, |editor, cx| {
+                        (None, editor.create_decorations_collection(Vec::new(), cx))
+                    })
+                });
+                Field::Code(state, highlight)
             } else {
                 let state = cx.new(|cx| {
                     TextareaState::new(window, cx)
@@ -381,7 +394,19 @@ impl Api {
             _ if key.ends_with("/value") => "值",
             _ => hint,
         });
-        let field = &self.fields()[key];
+        let pair = key.starts_with("/queryFields/") || key.starts_with("/headerFields/");
+        let field = self.fields().get_mut(key).unwrap();
+        if let Field::Code(editor, Some((palette, marks))) = field {
+            let colors = Colors::new(window);
+            if *palette != Some(colors.json) {
+                marks.set(
+                    crate::rules::syntax(&editor.read(cx).value(), "json", colors),
+                    cx,
+                );
+                *palette = Some(colors.json);
+            }
+        }
+        let field = &*field;
         match field {
             Field::Line(s) if s.read(cx).presentation().placeholder() != &placeholder => {
                 s.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
@@ -397,15 +422,16 @@ impl Api {
                     .small()
                     .bg(surface)
                     .h(px(if protocol { 30. } else { 26. }))
+                    .when(pair, |e| {
+                        e.text_size(crate::content_font())
+                            .h(crate::content_font() + px(12.))
+                    })
                     .aria_label(label)
-                    .when(
-                        key.starts_with("/queryFields/")
-                            || key.starts_with("/headerFields/")
-                            || key.starts_with("/entry/variables/"),
-                        |e| e.appearance(false).bordered(false).focus_bordered(true),
-                    ),
+                    .when(pair || key.starts_with("/entry/variables/"), |e| {
+                        e.appearance(false).bordered(false).focus_bordered(true)
+                    }),
             ),
-            Field::Code(state) => el
+            Field::Code(state, ..) => el
                 .font_family(CODE)
                 .when(fill, |el| el.min_h(px(90.)))
                 .child(
@@ -416,23 +442,26 @@ impl Api {
                             if fill {
                                 e.h(relative(1.))
                             } else {
-                                e.h(px(lines as f32 * 20. + 16.))
+                                e.h((crate::content_font() + px(8.)) * lines as f32 + px(16.))
                             }
                         }),
                 ),
             Field::Multi(state) if protocol => el.child(
                 Textarea::new(state)
+                    .text_size(crate::content_font())
                     .aria_label(label)
                     .bg(surface)
                     .w_full()
-                    .h(px(lines as f32 * 17. + 12.)),
+                    .line_height(crate::content_font() + px(3.))
+                    .h((crate::content_font() + px(3.)) * lines as f32 + px(12.)),
             ),
             Field::Multi(state) => el.font_family(CODE).child(
                 Textarea::new(state)
+                    .text_size(crate::content_font())
                     .aria_label(label)
                     .bg(surface)
                     .w_full()
-                    .h(px(lines as f32 * 20. + 16.)),
+                    .h((crate::content_font() + px(8.)) * lines as f32 + px(16.)),
             ),
         }
     }
@@ -584,28 +613,26 @@ impl Api {
                         if inline || env {
                             let enabled = format!("{base}/enabled");
                             let checked = self.get(&enabled) != false;
-                            e.h(px(if env { 30. } else { 27. }))
-                                .border_b_1()
-                                .border_color(c.line)
-                                .hover(move |s| s.bg(c.hover))
-                                .when(!checked, |e| e.text_color(c.muted))
-                                .child(
-                                    div().w(px(40.)).flex().justify_center().child(
-                                        Checkbox::new(SharedString::from(enabled.clone()))
-                                            .accessibility_label(format!(
-                                                "{} {}",
-                                                tr("启用"),
-                                                i + 1
-                                            ))
-                                            .checked(checked)
-                                            .disabled(i == count)
-                                            .on_click(cx.listener(
-                                                move |this, on: &bool, _, cx| {
-                                                    this.set(&enabled, json!(on), cx)
-                                                },
-                                            )),
-                                    ),
-                                )
+                            e.h(if env {
+                                px(30.)
+                            } else {
+                                crate::content_font() + px(13.)
+                            })
+                            .border_b_1()
+                            .border_color(c.line)
+                            .hover(move |s| s.bg(c.hover))
+                            .when(!checked, |e| e.text_color(c.muted))
+                            .child(
+                                div().w(px(40.)).flex().justify_center().child(
+                                    Checkbox::new(SharedString::from(enabled.clone()))
+                                        .accessibility_label(format!("{} {}", tr("启用"), i + 1))
+                                        .checked(checked)
+                                        .disabled(i == count)
+                                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                            this.set(&enabled, json!(on), cx)
+                                        })),
+                                ),
+                            )
                         } else {
                             e.child(self.check(&format!("{base}/enabled"), "启用", true, cx))
                         }

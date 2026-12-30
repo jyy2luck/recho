@@ -210,7 +210,7 @@ impl Render for Drag {
             .border_color(c.line)
             .shadow_sm()
             .bg(c.surface)
-            .text_size(px(13.))
+            .text_size(crate::list_font())
             .max_w(px(240.))
             .truncate()
             .child(
@@ -1361,7 +1361,7 @@ impl Rules {
             .h(px(26.))
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(crate::ui_font() + px(1.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr(title)),
             )
@@ -1911,7 +1911,7 @@ impl Rules {
             .when(part == "templates" && n.folder, |el| {
                 el.group("template-row")
             })
-            .h(px(28.))
+            .h(crate::list_height())
             .flex()
             .items_center()
             .gap(px(6.))

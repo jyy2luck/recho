@@ -251,6 +251,7 @@ impl Inspector {
                 };
                 let state = cx.new(|cx| {
                     EditorState::new(w, cx)
+                        .scroll_beyond_last_line(Some(1))
                         .line_number(false)
                         .searchable(true)
                         .soft_wrap(true)
@@ -292,7 +293,7 @@ impl Inspector {
             (range.start - start..range.end - start, style)
         });
         gpui_kit::component::list::ListItem::new(("json-line", i))
-            .text_size(px(13.))
+            .text_size(crate::content_font())
             .min_h(px(26.))
             .py_0()
             .w_full()
@@ -701,6 +702,7 @@ impl Render for Inspector {
                 };
                 cx.new(|cx| {
                     EditorState::new(w, cx)
+                        .scroll_beyond_last_line(Some(1))
                         .language(if active == View::Json { "json" } else { "text" })
                         .searchable(true)
                         .line_number(false)
@@ -741,7 +743,8 @@ impl Render for Inspector {
                             .bordered(false)
                             .bg(c.surface)
                             .px_0()
-                            .line_height(px(20.))
+                            .text_size(crate::content_font())
+                            .line_height(crate::content_font() + px(8.))
                             .h(relative(1.)),
                     ),
                 )

@@ -626,7 +626,7 @@ impl Rules {
         }
         let layout = div()
             .size_full()
-            .text_size(px(13.))
+            .text_size(crate::ui_font())
             .flex()
             .gap(px(12.))
             .min_w_0()
@@ -636,7 +636,7 @@ impl Rules {
         let mut bar = flow().flex_none().min_h(px(36.)).gap(px(4.)).child(
             div()
                 .flex_1()
-                .text_size(px(14.))
+                .text_size(crate::ui_font() + px(1.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(tr(title)),
         );

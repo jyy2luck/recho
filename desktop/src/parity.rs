@@ -735,7 +735,24 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                                 w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
                                 return;
                             }
-                            "color" => (780., 467.),
+                            "color" => {
+                                let hex = view
+                                    .upgrade()
+                                    .unwrap()
+                                    .read(cx)
+                                    .settings
+                                    .read(cx)
+                                    .color_hex_field(cx);
+                                let focus = hex.focus_handle(cx);
+                                assert!(focus.is_focused(w));
+                                click(w, cx, 780., 467., MouseButton::Left);
+                                assert!(!focus.is_focused(w));
+                                // GPUI suppresses blur events in background windows.
+                                if !w.is_window_active() {
+                                    hex.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+                                }
+                                return;
+                            }
                             "image" if invalid => (540., 455.),
                             "image" => (540., 485.),
                             "qr" => (460., 485.),

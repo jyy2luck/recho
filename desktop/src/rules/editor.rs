@@ -1284,7 +1284,7 @@ impl Rules {
                         .min_w(px(130.))
                         .ml(px(10.))
                         .font_family("Geist")
-                        .text_size(px(13.))
+                        .text_size(crate::ui_font())
                         .flex()
                         .flex_col()
                         .border_1()

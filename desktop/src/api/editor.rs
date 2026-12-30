@@ -646,7 +646,7 @@ impl Api {
                                 "搜索文档" | "自动换行" => {
                                     if title=="自动换行" {this.edit().document_no_wrap^=true;}
                                     let wrap=!this.current().document_no_wrap;
-                                    if let Some(Field::Code(state))=this.fields().get("description") {
+                                    if let Some(Field::Code(state, ..))=this.fields().get("description") {
                                         state.update(cx,|s,cx|if title=="自动换行" {s.set_soft_wrap(wrap,w,cx)}else{s.focus(w,cx);s.open_search(false,cx);})
                                     }
                                 }
@@ -670,7 +670,7 @@ impl Api {
                 |this, w, cx| {
                     let range = authorization_range(text(&this.data()["body"]));
                     this.edit().panel = "正文";
-                    if let Some(Field::Code(state)) = this.fields().get("body") {
+                    if let Some(Field::Code(state, ..)) = this.fields().get("body") {
                         state.update(cx, |s, cx| {
                             s.focus(w, cx);
                             s.set_selected_range(range, cx);
@@ -843,7 +843,7 @@ impl Api {
                                 .child("{}"),
                         )
                         .on_click(cx.listener(|this, _, w, cx| {
-                            let Some(Field::Code(editor)) = this.active_field("body") else {
+                            let Some(Field::Code(editor, ..)) = this.active_field("body") else {
                                 return;
                             };
                             match crate::rules::format_json(&editor.read(cx).value(), true) {
@@ -1081,7 +1081,13 @@ impl Api {
                 if response["body_truncated"] == true || response["truncated"] == true {
                     content = content.child(div().text_color(c.bad).child(tr("仅显示预览")));
                 }
-                content = content.child(div().font_family(CODE).line_height(px(20.)).child(value));
+                content = content.child(
+                    div()
+                        .when(r.result != "响应头", |e| e.font_family(CODE))
+                        .text_size(crate::content_font())
+                        .line_height(crate::content_font() + px(8.))
+                        .child(value),
+                );
             } else if r.error.is_empty() {
                 content = content.child(div().text_color(c.muted).child(if r.sending.is_some() {
                     tr("发送中…")
@@ -1250,7 +1256,7 @@ impl Render for Api {
             cx.stop_propagation();
         }))
         .font_family("Geist")
-        .text_size(px(13.))
+        .text_size(crate::ui_font())
         .text_color(c.text)
         .bg(c.surface)
     }

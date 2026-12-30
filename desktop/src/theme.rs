@@ -55,6 +55,9 @@ pub(super) struct Theme {
     pub(super) language: Language,
     #[serde(rename = "color", skip_serializing)]
     pub(super) old_color: Option<String>,
+    pub(super) ui_font: Option<String>,
+    pub(super) list_font: Option<String>,
+    pub(super) content_font: Option<String>,
     pub(super) light_theme: Option<String>,
     pub(super) dark_theme: Option<String>,
     pub(super) appearance: Appearance,
@@ -118,6 +121,9 @@ mod tests {
         }
         let current = Theme {
             dark_theme: Some("Tokyo Night".into()),
+            ui_font: Some("15".into()),
+            list_font: Some("18".into()),
+            content_font: Some("22".into()),
             appearance: Appearance::Dark,
             language: Language::English,
             ..Default::default()

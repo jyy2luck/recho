@@ -44,6 +44,36 @@ thread_local! {
     static ENGLISH:Cell<bool> = const {Cell::new(false)};
     static THEME:RefCell<Value> = const {RefCell::new(Value::Null)};
 }
+const FONT_OPTIONS: [(&str, &str, u8, &[u8]); 3] = [
+    ("ui_font", "界面字号", 13, &[12, 13, 14, 15, 16]),
+    ("list_font", "列表字号", 14, &[12, 13, 14, 15, 16, 18]),
+    (
+        "content_font",
+        "内容字号",
+        14,
+        &[12, 13, 14, 15, 16, 18, 20, 22, 24],
+    ),
+];
+
+fn font_size(index: usize) -> Pixels {
+    let (key, _, default, options) = FONT_OPTIONS[index];
+    let size = THEME.with_borrow(|t| t[key].as_str().and_then(|v| v.parse::<u8>().ok()));
+    px(size.filter(|s| options.contains(s)).unwrap_or(default) as f32)
+}
+
+fn ui_font() -> Pixels {
+    font_size(0)
+}
+fn list_font() -> Pixels {
+    font_size(1)
+}
+fn content_font() -> Pixels {
+    font_size(2)
+}
+fn list_height() -> Pixels {
+    list_font() + px(14.)
+}
+
 fn tr(label: &'static str) -> &'static str {
     tr_message(label)
 }
@@ -138,7 +168,7 @@ impl RenderOnce for SidebarLabel {
         if bounds.contains(&w.mouse_position()) && !cx.has_active_drag() {
             let line = w.text_system().shape_line(
                 label.clone(),
-                px(13.),
+                list_font(),
                 &[w.text_style().to_run(label.len())],
                 None,
             );
@@ -158,7 +188,7 @@ impl RenderOnce for SidebarLabel {
                                 .max_w(w.viewport_size().width - px(16.))
                                 .bg(c.hover)
                                 .text_color(c.text)
-                                .text_size(px(13.))
+                                .text_size(list_font())
                                 .whitespace_normal()
                                 .child(label),
                         ),
@@ -170,7 +200,7 @@ impl RenderOnce for SidebarLabel {
 }
 
 fn list_row(id: impl Into<ElementId>) -> ListItem {
-    ListItem::new(id).text_size(px(13.)).h(px(28.))
+    ListItem::new(id).text_size(list_font()).h(list_height())
 }
 
 fn row_button(id: impl Into<ElementId>, icon: &'static str, label: String) -> Button {
@@ -230,6 +260,37 @@ fn tab_bar(id: &'static str, tabs: impl IntoIterator<Item = Tab>) -> TabBar {
         .small()
         .when_some(selected, |bar, index| bar.selected_index(index))
         .children(tabs)
+}
+
+type Highlight<K> = Cell<Option<(K, Bounds<Pixels>, Bounds<Pixels>, std::time::Instant)>>;
+
+fn slide_highlight<K: Copy + Eq>(
+    state: &Highlight<K>,
+    active: K,
+    bounds: Bounds<Pixels>,
+    w: &mut Window,
+) -> Bounds<Pixels> {
+    let now = std::time::Instant::now();
+    let mut at = bounds;
+    let mut start = now;
+    let mut from = bounds;
+    if let Some((last, drawn, origin, since)) = state.get() {
+        (from, start) = if last == active {
+            (origin, since)
+        } else {
+            (drawn, now)
+        };
+        let t = now.duration_since(start).as_secs_f32() / 0.18;
+        if t < 1. && from != bounds {
+            let k = 1. - (1. - t).powi(5);
+            at.origin.x = from.origin.x + (bounds.origin.x - from.origin.x) * k;
+            at.origin.y = from.origin.y + (bounds.origin.y - from.origin.y) * k;
+            at.size.width = from.size.width + (bounds.size.width - from.size.width) * k;
+            w.request_animation_frame();
+        }
+    }
+    state.set(Some((active, at, from, start)));
+    at
 }
 
 const NAV: &[(&str, &str, &str)] = &[
@@ -1262,32 +1323,76 @@ impl Workbench {
                 }))
     }
     fn rail_width(&self) -> Pixels {
-        px(if ENGLISH.get() { 96. } else { 72. })
+        px(if ENGLISH.get() { 96. } else { 72. }) + (ui_font() - px(13.)) * 6.
     }
-    fn rail(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn rail(&self, c: Colors, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let size = ((f32::from(w.viewport_size().height) - 300.) / 10.).clamp(28., 36.);
+        let highlight = w.use_keyed_state("rail-highlight", cx, |_, _| {
+            Highlight::<&'static str>::default()
+        });
+        let target = std::rc::Rc::new(Cell::new(None));
+        let active = self.active;
+        let layer = canvas(|_, _, _| (), {
+            let target = target.clone();
+            move |_, _, w, cx| {
+                let state = highlight.read(cx);
+                if let Some(bounds) = target.get() {
+                    let at = slide_highlight(state, active, bounds, w);
+                    w.paint_quad(fill(at, c.nav_active).corner_radii(px(6.)));
+                } else {
+                    state.set(None);
+                }
+            }
+        })
+        .absolute()
+        .inset_0();
         let theme = gpui_kit::component::Theme::global(cx);
         let button = |(key, title, icon): (&'static str, &'static str, &'static str)| {
             let selected = match key {
-                "settings" => self.tabs.selected[self.tabs.side] == Some(Page::Settings),
+                "settings" => false,
                 "menu" => self.app_menu.is_some(),
                 _ => !self.hidden && self.active == key,
             };
-            let hover = theme.sidebar_accent;
+            let moving = selected && key != "menu";
+            let background = if key == "menu" && selected {
+                c.nav_active
+            } else {
+                transparent_black()
+            };
+            let hover = if selected {
+                background
+            } else {
+                theme.sidebar_accent
+            };
             div()
-                .group("navigation-item")
                 .w_full()
-                .h(px(size + 16.))
+                .relative()
+                .when(moving, |el| {
+                    let target = target.clone();
+                    el.child(
+                        canvas(
+                            move |bounds, _, _| target.set(Some(bounds)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                })
+                .h(px(size + 3.) + ui_font())
                 .flex_none()
                 .child(
                     Button::new(key)
                         .small()
                         .custom(
                             gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                .color(c.side)
-                                .foreground(theme.sidebar_foreground)
-                                .hover(c.side)
-                                .active(c.side)
+                                .color(background)
+                                .foreground(if selected {
+                                    c.nav_text
+                                } else {
+                                    theme.sidebar_foreground
+                                })
+                                .hover(hover)
+                                .active(hover)
                                 .shadow(false),
                         )
                         .size_full()
@@ -1302,23 +1407,17 @@ impl Workbench {
                                 .items_center()
                                 .child(
                                     div()
-                                        .size(px(size))
-                                        .rounded(px(6.))
+                                        .w(px(size))
+                                        .h(px(size - 8.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .when(selected, |s| {
-                                            s.bg(c.nav_active).text_color(c.nav_text)
-                                        })
-                                        .when(!selected, |s| {
-                                            s.group_hover("navigation-item", move |s| s.bg(hover))
-                                        })
                                         .child(glyph(icon).line_height(px(16.))),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.))
-                                        .line_height(px(14.))
+                                        .text_size(ui_font() - px(2.))
+                                        .line_height(ui_font() + px(1.))
                                         .when(selected, |s| s.font_weight(FontWeight::SEMIBOLD))
                                         .child(tr(title)),
                                 ),
@@ -1348,7 +1447,12 @@ impl Workbench {
         .w(self.rail_width())
         .bg(c.side)
         .border_color(c.line)
-        .header(section().children(NAV.iter().copied().map(button)))
+        .header(
+            section()
+                .relative()
+                .child(layer)
+                .children(NAV.iter().copied().map(button)),
+        )
         .footer(
             section()
                 .border_t_1()
@@ -1387,78 +1491,42 @@ impl Workbench {
             }),
         }
     }
-    fn show_tabs(&self, w: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::component::WindowExt;
-        let query = cx.new(|cx| InputState::new(w, cx).placeholder(tr("搜索标签")));
-        cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify())
-            .detach();
-        let focus = query.clone();
-        let workbench = cx.weak_entity();
-        w.open_dialog(cx, move |dialog, w, cx| {
-            let c = Colors::new(w);
-            let filter = query.read(cx).value().trim().to_lowercase();
-            let mut body = div()
-                .id("tab-picker")
-                .max_h(px(420.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(4.));
-            if let Some(view) = workbench.upgrade() {
-                let v = view.read(cx);
-                for (index, &page) in v.tabs.sides.iter().flatten().enumerate() {
-                    let Some(doc) = v.document(page, cx) else {
-                        continue;
-                    };
-                    let label = format!(
-                        "{}{}{}",
-                        doc.label,
-                        doc.detail,
-                        if doc.dirty { " *" } else { "" }
-                    );
-                    if !label.to_lowercase().contains(&filter) {
-                        continue;
-                    }
-                    let choose = |close| {
-                        let weak = workbench.clone();
-                        move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
-                            w.close_dialog(cx);
-                            let _ = weak.update(cx, |v, cx| v.activate_tab(page, close, false, cx));
-                        }
-                    };
-                    body = body.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap(px(8.))
-                            .child(
-                                list_item(("choose", index))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .selected(v.tabs.selected.contains(&Some(page)))
-                                    .child(div().truncate().child(label))
-                                    .on_click(choose(false)),
-                            )
-                            .when(page != Page::Live, |e| {
-                                e.child(
-                                    Button::new(("close-tab", index))
-                                        .small()
-                                        .tooltip(format!("{} {}", tr("关闭"), doc.label))
-                                        .child(glyph("\u{e5cd}"))
-                                        .on_click(choose(true)),
-                                )
-                            }),
-                    );
-                }
-            }
-            crate::chrome::style_dialog(dialog, w, cx, false)
-                .centered()
-                .width(px(480.))
-                .title(tr("所有标签"))
-                .child(Input::new(&query).bg(c.surface).aria_label(tr("搜索标签")))
-                .child(body)
-        });
-        focus.update(cx, |s, cx| s.focus(w, cx));
+    fn tab_menu(&self, mut menu: PopupMenu, weak: &WeakEntity<Self>, cx: &App) -> PopupMenu {
+        menu = menu
+            .min_w(px(260.))
+            .max_w(px(420.))
+            .max_h(px(420.))
+            .scrollable(true);
+        for &page in self.tabs.sides.iter().flatten() {
+            let Some(doc) = self.document(page, cx) else {
+                continue;
+            };
+            let icon = NAV
+                .iter()
+                .find(|n| n.0 == doc.kind)
+                .map(|n| n.2)
+                .unwrap_or(match page {
+                    Page::Live => "\u{e1b8}",
+                    Page::Settings => "\u{e8b8}",
+                    Page::History | Page::Day(_) => "\u{e889}",
+                    _ => "\u{e24d}",
+                });
+            let label = format!(
+                "{}{}{}",
+                doc.label,
+                doc.detail,
+                if doc.dirty { " *" } else { "" }
+            );
+            let view = weak.clone();
+            menu = menu.item(
+                chrome::icon_menu_item(icon, label, false, None)
+                    .checked(self.tabs.selected.contains(&Some(page)))
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |v, cx| v.activate_tab(page, false, false, cx));
+                    }),
+            );
+        }
+        menu
     }
     fn reconcile(&mut self, cx: &mut Context<Self>) {
         let stale = self
@@ -1655,7 +1723,7 @@ impl Workbench {
             .collect::<std::rc::Rc<[_]>>();
         let dark = Colors::is_dark(w);
         let highlight = w.use_keyed_state(("tab-highlight", side), cx, |_, _| {
-            Cell::new(None::<(Page, Bounds<Pixels>, Bounds<Pixels>, std::time::Instant)>)
+            Highlight::<Page>::default()
         });
         let target = std::rc::Rc::new(Cell::new(None));
         let mut active_slot = 0;
@@ -1685,7 +1753,7 @@ impl Workbench {
                     .flex_none()
                     .max_w(px(200.))
                     .h(px(32.))
-                    .text_size(px(13.))
+                    .text_size(ui_font())
                     .flex()
                     .items_center()
                     .relative()
@@ -1878,26 +1946,7 @@ impl Workbench {
                 let Some(bounds) = target.get() else {
                     return;
                 };
-                let now = std::time::Instant::now();
-                let state = highlight.read(cx);
-                let mut at = bounds;
-                let mut start = now;
-                let mut from = bounds;
-                if let Some((last, drawn, origin, since)) = state.get() {
-                    (from, start) = if last == active {
-                        (origin, since)
-                    } else {
-                        (drawn, now)
-                    };
-                    let t = now.duration_since(start).as_secs_f32() / 0.18;
-                    if t < 1. && from != bounds {
-                        let k = 1. - (1. - t).powi(5);
-                        at.origin.x = from.origin.x + (bounds.origin.x - from.origin.x) * k;
-                        at.size.width = from.size.width + (bounds.size.width - from.size.width) * k;
-                        w.request_animation_frame();
-                    }
-                }
-                state.set(Some((active, at, from, start)));
+                let at = slide_highlight(highlight.read(cx), active, bounds, w);
                 let mut shape = quad(at, px(8.), c.surface, px(1.), c.line, BorderStyle::Solid);
                 if dark {
                     shape.corner_radii.bottom_left = px(0.);
@@ -1929,6 +1978,29 @@ impl Workbench {
             } else {
                 c.side
             })
+            .drag_over::<DragPage>(move |s, _, _, _| s.bg(c.selected))
+            .on_drag_move::<DragPage>(|event, w, _| {
+                if event.bounds.contains(&event.event.position) {
+                    w.refresh()
+                }
+            })
+            .on_drop(cx.listener(move |v, drag: &DragPage, w, cx| {
+                let tabs = &v.tabs.sides[side];
+                let scroll = &v.tab_scroll[side];
+                let index = tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| **p != drag.0)
+                    .take_while(|(i, _)| {
+                        scroll.bounds_for_item(*i).is_some_and(|b| {
+                            b.center().x + scroll.offset().x <= w.mouse_position().x
+                        })
+                    })
+                    .count();
+                if tabs.get(index) != Some(&drag.0) {
+                    v.move_tab(drag.0, side, index, cx);
+                }
+            }))
             .child(
                 div()
                     .id("tabs")
@@ -1937,7 +2009,7 @@ impl Workbench {
                     .h_full()
                     .flex()
                     .items_center()
-                    .flex_1()
+                    .flex_shrink(1.)
                     .min_w_0()
                     .overflow_x_scroll()
                     .on_scroll({
@@ -1957,35 +2029,13 @@ impl Workbench {
                             }
                         }
                     })
-                    .drag_over::<DragPage>(move |s, _, _, _| s.bg(c.selected))
-                    .on_drag_move::<DragPage>(|event, w, _| {
-                        if event.bounds.contains(&event.event.position) {
-                            w.refresh()
-                        }
-                    })
-                    .on_drop(cx.listener(move |v, drag: &DragPage, w, cx| {
-                        let tabs = &v.tabs.sides[side];
-                        let scroll = &v.tab_scroll[side];
-                        let index = tabs
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, p)| **p != drag.0)
-                            .take_while(|(i, _)| {
-                                scroll.bounds_for_item(*i).is_some_and(|b| {
-                                    b.center().x + scroll.offset().x <= w.mouse_position().x
-                                })
-                            })
-                            .count();
-                        if tabs.get(index) != Some(&drag.0) {
-                            v.move_tab(drag.0, side, index, cx);
-                        }
-                    }))
                     .children(tabs),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .flex_none()
                     .occlude()
                     .when(scroll.max_offset().x > px(0.), |e| {
                         e.children([false, true].map(|forward| {
@@ -2020,7 +2070,13 @@ impl Workbench {
                                 .ghost()
                                 .tooltip(tr("所有标签"))
                                 .child(glyph("\u{e5cf}"))
-                                .on_click(cx.listener(|v, _, w, cx| v.show_tabs(w, cx))),
+                                .dropdown_menu_with_anchor(Anchor::TopRight, {
+                                    let view = weak.clone();
+                                    move |menu, _, cx| {
+                                        let Some(v) = view.upgrade() else { return menu };
+                                        v.read(cx).tab_menu(menu, &view, cx)
+                                    }
+                                }),
                         )
                     })
                     .child(
@@ -2170,16 +2226,17 @@ impl Render for Workbench {
                 )
             })
             .child(self.status_tools(c, cx))
-            .child(div().mr(px(16.)).text_color(c.muted).child(format!(
-                "{} · {}",
-                env!("CARGO_PKG_VERSION"),
-                tr("本地")
-            )));
+            .child(
+                div()
+                    .mr(px(16.))
+                    .text_color(c.muted)
+                    .child(env!("CARGO_PKG_VERSION")),
+            );
         column()
             .bg(c.surface)
             .text_color(c.text)
             .font_family("Geist")
-            .text_size(px(13.))
+            .text_size(ui_font())
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|_, event: &KeyDownEvent, w, cx| {
                 if event.keystroke.key == "escape" && cx.stop_active_drag(w) {
@@ -2327,6 +2384,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{Page, Tabs, TreeItem, directory_items};
+
+    #[test]
+    fn font_sizes_are_independent_and_fall_back_for_unknown_values() {
+        use super::{THEME, content_font, list_font, list_height, px, ui_font};
+        let old =
+            THEME.replace(serde_json::json!({"ui_font":"16","list_font":"18","content_font":"24"}));
+        assert_eq!(
+            (ui_font(), list_height(), content_font()),
+            (px(16.), px(32.), px(24.))
+        );
+        THEME.replace(serde_json::json!({"list_font":"24","content_font":"bad"}));
+        assert_eq!(
+            (ui_font(), list_font(), content_font()),
+            (px(13.), px(14.), px(14.))
+        );
+        THEME.replace(old);
+    }
 
     #[test]
     fn history_tabs_use_full_dates_and_reopen_in_place() {

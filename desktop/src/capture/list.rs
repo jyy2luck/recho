@@ -306,12 +306,14 @@ impl Capture {
             .as_u64()
             .map(|x| x.clamp(40, 1600) as f32)
             .unwrap_or_else(|| {
-                if key == "date_id" {
-                    return 132.;
-                }
-                COLS.iter()
-                    .find(|col| col.0 == key)
-                    .map_or(160., |col| col.2)
+                let width = if key == "date_id" {
+                    132.
+                } else {
+                    COLS.iter()
+                        .find(|col| col.0 == key)
+                        .map_or(160., |col| col.2)
+                };
+                (width * (f32::from(crate::list_font()) / 14.).max(1.)).ceil()
             })
     }
     pub(super) fn cell(&self, key: &str, c: Colors) -> Div {
@@ -319,7 +321,8 @@ impl Capture {
             .pl(px(7.))
             .pr(px(6.))
             .h_full()
-            .line_height(px(25.))
+            .text_size(crate::list_font())
+            .line_height(crate::list_height() - px(3.))
             .border_r_1()
             .border_color(c.line)
             .truncate()
@@ -358,7 +361,7 @@ impl Capture {
             .when(active, |e| e.track_focus(&self.focus))
             .relative()
             .w_full()
-            .h(px(26.))
+            .h(crate::list_height() - px(2.))
             .flex()
             .items_center()
             .border_b_1()
@@ -566,7 +569,11 @@ impl Capture {
             .when(matches!(key.as_str(), "duration_ms" | "total_bytes"), |e| {
                 e.justify_end()
             })
-            .child(self.column_title(key))
+            .child(div().min_w_0().truncate().child(self.column_title(key)))
+            .tooltip({
+                let title = self.column_title(key);
+                move |w, cx| Tooltip::new(title.clone()).build(w, cx)
+            })
             .when_some(order, |el, i| {
                 el.cursor_pointer()
                     .hover(move |s| s.bg(c.hover))
@@ -644,7 +651,7 @@ impl Capture {
                 }
             }
             data.colors = c;
-            data.rows = if self.skeleton { 60 } else { rows };
+            data.rows = if self.history_loading { 0 } else { rows };
             if data.columns.len() != self.visible_columns.len()
                 || data
                     .columns
@@ -1103,7 +1110,7 @@ impl Capture {
 
     fn paths(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let (nodes, members) = path_nodes(&self.rows.entries, &self.filters, &self.expanded_paths);
-        let height = px(nodes.len() as f32 * 28.);
+        let height = crate::list_height() * nodes.len() as f32;
         self.path_tree.update(cx, |tree, cx| {
             tree.set_items(crate::directory_items(nodes), cx)
         });
@@ -1177,6 +1184,7 @@ impl Capture {
                 })
             })
         })
+        .scroll_bounce(false)
         .context_menu(move |_, entry, m, w, cx| {
             let Some(ids) = menu_members.get(entry.item().id.as_ref()) else {
                 return m;
@@ -1204,7 +1212,8 @@ impl Capture {
             .pl(px(8.))
             .border_l_1()
             .border_color(c.line)
-            .h(height.min(px(420.)))
+            .flex_none()
+            .h(height)
             .child(tree)
     }
     fn open_path(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -1342,7 +1351,7 @@ impl Capture {
             };
             side = side.child(
                 strip(c).h(px(37.)).gap(px(4.)).border_b_0()
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().flex_1().min_w_0().truncate().text_size(crate::ui_font() + px(1.)).font_weight(FontWeight::SEMIBOLD).child(title))
                     .when(batch, |s| s
                         .child(row_button("delete-dates", "\u{e872}", tr("删除所选").into())
                             .on_click(cx.listener(|v, _, _, _| {
@@ -1401,7 +1410,7 @@ impl Capture {
                                 .items_center()
                                 .w_full()
                                 .gap(px(6.))
-                                .text_size(px(13.))
+                                .text_size(crate::list_font())
                                 .child(div().flex_1().min_w_0().truncate().child(label))
                                 .child(div().flex_none().text_color(c.muted).child(total)),
                         )
@@ -1825,9 +1834,6 @@ impl TableDelegate for Grid {
         w: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        if self.view.upgrade().is_some_and(|v| v.read(cx).skeleton) {
-            return div().id(("history-loading", i));
-        }
         self.view
             .update(cx, |v, cx| v.list_row(i, self.colors, w, cx))
             .unwrap()
@@ -1842,9 +1848,6 @@ impl TableDelegate for Grid {
         let m = m.max_h((w.viewport_size().height - px(20.)).max(px(30.)));
         self.view
             .update(cx, |v, cx| {
-                if v.skeleton {
-                    return m;
-                }
                 let Some(&index) = v.rows.visible.get(i) else {
                     return m;
                 };
@@ -1861,20 +1864,8 @@ impl TableDelegate for Grid {
     ) -> impl IntoElement {
         let view = self.view.upgrade().unwrap();
         let v = view.read(cx);
-        // Kit's full-table loading view hides the sortable header. Keep the real column widths.
-        if v.skeleton {
-            return div()
-                .px(px(8.))
-                .w_full()
-                .child(
-                    gpui_kit::component::skeleton::Skeleton::new()
-                        .h(px(10.))
-                        .w(relative(0.45 + ((i + j) % 4) as f32 * 0.12)),
-                )
-                .into_any_element();
-        }
         let row = &v.rows.entries[v.rows.visible[i]];
         let key = self.columns[j].0.key.as_ref();
-        v.data_cell(row, key, j, self.colors).into_any_element()
+        v.data_cell(row, key, j, self.colors)
     }
 }

@@ -49,6 +49,7 @@ fn source(
 ) -> Entity<EditorState> {
     cx.new(|cx| {
         EditorState::new(window, cx)
+            .scroll_beyond_last_line(Some(1))
             .language(language.to_owned())
             .searchable(true)
             .line_number(true)

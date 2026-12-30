@@ -83,7 +83,7 @@ pub(super) fn workspace_dialog(
                 .pt(px(8.))
                 .child(
                     div()
-                        .text_size(px(16.))
+                        .text_size(crate::ui_font() + px(3.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(tr(title)),
                 )
@@ -120,15 +120,15 @@ pub(super) fn source_editor(
     use gpui_kit::component::input::{Editor, GutterStyle};
     Editor::new(state)
         .font_family(CODE)
-        .text_size(px(12.))
-        .line_height(px(20.))
+        .text_size(crate::content_font())
+        .line_height(crate::content_font() + px(8.))
         .rounded(px(5.))
         .bg(c.surface)
         .gutter_style(
             GutterStyle::default()
                 .with_gap(px(8.))
                 .with_line_number_font_family(CODE)
-                .with_line_number_font_size(px(12.))
+                .with_line_number_font_size(crate::content_font())
                 .with_line_number_color(c.muted)
                 .with_active_line_number_color(c.muted),
         )
@@ -206,7 +206,7 @@ fn menu_row(
             .items_center()
             // PopupMenu already adds a 2px gap and 8px horizontal padding.
             .h(px(if icon.is_none() { 27. } else { 28. }))
-            .text_size(px(13.))
+            .text_size(crate::ui_font())
             .when_some(icon, |el, icon| {
                 el.pr(px(10.)).child(
                     glyph(icon)
@@ -257,9 +257,10 @@ impl Colors {
     fn apply_to(self, theme: &mut Theme) {
         let c = self;
         theme.font_family = "Geist".into();
-        theme.font_size = px(16.);
+        // Kit sizes small controls in rem. Keep the default 16px baseline.
+        theme.font_size = crate::ui_font() * (16. / 13.);
         theme.mono_font_family = CODE.into();
-        theme.mono_font_size = px(13.);
+        theme.mono_font_size = crate::content_font();
         theme.radius = px(6.);
         let colors = &mut theme.colors;
         colors.table = c.surface;

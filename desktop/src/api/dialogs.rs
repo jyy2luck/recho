@@ -129,6 +129,7 @@ impl Api {
             .collect();
         let editor = cx.new(|cx| {
             EditorState::new(w, cx)
+                .scroll_beyond_last_line(Some(1))
                 .line_number(true)
                 .soft_wrap(true)
                 .searchable(true)
@@ -165,7 +166,7 @@ impl Api {
         let data = data.clone();
         w.open_dialog(cx, move |d, w, cx| {
             let c = Colors::new(w);
-            let mut body = stack().text_size(px(13.));
+            let mut body = stack().text_size(crate::ui_font());
             for (key, label) in [
                 ("missing", "缺失变量"),
                 ("unknown", "未知变量"),

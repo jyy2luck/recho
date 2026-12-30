@@ -130,7 +130,7 @@ impl Render for DragCondition {
         div()
             .bg(c.surface)
             .text_color(c.text)
-            .text_size(px(13.))
+            .text_size(crate::ui_font())
             .px(px(8.))
             .py(px(4.))
             .shadow_md()

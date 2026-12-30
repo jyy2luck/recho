@@ -626,7 +626,7 @@ impl Api {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(16.))
+                    .text_size(crate::ui_font() + px(3.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .child(title),

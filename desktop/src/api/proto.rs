@@ -127,7 +127,7 @@ impl Render for Proto {
         );
         stack()
             .gap(px(6.))
-            .text_size(px(13.))
+            .text_size(crate::ui_font())
             .child(form_row("规范", select))
             .child(form_row(
                 "名称",

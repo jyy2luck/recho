@@ -481,7 +481,7 @@ impl Render for Library {
             )
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(crate::ui_font() + px(3.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .mr(px(8.))
                     .child(tr("书签与对比池")),

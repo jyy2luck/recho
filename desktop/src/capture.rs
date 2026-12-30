@@ -686,7 +686,7 @@ pub struct Capture {
     dates: Vec<Value>,
     date: Option<String>,
     pub(super) history_id: u64,
-    skeleton: bool,
+    history_loading: bool,
     rail_date: Option<String>,
 
     history_sort: bool,
@@ -798,7 +798,7 @@ impl Capture {
             dates: vec![],
             date: None,
             history_id: 0,
-            skeleton: false,
+            history_loading: false,
             rail_date: None,
 
             history_sort: false,
@@ -1059,7 +1059,7 @@ impl Capture {
 
     pub fn apply_history(&mut self, rows: Vec<Row>, error: Option<String>, cx: &mut Context<Self>) {
         self.history_id = 0;
-        self.skeleton = false;
+        self.history_loading = false;
         self.message = error.unwrap_or_default();
         self.rows.merge(true, &BTreeSet::new(), rows, None);
         self.grid.update(cx, |g, cx| g.scroll_to_row(0, cx));
@@ -1075,7 +1075,7 @@ impl Capture {
                 .await;
             let _ = view.update(cx, |v, cx| {
                 if v.history_id == request {
-                    v.skeleton = true;
+                    v.history_loading = true;
                     cx.notify();
                 }
             });
@@ -1811,7 +1811,9 @@ impl Capture {
             .on_key_down(cx.listener(Self::keys))
             .child(
                 DataTable::new(&self.grid)
-                    .xsmall()
+                    .with_size(gpui_kit::component::Size::Size(
+                        crate::list_height() - px(2.),
+                    ))
                     .bordered(false)
                     .header_row_height(px(30.)),
             );
@@ -1819,7 +1821,21 @@ impl Capture {
         {
             area = area.track_scroll(&self.grid_bounds);
         }
-        if len == 0 && self.history_id == 0 {
+        if self.history_loading {
+            area = area.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .top(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .text_color(c.muted)
+                    .child(gpui_kit::component::spinner::Spinner::new().color(c.focus))
+                    .child(tr("正在读取历史记录…")),
+            );
+        } else if len == 0 && self.history_id == 0 {
             let reset = self.len() > 0;
             area = area.child(
                 column()
@@ -1928,8 +1944,8 @@ impl Capture {
             strip(c).h(px(32.)).child(crate::tab_bar(
                 id,
                 [
-                    ("", "修改后"),
                     ("original", "修改前"),
+                    ("", "修改后"),
                     ("transmitted", "传输"),
                 ]
                 .into_iter()
@@ -1939,15 +1955,19 @@ impl Capture {
                     _ => true,
                 })
                 .map(|(k, l)| {
-                    tab(l, stage == k).on_click(cx.listener(move |v, _, _, cx| {
-                        if request {
-                            v.request_stage = k;
-                        } else {
-                            v.stage = k;
-                        }
-                        v.present(request, cx);
-                        cx.notify()
-                    }))
+                    tab(l, stage == k)
+                        .when(k.is_empty() && before, |t| {
+                            t.suffix(div().px(px(2.)).text_color(c.ok).child("●"))
+                        })
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if request {
+                                v.request_stage = k;
+                            } else {
+                                v.stage = k;
+                            }
+                            v.present(request, cx);
+                            cx.notify()
+                        }))
                 }),
             )),
         )
@@ -1992,6 +2012,7 @@ impl Capture {
         };
         let overview = div()
             .id("overview")
+            .text_size(crate::content_font())
             .size_full()
             .pt(px(4.))
             .px(px(8.))
@@ -2051,6 +2072,7 @@ impl Capture {
         let raw = |id: &'static str, value: String| {
             div()
                 .id(id)
+                .text_size(crate::content_font())
                 .size_full()
                 .p(px(8.))
                 .when(matches!(id, "req-raw" | "resp-raw"), |el| {

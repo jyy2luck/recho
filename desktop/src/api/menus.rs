@@ -469,7 +469,7 @@ impl Api {
                 PopupMenuItem::element(|w, _| {
                     div()
                         .py(px(8.))
-                        .text_size(px(13.))
+                        .text_size(crate::ui_font())
                         .text_color(Colors::new(w).muted)
                         .child(tr("暂无请求记录"))
                 })

@@ -460,7 +460,7 @@ impl Settings {
                 .child(
                     div()
                         .id("settings-modal")
-                        .text_size(px(13.))
+                        .text_size(crate::ui_font())
                         .max_h(w.viewport_size().height * 0.65)
                         .overflow_y_scroll()
                         .child(body),
@@ -904,7 +904,41 @@ impl Settings {
                 move |s, v, _, cx| s.set_theme(key, v, cx),
             )));
         }
-        panel
+        let mut fonts = row().flex_wrap();
+        for (index, (key, title, _, options)) in crate::FONT_OPTIONS.into_iter().enumerate() {
+            fonts = fonts.child(
+                stack().gap(px(4.)).child(tr(title)).child(choice(
+                    title,
+                    &f32::from(crate::font_size(index)).to_string(),
+                    options
+                        .iter()
+                        .map(|v| (v.to_string(), format!("{v} px")))
+                        .collect(),
+                    112.,
+                    self.theme.is_null(),
+                    cx,
+                    move |s, v, _, cx| s.set_theme(key, v, cx),
+                )),
+            );
+        }
+        panel.child(
+            stack()
+                .gap(px(4.))
+                .child(
+                    row().child(tr("字体大小")).child(
+                        btn("恢复默认")
+                            .disabled(self.theme.is_null())
+                            .on_click(cx.listener(|s, _, _, _| {
+                                let mut theme = s.theme.clone();
+                                for (key, _, _, _) in crate::FONT_OPTIONS {
+                                    theme[key] = Value::Null;
+                                }
+                                s.client.send(json!({"type":"theme","theme":theme}));
+                            })),
+                    ),
+                )
+                .child(fonts),
+        )
     }
     fn theme_select(
         &self,
@@ -1127,7 +1161,7 @@ impl Settings {
                         item.title(title)
                             .accessibility_label(title)
                             .open(open.get() == Some(index))
-                            .child(div().text_size(px(13.)).child(text))
+                            .child(div().text_size(crate::ui_font()).child(text))
                     });
                 }
                 crate::chrome::style_dialog(dialog, w, cx, false)
@@ -1326,7 +1360,7 @@ impl Settings {
                             .w(relative(0.22))
                             .min_w(px(144.))
                             .max_w(px(220.))
-                            .text_size(px(16.)),
+                            .text_size(crate::ui_font() + px(3.)),
                     )
                     .child(body.flex_1().min_w(px(300.)).max_w(px(720.))),
             );

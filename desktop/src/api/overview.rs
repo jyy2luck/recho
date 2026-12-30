@@ -55,7 +55,7 @@ impl Api {
                 .centered()
                 .width(px(600.))
                 .title(tr(title))
-                .child(div().text_size(px(13.)).child(tr(description)))
+                .child(div().text_size(crate::ui_font()).child(tr(description)))
                 .footer(
                     row()
                         .justify_end()
@@ -233,7 +233,7 @@ impl Api {
             )));
         }
         column()
-            .text_size(px(13.))
+            .text_size(crate::ui_font())
             .bg(c.surface)
             .text_color(c.text)
             .p(px(12.))
@@ -242,7 +242,7 @@ impl Api {
                 row()
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(crate::ui_font() + px(3.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tr("集合")),
                     )
