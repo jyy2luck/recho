@@ -98,21 +98,6 @@ const LICENSES: &[(&str, &str)] = &[
     ),
 ];
 
-fn open_license(window: &mut Window, cx: &mut App, title: &'static str, text: &'static str) {
-    window.open_dialog(cx, move |dialog, w, cx| {
-        crate::chrome::style_dialog(dialog, w, cx, false)
-            .title(title)
-            .width(px(680.))
-            .child(
-                div()
-                    .id(SharedString::from(format!("license-{title}")))
-                    .max_h(px(430.))
-                    .overflow_y_scroll()
-                    .child(text),
-            )
-    });
-}
-
 pub(crate) fn confirm(
     title: &'static str,
     message: String,
@@ -1132,23 +1117,31 @@ impl Settings {
     }
     fn about(&self, cx: &Context<Self>) -> Div {
         let open_licenses = cx.listener(|_, _, window, cx| {
-            window.open_dialog(cx, |dialog, w, cx| {
-                let entries = LICENSES.iter().map(|(title, text)| {
-                    let title = *title;
-                    let text = *text;
-                    btn(title).w_full().on_click(move |_, window, cx| {
-                        open_license(window, cx, title, text);
-                    })
-                });
+            use gpui_kit::component::accordion::Accordion;
+            let open = Rc::new(std::cell::Cell::new(None));
+            window.open_dialog(cx, move |dialog, w, cx| {
+                let open = open.clone();
+                let mut entries = Accordion::new("license-list").small().h_auto();
+                for (index, &(title, text)) in LICENSES.iter().enumerate() {
+                    entries = entries.item(|item| {
+                        item.title(title)
+                            .accessibility_label(title)
+                            .open(open.get() == Some(index))
+                            .child(div().text_size(px(13.)).child(text))
+                    });
+                }
                 crate::chrome::style_dialog(dialog, w, cx, false)
                     .title(tr("许可证"))
-                    .width(px(520.))
+                    .width(px(680.))
                     .child(
                         div()
                             .id("licenses")
                             .max_h(px(430.))
                             .overflow_y_scroll()
-                            .child(stack().children(entries)),
+                            .child(entries.on_toggle_click(move |indices, w, _| {
+                                open.set(indices.first().copied());
+                                w.refresh();
+                            })),
                     )
             });
         });
@@ -1167,7 +1160,7 @@ impl Settings {
                     .child(label("查看手机上的 HTTPS 请求"))
                     .child(tr("让手机和电脑连接同一局域网。在证书引导中选择手机系统，按提示设置 Wi-Fi 代理、安装并信任 CA，再扫码验证。测试完成后恢复手机原来的代理设置。"))
                     .child(label("筛选与查看请求"))
-                    .child(tr("在搜索框输入域名或路径，或打开「条件筛选」组合多个条件。选中一条记录，在请求体和响应体之间切换 Raw、JSON、Tree 或 Hex 视图。"))
+                    .child(tr("在搜索框输入域名或路径，或打开「条件筛选」组合多个条件。选中一条记录，在请求体和响应体中切换 Raw、JSON、Tree 或 Hex 视图。"))
                     .child(label("创建 API 请求"))
                     .child(format!(
                         "{}{shortcuts}N{}",
@@ -1212,16 +1205,6 @@ impl Settings {
                         cx,
                     ))
                     .child(btn("使用文档").on_click(open_guide))
-                    .child(
-                        btn("Geist 字体许可证").on_click(cx.listener(|_, _, window, cx| {
-                            open_license(
-                                window,
-                                cx,
-                                "Geist OFL-1.1",
-                                include_str!("../assets/fonts/Geist-OFL.txt"),
-                            );
-                        })),
-                    )
                     .child(btn("许可证").on_click(open_licenses)),
             )
     }

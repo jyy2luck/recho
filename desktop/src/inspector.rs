@@ -552,7 +552,7 @@ fn visible_lines(lines: &[Line], closed: &HashSet<usize>) -> Vec<usize> {
 impl Render for Inspector {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::new(w);
-        if self.url.is_empty() {
+        if self.url.is_empty() && self.body.is_empty() {
             return column()
                 .items_center()
                 .justify_center()

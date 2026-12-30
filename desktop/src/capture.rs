@@ -341,7 +341,7 @@ impl Rows {
                 && removed.is_empty()
                 && f.sort == 0
                 && !f.descending
-                && !f.conditions.active()
+                && (f.paused || !f.conditions.active())
                 && !f.highlights.active()
         });
         let query = incremental
@@ -461,11 +461,20 @@ struct Filters {
     devices: BTreeSet<String>,
     applications: BTreeSet<String>,
     conditions: ConditionSet,
+    paused: bool,
     highlights: ConditionSet,
     sort: usize,
     descending: bool,
 }
 impl Filters {
+    fn active_conditions(&self) -> ConditionSet {
+        if self.paused {
+            ConditionSet::default()
+        } else {
+            self.conditions.clone()
+        }
+    }
+
     fn path_checked(&self, mut path: &str) -> bool {
         loop {
             if let Some(&value) = self.paths.get(path) {
@@ -576,7 +585,9 @@ pub struct Capture {
     columns: Value,
     dates: Vec<Value>,
     date: Option<String>,
-    history_id: u64,
+    pub(super) history_id: u64,
+    skeleton: bool,
+    rail_date: Option<String>,
 
     history_sort: bool,
     selected_dates: BTreeSet<String>,
@@ -619,7 +630,6 @@ pub struct Capture {
     #[cfg(feature = "parity")]
     grid_bounds: ScrollHandle,
     message: String,
-    advanced: bool,
     highlight: bool,
     pending_highlights: ConditionSet,
     presets: Value,
@@ -686,6 +696,8 @@ impl Capture {
             dates: vec![],
             date: None,
             history_id: 0,
+            skeleton: false,
+            rail_date: None,
 
             history_sort: false,
             selected_dates: BTreeSet::new(),
@@ -728,7 +740,6 @@ impl Capture {
             #[cfg(feature = "parity")]
             grid_bounds: ScrollHandle::new(),
             message: String::new(),
-            advanced: true,
             highlight: false,
             pending_highlights: Default::default(),
             presets: json!({}),
@@ -847,6 +858,7 @@ impl Capture {
             ("devices", json!(f.devices)),
             ("applications", json!(f.applications)),
             ("conditions", json!(f.conditions)),
+            ("filters_paused", json!(f.paused)),
             ("highlights", json!(f.highlights)),
             ("protocol", json!(f.quick.protocol)),
             ("version", json!(f.quick.version)),
@@ -871,6 +883,7 @@ impl Capture {
             paths: serde_json::from_value(v["paths"].clone()).unwrap_or_default(),
             devices: set("devices"),
             applications: set("applications"),
+            paused: v["filters_paused"] == true,
             conditions: serde_json::from_value(v["conditions"].clone()).unwrap_or_default(),
             highlights: serde_json::from_value(v["highlights"].clone()).unwrap_or_default(),
             quick: QuickFilters {
@@ -905,10 +918,67 @@ impl Capture {
         self.request_id = 0;
         self.search.update(cx, |q, cx| q.set_value("", w, cx));
     }
+    pub fn for_day(
+        base: &Entity<Self>,
+        date: chrono::NaiveDate,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut day = Self::new(true, base.read(cx).client.clone(), w, cx);
+        let base = base.read(cx);
+        day.date = Some(date.to_string());
+        day.visible_columns = base.visible_columns.clone();
+        day.columns = base.columns.clone();
+        day.isolated = base.isolated;
+        day.presets = base.presets.clone();
+        day.status = base.status.clone();
+        day.history(cx);
+        day
+    }
+
+    pub fn focus_date(&mut self, date: Option<chrono::NaiveDate>) {
+        let date = date.map(|d| d.to_string());
+        if self.rail_date != date {
+            self.selected_dates = date.iter().cloned().collect();
+            self.date_anchor = date
+                .as_ref()
+                .and_then(|d| self.dates.iter().position(|v| v["date"] == *d));
+            self.rail_date = date;
+        }
+    }
+
+    pub fn set_dates(&mut self, days: Vec<Value>) {
+        self.dates = days;
+        self.selected_dates
+            .retain(|date| self.dates.iter().any(|day| day["date"] == *date));
+    }
+
+    pub fn apply_history(&mut self, rows: Vec<Row>, error: Option<String>, cx: &mut Context<Self>) {
+        self.history_id = 0;
+        self.skeleton = false;
+        self.message = error.unwrap_or_default();
+        self.rows.merge(true, &BTreeSet::new(), rows, None);
+        self.grid.update(cx, |g, cx| g.scroll_to_row(0, cx));
+        self.filter(cx);
+    }
+
     pub fn history(&mut self, cx: &mut Context<Self>) {
         self.history_id = self.client.id();
+        let request = self.history_id;
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(90))
+                .await;
+            let _ = view.update(cx, |v, cx| {
+                if v.history_id == request {
+                    v.skeleton = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         let q = &self.filters.quick;
-        self.client.send(json!({"type":"history","request":self.history_id,"date":self.date,"query":self.filters.query,"conditions":self.filters.conditions,
+        self.client.send(json!({"type":"history","request":self.history_id,"date":self.date,"query":self.filters.query,"conditions":self.filters.active_conditions(),
             "quick":{"protocol":q.protocol,"status":q.status,"version":q.version,"content_type":q.content_type}}));
         cx.notify()
     }
@@ -918,15 +988,18 @@ impl Capture {
             return;
         }
         self.match_id = self.client.id();
-        if self.filters.conditions.active() || self.filters.highlights.active() {
+        let conditions = self.filters.active_conditions();
+        if !conditions.active() {
+            self.matches = None;
+        }
+        if conditions.active() || self.filters.highlights.active() {
             self.client.filter_captures(
                 self.match_id,
                 self.rows.entries.iter().map(|r| r.id.clone()).collect(),
-                self.filters.conditions.clone(),
+                conditions,
                 self.filters.highlights.clone(),
             );
         } else {
-            self.matches = None;
             self.marked.clear();
         }
         self.filter(cx)
@@ -1263,26 +1336,9 @@ impl Capture {
                     self.client.send(json!({"type":"capture_group","group":g}));
                 }
             }
-            "history" if !live && req == Some(self.history_id) => {
-                if msg["error"].is_null() {
-                    match serde_json::from_value(msg["rows"].clone()) {
-                        Ok(rows) => {
-                            self.rows.merge(true, &BTreeSet::new(), rows, None);
-                        }
-                        Err(e) => {
-                            self.message = e.to_string().into();
-                            cx.notify();
-                            return;
-                        }
-                    }
-                    self.dates = msg["days"].as_array().cloned().unwrap_or_default();
-                    self.selected_dates
-                        .retain(|date| self.dates.iter().any(|day| day["date"] == *date));
-                    self.grid.update(cx, |g, cx| g.scroll_to_row(0, cx));
-                    self.filter(cx)
-                }
+            "history_delete_plan" if !live && self.date.is_none() => {
+                self.confirm_deletion(msg, w, cx)
             }
-            "history_delete_plan" if !live => self.confirm_deletion(msg, w, cx),
             "history_deleted" if !live => self.history(cx),
             "protocol_messages" if req == Some(self.detail_id) && self.detail_id != 0 => {
                 self.data = None;
@@ -1506,7 +1562,7 @@ impl Capture {
             .gap(px(3.))
             .px(px(8.))
             .py(px(4.))
-            .when(self.advanced && !self.highlight, |e| {
+            .when(!self.filters.paused && !self.highlight, |e| {
                 e.border_b_1().border_color(c.line)
             })
             .child(bar)
@@ -1596,16 +1652,18 @@ impl Capture {
             )
             .child(self.preset_button(cx))
             .child(
-                Button::new("advanced")
+                gpui_kit::component::switch::Switch::new("advanced")
                     .small()
-                    .mt(px(1.))
-                    .when(!ENGLISH.get(), |b| b.w(px(68.)).px(px(4.)))
-                    .h(px(26.))
-                    .selected(self.advanced)
+                    .flex_none()
+                    .mt(px(4.))
                     .label(tr("条件筛选"))
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.advanced = !v.advanced;
-                        cx.notify()
+                    .color(c.focus)
+                    .label_side(gpui_kit::component::Side::Left)
+                    .checked(!self.filters.paused)
+                    .on_change(cx.listener(|v, enabled: &bool, _, cx| {
+                        v.filters.paused = !*enabled;
+                        v.refresh(cx);
+                        v.persist();
                     })),
             )
     }
@@ -1630,7 +1688,7 @@ impl Capture {
         {
             area = area.track_scroll(&self.grid_bounds);
         }
-        if len == 0 {
+        if len == 0 && self.history_id == 0 {
             let reset = self.len() > 0;
             area = area.child(
                 column()
@@ -2189,7 +2247,7 @@ impl Render for Capture {
             }))
         }
         let mut center = column().child(self.toolbar(c, cx)).child(self.quick(c, cx));
-        if self.advanced && !self.highlight {
+        if !self.filters.paused && !self.highlight {
             center = center
                 .child(self.advanced_panel(c, w, cx))
                 .child(self.filter_divider(c, cx));
@@ -2343,6 +2401,22 @@ impl Capture {
 #[cfg(test)]
 mod tests {
     use super::{COLS, Filters, MENU, Row, Rows, allowed, cell_text, display_url, json, path_key};
+
+    #[test]
+    fn pausing_filters_preserves_conditions_and_quick_filters() {
+        let mut f = Filters::default();
+        f.conditions.items.push(super::Condition {
+            value: "recho.test".into(),
+            ..Default::default()
+        });
+        f.quick.status = 2;
+        assert!(f.active_conditions().active());
+        f.paused = true;
+        assert!(!f.active_conditions().active());
+        assert_eq!(f.quick.status, 2);
+        f.paused = false;
+        assert_eq!(f.active_conditions().items[0].value, "recho.test");
+    }
 
     #[test]
     fn detail_drag_uses_the_current_pane_and_preserves_constrained_ratios() {

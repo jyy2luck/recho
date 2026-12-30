@@ -448,7 +448,7 @@ impl Capture {
                             let _=view.update(cx,|v,cx|{
                                 if action=="load"{
                                     if let Ok(conditions)=serde_json::from_value(val.clone()){
-                                        v.filters.conditions=conditions;v.highlight=false;v.editor_inputs.clear();v.refresh(cx);v.persist()
+                                        v.filters.conditions=conditions;v.filters.paused=false;v.highlight=false;v.editor_inputs.clear();v.refresh(cx);v.persist()
                                     }
                                 }else{v.client.send(json!({"type":"search_presets","action":action,"name":key}))}
                             });

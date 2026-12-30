@@ -348,7 +348,7 @@ impl Api {
                         let _ = v.update(cx, |this, cx| {
                             match title {
                                 "另存 API" => this.save(true,w,cx),
-                                "下载" => this.download(),
+                                "下载" => this.download(this.active),
                                 "重置" => this.reset_request(cx),
                                 "清除" => this.confirm_clear_request(w, cx),
                                 "管理 Cookie" => this.workspace(json!({"type":"cookie_jar","url":this.current().draft["url"]}), Pending::Cookies),
@@ -812,7 +812,7 @@ impl Api {
     }
 
     fn body(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut panel = stack().child(self.choices(
+        let choices = self.choices(
             "bodyMode",
             &[
                 ("文本", "文本"),
@@ -824,6 +824,37 @@ impl Api {
                 ("文件", "文件"),
             ],
             cx,
+        );
+        let mut panel = stack().child(row().child(div().flex_1().min_w_0().child(choices)).when(
+            self.get("bodyMode") == "JSON",
+            |bar| {
+                bar.child(
+                    Button::new("format-json")
+                        .small()
+                        .ghost()
+                        .size(px(26.))
+                        .tooltip(tr("JSON 格式化"))
+                        .accessibility_label(tr("JSON 格式化"))
+                        .child(crate::glyph("\u{e236}"))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            let Some(Field::Code(editor)) = this.active_field("body") else {
+                                return;
+                            };
+                            match crate::rules::format_json(&editor.read(cx).value(), true) {
+                                Ok(body) => {
+                                    editor.update(cx, |editor, cx| editor.replace_all(body, w, cx));
+                                    this.status("", false);
+                                }
+                                Err(error) => this.status(
+                                    tr("请求正文 JSON 无效：{0}")
+                                        .replace("{0}", &error.to_string()),
+                                    true,
+                                ),
+                            }
+                            cx.notify();
+                        })),
+                )
+            },
         ));
         match text(&self.data()["bodyMode"]) {
             "表单 URL 编码" | "Multipart" => {
@@ -928,7 +959,37 @@ impl Api {
                 text(&r.response["body"]).as_bytes().to_owned(),
                 notice.into(),
             );
-            r.inspector = Some(cx.new(|_| inspector));
+            let view = cx.new(|_| inspector);
+            cx.subscribe(
+                &view,
+                |api, view, action: &crate::inspector::BodyAction, cx| match action.0 {
+                    "copy" => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            view.read(cx).body.clone(),
+                        ));
+                        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+                        if copied.as_deref() == Some(view.read(cx).body.as_str()) {
+                            view.update(cx, |v, cx| v.copied(usize::MAX, cx));
+                        } else {
+                            view.update(cx, |v, _| v.pending_copy = false);
+                            api.status(tr("无法访问剪贴板"), true);
+                            cx.notify();
+                        }
+                    }
+                    "save" => {
+                        if let Some(i) = api
+                            .requests
+                            .iter()
+                            .position(|r| r.inspector.as_ref() == Some(&view))
+                        {
+                            api.download(i);
+                        }
+                    }
+                    _ => {}
+                },
+            )
+            .detach();
+            r.inspector = Some(view);
         }
         let r = self.current();
         let response = &r.response;
@@ -989,6 +1050,15 @@ impl Api {
             if r.result == "性能" && response.is_object() {
                 content = content.child(super::performance::performance(response, c, cx));
             } else if response.is_object() {
+                if r.result == "响应体"
+                    && r.error.is_empty()
+                    && !response["error"].is_string()
+                    && let Some(inspector) = &r.inspector
+                {
+                    return column()
+                        .child(panel)
+                        .child(div().flex_1().min_h_0().child(inspector.clone()));
+                }
                 let value = match r.result {
                     "响应头" => readable(&response["headers"]),
                     "请求" => format!(
@@ -1004,41 +1074,6 @@ impl Api {
                 };
                 if response["body_truncated"] == true || response["truncated"] == true {
                     content = content.child(div().text_color(c.bad).child(tr("仅显示预览")));
-                }
-                let copy = value.clone();
-                panel = panel
-                    .child(
-                        Button::new("copy-response")
-                            .small()
-                            .ghost()
-                            .size(px(26.))
-                            .tooltip(tr("复制"))
-                            .accessibility_label(tr("复制"))
-                            .child(crate::glyph("\u{e14d}"))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                            }),
-                    )
-                    .when(response["downloadable"] == true, |el| {
-                        el.child(
-                            Button::new("download-response")
-                                .small()
-                                .ghost()
-                                .size(px(26.))
-                                .tooltip(tr("下载"))
-                                .accessibility_label(tr("下载"))
-                                .child(crate::glyph("\u{e2c4}"))
-                                .on_click(cx.listener(|v, _, _, _| v.download())),
-                        )
-                    });
-                if r.result == "响应体"
-                    && r.error.is_empty()
-                    && !response["error"].is_string()
-                    && let Some(inspector) = &r.inspector
-                {
-                    return column()
-                        .child(panel)
-                        .child(div().flex_1().min_h_0().child(inspector.clone()));
                 }
                 content = content.child(div().font_family(CODE).line_height(px(20.)).child(value));
             } else if r.error.is_empty() {

@@ -117,6 +117,58 @@ fn disclosure_icon(open: bool) -> gpui_kit::component::Icon {
     .with_size(px(14.))
 }
 
+// HoverCard anchors outside the trigger. A deferred label can stay on the same baseline across the tree clip.
+#[derive(IntoElement)]
+struct SidebarLabel(String);
+impl RenderOnce for SidebarLabel {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = w
+            .use_keyed_state("label-bounds", cx, |_, _| ScrollHandle::default())
+            .read(cx)
+            .clone();
+        let bounds = handle.bounds();
+        let label: SharedString = self.0.into();
+        let mut item = div()
+            .id("sidebar-label")
+            .min_w_0()
+            .truncate()
+            .track_scroll(&handle)
+            .child(label.clone())
+            .on_hover(|_, w, _| w.refresh());
+        if bounds.contains(&w.mouse_position()) && !cx.has_active_drag() {
+            let line = w.text_system().shape_line(
+                label.clone(),
+                px(13.),
+                &[w.text_style().to_run(label.len())],
+                None,
+            );
+            if line.width > bounds.size.width {
+                let c = Colors::new(w);
+                item = item.child(deferred(
+                    anchored()
+                        .position(point(bounds.left() - px(6.), bounds.center().y - px(14.)))
+                        .snap_to_window()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .min_h(px(28.))
+                                .px(px(6.))
+                                .rounded(px(6.))
+                                .max_w(w.viewport_size().width - px(16.))
+                                .bg(c.hover)
+                                .text_color(c.text)
+                                .text_size(px(13.))
+                                .whitespace_normal()
+                                .child(label),
+                        ),
+                ));
+            }
+        }
+        item
+    }
+}
+
 fn list_row(id: impl Into<ElementId>) -> ListItem {
     ListItem::new(id).text_size(px(13.)).h(px(28.))
 }
@@ -304,6 +356,7 @@ struct Navigate(&'static str, Value);
 enum Page {
     Live,
     History,
+    Day(chrono::NaiveDate),
     Api,
     Collections,
     Request(u64),
@@ -316,7 +369,7 @@ impl Page {
     fn title(self) -> &'static str {
         tr(match self {
             Self::Live => "调试",
-            Self::History => "全部历史",
+            Self::History | Self::Day(_) => "全部历史",
             Self::Collections => "集合",
             Self::Api | Self::Request(_) => "API 请求",
             Self::Rules | Self::Document(_) => "规则",
@@ -325,6 +378,19 @@ impl Page {
         })
     }
 }
+fn history_title(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    if day.year() != today.year() {
+        return day.to_string();
+    }
+    day.format(if ENGLISH.get() {
+        "%b %-d"
+    } else {
+        "%-m月%-d日"
+    })
+    .to_string()
+}
+
 #[derive(Default)]
 struct Tabs {
     sides: [Vec<Page>; 2],
@@ -409,6 +475,7 @@ struct Workbench {
     client: Client,
     live: Entity<capture::Capture>,
     history: Entity<capture::Capture>,
+    days: HashMap<chrono::NaiveDate, Entity<capture::Capture>>,
     api: Entity<api::Api>,
     rules: Entity<rules::Rules>,
     network: Entity<rules::Rules>,
@@ -421,7 +488,6 @@ struct Workbench {
     error: bool,
     app_menu: Option<Entity<PopupMenu>>,
     preferred_host: String,
-    expanded: bool,
     active: &'static str,
     hidden: bool,
     tab_scroll: [ScrollHandle; 2],
@@ -509,12 +575,29 @@ impl Workbench {
                     .update_in(cx, |this, w, cx| match msg {
                         recho_desktop::UiEvent::Json(value) => this.receive(&value, w, cx),
                         recho_desktop::UiEvent::Detail(data) => {
-                            let target = if this.live.read(cx).expects_detail(data.request) {
-                                &this.live
-                            } else {
-                                &this.history
-                            };
-                            target.update(cx, |v, cx| v.apply_detail(data, cx));
+                            if let Some(target) = [&this.live, &this.history]
+                                .into_iter()
+                                .chain(this.days.values())
+                                .find(|v| v.read(cx).expects_detail(data.request))
+                            {
+                                target.update(cx, |v, cx| v.apply_detail(data, cx));
+                            }
+                        }
+                        recho_desktop::UiEvent::History {
+                            request,
+                            rows,
+                            days,
+                            error,
+                        } => {
+                            if let Some(target) = std::iter::once(&this.history)
+                                .chain(this.days.values())
+                                .find(|v| v.read(cx).history_id == request)
+                            {
+                                if error.is_none() {
+                                    this.history.update(cx, |v, _| v.set_dates(days));
+                                }
+                                target.update(cx, |v, cx| v.apply_history(rows, error, cx));
+                            }
                         }
                         recho_desktop::UiEvent::Rows {
                             group,
@@ -554,6 +637,7 @@ impl Workbench {
             client,
             live,
             history,
+            days: HashMap::new(),
             api,
             rules,
             network,
@@ -566,7 +650,6 @@ impl Workbench {
             error: false,
             app_menu: None,
             preferred_host: String::new(),
-            expanded: false,
             active: "live",
             hidden: false,
             tab_scroll: Default::default(),
@@ -675,7 +758,9 @@ impl Workbench {
             _ => {}
         }
         self.live.update(cx, |v, cx| v.receive(msg, w, cx));
-        self.history.update(cx, |v, cx| v.receive(msg, w, cx));
+        for view in std::iter::once(&self.history).chain(self.days.values()) {
+            view.update(cx, |v, cx| v.receive(msg, w, cx));
+        }
         if !matches!(
             kind,
             "rows" | "capture_matches" | "detail" | "history" | "protocol_messages"
@@ -837,13 +922,31 @@ impl Workbench {
             }
             "api_document" => self.api.read(cx).current_tab(),
             "rules_document" => self.rules.read(cx).current_tab(),
-            "history_document" => Page::History,
+            "history_document" => {
+                if let Some(date) = payload
+                    .as_str()
+                    .and_then(|s| s.parse::<chrono::NaiveDate>().ok())
+                {
+                    self.days.entry(date).or_insert_with(|| {
+                        let day =
+                            cx.new(|cx| capture::Capture::for_day(&self.history, date, w, cx));
+                        cx.subscribe_in(&day, w, |this, _, nav: &Navigate, w, cx| {
+                            this.open(nav.0, nav.1.clone(), w, cx)
+                        })
+                        .detach();
+                        cx.observe(&day, |_, _, cx| cx.notify()).detach();
+                        day
+                    });
+                    Page::Day(date)
+                } else {
+                    if self.tabs.find(Page::History).is_none() {
+                        self.history.update(cx, |v, cx| v.history(cx));
+                    }
+                    Page::History
+                }
+            }
             "highlights" => {
                 self.live.update(cx, |v, cx| v.highlights(w, cx));
-                return;
-            }
-            "expand" => {
-                self.expanded = !self.expanded;
                 return;
             }
             "capture" => {
@@ -959,10 +1062,10 @@ impl Workbench {
         self.open_tab(page, cx);
     }
     fn traffic<'a>(&'a self, cx: &'a App) -> &'a capture::Capture {
-        if self.tabs.selected[self.tabs.side] == Some(Page::History) {
-            self.history.read(cx)
-        } else {
-            self.live.read(cx)
+        match self.tabs.selected[self.tabs.side] {
+            Some(Page::History) => self.history.read(cx),
+            Some(Page::Day(date)) => self.days[&date].read(cx),
+            _ => self.live.read(cx),
         }
     }
     fn action_item(
@@ -1159,133 +1262,95 @@ impl Workbench {
                 }))
     }
     fn rail_width(&self) -> Pixels {
-        px(if !self.expanded {
-            48.
-        } else if ENGLISH.get() {
-            96.
-        } else {
-            64.
-        })
+        px(if ENGLISH.get() { 96. } else { 72. })
     }
-    fn rail(&self, c: Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn rail(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let size = ((f32::from(w.viewport_size().height) - 300.) / 10.).clamp(28., 36.);
+        let theme = gpui_kit::component::Theme::global(cx);
         let button = |(key, title, icon): (&'static str, &'static str, &'static str)| {
-            let selected = (!self.hidden && key != "live" && self.active == key)
-                || (key == "menu" && self.app_menu.is_some());
-            let theme = gpui_kit::component::Theme::global(cx);
-            let (bg, fg, hover) = if selected {
-                (c.nav_active, c.nav_text, c.nav_active)
-            } else {
-                (c.side, theme.sidebar_foreground, theme.sidebar_accent)
+            let selected = match key {
+                "settings" => self.tabs.selected[self.tabs.side] == Some(Page::Settings),
+                "menu" => self.app_menu.is_some(),
+                _ => !self.hidden && self.active == key,
             };
-            let caption = self.expanded && NAV.iter().any(|n| n.0 == key);
-            let b = Button::new(key)
-                .small()
-                .custom(
-                    gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                        .color(bg)
-                        .foreground(fg)
-                        .hover(hover)
-                        .active(hover)
-                        .shadow(false),
-                )
-                .bg(bg)
-                .h(px(if caption {
-                    46.
-                } else if self.expanded {
-                    26.
-                } else {
-                    34.
-                }))
-                .p_0()
-                .w_full()
-                .tooltip(tr(title))
-                .accessibility_label(tr(title))
-                .child(
-                    div()
-                        .flex()
-                        .w_full()
-                        .flex_col()
-                        .gap(px(2.))
-                        .items_center()
-                        .justify_center()
-                        .child(glyph(icon).line_height(px(16.)).relative().when(
-                            key == "connection",
-                            |e| {
-                                e.child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .right(px(-3.))
-                                        .size(px(7.))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(if self.status["running"] == true {
-                                            c.focus
-                                        } else {
-                                            c.muted
-                                        })
-                                        .bg(if self.status["running"] == true {
-                                            c.focus
-                                        } else {
-                                            c.chrome
-                                        }),
-                                )
-                            },
-                        ))
-                        .when(caption, |e| {
-                            e.child(
+            let hover = theme.sidebar_accent;
+            div().group("navigation-item").child(
+                Button::new(key)
+                    .small()
+                    .custom(
+                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                            .color(c.side)
+                            .foreground(theme.sidebar_foreground)
+                            .hover(c.side)
+                            .active(c.side)
+                            .shadow(false),
+                    )
+                    .h(px(size + 16.))
+                    .p_0()
+                    .w_full()
+                    .accessibility_label(tr(title))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(size))
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(selected, |s| s.bg(c.nav_active).text_color(c.nav_text))
+                                    .when(!selected, |s| {
+                                        s.group_hover("navigation-item", move |s| s.bg(hover))
+                                    })
+                                    .child(glyph(icon).line_height(px(16.))),
+                            )
+                            .child(
                                 div()
                                     .text_size(px(11.))
                                     .line_height(px(14.))
+                                    .when(selected, |s| s.font_weight(FontWeight::SEMIBOLD))
                                     .child(tr(title)),
-                            )
-                        }),
-                );
-            if key == "menu" {
-                b.on_click(cx.listener(|this, _, w, cx| this.show_app_menu(w, cx)))
-                    .into_any_element()
-            } else {
-                b.on_click(cx.listener(move |this, _, w, cx| this.open(key, Value::Null, w, cx)))
-                    .into_any_element()
-            }
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if key == "menu" {
+                            this.show_app_menu(w, cx);
+                        } else {
+                            this.open(key, Value::Null, w, cx);
+                        }
+                    })),
+            )
         };
-        // Kit reserves 12px on each side of expanded headers and footers.
+        // Kit reserves 12px at both edges of the sidebar header and footer.
         let section = || {
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
-                .gap(px(4.))
-                .when(self.expanded, |s| s.mx(px(-8.)).gap(px(2.)))
+                .gap(px(2.))
+                .mx(px(-8.))
         };
         gpui_kit::component::sidebar::Sidebar::<gpui_kit::component::sidebar::SidebarMenu>::new(
             "navigation",
         )
         .w(self.rail_width())
-        .collapsed(!self.expanded)
         .bg(c.side)
         .border_color(c.line)
         .header(section().children(NAV.iter().copied().map(button)))
         .footer(
             section()
-                .when(self.expanded, |s| {
-                    s.border_t_1().border_color(c.line).pt(px(4.))
-                })
+                .border_t_1()
+                .border_color(c.line)
+                .pt(px(4.))
                 .children(
                     [
-                        ("connection", "连接", "\u{e157}"),
                         ("menu", "菜单", "\u{e5d2}"),
                         ("settings", "设置", "\u{e8b8}"),
-                        (
-                            "expand",
-                            if self.expanded { "收起" } else { "展开" },
-                            if self.expanded {
-                                "\u{e5cb}"
-                            } else {
-                                "\u{e5cc}"
-                            },
-                        ),
                     ]
                     .map(button),
                 ),
@@ -1293,6 +1358,10 @@ impl Workbench {
     }
     fn document(&self, p: Page, cx: &App) -> Option<DocTab> {
         match p {
+            Page::Day(date) => Some(DocTab {
+                label: history_title(date, chrono::Local::now().date_naive()),
+                ..Default::default()
+            }),
             Page::Request(id) => self.api.read(cx).tab_item(id),
             Page::Document(id) => self.rules.read(cx).tab_item(id),
             _ => Some(DocTab {
@@ -1446,6 +1515,9 @@ impl Workbench {
             return;
         }
         self.tabs.remove(p);
+        if let Page::Day(date) = p {
+            self.days.remove(&date);
+        }
         if self.tabs.selected == [None, None] {
             self.tabs.open(Page::Live);
         }
@@ -1462,6 +1534,7 @@ impl Workbench {
         let content = match active {
             Page::Live => self.live.clone().into_any_element(),
             Page::History => self.history.clone().into_any_element(),
+            Page::Day(date) => self.days[&date].clone().into_any_element(),
             Page::Api => self.api.clone().into_any_element(),
             Page::Collections => self
                 .api
@@ -1489,7 +1562,7 @@ impl Workbench {
             && (!self.hidden
                 || matches!(
                     active,
-                    Page::Live | Page::History | Page::Rules | Page::Document(_)
+                    Page::Live | Page::History | Page::Day(_) | Page::Rules | Page::Document(_)
                 )
                 || self.active != "live"
                     && !matches!(
@@ -1538,6 +1611,29 @@ impl Workbench {
         } else {
             content
         };
+        column()
+            .id(("pane", side))
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                if this.tabs.side != side {
+                    this.activate_tab(active, false, false, cx);
+                }
+            }))
+            .capture_key_down(cx.listener(move |this, _, _, cx| {
+                if this.tabs.side != side {
+                    this.activate_tab(active, false, false, cx);
+                }
+            }))
+            .child(div().flex_1().min_h_0().child(content))
+    }
+
+    fn tab_strip(
+        &self,
+        side: usize,
+        c: Colors,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let active = self.tabs.selected[side].unwrap_or(Page::Live);
         let scroll = &self.tab_scroll[side];
         let focuses = self.tabs.sides[side]
             .iter()
@@ -1558,6 +1654,7 @@ impl Workbench {
                 let doc = self.document(p, cx).unwrap_or_default();
                 let weak = cx.weak_entity();
                 let keyboard = focuses.clone();
+                let focus = focuses[slot].clone();
                 let selected = p == active;
                 if selected {
                     active_slot = slot
@@ -1568,6 +1665,11 @@ impl Workbench {
                 div()
                     .id(("page", slot))
                     .group("work-tab")
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                        w.focus(&focus, cx);
+                        w.prevent_default();
+                    })
                     .flex_none()
                     .max_w(px(200.))
                     .h(px(32.))
@@ -1752,82 +1854,77 @@ impl Workbench {
         if previous.read(cx).replace(visible) != visible {
             scroll.scroll_to_item(active_slot)
         }
-        column()
-            .id(("pane", side))
-            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                if this.tabs.side != side {
-                    this.activate_tab(active, false, false, cx);
-                }
-            }))
-            .capture_key_down(cx.listener(move |this, _, _, cx| {
-                if this.tabs.side != side {
-                    this.activate_tab(active, false, false, cx);
-                }
-            }))
+        strip(c)
+            .id(("tab-strip", side))
+            .flex_1()
+            .min_w_0()
+            .h(px(40.))
+            .pt(px(4.))
+            .border_b_0()
+            .px(px(8.))
+            .bg(if self.tabs.side == side {
+                c.chrome
+            } else {
+                c.side
+            })
             .child(
-                strip(c)
-                    .h(px(40.))
-                    .pt(px(4.))
-                    .border_b_0()
-                    .px(px(8.))
-                    .bg(if self.tabs.side == side {
-                        c.chrome
-                    } else {
-                        c.side
+                div()
+                    .id("tabs")
+                    .gap(px(6.))
+                    .track_scroll(scroll)
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .on_scroll({
+                        let scroll = scroll.clone();
+                        move |e, w, cx| {
+                            let delta = e.delta.pixel_delta(px(16.));
+                            if !e.modifiers.control
+                                && delta.x == px(0.)
+                                && scroll.max_offset().x > px(0.)
+                            {
+                                let mut offset = scroll.offset();
+                                offset.x =
+                                    (offset.x + delta.y).clamp(-scroll.max_offset().x, px(0.));
+                                scroll.set_offset(offset);
+                                w.refresh();
+                                cx.stop_propagation()
+                            }
+                        }
                     })
-                    .child(
-                        div()
-                            .id("tabs")
-                            .gap(px(6.))
-                            .track_scroll(scroll)
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_x_scroll()
-                            .on_scroll({
-                                let scroll = scroll.clone();
-                                move |e, w, cx| {
-                                    let delta = e.delta.pixel_delta(px(16.));
-                                    if !e.modifiers.control
-                                        && delta.x == px(0.)
-                                        && scroll.max_offset().x > px(0.)
-                                    {
-                                        let mut offset = scroll.offset();
-                                        offset.x = (offset.x + delta.y)
-                                            .clamp(-scroll.max_offset().x, px(0.));
-                                        scroll.set_offset(offset);
-                                        w.refresh();
-                                        cx.stop_propagation()
-                                    }
-                                }
+                    .drag_over::<DragPage>(move |s, _, _, _| s.bg(c.selected))
+                    .on_drag_move::<DragPage>(|event, w, _| {
+                        if event.bounds.contains(&event.event.position) {
+                            w.refresh()
+                        }
+                    })
+                    .on_drop(cx.listener(move |v, drag: &DragPage, w, cx| {
+                        let tabs = &v.tabs.sides[side];
+                        let scroll = &v.tab_scroll[side];
+                        let index = tabs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, p)| **p != drag.0)
+                            .take_while(|(i, _)| {
+                                scroll.bounds_for_item(*i).is_some_and(|b| {
+                                    b.center().x + scroll.offset().x <= w.mouse_position().x
+                                })
                             })
-                            .drag_over::<DragPage>(move |s, _, _, _| s.bg(c.selected))
-                            .on_drag_move::<DragPage>(|event, w, _| {
-                                if event.bounds.contains(&event.event.position) {
-                                    w.refresh()
-                                }
-                            })
-                            .on_drop(cx.listener(move |v, drag: &DragPage, w, cx| {
-                                let tabs = &v.tabs.sides[side];
-                                let scroll = &v.tab_scroll[side];
-                                let index = tabs
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, p)| **p != drag.0)
-                                    .take_while(|(i, _)| {
-                                        scroll.bounds_for_item(*i).is_some_and(|b| {
-                                            b.center().x + scroll.offset().x <= w.mouse_position().x
-                                        })
-                                    })
-                                    .count();
-                                if tabs.get(index) != Some(&drag.0) {
-                                    v.move_tab(drag.0, side, index, cx);
-                                }
-                            }))
-                            .children(tabs),
-                    )
+                            .count();
+                        if tabs.get(index) != Some(&drag.0) {
+                            v.move_tab(drag.0, side, index, cx);
+                        }
+                    }))
+                    .children(tabs),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .occlude()
                     .when(scroll.max_offset().x > px(0.), |e| {
                         e.children([false, true].map(|forward| {
                             let scroll = scroll.clone();
@@ -1879,7 +1976,6 @@ impl Workbench {
                             }),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(content))
     }
 }
 
@@ -1889,7 +1985,19 @@ impl Render for Workbench {
         self.rules
             .update(cx, |r, cx| r.watch_scripts(self.tabs.selected, cx));
         let split = self.tabs.selected.iter().all(Option::is_some);
-        for capture in [&self.live, &self.history] {
+        let selected = self.tabs.selected[self.tabs.side];
+        if let Some(page @ (Page::History | Page::Day(_))) = selected {
+            let day = if let Page::Day(date) = page {
+                Some(date)
+            } else {
+                None
+            };
+            self.history.update(cx, |v, _| v.focus_date(day));
+        }
+        for capture in [&self.live, &self.history]
+            .into_iter()
+            .chain(self.days.values())
+        {
             capture.update(cx, |v, _| v.set_split(split));
         }
         let body = if split {
@@ -1913,7 +2021,7 @@ impl Render for Workbench {
                     div()
                         .absolute()
                         .right_0()
-                        .top(px(40.))
+                        .top_0()
                         .bottom_0()
                         .w(px(32.))
                         .drag_over::<DragPage>(move |style, _, _, _| {
@@ -1938,10 +2046,8 @@ impl Render for Workbench {
                 .label(tr(label))
                 .on_click(cx.listener(move |this, _, w, cx| this.open(id, Value::Null, w, cx)))
         };
-        let selected = self.tabs.selected[self.tabs.side];
         let counts = match selected {
-            Some(Page::Live) => self.live.read(cx).counts(),
-            Some(Page::History) => self.history.read(cx).counts(),
+            Some(Page::Live | Page::History | Page::Day(_)) => self.traffic(cx).counts(),
             _ => String::new(),
         };
         let footer = strip(c)
@@ -2046,33 +2152,36 @@ impl Render for Workbench {
             }))
             .child(
                 gpui_kit::component::TitleBar::new()
+                    .h(px(40.))
                     .bg(c.chrome)
                     .border_b_0()
-                    .child(
-                        img(std::sync::Arc::new(Image::from_bytes(
-                            ImageFormat::Png,
-                            include_bytes!("../assets/icons/recho.png").to_vec(),
-                        )))
-                        .size(px(18.))
-                        .ml(px(1.)),
-                    )
+                    .when(!cfg!(target_os = "macos"), |bar| bar.pl_0())
                     .child(
                         div()
-                            .absolute()
-                            .inset_0()
-                            .mr(px(46.))
+                            .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
+                            .gap(px(6.))
+                            .w(self.rail_width())
+                            .child(
+                                img(std::sync::Arc::new(Image::from_bytes(
+                                    ImageFormat::Png,
+                                    include_bytes!("../assets/icons/recho-title.png").to_vec(),
+                                )))
+                                .size(px(20.)),
+                            )
                             .child("recho"),
-                    ),
+                    )
+                    .child(self.tab_strip(0, c, w, cx))
+                    .when(split, |bar| bar.child(self.tab_strip(1, c, w, cx))),
             )
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.rail(c, cx))
+                    .child(self.rail(c, w, cx))
                     .child(div().flex_1().min_w_0().child(body)),
             )
             .child(footer)
@@ -2081,7 +2190,7 @@ impl Render for Workbench {
                     div()
                         .absolute()
                         .left(self.rail_width())
-                        .bottom(px(if self.expanded { 96. } else { 113. }))
+                        .bottom(px(100.))
                         .child(m),
                 )
             })
@@ -2156,6 +2265,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{Page, Tabs, TreeItem, directory_items};
+
+    #[test]
+    fn history_tabs_use_full_dates_and_reopen_in_place() {
+        let day = "2026-12-30".parse().unwrap();
+        let previous = "2025-12-30".parse().unwrap();
+        let mut t = Tabs::default();
+        for p in [
+            Page::History,
+            Page::Day(day),
+            Page::Day(previous),
+            Page::Day(day),
+        ] {
+            t.open(p);
+        }
+        assert_eq!(t.sides[0].len(), 3);
+        assert_eq!(t.selected[0], Some(Page::Day(day)));
+        assert_eq!(super::history_title(previous, day), "2025-12-30");
+        t.move_to(Page::Day(previous), 1, 0);
+        t.open(Page::Day(day));
+        assert_eq!(
+            t.selected,
+            [Some(Page::Day(day)), Some(Page::Day(previous))]
+        );
+    }
 
     #[test]
     fn directory_preserves_siblings_and_nested_targets() {

@@ -2007,18 +2007,8 @@ impl Rules {
         let view = cx.weak_entity();
         let group_menu = view.clone();
         let group_key = n.key.clone();
-        let name = n.name.clone();
         let row = row
-            .child(
-                div()
-                    .id(("rule-label", i))
-                    .min_w_0()
-                    .truncate()
-                    .child(n.name.clone())
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(w, cx)
-                    }),
-            )
+            .child(crate::SidebarLabel(n.name.clone()))
             .when(n.dirty, |s| s.child(div().text_color(c.warning).child("*")))
             .child(div().flex_1())
             .when(part == "files" && !n.folder, |row| {

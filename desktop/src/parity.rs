@@ -37,7 +37,7 @@ use std::time::Duration;
 
 fn drag_tab(w: &mut Window, cx: &mut App, x: f32, target: (f32, f32), cancel: bool) {
     let button = MouseButton::Left;
-    let from = point(px(x), px(54.));
+    let from = point(px(x), px(21.));
     let to = point(px(target.0), px(target.1));
     w.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
@@ -232,14 +232,14 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         f32::from(bounds.left()) + 20.
                     })
                     .unwrap();
-                cx.update(|w, cx| click(w, cx, x, 54., MouseButton::Right))
+                cx.update(|w, cx| click(w, cx, x, 21., MouseButton::Right))
                     .unwrap();
                 cx.background_executor()
                     .timer(Duration::from_millis(230))
                     .await;
                 cx.update(|w, cx| {
                     snapshot("split_menu", w, cx);
-                    click(w, cx, x + 40., 70., MouseButton::Left)
+                    click(w, cx, x + 40., 37., MouseButton::Left)
                 })
                 .unwrap();
                 cx.background_executor()
@@ -268,7 +268,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             if matches!(page, "tab_hover" | "rawHTTP") {
                 cx.update(|w, cx| {
                     let (x, y) = if page == "tab_hover" {
-                        (90., 54.)
+                        (120., 21.)
                     } else {
                         (650., 430.)
                     };
@@ -287,8 +287,8 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     click(
                         w,
                         cx,
-                        if page == "headers_blank" { 450. } else { 336. },
-                        165.,
+                        if page == "headers_blank" { 474. } else { 360. },
+                        131.,
                         MouseButton::Left,
                     )
                 })
@@ -296,10 +296,10 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             }
             if page == "headers_edited" {
                 for (x, y, text) in [
-                    (398., 229., "X-Tag"),
-                    (645., 229., "first"),
-                    (398., 259., "X-Tag"),
-                    (645., 259., "v:2"),
+                    (422., 195., "X-Tag"),
+                    (669., 195., "first"),
+                    (422., 225., "X-Tag"),
+                    (669., 225., "v:2"),
                 ] {
                     cx.update(|w, cx| click(w, cx, x, y, MouseButton::Left))
                         .unwrap();
@@ -321,7 +321,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                         .timer(Duration::from_millis(130))
                         .await;
                 }
-                cx.update(|w, cx| click(w, cx, 345., 229., MouseButton::Left))
+                cx.update(|w, cx| click(w, cx, 381., 199., MouseButton::Left))
                     .unwrap();
             }
             let port = view
@@ -336,6 +336,16 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     {
                     } else if page == "capture_detail" {
                         v.live.update(cx, |v, cx| v.open_fixture(cx));
+                    } else if page == "history" {
+                        v.open("history", Value::Null, w, cx);
+                        for date in ["2026-12-29", "2026-12-30", "2026-12-29"] {
+                            v.open("history_document", json!(date), w, cx);
+                        }
+                        assert_eq!(v.days.len(), 2);
+                        assert_eq!(
+                            v.tabs.selected[0],
+                            Some(Page::Day("2026-12-29".parse().unwrap()))
+                        );
                     } else if page == "live" {
                         v.hidden = false;
                     } else if page == "proxy_terminal" {
@@ -475,7 +485,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 for (name, side, target, cancel) in [
                     ("tab_drag_cancel", 0, (1438., 380.), true),
                     ("tab_drag_split", 0, (1438., 380.), false),
-                    ("tab_drag_return", 1, (610., 54.), false),
+                    ("tab_drag_return", 1, (610., 21.), false),
                 ] {
                     let x = view
                         .update_in(cx, |v, _, _| {
@@ -511,7 +521,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                                     w,
                                     cx,
                                     x,
-                                    if side == 0 { 165. } else { 134. },
+                                    if side == 0 { 130. } else { 99. },
                                     MouseButton::Left,
                                 )
                             })
@@ -579,7 +589,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             }
             if page == "websocket" {
                 for scene in ["websocket_proxy", "websocket_direct"] {
-                    cx.update(|w, cx| click(w, cx, 725., 324., MouseButton::Left))
+                    cx.update(|w, cx| click(w, cx, 748., 278., MouseButton::Left))
                         .unwrap();
                     cx.background_executor()
                         .timer(Duration::from_millis(280))
@@ -641,7 +651,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                             .await;
                         &[(739., 282.), (714., 346.)]
                     } else {
-                        &[(363., 575.), (841., 354.), (767., 415.), (739., 538.)]
+                        &[(390., 528.), (850., 309.), (790., 370.), (750., 492.)]
                     };
                     for &(x, y) in points {
                         cx.update(|w, cx| click(w, cx, x, y, MouseButton::Left))
@@ -731,8 +741,62 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     .unwrap();
                 }
             }
+            if page == "about" {
+                cx.update(|w, cx| click(w, cx, 795., 829., MouseButton::Left))
+                    .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                cx.update(|w, cx| {
+                    snapshot("licenses", w, cx);
+                    click(w, cx, 473., 158., MouseButton::Left);
+                })
+                .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                cx.update(|w, cx| snapshot("license_open", w, cx)).unwrap();
+            }
+            if page == "http" {
+                view.update_in(cx, |v, _, cx| v.api.update(cx, |a, cx| a.body_fixture(cx)))
+                    .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                cx.update(|w, cx| click(w, cx, 873., 180., MouseButton::Left))
+                    .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                cx.update(|w, cx| snapshot("api_formatted", w, cx)).unwrap();
+            }
+            if page == "rule_editor" {
+                cx.update(|w, cx| {
+                    w.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: point(px(145.), px(128.)),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+                cx.background_executor()
+                    .timer(Duration::from_millis(320))
+                    .await;
+                cx.update(|w, cx| snapshot("rule_hover", w, cx)).unwrap();
+            }
+            if page == "history" {
+                view.update_in(cx, |v, _, cx| {
+                    for date in ["2026-12-29", "2026-12-30"] {
+                        v.dismiss(Page::Day(date.parse().unwrap()), cx);
+                    }
+                    assert!(v.days.is_empty());
+                })
+                .unwrap();
+            }
             let menus: &[(&str, f32, f32)] = match page {
-                "live" => &[("tab_context", 95., 54.), ("column_context", 348., 267.)],
+                "live" => &[("tab_context", 125., 21.), ("column_context", 365., 234.)],
                 "capture_detail" => {
                     let point = view
                         .update_in(cx, |v, _, cx| v.live.read(cx).fixture_row())
@@ -740,13 +804,13 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     &[("capture_context", point.x.into(), point.y.into())]
                 }
                 "collections_seeded" => &[
-                    ("collection_context", 152., 160.),
-                    ("request_context", 120., 188.),
+                    ("collection_context", 176., 126.),
+                    ("request_context", 144., 154.),
                 ],
-                "environment_seeded" => &[("environment_context", 108., 152.)],
-                "rule_editor" => &[("rule_context", 156., 220.)],
-                "resource_editor" => &[("resource_context", 156., 251.)],
-                "script_editor" => &[("script_context", 156., 279.)],
+                "environment_seeded" => &[("environment_context", 132., 118.)],
+                "rule_editor" => &[("rule_context", 161., 128.)],
+                "resource_editor" => &[("resource_context", 148., 224.)],
+                "script_editor" => &[("script_context", 148., 252.)],
                 _ => &[],
             };
             for &(name, x, y) in menus {
@@ -802,7 +866,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     if name == "rule_context" {
                         click(w, cx, x + 40., y + 168., MouseButton::Left);
                     } else {
-                        click(w, cx, 1350., 54., MouseButton::Left);
+                        click(w, cx, 1250., 21., MouseButton::Left);
                     }
                     w.refresh();
                     w.draw(cx).clear(cx);
@@ -841,7 +905,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
         cx.background_executor()
             .timer(Duration::from_millis(620))
             .await;
-        cx.update(|w, cx| click(w, cx, 279., 94., MouseButton::Left))
+        cx.update(|w, cx| click(w, cx, 303., 60., MouseButton::Left))
             .unwrap();
         cx.background_executor()
             .timer(Duration::from_millis(320))
@@ -855,12 +919,12 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             .timer(Duration::from_millis(250))
             .await;
         for (scene, y) in [("workspace_import", 179.), ("workspace_export", 206.)] {
-            cx.update(|w, cx| click(w, cx, 279., 94., MouseButton::Left))
+            cx.update(|w, cx| click(w, cx, 303., 60., MouseButton::Left))
                 .unwrap();
             cx.background_executor()
                 .timer(Duration::from_millis(300))
                 .await;
-            cx.update(|w, cx| click(w, cx, 301., y, MouseButton::Left))
+            cx.update(|w, cx| click(w, cx, 325., y - 34., MouseButton::Left))
                 .unwrap();
             cx.background_executor()
                 .timer(Duration::from_millis(480))
@@ -877,12 +941,12 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
             cx.update(|w, cx| assert!(!w.has_active_dialog(cx)))
                 .unwrap();
         }
-        cx.update(|w, cx| click(w, cx, 279., 94., MouseButton::Left))
+        cx.update(|w, cx| click(w, cx, 303., 60., MouseButton::Left))
             .unwrap();
         cx.background_executor()
             .timer(Duration::from_millis(300))
             .await;
-        cx.update(|w, cx| click(w, cx, 301., 124., MouseButton::Left))
+        cx.update(|w, cx| click(w, cx, 325., 90., MouseButton::Left))
             .unwrap();
         cx.background_executor()
             .timer(Duration::from_millis(480))

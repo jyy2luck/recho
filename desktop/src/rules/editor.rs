@@ -899,10 +899,30 @@ impl Rules {
         let builtin = doc.part == "templates" && text(&doc.entry["id"]).starts_with("builtin-");
         let stored = self.stored_entry(doc.part, &doc.key);
         let conflict = !doc.previous.is_null() && stored != &doc.previous;
+        let path = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .child(div().text_color(c.muted).truncate().child(
+                if text(&doc.entry["group"]).is_empty() {
+                    tr("根目录").to_owned()
+                } else {
+                    text(&doc.entry["group"]).to_owned()
+                },
+            ))
+            .child("/")
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(text(&doc.entry["name"]).to_owned()),
+            );
         let mut tools = controls(c)
             .pt(px(8.))
             .gap(px(4.))
-            .justify_end()
+            .child(path.max_w(relative(0.4)))
+            .child(div().flex_none().w(px(1.)).h(px(16.)).mx(px(4.)).bg(c.line))
             .child(
                 button(cx, "撤销", |r, w, cx| {
                     r.edit_action(Box::new(Undo), w, cx)
@@ -976,27 +996,8 @@ impl Rules {
         }
         root = root.child(tools);
         if !builtin && !doc.legacy() {
-            let path = div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .min_w_0()
-                .child(div().text_color(c.muted).truncate().child(
-                    if text(&doc.entry["group"]).is_empty() {
-                        tr("根目录").to_owned()
-                    } else {
-                        text(&doc.entry["group"]).to_owned()
-                    },
-                ))
-                .child("/")
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(text(&doc.entry["name"]).to_owned()),
-                );
             if doc.part == "files" {
-                root = root.child(self.snippets(c, path, cx));
+                root = root.child(self.snippets(c, cx));
             } else if doc.part == "templates" {
                 root = root.child(
                     controls(c)
@@ -1020,7 +1021,6 @@ impl Rules {
                         ),
                 );
             } else {
-                root = root.child(controls(c).h(px(36.)).child(path));
                 if !matches!(text(&doc.entry["kind"]), "javascript" | "python") {
                     let is_json = doc.entry["kind"] == "json";
                     let id = doc.body.entity_id();
@@ -1398,15 +1398,14 @@ impl Rules {
         }
     }
 
-    fn snippets(&self, c: Colors, path: Div, cx: &Context<Self>) -> Stateful<Div> {
+    fn snippets(&self, c: Colors, cx: &Context<Self>) -> Stateful<Div> {
         use gpui_kit::component::toolbar::Toolbar;
         let mut toolbar = Toolbar::new("rule-snippet-toolbar")
             .w_full()
             .flex_wrap()
             .gap(px(4.))
             .px(px(12.))
-            .py(px(6.))
-            .content(path.max_w(relative(0.6)).mr(px(8.)));
+            .py(px(6.));
         let controls: &[(&'static str, &'static str)] = &[
             ("替换请求", "reqBody://{new-request-body}"),
             ("替换响应", "resBody://{new-response-body}"),

@@ -435,14 +435,9 @@ body {
 .split-button[aria-pressed=true]:hover { background: var(--soft); }
 .a-body {
   display: grid;
-  --rail-width: 44px;
+  --rail-width: 72px;
   grid-template-columns: var(--rail-width) minmax(0,1fr);
   min-height: 0;
-}
-.a-body:has(.rail-toggle[aria-expanded=true]) {
-  --rail-width: 144px;
-  --rail-alignment: flex-start;
-  --rail-label-display: inline;
 }
 .a-body:has(#demo-navigation:not([hidden])) {
   grid-template-columns: var(--rail-width) min(260px, 34vw) minmax(0, 1fr);
@@ -466,23 +461,23 @@ body {
   z-index: 15;
 }
 .app-nav > button, .app-nav > .popup > summary {
-  justify-content: var(--rail-alignment, center);
-  gap: 6px;
-  min-height: 34px;
-  padding: 4px 8px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  height: 52px;
+  padding: 0;
   border-color: transparent;
   background: transparent;
 }
-.app-nav > button:hover, .app-nav > .popup > summary:hover { background: var(--soft); }
-.app-nav > .popup[open] > summary { background: var(--active); }
-.app-nav > button[data-demo-nav][aria-expanded=true] { background: var(--active); }
+.app-nav .ico { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 6px; font-size: 16px; }
+.app-nav :is(button,summary):hover .ico { background: var(--soft); }
+.app-nav > .popup[open] > summary .ico,
+.app-nav > button[aria-expanded=true] .ico { background: var(--text); color: var(--bar); }
 .app-nav > .popup > .popover { inset: auto auto 0 calc(100% + 5px); min-width: min(194px, calc(100vw - var(--rail-width) - 8px)); }
-.app-nav .ico { font-size: 16px; }
-.rail-label { display: var(--rail-label-display, none); }
-.rail-spacer { flex: 1; }
-.rail-status { display: inline-flex; position: relative; }
-.rail-status .status-dot { position: absolute; inset-block-start: 0; inset-inline-end: -3px; }
-.app-nav > .rail-toggle { justify-content: center; }
+.rail-label { font-size: 11px; line-height: 14px; }
+.rail-spacer { flex: 1; border-bottom: 1px solid var(--line); }
+@media (max-height: 670px) { .app-nav { gap: 1px; } .app-nav .ico { width: 28px; height: 28px; } }
+.rail-brand { height: 40px; display: flex; gap: 6px; align-items: center; justify-content: center; }
 #split-layout {
   --left-share: 56%;
   display: grid;
@@ -850,7 +845,6 @@ tabLayout.open("capture");
 const paneNames = ["左侧", "右侧"];
 const dockPosition = { single: "right", split: "bottom" };
 let running = true;
-let railExpanded = false;
 let systemProxy = false;
 let port = 9090;
 let mode = "无痕模式";
@@ -874,18 +868,12 @@ const footer = document.querySelector(".status");
 
 function renderChrome() {
   const railLabel = (label) => `<span class="rail-label">${label}</span>`;
-  const toggleLabel = railExpanded ? "收起应用侧栏" : "展开应用侧栏";
-  nav.innerHTML = Object.entries(tabsById).map(([id, tab]) => {
+  nav.innerHTML = '<span class="rail-brand"><img width="20" height="20" alt="" src="../../desktop/assets/icons/recho-title.png">recho</span>' + Object.entries(tabsById).map(([id, tab]) => {
     const label = id === "capture" ? "工作区" : tab.label;
     const interaction = id === "capture" ? 'data-tab="capture"' :
       `data-demo-nav="${id}" aria-controls="demo-navigation" aria-expanded="${!navigation.hidden && navigation.dataset.kind === id}"`;
     return button(railLabel(label), `${interaction} aria-label="${label}" title="${label}"`, id === "capture" ? "dashboard" : tab.icon);
   }).join("") + '<span class="rail-spacer"></span>' +
-    popup("connection-menu", `<span class="rail-status" aria-hidden="true">${icon("link")}<span class="status-dot ${running ? "" : "off"}"></span></span>` + railLabel("连接"),
-      `<p class="popover-label">代理地址 127.0.0.1:${port}</p>` +
-      button("连接设置", 'data-command="connection"', "settings") +
-      button("复制代理地址", 'data-command="copy"', "content_copy") +
-      button("安装 CA 证书", 'data-command="certificate"', "verified_user"), "", "连接") +
     popup("commands", icon("menu", true) + railLabel("菜单"),
       button("导入捕获记录", 'data-command="import"', "file_upload") +
       button("导出 HAR", 'data-command="export"', "file_download") +
@@ -895,9 +883,7 @@ function renderChrome() {
       "<hr>" + button("切换浅色／深色", 'data-command="appearance"', "contrast") +
       button("关于 Recho", 'data-command="about"', "info_outline"),
       "app-menu", "菜单") +
-    button(railLabel("设置"), 'data-command="connection" aria-label="设置" title="设置"', "settings") +
-    button("", `class="rail-toggle" data-command="toggle-rail" aria-controls="app-nav" aria-expanded="${railExpanded}" aria-label="${toggleLabel}" title="${toggleLabel}"`,
-      railExpanded ? "chevron_left" : "chevron_right");
+    button(railLabel("设置"), 'data-command="connection" aria-label="设置" title="设置"', "settings");
 }
 
 function statusStyle(code) {
@@ -1338,11 +1324,6 @@ function connection() {
 
 const commands = {
   connection,
-  "toggle-rail": () => {
-    railExpanded = !railExpanded;
-    renderChrome();
-    nav.querySelector(".rail-toggle").focus({ preventScroll: true });
-  },
   "other-pane": () => {
     focusPane(1 - focusedPane);
     paneElements[focusedPane].querySelector('.tab-open[aria-selected="true"]')?.focus();

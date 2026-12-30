@@ -635,7 +635,7 @@ impl Capture {
                 }
             }
             data.colors = c;
-            data.rows = rows;
+            data.rows = if self.skeleton { 60 } else { rows };
             if data.columns.len() != self.visible_columns.len()
                 || data
                     .columns
@@ -1302,9 +1302,8 @@ impl Capture {
             self.date_anchor = None;
         }
         if date.is_none() || !m.shift && !add {
-            self.date = date;
-            self.history(cx);
-            cx.emit(Navigate("history_document", Value::Null))
+            self.rail_date = date;
+            cx.emit(Navigate("history_document", json!(self.rail_date)))
         }
         cx.notify()
     }
@@ -1326,7 +1325,7 @@ impl Capture {
         if self.history_mode {
             let count = self.selected_dates.len();
             let batch =
-                count > 1 || count == 1 && self.date.as_ref() != self.selected_dates.first();
+                count > 1 || count == 1 && self.rail_date.as_ref() != self.selected_dates.first();
             let title = if batch {
                 tr("已选 {0} 天").replace("{0}", &count.to_string())
             } else {
@@ -1342,7 +1341,7 @@ impl Capture {
                             })))
                         .child(row_button("cancel-dates", "\u{e5cd}", tr("退出多选").into())
                             .on_click(cx.listener(|v, _, _, cx| {
-                                v.selected_dates = v.date.iter().cloned().collect();
+                                v.selected_dates = v.rail_date.iter().cloned().collect();
                                 v.date_anchor = None;
                                 cx.notify();
                             })))),
@@ -1366,7 +1365,7 @@ impl Capture {
                 }))
                 .child(
                     list_item("all-dates")
-                        .selected(self.date.is_none() && count == 0)
+                        .selected(self.rail_date.is_none() && count == 0)
                         .accessibility_label(tr("全部日期"))
                         .child(tr("全部日期"))
                         .on_click(cx.listener(|v, e, _, cx| v.select_date(0, None, e, cx))),
@@ -1817,6 +1816,9 @@ impl TableDelegate for Grid {
         w: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
+        if self.view.upgrade().is_some_and(|v| v.read(cx).skeleton) {
+            return div().id(("history-loading", i));
+        }
         self.view
             .update(cx, |v, cx| v.list_row(i, self.colors, w, cx))
             .unwrap()
@@ -1831,6 +1833,9 @@ impl TableDelegate for Grid {
         let m = m.max_h((w.viewport_size().height - px(20.)).max(px(30.)));
         self.view
             .update(cx, |v, cx| {
+                if v.skeleton {
+                    return m;
+                }
                 let Some(&index) = v.rows.visible.get(i) else {
                     return m;
                 };
@@ -1847,8 +1852,20 @@ impl TableDelegate for Grid {
     ) -> impl IntoElement {
         let view = self.view.upgrade().unwrap();
         let v = view.read(cx);
+        // Kit's full-table loading view hides the sortable header. Keep the real column widths.
+        if v.skeleton {
+            return div()
+                .px(px(8.))
+                .w_full()
+                .child(
+                    gpui_kit::component::skeleton::Skeleton::new()
+                        .h(px(10.))
+                        .w(relative(0.45 + ((i + j) % 4) as f32 * 0.12)),
+                )
+                .into_any_element();
+        }
         let row = &v.rows.entries[v.rows.visible[i]];
         let key = self.columns[j].0.key.as_ref();
-        v.data_cell(row, key, j, self.colors)
+        v.data_cell(row, key, j, self.colors).into_any_element()
     }
 }

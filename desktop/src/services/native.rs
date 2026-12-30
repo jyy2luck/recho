@@ -11,6 +11,12 @@ use std::{
 pub enum UiEvent {
     Json(Value),
     Detail(Box<CaptureDetail>),
+    History {
+        request: u64,
+        rows: Vec<recho_core::native::Row>,
+        days: Vec<Value>,
+        error: Option<String>,
+    },
     Rows {
         group: String,
         replace: bool,
@@ -91,6 +97,18 @@ impl Client {
             engine::start_session(directory.clone(), port, loopback, inbox, move |message| {
                 let event = match message {
                     Message::Detail(data) => UiEvent::Detail(data),
+                    Message::History {
+                        request,
+                        rows,
+                        days,
+                        error,
+                        ..
+                    } => UiEvent::History {
+                        request,
+                        rows,
+                        days: days.into_iter().map(|day| json!(day)).collect(),
+                        error,
+                    },
                     Message::Rows {
                         group,
                         replace,

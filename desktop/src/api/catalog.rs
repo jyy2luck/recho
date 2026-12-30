@@ -323,7 +323,7 @@ impl Api {
                           .when(open,|el|el.bg(c.selected))
                           .child(crate::list_item(("env",index)).flex_1().selected(open)
                             .accessibility_label(name.to_owned())
-                            .child(row().gap(px(6.)).child(glyph(if global{"\u{e80b}"}else{"\u{e1db}"})).child(div().truncate().child(name.to_owned())))
+                            .child(row().gap(px(6.)).child(glyph(if global{"\u{e80b}"}else{"\u{e1db}"})).child(crate::SidebarLabel(name.to_owned())))
                             .draggable("environment",env,"",c,cx)
                             .on_click(cx.listener({let id=id.clone();move|this,_,_,cx|{
                                 this.command(json!({"type":"catalog_detail","kind":"environments","id":id}),Pending::Detail("编辑环境"));cx.notify();
@@ -388,7 +388,6 @@ impl Api {
                 .sheet
                 .as_ref()
                 .is_some_and(|s| s.title == "集合设置" && s.value["entry"]["id"] == path);
-            let tip = path.to_owned();
             return row()
                 .w_full()
                 .id(("collection-row", index))
@@ -426,19 +425,13 @@ impl Api {
                         .px(px(6.))
                         .selected(selected)
                         .accessibility_label(path.to_owned())
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                         .border_2()
                         .border_color(transparent_black())
                         .focus_visible(move |s| s.border_color(c.focus))
                         .child(
                             row()
                                 .gap(px(6.))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(text(&folder["name"]).to_owned()),
-                                )
+                                .child(crate::SidebarLabel(text(&folder["name"]).to_owned()))
                                 .child(
                                     div()
                                         .flex_none()
@@ -514,7 +507,6 @@ impl Api {
             .or_else(|| request["url"].as_str().filter(|s| !s.is_empty()))
             .unwrap_or(tr("未命名"))
             .to_owned();
-        let tip = title.clone();
         row()
             .w_full()
             .id(SharedString::from(format!("request-row-{id}")))
@@ -531,7 +523,6 @@ impl Api {
                     .min_w_0()
                     .selected(selected)
                     .accessibility_label(format!("{label} {title}"))
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .px(px(6.))
                     .border_2()
                     .border_color(transparent_black())
@@ -548,7 +539,7 @@ impl Api {
                                     .text_color(c.muted)
                                     .child(label.to_owned()),
                             )
-                            .child(div().min_w_0().truncate().child(title)),
+                            .child(crate::SidebarLabel(title)),
                     )
                     .draggable("request", &request, path, c, cx)
                     .on_click(cx.listener({

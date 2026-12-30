@@ -261,6 +261,16 @@ impl Api {
     }
 
     #[cfg(feature = "parity")]
+    pub fn body_fixture(&mut self, cx: &mut Context<Self>) {
+        let r = self.edit();
+        r.panel = "请求体";
+        r.draft["bodyMode"] = json!("JSON");
+        r.draft["body"] = json!(r#"{"z":1,"a":2}"#);
+        r.response = json!({"status":200,"body":"{\"ready\":true}"});
+        cx.notify();
+    }
+
+    #[cfg(feature = "parity")]
     pub fn verify_headers(&self, edited: bool) {
         let r = self.current();
         assert_eq!(r.panel, "请求头");
@@ -524,11 +534,12 @@ impl Api {
             self.replace_draft(original, edited, cx);
         }
     }
-    fn download(&mut self) {
-        let id = self.current().draft["collectionEntryID"]
+    fn download(&mut self, index: usize) {
+        let draft = &self.requests[index].draft;
+        let id = draft["collectionEntryID"]
             .as_str()
             .map(|id| format!("collection:{id}"))
-            .unwrap_or_else(|| self.id());
+            .unwrap_or_else(|| text(&draft["id"]).to_owned());
         self.workspace(json!({"type":"save_response","id":id}), Pending::Ack);
     }
     fn changed(&mut self, cx: &mut Context<Self>) {

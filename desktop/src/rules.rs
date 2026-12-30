@@ -279,7 +279,7 @@ impl Rules {
         let (part, entry) = match name {
             "rule_editor" => (
                 "files",
-                json!({"name":"rule","group":"","enabled":false,"text":""}),
+                json!({"name":"https://example.org/a-very-long-rule-name-for-sidebar-hover","group":"","enabled":false,"text":""}),
             ),
             "resource_editor" => (
                 "values",
