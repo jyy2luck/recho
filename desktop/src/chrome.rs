@@ -254,8 +254,7 @@ impl Colors {
         theme.mono_font_family = CODE.into();
         theme.mono_font_size = crate::content_font();
         theme.radius = px(6.);
-        // Kit 1.2 virtual trees consume wheel events before the scrollbar's bubble listener.
-        theme.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Always;
+        theme.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Scrolling;
         let colors = &mut theme.colors;
         colors.table = c.surface;
         colors.table_head = c.chrome;

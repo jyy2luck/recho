@@ -136,12 +136,12 @@ tr.capture-row.selected td:first-child { box-shadow: inset 3px 0 var(--accent); 
 .inspect-part h3 { font: 600 13px Geist, sans-serif; margin: 0 0 8px; }
 .local-tabs { --tab-flare: 4px; display: flex; gap: var(--tab-flare); padding: 3px var(--tab-flare) 0; overflow-x: auto; background: var(--bar); scrollbar-width: none; }
 .local-tabs button { position: relative; flex: none; min-height: 26px; padding: 3px 8px; border: 1px solid transparent; border-radius: 6px 6px 0 0; background: transparent; }
-.local-tabs button[aria-selected=true], .pane-head .tab.is-active {
+.local-tabs button[aria-selected=true] {
   background: var(--panel);
   border-color: var(--line) var(--line) transparent;
 }
-:is(.local-tabs button[aria-selected=true], .pane-head .tab.is-active)::before,
-:is(.local-tabs button[aria-selected=true], .pane-head .tab.is-active)::after {
+.local-tabs button[aria-selected=true]::before,
+.local-tabs button[aria-selected=true]::after {
   content: "";
   position: absolute;
   bottom: -1px;
@@ -152,10 +152,9 @@ tr.capture-row.selected td:first-child { box-shadow: inset 3px 0 var(--accent); 
     transparent calc(100% - 1.25px), var(--line) calc(100% - 1px),
     var(--line) calc(100% - .25px), var(--panel) 100%);
 }
-:is(.local-tabs button[aria-selected=true], .pane-head .tab.is-active)::before { right: 100%; }
-:is(.local-tabs button[aria-selected=true], .pane-head .tab.is-active)::after { left: 100%; transform: scaleX(-1); }
-.local-tabs button:not([aria-selected=true], :disabled):hover,
-.pane-head .tab:not(.is-active):hover {
+.local-tabs button[aria-selected=true]::before { right: 100%; }
+.local-tabs button[aria-selected=true]::after { left: 100%; transform: scaleX(-1); }
+.local-tabs button:not([aria-selected=true], :disabled):hover {
   background: color-mix(in srgb, var(--tab-bar, var(--bar)), white var(--tab-hover-amount));
 }
 .keyvalues { margin: 0; display: grid; grid-template-columns: minmax(75px, 1fr) minmax(0, 1.6fr); }
@@ -393,18 +392,19 @@ body {
   overflow: hidden;
   grid-template-rows: minmax(0,1fr) 32px;
 }
-.pane-head .tabbar { align-self: end; min-height: 42px; }
-.pane-head .tabs { --tab-flare: 6px; align-self: stretch; align-items: end; gap: var(--tab-flare); padding-inline: var(--tab-flare); }
+.pane-head .tabs { flex: 1; align-self: stretch; gap: 6px; padding-inline: 6px; scrollbar-width: none; }
 .pane-head .tab {
   position: relative;
-  top: 1px;
-  max-width: 205px;
-  height: 38px;
+  min-width: 110px;
+  max-width: 200px;
+  height: 32px;
   border: 1px solid transparent;
-  border-radius: 8px 8px 0 0;
+  border-radius: 8px;
+  color: var(--muted);
 }
-.pane-head .tab:not(.is-active) { color: var(--muted); }
-.pane-head .tab-open { padding: 3px 9px 3px 11px; height: 36px; font-weight: 550; }
+.pane-head .tab.is-active { background: var(--panel); border-color: var(--line); color: var(--accent); }
+.pane-head .tab:not(.is-active):hover { background: var(--active); }
+.pane-head .tab-open { flex: 1; padding: 3px 9px 3px 11px; height: 30px; font-weight: 550; }
 .pane-head .tab-open i { font-size: 16px; }
 .pane-head .tab-caption { display: inline-grid; max-inline-size: 100%; text-align: center; font-variant-numeric: tabular-nums; }
 .pane-head .tab-caption::before { content: attr(data-width-label); visibility: hidden; }
@@ -496,7 +496,7 @@ body {
   container-type: inline-size;
 }
 #split-layout:not(.is-split) > .work-pane:not(.is-focused) { display: none; }
-#split-layout.is-split > .work-pane { grid-template-rows: 42px minmax(0,1fr); }
+#split-layout.is-split > .work-pane { grid-template-rows: 40px minmax(0,1fr); }
 .pane-head {
   position: relative;
   z-index: 3;
@@ -733,11 +733,9 @@ body {
 }
 
 #split-layout { position: relative; }
-#split-layout > .work-pane { grid-template-rows: 42px minmax(0,1fr); }
+#split-layout > .work-pane { grid-template-rows: 40px minmax(0,1fr); }
 #split-layout:not(.is-split) .pane-head { display: flex; }
 .pane-head { padding-inline: 8px; gap: 3px; }
-.pane-head .tabs { flex: 1; align-items: stretch; align-self: stretch; }
-.pane-head .tab { position: relative; top: auto; align-self: end; }
 .pane-head .tab-open { cursor: grab; touch-action: none; }
 .pane-head .tab-open:active, [data-tab-dragging] { cursor: grabbing; }
 .pane-head .new-menu { margin-right: 4px; }

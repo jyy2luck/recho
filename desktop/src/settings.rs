@@ -1222,8 +1222,15 @@ impl Settings {
                 row()
                     .child(
                         img(std::sync::Arc::new(Image::from_bytes(
-                            ImageFormat::Png,
-                            include_bytes!("../assets/icons/recho.png").to_vec(),
+                            ImageFormat::Svg,
+                            // The launcher rim breaks into bright dots at About icon sizes.
+                            include_str!("../assets/icons/recho.svg")
+                                .replace(
+                                    r#"width="1024" height="1024""#,
+                                    r#"width="48" height="48""#,
+                                )
+                                .replace(r##" stroke="url(#rim)" stroke-width="7""##, "")
+                                .into_bytes(),
                         )))
                         .size(px(48.)),
                     )

@@ -1891,7 +1891,6 @@ impl Workbench {
                 .clone()
             })
             .collect::<std::rc::Rc<[_]>>();
-        let dark = Colors::is_dark(w);
         let highlight = w.use_keyed_state(("tab-highlight", side), cx, |_, _| {
             Highlight::<Page>::default()
         });
@@ -1932,8 +1931,7 @@ impl Workbench {
                     .px(px(10.))
                     .border_1()
                     .border_color(transparent_black())
-                    .when(dark, |s| s.border_b_0().rounded_t(px(8.)))
-                    .when(!dark, |s| s.rounded(px(8.)))
+                    .rounded(px(8.))
                     .cursor_pointer()
                     .track_focus(&focuses[slot])
                     .when(selected, |el| {
@@ -2123,12 +2121,7 @@ impl Workbench {
                     return;
                 };
                 let at = slide_highlight(highlight.read(cx), active, bounds, w);
-                let mut shape = quad(at, px(8.), c.surface, px(1.), c.line, BorderStyle::Solid);
-                if dark {
-                    shape.corner_radii.bottom_left = px(0.);
-                    shape.corner_radii.bottom_right = px(0.);
-                    shape.border_widths.bottom = px(0.);
-                }
+                let shape = quad(at, px(8.), c.surface, px(1.), c.line, BorderStyle::Solid);
                 w.with_content_mask(
                     Some(ContentMask {
                         bounds: clip.bounds(),
@@ -2146,7 +2139,6 @@ impl Workbench {
             .flex_1()
             .min_w_0()
             .h(px(40.))
-            .when(dark, |el| el.pt(px(4.)))
             .border_b_0()
             .px(px(8.))
             .bg(if self.tabs.side == side {
@@ -2268,7 +2260,6 @@ impl Workbench {
                             )
                             .w(px(30.))
                             .h(px(30.))
-                            .mb(px(4.))
                             .label("+")
                             .accessibility_label(tr("新建"))
                             .tooltip(tr("新建"))

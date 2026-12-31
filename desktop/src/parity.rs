@@ -191,6 +191,10 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                     "live"
                         | "rules"
                         | "mcp"
+                        | "about"
+                        | "tab_hover"
+                        | "resource_editor"
+                        | "template_editor"
                         | "rule_editor"
                         | "script_editor"
                         | "capture_selected"
@@ -461,6 +465,19 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 );
             }
             cx.update(|w, cx| snapshot(page, w, cx)).unwrap();
+            if matches!(page, "about" | "tab_hover") {
+                cx.update(|w, cx| {
+                    let previous = THEME.with_borrow_mut(|theme| theme["appearance"].take());
+                    for mode in ["dark", "light"] {
+                        THEME.with_borrow_mut(|theme| theme["appearance"] = json!(mode));
+                        Colors::apply(w, cx);
+                        snapshot(&format!("{page}_{mode}"), w, cx);
+                    }
+                    THEME.with_borrow_mut(|theme| theme["appearance"] = previous);
+                    Colors::apply(w, cx);
+                })
+                .unwrap();
+            }
             if page == "library" {
                 for (compare, name) in [(false, "bookmark_tree"), (true, "pair_diff")] {
                     view.update_in(cx, |v, w, cx| {
@@ -504,7 +521,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                             "the mouse wheel must scroll the bookmark tree"
                         );
                         cx.background_executor()
-                            .timer(Duration::from_millis(1000))
+                            .timer(Duration::from_millis(2600))
                             .await;
                         cx.update(|w, cx| {
                             snapshot("bookmark_idle", w, cx);

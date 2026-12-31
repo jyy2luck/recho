@@ -17,6 +17,7 @@ pub(super) struct Document {
     pub previous: Value,
     pub entry: Value,
     pub template_dirty: bool,
+    narrow: bool,
     pub preview: bool,
     pub name: Entity<InputState>,
     pub group: Entity<InputState>,
@@ -476,6 +477,7 @@ impl Rules {
                 .map_or_else(|| self.client.id(), |d| d.tab),
             key: id.clone(),
             part,
+            narrow: false,
             template_dirty: part == "templates" && previous.is_null(),
             previous,
             entry,
@@ -922,7 +924,7 @@ impl Rules {
         let mut tools = controls(c)
             .pt(px(8.))
             .gap(px(4.))
-            .child(path.max_w(relative(0.4)))
+            .child(path.max_w(relative(if doc.part == "files" { 0.32 } else { 0.4 })))
             .child(div().flex_none().w(px(1.)).h(px(16.)).mx(px(4.)).bg(c.line))
             .child(
                 button(cx, "撤销", |r, w, cx| {
@@ -978,36 +980,113 @@ impl Rules {
                     )
             }
             "templates" => {
+                if builtin {
+                    tools = controls(c).gap(px(4.)).child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(text(&doc.entry["name"]).to_owned()),
+                    );
+                }
                 tools = tools
                     .child(
                         button(cx, "使用模板", |r, _, _| r.apply_template(None)).disabled(locked),
                     )
-                    .when(builtin, |row| {
-                        row.child(button(cx, "创建副本", |r, w, cx| {
-                            if let Some(doc) = r.docs.iter().find(|doc| doc.key == r.active) {
-                                let mut entry = doc.entry.clone();
-                                entry["id"] = json!(uid());
-                                entry["group"] = json!("");
-                                r.new_entry("templates", entry, Value::Null, w, cx);
-                            }
-                        }))
-                    })
+                    .child(self.templates_menu(doc.part, cx))
+                    .child(self.rule_menu(cx));
             }
             _ => {}
         }
-        tools = self.file_tools(tools, doc.part, cx);
-        if builtin {
-            tools = controls(c)
-                .gap(px(4.))
-                .justify_end()
-                .child(self.templates_menu(doc.part, cx))
-                .child(self.rule_menu(cx))
+        let format_resource = doc.part == "values"
+            && !doc.legacy()
+            && !matches!(text(&doc.entry["kind"]), "javascript" | "python");
+        tools = if format_resource && doc.narrow {
+            tools.child(self.resource_menu(cx))
+        } else {
+            self.file_tools(tools, doc.part, cx)
+        };
+        if format_resource {
+            let is_json = doc.entry["kind"] == "json";
+            let id = doc.body.entity_id();
+            tools = tools.when(!doc.narrow, |bar| bar.flex_nowrap()).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .ml_auto()
+                    .gap(px(4.))
+                    .child(div().w(px(90.)).child(crate::settings::choice(
+                        "规则资源类型",
+                        if is_json { "json" } else { "text" },
+                        vec![
+                            ("text".into(), "TXT".into()),
+                            ("json".into(), "JSON".into()),
+                        ],
+                        None,
+                        locked,
+                        cx,
+                        move |r, kind, w, cx| {
+                            if let Some(doc) =
+                                r.docs.iter_mut().find(|doc| doc.body.entity_id() == id)
+                                && doc.entry["kind"] != kind
+                            {
+                                doc.entry["kind"] = json!(kind);
+                                doc.body.update(cx, |body, cx| {
+                                    body.set_highlighter(kind.to_owned(), cx)
+                                });
+                                doc.syntax.set(
+                                    highlight::syntax(
+                                        &doc.body.read(cx).value(),
+                                        kind,
+                                        Colors::new(w),
+                                    ),
+                                    cx,
+                                );
+                                r.change_doc(id, cx);
+                            }
+                        },
+                    )))
+                    .child(
+                        button(cx, "格式化", move |r, w, cx| {
+                            if let Some(doc) = r.docs.iter().find(|doc| doc.body.entity_id() == id)
+                            {
+                                match pretty_json(&doc.body.read(cx).value()) {
+                                    Ok(formatted) => {
+                                        doc.body.update(cx, |s, cx| s.replace_all(formatted, w, cx))
+                                    }
+                                    Err(error) => r.error = error.to_string(),
+                                }
+                            }
+                        })
+                        .disabled(locked || !is_json),
+                    ),
+            );
         }
         if doc.legacy() {
             tools = controls(c)
                 .child(tr("旧版草稿（只读）"))
                 .child(text(&doc.entry["name"]).to_owned())
                 .child(button(cx, "另存为新版", |r, _, cx| r.save_doc(false, cx)).disabled(locked));
+        }
+        if format_resource {
+            let tab = doc.tab;
+            let narrow = doc.narrow;
+            let view = cx.weak_entity();
+            root = root.on_children_prepainted(move |children, w, _| {
+                let Some(bar) = children.first() else { return };
+                let next = bar.size.width < px(if ENGLISH.get() { 960. } else { 740. });
+                if next != narrow {
+                    let view = view.clone();
+                    w.on_next_frame(move |_, cx| {
+                        let _ = view.update(cx, |r, cx| {
+                            if let Some(doc) = r.docs.iter_mut().find(|d| d.tab == tab) {
+                                doc.narrow = next;
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            });
         }
         root = root.child(tools);
         if !builtin && !doc.legacy() {
@@ -1035,83 +1114,17 @@ impl Rules {
                             ),
                         ),
                 );
-            } else {
-                if !matches!(text(&doc.entry["kind"]), "javascript" | "python") {
-                    let is_json = doc.entry["kind"] == "json";
-                    let id = doc.body.entity_id();
-                    root = root.child(
-                        flow()
-                            .justify_end()
-                            .gap(px(4.))
-                            .px(px(12.))
-                            .pt(px(8.))
-                            .child(div().w(px(90.)).child(crate::settings::choice(
-                                "规则资源类型",
-                                if is_json { "json" } else { "text" },
-                                vec![
-                                    ("text".into(), "TXT".into()),
-                                    ("json".into(), "JSON".into()),
-                                ],
-                                None,
-                                locked,
-                                cx,
-                                move |r, kind, w, cx| {
-                                    if let Some(doc) =
-                                        r.docs.iter_mut().find(|doc| doc.body.entity_id() == id)
-                                        && doc.entry["kind"] != kind
-                                    {
-                                        doc.entry["kind"] = json!(kind);
-                                        doc.body.update(cx, |body, cx| {
-                                            body.set_highlighter(kind.to_owned(), cx)
-                                        });
-                                        doc.syntax.set(
-                                            highlight::syntax(
-                                                &doc.body.read(cx).value(),
-                                                kind,
-                                                Colors::new(w),
-                                            ),
-                                            cx,
-                                        );
-                                        r.change_doc(id, cx);
-                                    }
-                                },
-                            )))
-                            .child(
-                                button(cx, "格式化", move |r, w, cx| {
-                                    if let Some(doc) =
-                                        r.docs.iter().find(|doc| doc.body.entity_id() == id)
-                                    {
-                                        match pretty_json(&doc.body.read(cx).value()) {
-                                            Ok(formatted) => doc.body.update(cx, |s, cx| {
-                                                s.replace_all(formatted, w, cx)
-                                            }),
-                                            Err(error) => r.error = error.to_string(),
-                                        }
-                                    }
-                                })
-                                .disabled(locked || !is_json),
-                            ),
-                    );
-                }
             }
         }
         if builtin {
             root = root
                 .child(
-                    flow()
+                    div()
                         .px(px(12.))
-                        .py(px(8.))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(text(&doc.entry["name"]).to_owned()),
-                        )
-                        .child(
-                            button(cx, "使用模板", |r, _, _| r.apply_template(None))
-                                .disabled(locked),
-                        ),
+                        .pt(px(6.))
+                        .text_color(c.muted)
+                        .child(tr("规则")),
                 )
-                .child(div().px(px(12.)).child(tr("规则")))
                 .child(
                     div()
                         .mx(px(12.))
@@ -1140,7 +1153,7 @@ impl Rules {
                                 .child(doc.line.read(cx).value().to_string()),
                         ),
                 )
-                .child(div().px(px(12.)).child(format!(
+                .child(div().px(px(12.)).text_color(c.muted).child(format!(
                     "{} ({})",
                     tr("脚本"),
                     if doc.entry["content"]["kind"] == "javascript" {
@@ -1609,6 +1622,7 @@ impl Rules {
             .id("rule-snippet-scroll")
             .w_full()
             .flex_none()
+            .h_auto()
             .max_h(px(130.))
             .overflow_y_scrollbar()
             .border_b_1()

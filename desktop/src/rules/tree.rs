@@ -1302,6 +1302,31 @@ impl Rules {
             |r, data, _, _| r.notice = text(&data["name"]).into(),
         );
     }
+    pub(super) fn resource_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.weak_entity();
+        Button::new("resource-more")
+            .small()
+            .label(tr("更多"))
+            .dropdown_caret(true)
+            .disabled(self.pending.is_some())
+            .dropdown_menu(move |mut menu, _, _| {
+                for label in ["导入", "导出规则资源", "刷新"] {
+                    let view = view.clone();
+                    menu =
+                        menu.item(menu_item(tr(label), false, None).on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |r, cx| {
+                                match label {
+                                    "导入" => r.start_import(true, String::new()),
+                                    "导出规则资源" => r.export_rules("values"),
+                                    _ => r.sync(),
+                                }
+                                cx.notify();
+                            });
+                        }));
+                }
+                menu
+            })
+    }
     pub(super) fn file_tools(&self, mut tools: Div, part: &'static str, cx: &Context<Self>) -> Div {
         let busy = self.pending.is_some();
         if part != "templates" {
@@ -1521,13 +1546,6 @@ impl Rules {
                 menu
             });
         sidebar = match part {
-            "templates" => sidebar.child(
-                flow()
-                    .gap(px(4.))
-                    .child(caption)
-                    .child(self.templates_menu(part, cx))
-                    .child(self.rule_menu(cx)),
-            ),
             "values" => sidebar.child(caption).child(self.file_tools(
                 flow().gap(px(4.)).mt(px(4.)),
                 part,

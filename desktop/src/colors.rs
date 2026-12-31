@@ -181,7 +181,7 @@ fn bundled_themes() -> Vec<Palette> {
                     warning: c.warning,
                     key: readable(c.link, bg),
                     hover,
-                    tab_hover: c.tab_bar.blend(c.list_hover),
+                    tab_hover: ensure_contrast(c.tab_bar.blend(c.list_hover), c.tab_bar, 1.1),
                 },
             )
         })
@@ -195,6 +195,7 @@ mod tests {
     fn readable_accents() {
         THEMES.with(|all| {
             for (cfg, c) in all {
+                assert!(contrast(c.tab_hover, c.chrome) >= 1.1, "{}", cfg.name);
                 for bg in [c.surface, c.side, c.chrome, c.selected] {
                     for fg in [c.focus, c.key].into_iter().chain(c.json) {
                         assert!(
