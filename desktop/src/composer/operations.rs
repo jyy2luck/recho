@@ -159,6 +159,7 @@ pub(crate) fn mutate(
             document["activeEnvironmentID"] = value["id"].clone();
             Ok((value, true))
         }
+        "collection_paths" => Ok((json!({"paths":folders(document)}), false)),
         "collection_list" | "collection_structure" | "collection_get" => {
             if operation == "collection_get" {
                 can_select(identity, document)?;
@@ -724,6 +725,10 @@ mod tests {
         .unwrap();
         let folder = &folder["id"];
         let (entry, _) = mutate(&mut document, "collection_api_create", &json!({"collectionId":folder,"command":"curl 'http://127.0.0.1:9123/path' -H 'X-Example: yes'"})).unwrap();
+        assert_eq!(
+            apply_once(&mut document, "paths", "collection_paths", &json!({})),
+            Ok((json!({"paths":["API","API/Nested"]}), false))
+        );
         let (output, changed) = mutate(
             &mut document,
             "collection_api_generate_curl",
