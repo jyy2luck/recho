@@ -20,7 +20,7 @@ Each row covers one completed interval. Memory uses the mean and highest sampled
 | Direct | burst | 1,200 / 1,200 | – | – | – | 6.36 | 9.40 | 11.47 |
 | Direct | mixed | 246 / 246 | – | – | – | 0.94 | 3.12 | 6.88 |
 | Whistle | Idle | – | 287.3 | 337.2 | 1.53% | – | – | – |
-| Whistle | Hour 1 · first 35 min | 15,450 / 15,450 | 642.1 | 1237.2 | 5.68% | 7.96 | 13.44 | 18.58 |
+| Whistle | Hour 1 | 21,600 / 21,600 | 600.6 | 1237.2 | 5.58% | 6.39 | 12.89 | 18.37 |
 
 [Raw CSV data](data/) · [Test driver](run.py)
 
