@@ -28,6 +28,7 @@ Each row covers one completed interval. Memory uses the mean and highest sampled
 | Recho | Hour 1 | 21,600 / 21,600 | 293.6 | 862.1 | 1.95% | 14.61 | 33.41 | 51.43 |
 | Recho | Hour 2 | 21,600 / 21,600 | 284.8 | 382.3 | 2.09% | 14.47 | 31.64 | 54.91 |
 | Recho | Hour 3 | 21,600 / 21,600 | 314.1 | 412.6 | 2.10% | 14.10 | 32.09 | 57.06 |
+| Recho | Recovery | – | 396.9 | 396.9 | 0.35% | – | – | – |
 
 [Raw CSV data](data/) · [Test driver](run.py)
 
