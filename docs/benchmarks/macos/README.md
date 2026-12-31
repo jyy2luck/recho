@@ -28,3 +28,19 @@ Each hour repeats this schedule without restarting the app or clearing the captu
 Every five seconds the sampler sums the macOS physical memory footprint of the desktop process and its descendants. CPU usage is the change in process CPU time divided by wall time. One fully occupied core is 100%. The traffic generator and echo server are excluded. Short spikes can fall between samples.
 
 This is a fixed-rate HTTP workload on one Mac. Forwarding a request does not guarantee the app retained a complete copy for inspection. Record limits, body limits and persistence policies can differ. TLS, WAN conditions and maximum throughput are outside the test.
+
+## Reproduction
+
+This run uses Python 3.13.5 and the standard library. Start the desktop app with an empty temporary profile. Use Recho's `--isolated` option and a dedicated `TMPDIR`. For Whistle Client 1.6.17 (engine 2.10.16), set `WHISTLE_PATH`, `HOME`, `CFFIXED_USER_HOME`, `TMPDIR` and `--user-data-dir` to private paths. Set the Whistle listener to 127.0.0.1 and leave system proxy integration off. Keep the capture window open. The app's PID is the main desktop process, which can differ from the process listening on the proxy port.
+
+Run [the sampler and echo driver](run.py) from a new output directory. Supply the root of the temporary profile for disk measurements. Use a new profile after any short `--probe` run. Quit one client before starting the next.
+
+```sh
+python3 "$SCRIPT" direct
+caffeinate -di python3 "$SCRIPT" whistle --pid "$WHISTLE_PID" --port "$WHISTLE_PORT" --profile "$WHISTLE_PROFILE"
+caffeinate -di python3 "$SCRIPT" recho --pid "$RECHO_PID" --port "$RECHO_PORT" --profile "$RECHO_PROFILE"
+```
+
+Each request uses a fresh TCP connection. The generator schedules one second of requests at a time and waits for that batch to finish before starting the next. `lag_ms` measures lateness against the schedule. `rtt_ms` measures elapsed time from the HTTP call through reading the complete response. The direct reference uses 60, 120, 60 and 60 seconds for the four phases. Its mix differs, so compare by phase and payload.
+
+Physical footprint and RSS come from `proc_pid_rusage`. RSS may count shared pages multiple times. CPU and disk I/O counters use deltas for processes present at both ends of a five-second interval. This can miss activity by short-lived helpers. Profile allocation is sampled once a minute with `du -sk`.

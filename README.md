@@ -158,6 +158,8 @@ If the desktop app cannot open the history database, it uses a separate temporar
 
 ## Performance
 
+[Follow the three-hour macOS capture runs for Recho and Whistle](docs/benchmarks/macos/) · In progress
+
 The Windows x64 release build at [`069452f`](https://github.com/jyy2luck/recho/commit/069452f9aa495a981b112e464c5b54c48695298b) handled **about 2,066 requests/s** in a local HTTP echo test, measured as the median of three runs. Every response matched the payload sent.
 
 <details>

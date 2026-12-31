@@ -158,6 +158,8 @@ macOS 下直接调用应用包中的可执行文件。
 
 ## 性能实测
 
+[查看 Recho 与 Whistle 各 3 小时的 macOS 抓包测试进度](docs/benchmarks/macos/)
+
 在本机 HTTP 回环测试中，Windows x64 正式构建 [`069452f`](https://github.com/jyy2luck/recho/commit/069452f9aa495a981b112e464c5b54c48695298b) 三轮吞吐量的中位数约为 **2,066 次请求/秒**。每次响应都与发送的数据逐字节一致。
 
 <details>
