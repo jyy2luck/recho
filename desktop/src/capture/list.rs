@@ -353,7 +353,6 @@ impl Capture {
     ) -> Stateful<Div> {
         let row = &self.rows.entries[self.rows.visible[index]];
         let active = self.rows.current.as_ref() == Some(&row.id);
-        let checked = self.rows.selected.contains(&row.id);
         let record = row.id.clone();
         let state = status_color(row, c);
         div()
@@ -366,9 +365,7 @@ impl Capture {
             .items_center()
             .border_b_1()
             .border_color(c.line)
-            .bg(if checked {
-                c.selected
-            } else if self.marked.contains(&row.id) {
+            .bg(if self.marked.contains(&row.id) {
                 c.key.opacity(0.16)
             } else if index % 2 == 1 {
                 c.side
@@ -418,6 +415,7 @@ impl Capture {
         } else {
             cell_text(row, key)
         };
+        let value = SharedString::from(value);
         let cell = self
             .cell(key, c)
             .id(("cell", i))
@@ -475,7 +473,7 @@ impl Capture {
             _ => cell.child(value.clone()),
         };
         let value = if key == "live_id" && row.rule_hit {
-            rule_lines(row, None, None).join("\n")
+            SharedString::from(rule_lines(row, None, None).join("\n"))
         } else {
             value
         };
@@ -613,6 +611,7 @@ impl Capture {
                 w,
                 cx,
             )
+            .multiple(true)
             .row_selectable(false)
             .col_selectable(false)
             .col_movable(true)
@@ -682,6 +681,22 @@ impl Capture {
                     })
                     .collect();
                 g.refresh(cx);
+            }
+            // Check the selected rows first so scrolling doesn't scan the whole capture.
+            let selected = g.selected_rows(cx);
+            let in_sync = selected.len() == self.rows.selected.len()
+                && selected.iter().all(|&i| {
+                    self.rows
+                        .visible
+                        .get(i)
+                        .is_some_and(|&n| self.rows.selected.contains(&self.rows.entries[n].id))
+                });
+            if !in_sync
+                && !selected
+                    .into_iter()
+                    .eq(self.rows.selected_indices().take(g.delegate().rows))
+            {
+                g.set_selected_rows(self.rows.selected_indices(), cx);
             }
         })
     }

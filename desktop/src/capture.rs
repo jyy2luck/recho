@@ -400,6 +400,26 @@ fn cell_text(r: &Row, key: &str) -> String {
         "application" => application_label(&r.application).to_owned(),
         "server_ip" => r.server_ip.clone(),
         "host" => r.host.clone(),
+        "protocol" => r.protocol.clone(),
+        "stream_id" => r.stream_id.map(|id| id.to_string()).unwrap_or_default(),
+        "connection_id" => r.connection_id.map(|id| id.to_string()).unwrap_or_default(),
+        "source" => r.source.clone(),
+        "proxy" => r.proxy.clone().unwrap_or_default(),
+        "application_id" => r.application_id.clone().unwrap_or_default(),
+        "notes" => r.notes.clone(),
+        "server_port" => r
+            .server_port
+            .map(|port| port.to_string())
+            .unwrap_or_default(),
+        "client_ip" => r.client_ip.clone().unwrap_or_default(),
+        "client_port" => r
+            .client_port
+            .map(|port| port.to_string())
+            .unwrap_or_default(),
+        "started_at" => r.started_at.clone(),
+        "request_finished_at" => r.request_finished_at.clone().unwrap_or_default(),
+        "response_started_at" => r.response_started_at.clone().unwrap_or_default(),
+        "response_finished_at" => r.response_finished_at.clone().unwrap_or_default(),
         "interceptors" if ENGLISH.get() => r
             .interceptors
             .iter()
@@ -540,11 +560,16 @@ impl Rows {
             self.selected.first().cloned()
         };
     }
-    fn selection(&self) -> Vec<&Row> {
+    fn selected_indices(&self) -> impl Iterator<Item = usize> + '_ {
         self.visible
             .iter()
-            .map(|&n| &self.entries[n])
-            .filter(|r| self.selected.contains(&r.id))
+            .enumerate()
+            .filter_map(|(i, &n)| self.selected.contains(&self.entries[n].id).then_some(i))
+            .take(self.selected.len())
+    }
+    fn selection(&self) -> Vec<&Row> {
+        self.selected_indices()
+            .map(|i| &self.entries[self.visible[i]])
             .collect()
     }
     fn current(&self) -> Option<&Row> {
@@ -2686,6 +2711,8 @@ mod tests {
             url: "https://example.org/a%20b/%E5%93%8D%E5%BA%94?q=a+b".into(),
             content_type: "application/problem+json; charset=utf-8".into(),
             request_bytes: Some(2_349_000),
+            protocol: "HTTP/2".into(),
+            stream_id: Some(0),
             pending: true,
             ..Default::default()
         };
@@ -2697,6 +2724,9 @@ mod tests {
         assert_eq!(display_url("%20%ff"), "%20%ff");
         assert_eq!(display_url("%2Z"), "%2Z");
         assert_eq!(cell_text(&row, "request_bytes"), "2.3 MB");
+        assert_eq!(cell_text(&row, "protocol"), "HTTP/2");
+        assert_eq!(cell_text(&row, "stream_id"), "0");
+        assert_eq!(cell_text(&row, "connection_id"), "—");
         assert_eq!(cell_text(&row, "status"), "…");
     }
 
@@ -2827,6 +2857,7 @@ mod tests {
         assert_eq!(data.selection().len(), 2);
         assert!(allowed("compare", &rows[0], &data.selection()));
         data.select("4", true, false);
+        assert_eq!(data.selected_indices().collect::<Vec<_>>(), [0, 1, 3]);
         for action in ["export_har", "repeat", "compare"] {
             assert!(!allowed(action, &rows[3], &data.selection()));
         }

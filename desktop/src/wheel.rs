@@ -50,11 +50,15 @@ type State = Rc<RefCell<Wheel>>;
 // Send fractional lines so each Kit control keeps its native line height and scroll target.
 fn animate(state: State, w: &mut Window, cx: &App) {
     state.borrow_mut().scheduled = true;
+    let max_wait = std::time::Duration::from_millis(12);
+    let interval = w.refresh_interval(cx).unwrap_or(max_wait).min(max_wait);
     w.spawn(cx, async move |cx| {
+        let mut next = Instant::now() + interval;
         loop {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(12))
+                .timer(next.saturating_duration_since(Instant::now()))
                 .await;
+            next = Instant::now() + interval;
             if !cx
                 .update(|w, cx| {
                     let mut wheel = state.borrow_mut();
@@ -135,6 +139,21 @@ pub(super) fn listener(w: &mut Window, cx: &mut App) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::Wheel;
+    #[test]
+    fn uneven_frames_preserve_total_distance() {
+        let mut wheel = Wheel::default();
+        wheel.push(-3.);
+        let start = wheel.start.unwrap();
+        let mut total = 0.;
+        for ms in [8, 19, 51, 72, 125] {
+            let delta = wheel.step(start + std::time::Duration::from_millis(ms));
+            assert!(delta < 0.);
+            total += delta;
+        }
+        assert!((total + 3.).abs() < 1e-5);
+        assert!(wheel.start.is_none());
+    }
+
     #[test]
     fn wheel_preserves_distance_and_reverses_without_backlog() {
         use std::time::Duration;
