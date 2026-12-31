@@ -25,7 +25,7 @@ Connect **Codex, Claude Code, or Cursor** to Recho’s built-in Model Context Pr
 
 Click **MCP → Configure MCP client** in the status bar, choose your client, and follow the setup instructions. Keep Recho running. To check the connection in any scope, ask your assistant to validate `status >= 400` with `network_query` and `validateOnly=true`. A successful check returns `valid=true` without reading captures.
 
-Browse [24 example prompts](docs/mcp-prompts.md) by task and required scope, or try the checkout examples below. The `minimal` scope allows sending requests and creating rules. For read-only access to test sessions, use a **Test sessions (read-only)** token.
+Open **MCP guide** in the configuration dialog, choose a scenario and click **Copy prompt**. You can also browse [24 example prompts](docs/mcp-prompts.md) online or try the checkout examples below. The `minimal` scope allows sending requests and creating rules. For read-only access to test sessions, use a **Test sessions (read-only)** token.
 
 | Goal | Ask your assistant |
 | --- | --- |
@@ -47,6 +47,8 @@ Use `preview_rules` to test a rule draft offline against original evidence in on
 ### Install the optional Recho Skill
 
 The [Recho Skill](skills/recho/SKILL.md) guides your assistant through capture selection, latency analysis, session comparisons and rule previews. It uses your existing MCP connection and permissions.
+
+At the bottom of **MCP guide**, select Codex, Claude Code or Cursor on this computer. Click **Install Recho Skill…** and confirm the destination. Recho installs the bundled files offline, leaves existing directories intact and writes no access tokens.
 
 For manual installation, copy the entire [skills/recho](skills/recho) directory, including `references` and `agents`, into the client's skills directory. The resulting path is `~/.agents/skills/recho/` for [Codex](https://developers.openai.com/codex/skills/), `~/.claude/skills/recho/` for [Claude Code](https://code.claude.com/docs/en/skills) or `~/.cursor/skills/recho/` for [Cursor](https://cursor.com/docs/context/skills). Check for existing customizations before replacing a skill. Start a new conversation and try “Use Recho to watch my next checkout only. Tell me when you're ready. Don't replay requests.”
 

@@ -2224,6 +2224,132 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checkout_queries_field_comparison_and_offline_rule_preview() {
+        use crate::storage::{History, Recording};
+        use std::sync::{Arc, Mutex};
+
+        let directory = tempfile::tempdir().unwrap();
+        let history = Arc::new(Mutex::new(History::open(directory.path(), 200).unwrap()));
+        let session = history
+            .lock()
+            .unwrap()
+            .test_sessions("start", &json!({}))
+            .unwrap();
+        let capture = |method: &str, path: &str, code: Value, duration| {
+            let mut recording = Recording::new_hidden(
+                history.clone(),
+                "proxy",
+                method,
+                &format!("https://api.shop.test/v1/checkout{path}"),
+                Default::default(),
+                1024,
+                false,
+            );
+            recording.session.status = 200;
+            recording.session.response_headers = "Content-Type: application/json".into();
+            recording
+                .response
+                .add(json!({"code":code}).to_string().as_bytes());
+            let mut record = recording.finish(None);
+            record.duration = duration;
+            history.lock().unwrap().save(&record);
+            record.id
+        };
+        let order = capture("POST", "", json!(-1), 100);
+        let text = capture("GET", "", json!("-1"), 100);
+        let slow = capture("POST", "/status", json!(1), 4700);
+        capture("POST", "/status", Value::Null, 500);
+        for _ in 0..4 {
+            capture("POST", "/status", json!(0), 500);
+        }
+        history
+            .lock()
+            .unwrap()
+            .test_sessions("stop", &session)
+            .unwrap();
+        drop(history);
+
+        let running = crate::server::start_embedded(
+            directory.path().into(),
+            Some(0),
+            "checkout-control-test".into(),
+        )
+        .await
+        .unwrap();
+        let read = async |name: &str, arguments: Value| {
+            let reply = super::dispatch(
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+                Scope::TestSessions, directory.path(),
+            ).await.unwrap();
+            assert_eq!(reply["result"]["isError"], false, "{name}: {reply}");
+            reply["result"]["structuredContent"].clone()
+        };
+        let list = read("test_sessions_list", json!({})).await;
+        let id = &list["sessions"][0]["id"];
+        assert_eq!(id, &session["id"]);
+        let errors = read(
+            "network_query",
+            json!({
+                "captureSessionId":id,
+                "expression":"status = 200 AND (response.json.code > 0 OR response.json.code < 0)"
+            }),
+        )
+        .await;
+        assert_eq!(errors["matchedCount"], 2);
+        assert_eq!(errors["records"][0]["id"], slow);
+        assert_eq!(errors["records"][1]["id"], order);
+        assert_eq!(errors["unknownCount"], 2);
+
+        let aggregate = async |calls, average| {
+            read(
+                "network_query",
+                json!({
+                    "captureSessionId":id,"expression":"","aggregate":true,
+                    "minCalls":calls,"minAverageMs":average
+                }),
+            )
+            .await
+        };
+        let summary = aggregate(5, 1000).await;
+        assert_eq!(summary["groupCount"], 1);
+        let group = &summary["groups"][0];
+        assert_eq!(group["path"], "/v1/checkout/status");
+        assert_eq!(group["count"], 6);
+        assert_eq!(group["avgDurationMs"], 1200.0);
+        assert_eq!(group["recordIds"][0], slow);
+        assert_eq!(aggregate(6, 1000).await["groupCount"], 0);
+        assert_eq!(aggregate(5, 1200).await["groupCount"], 0);
+
+        let diff = read("compare_capture_fields", json!({
+            "leftSessionId":id,"rightSessionId":id,"leftRecordId":order,"rightRecordId":text,"phase":"response"
+        })).await;
+        assert_eq!(diff["partial"], false);
+        assert_eq!(
+            diff["changes"],
+            json!([{
+                "path":"/code","kind":"changed","leftPresent":true,"rightPresent":true,
+                "leftType":"number","rightType":"string"
+            }])
+        );
+
+        let rules = async || {
+            call_tool(directory.path(), tool("rules_list"), &json!({}))
+                .await
+                .unwrap()
+        };
+        let before = rules().await;
+        let preview = read("preview_rules", json!({
+            "sessionId":id,"source":"$api.shop.test/v1/checkout includeFilter://m:POST statusCode://503"
+        })).await;
+        assert_eq!(preview["hitCount"], 1);
+        assert_eq!(preview["records"][0]["id"], order);
+        assert_eq!(preview["records"][0]["originalStatus"], 200);
+        assert_eq!(preview["records"][0]["previewStatus"], 503);
+        assert_eq!(rules().await, before);
+        running.stop().await;
+    }
+
+    #[tokio::test]
     async fn protocol_and_invalid_arguments_do_not_need_an_engine() {
         let response = dispatch(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
             .await

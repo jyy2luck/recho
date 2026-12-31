@@ -25,7 +25,7 @@ Recho 支持 **Windows 和 macOS**。GPUI 原生界面与 Rust 代理引擎在�
 
 在状态栏点击「MCP → 配置 MCP 客户端」，选择客户端并按提示完成连接。保持 Recho 运行，先让助手用 `network_query` 校验 `status >= 400`，并设置 `validateOnly=true`。所有工具范围都支持这项检查，返回 `valid=true` 即表示连接成功，过程中不会读取抓包。
 
-按任务和所需工具范围浏览 [24 个场景提示词](docs/mcp-prompts.zh-CN.md)，或先试试下面的结账示例。`minimal` 允许发送请求和创建规则。只需分析测试会话时，可使用「测试会话（只读）」令牌。
+在配置窗口打开「MCP 使用指南」，选择场景并点击「复制提示词」。也可在线浏览 [24 个场景提示词](docs/mcp-prompts.zh-CN.md)，或先试试下面的结账示例。`minimal` 允许发送请求和创建规则。只需分析测试会话时，可使用「测试会话（只读）」令牌。
 
 | 想做什么 | 可以直接这样问 |
 | --- | --- |
@@ -47,6 +47,8 @@ MCP 工具 `rule_workspace_create` 可以一次保存规则和它引用的脚本
 ### 安装可选的 Recho Skill
 
 [Recho Skill](skills/recho/SKILL.md) 帮助助手选择抓包范围、统计慢接口、对比会话并在保存规则前检查影响。它沿用已连接的 MCP 服务和令牌权限。
+
+在「MCP 使用指南」底部选择本机的 Codex、Claude Code 或 Cursor，点击「安装 Recho Skill…」并核对目标路径。确认后 Recho 从应用内安装，不下载文件、不写入令牌，也不会覆盖已有目录。
 
 手动安装时，把 [skills/recho](skills/recho) 整个目录复制到客户端的技能目录下，保留 `references` 和 `agents`。例如 [Codex](https://developers.openai.com/codex/skills/) 使用 `~/.agents/skills/recho/`，[Claude Code](https://code.claude.com/docs/en/skills) 使用 `~/.claude/skills/recho/`，[Cursor](https://cursor.com/docs/context/skills) 可使用 `~/.cursor/skills/recho/`。已有同名技能时请先检查差异。新开对话后，试着问「用 Recho 只观察我下一次提交订单的操作，先告诉我准备好了，别重放请求」。
 
