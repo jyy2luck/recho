@@ -9,6 +9,19 @@ Work in progress. Each client gets a separate three-hour run with a five-minute 
 | Recho | [v0.2.1](https://github.com/jyy2luck/recho/releases/tag/v0.2.1) · [source](https://github.com/jyy2luck/recho/commit/16f7c5cdbaae6a4c880ecdb7e57c5dc759b13b41) |
 | Whistle | [Whistle Client v1.6.17](https://github.com/avwo/whistle-client/releases/tag/v1.6.17) for Apple silicon |
 
+## Checkpoints
+
+Each row covers one completed interval. Memory uses the mean and highest sampled physical footprint. CPU shows the mean share of one core. Latencies use nearest-rank percentiles of verified replies.
+
+| Client | Interval | Verified / sent | Mean MiB | Peak MiB | CPU | p50 ms | p95 ms | p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct | routine | 300 / 300 | – | – | – | 0.97 | 2.49 | 4.62 |
+| Direct | large | 60 / 60 | – | – | – | 6.73 | 11.03 | 12.16 |
+| Direct | burst | 1,200 / 1,200 | – | – | – | 6.36 | 9.40 | 11.47 |
+| Direct | mixed | 246 / 246 | – | – | – | 0.94 | 3.12 | 6.88 |
+
+[Raw CSV data](data/) · [Test driver](run.py)
+
 ## Schedule
 
 Both desktop apps run with fresh profiles, one at a time. A local HTTP/1.1 client sends POST requests through the active proxy to a loopback echo server. Each response must return HTTP 200 and match the request body byte for byte. All sizes refer to one direction. The system proxy stays off.
