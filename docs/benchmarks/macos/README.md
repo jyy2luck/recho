@@ -6,7 +6,7 @@ Work in progress. Each client gets a separate three-hour run with a five-minute 
 | --- | --- |
 | Computer | Apple M1 Max, 10 CPU cores, 32 GiB, AC power |
 | OS | macOS 26.7.3 (25G342), arm64 |
-| Recho | [v0.2.1](https://github.com/jyy2luck/recho/releases/tag/v0.2.1) · [source](https://github.com/jyy2luck/recho/commit/16f7c5cdbaae6a4c880ecdb7e57c5dc759b13b41) |
+| Recho | [v0.2.1](https://github.com/jyy2luck/recho/releases/tag/v0.2.1) · [source](https://github.com/jyy2luck/recho/commit/a07c9147491daf400e2a028fa0fbad00679d8cc6) |
 | Whistle | [Whistle Client v1.6.17](https://github.com/avwo/whistle-client/releases/tag/v1.6.17) for Apple silicon |
 
 ## Checkpoints
