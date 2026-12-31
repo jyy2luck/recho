@@ -1,5 +1,8 @@
 use super::*;
 
+mod guide;
+mod skill;
+
 const CLIENTS: [(&str, &str); 12] = [
     ("claude", "Claude Code"),
     ("cursor", "Cursor"),
@@ -499,7 +502,7 @@ impl Settings {
             return stack()
                 .child(hint("将 Recho 接入 AI 客户端，查询抓包和调试数据。", c))
                 .child(service)
-                .child(row().child(clients))
+                .child(row().child(clients).child(guide::button(m.client)))
                 .child(m.feedback(c));
         }
         let mut body = stack();
@@ -525,16 +528,20 @@ impl Settings {
                     },
                 )));
             }
-            body = body.child(row().child(options));
+            body = body.child(row().child(options).child(guide::button(m.client)));
         } else {
             body = body.child(
-                row().child(clients).child(options).child(
-                    CLIENTS
-                        .iter()
-                        .find(|(k, _)| *k == m.client)
-                        .map(|(_, name)| tr(name))
-                        .unwrap_or_default(),
-                ),
+                row()
+                    .child(clients)
+                    .child(options)
+                    .child(guide::button(m.client))
+                    .child(
+                        CLIENTS
+                            .iter()
+                            .find(|(k, _)| *k == m.client)
+                            .map(|(_, name)| tr(name))
+                            .unwrap_or_default(),
+                    ),
             );
         }
         if m.access.is_null() {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, writeFile, stat } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir, writeFile, stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
@@ -724,9 +724,9 @@ test('MCP HTTP shares tools, remains local and uncaptured, and works while captu
   assert.equal(sessions.length, 1); assert.equal(sessions[0].url, 'http://http-mcp.test/ok');
 });
 
-test('MCP settings categories scope reads and require checked writes', async t => {
+async function scopedMcp(t) {
   const { engine, api } = await fixture(t);
-  const token = (await api('/mcp-access', 'POST', { name: 'Scoped settings test' })).value.tokens.at(-1).token;
+  const token = (await api('/mcp-access', 'POST', { name: 'Scoped test' })).value.tokens.at(-1).token;
   const rpc = async (scope, method, params = {}) => {
     const response = await fetch(`http://127.0.0.1:${engine.proxyPort}/mcp?scope=${scope}`, {
       method: 'POST',
@@ -736,6 +736,54 @@ test('MCP settings categories scope reads and require checked writes', async t =
     assert.equal(response.status, 200);
     return response.json();
   };
+  return { api, rpc };
+}
+
+test('MCP prompts and skill references match the available tools and minimum scopes', async t => {
+  const { rpc } = await scopedMcp(t);
+  const scopes = new Map();
+  for (const scope of ['test-sessions', 'minimal', 'all']) {
+    const { tools } = (await rpc(scope, 'tools/list')).result;
+    scopes.set(scope, new Map(tools.map(tool => [tool.name, tool.annotations.readOnlyHint])));
+  }
+
+  const read = file => readFile(new URL('../' + file, import.meta.url), 'utf8');
+  const scenarios = async file => {
+    const cards = (await read(file)).split(/^### /m).slice(1);
+    assert.equal(cards.length, 24, file);
+    return cards.map((card, index) => {
+      const id = card.split(' ')[0];
+      assert.equal(id, String(index + 1).padStart(2, '0'), file);
+      const metadata = card.match(/^\*\*([a-z-]+) · ([^*]+)\*\*(.*)$/m);
+      assert.ok(metadata, `${file} #${id} needs a scope and effect`);
+      const [, scope, effect, tools] = metadata;
+      const names = [...tools.matchAll(/`([^`]+)`/g)].map(match => match[1]);
+      assert.ok(names.length, `${file} #${id} needs tools`);
+      return { id, scope, names, readOnly: ['Read only', '只读'].includes(effect) };
+    });
+  };
+  const prompts = await scenarios('docs/mcp-prompts.md');
+  assert.deepEqual(await scenarios('docs/mcp-prompts.zh-CN.md'), prompts);
+  for (const { id, scope, names, readOnly } of prompts) {
+    const minimum = [...scopes.keys()].find(key => names.every(name => scopes.get(key).has(name)));
+    assert.equal(scope, minimum, `MCP prompt #${id} uses ${names.join(', ')}`);
+    assert.equal(names.every(name => scopes.get(scope).get(name)), readOnly, `MCP prompt #${id} read-only status`);
+  }
+
+  const skill = await read('skills/recho/SKILL.md');
+  const links = [...skill.matchAll(/\]\((references\/[^)]+)\)/g)].map(match => match[1]);
+  const files = await readdir(new URL('../skills/recho/references/', import.meta.url));
+  assert.deepEqual(links.sort(), files.filter(file => file.endsWith('.md')).map(file => 'references/' + file).sort());
+  for (const file of ['SKILL.md', ...links]) {
+    const text = file === 'SKILL.md' ? skill : await read('skills/recho/' + file);
+    for (const [, name] of text.matchAll(/`([a-z]+(?:_[a-z0-9]+)+)(?:\.\w+)?`/g)) {
+      assert.ok(scopes.get('all').has(name), `${file} references unknown MCP tool ${name}`);
+    }
+  }
+});
+
+test('MCP settings categories scope reads and require checked writes', async t => {
+  const { api, rpc } = await scopedMcp(t);
   const call = (scope, name, arguments_) => rpc(scope, 'tools/call', { name, arguments: arguments_ });
   const prefix = 'capture_mirror_';
   const allowed = { settings: { mirrorEnabled: true }, expected: { mirrorEnabled: false } };

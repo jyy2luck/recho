@@ -36,9 +36,9 @@ Append a property to the end of a rule line to change how its scripts run.
 
 By default, a script failure stops the request. Use `passOnScriptError` only for debugging rules where forwarding the original content is acceptable. Keep the default behavior for redaction and access control.
 
-With MCP, use `rules_list` to read the workspace and `rule_files_set` or `rule_values_set` to submit changes with the original snapshot.
+Both `minimal` and `all` MCP scopes support `rules_list` to read the workspace and `rule_workspace_create` to save a new rule and its scripts together. Provide the rule name and text in `file`, and the name, language and source of each script in `values`. New rules are disabled by default. Set `file.enabled` to `true` to enable a rule when saving.
 
-Use `rule_workspace_create` to save a text rule and its script resources together. Provide the rule name and text in `file`, and the name, language and source of each script in `values`. Rules are disabled by default. Set `file.enabled: true` to enable the rule when saving.
+Replacing existing content requires the `all` scope. Read the original snapshot with `rules_list`, then submit the full updated list, including unchanged entries. For `rule_files_set`, pass an object containing the original `files`, `enabled` and `disabledKinds` as `expected`. For `rule_values_set`, pass the original `values` array as `expected`.
 
 JavaScript scripts use `body` for text and Base64-encoded `bodyBase64` for binary content. Delete the old field before switching body types. The AES encryption and decryption templates use Recho’s built-in AES-CBC and PKCS#7 support.
 

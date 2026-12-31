@@ -36,9 +36,9 @@ Python 默认复用同一规则文件、脚本条目、源码、解释器和执�
 
 默认情况下脚本失败会中断请求。只在允许放行原始内容的调试规则上使用 `passOnScriptError`，涉及脱敏或访问控制的规则应保持默认行为。
 
-通过 MCP 的 `rule_workspace_create` 同时创建文本规则和脚本资源。用 `rules_list` 读取工作区，用 `rule_files_set` 和 `rule_values_set` 提交带原始快照的修改。
+MCP 的 `minimal` 和 `all` 范围都支持用 `rules_list` 读取工作区，用 `rule_workspace_create` 一次保存新规则和它引用的脚本。在 `file` 中填写规则名称和文本，在 `values` 中填写各脚本的名称、语言和代码。新规则默认停用。要在保存时启用，请将 `file.enabled` 设为 `true`。
 
-MCP 的 `rule_workspace_create` 可以一次保存文本规则和它引用的脚本 Values。传入 `file` 的名称与规则文本，以及 `values` 中各脚本的名称、语言和代码。规则默认停用，传入 `file.enabled: true` 时保存并启用。
+替换已有内容需要 `all` 范围。先用 `rules_list` 读取原始快照，再提交修改后的完整列表，保留未改动的条目。调用 `rule_files_set` 时，将原始的 `files`、`enabled` 和 `disabledKinds` 组成对象传入 `expected`。调用 `rule_values_set` 时，将原始 `values` 数组传入 `expected`。
 
 JavaScript 脚本中的文本正文使用 `body`，二进制正文使用 Base64 编码的 `bodyBase64`。切换正文类型时，先删除原字段。模板库的「AES 加密」和「AES 解密」使用 Recho 内置的 AES-CBC 和 PKCS#7。
 

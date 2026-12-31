@@ -12,6 +12,8 @@ Capture traffic, write rules, and test APIs alongside your coding assistant.</p>
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
+<p align="center"><a href="docs/recho-user-guide.html"><b>Recho User Guide</b></a> · Download the HTML file, open it in a browser and select English.</p>
+
 <p align="center"><a href="https://github.com/jyy2luck/recho/releases/latest"><b>Download</b></a> · <a href="#mcp">MCP</a> · <a href="#advanced-filters">Filters</a> · <a href="#rule-editor">Rules</a> · <a href="#python-and-javascript">Scripts</a> · <a href="#api-testing">API testing</a> · <a href="#quick-start">Quick start</a></p>
 
 Recho runs on **Windows and macOS**. The native GPUI interface and Rust proxy engine share one process. On Windows, unzip the portable build and run a single `recho.exe`.
@@ -23,7 +25,9 @@ Recho runs on **Windows and macOS**. The native GPUI interface and Rust proxy en
 
 Connect **Codex, Claude Code, or Cursor** to Recho’s built-in Model Context Protocol (MCP) server. Your assistant can inspect live traffic, search history, define rewrite rules, write Python or JavaScript hooks, and send HTTP requests to check the results.
 
-Click **MCP → Configure MCP client** in the status bar, choose your client, and follow the setup instructions. Keep Recho running. Try these prompts on a test checkout flow.
+Click **MCP → Configure MCP client** in the status bar, choose your client, and follow the setup instructions. Keep Recho running. To check the connection in any scope, ask your assistant to validate `status >= 400` with `network_query` and `validateOnly=true`. A successful check returns `valid=true` without reading captures.
+
+Open **MCP guide** in the configuration dialog, choose a scenario and click **Copy prompt**. You can also browse [24 example prompts](docs/mcp-prompts.md) online or try the checkout examples below. The `minimal` scope allows sending requests and creating rules. For read-only access to test sessions, use a **Test sessions (read-only)** token.
 
 | Goal | Ask your assistant |
 | --- | --- |
@@ -34,13 +38,21 @@ Click **MCP → Configure MCP client** in the status bar, choose your client, an
 
 The MCP tool `rule_workspace_create` saves a rule and its referenced scripts together. Rules created this way default to **off**, so you can review them before enabling them. Connected clients can read sensitive traffic and send requests. Grant access only to clients you trust.
 
-Use `network_query` to turn a question about a test session into an editable expression such as `duration > 1s AND method = POST`. Set `validateOnly` to `true` to check the expression without reading captures. A **Test sessions (read-only)** access token can run these queries within an explicitly selected non-incognito session.
+Use `network_query` to turn a question about a selected non-incognito test session into an editable expression such as `duration > 1s AND method = POST`.
 
 Use `compare_test_sessions` to compare two test sessions and `compare_capture_fields` to inspect a scoped request or response pair by field path.
 
 Use `inspect_ai_session` to summarize observed model stream timings, tool links, and token usage for one test session. The summary contains capture IDs and timeline metadata.
 
 Use `preview_rules` to test a rule draft offline against original evidence in one test session. It reports hits, overlaps, conflicts, and operations skipped during simulation.
+
+### Install the optional Recho Skill
+
+The [Recho Skill](skills/recho/SKILL.md) guides your assistant through capture selection, latency analysis, session comparisons and rule previews. It uses your existing MCP connection and permissions.
+
+At the bottom of **MCP guide**, select Codex, Claude Code or Cursor on this computer. Click **Install Recho Skill…** and confirm the destination. Recho installs the bundled files offline, leaves existing directories intact and writes no access tokens.
+
+For manual installation, copy the entire [skills/recho](skills/recho) directory, including `references` and `agents`, into the client's skills directory. The resulting path is `~/.agents/skills/recho/` for [Codex](https://developers.openai.com/codex/skills/), `~/.claude/skills/recho/` for [Claude Code](https://code.claude.com/docs/en/skills) or `~/.cursor/skills/recho/` for [Cursor](https://cursor.com/docs/context/skills). Check for existing customizations before replacing a skill. Start a new conversation and try “Use Recho to watch my next checkout only. Tell me when you're ready. Don't replay requests.”
 
 ## Advanced filters
 
@@ -58,11 +70,11 @@ Turn on **Incognito** to keep new captures in memory. Turn it off to save subseq
 If you use **Whistle**, the workflow will feel familiar. Write a URL pattern followed by actions in **Rules**. Store reusable JSON, response bodies, and scripts in **Values**. Type `{` after an action to see available entries, or insert a snippet and press Tab to step through its fields.
 
 ```text
-api.shop.test/v1/checkout includeFilter://m:POST statusCode://503
+$api.shop.test/v1/checkout includeFilter://m:POST statusCode://503
 api.shop.test/v1/stock resDelay://800
 ```
 
-The first rule returns `503` for checkout POSTs. The second delays stock responses by 800 ms. You can also redirect an endpoint to a local server, serve a saved response with `file://{stock.json}`, or pause a request at a breakpoint and edit it before forwarding.
+The leading `$` restricts the first rule to the exact checkout path. Only POST requests to that path receive `503`. The second delays stock responses by 800 ms. You can also redirect an endpoint to a local server, serve a saved response with `file://{stock.json}`, or pause a request at a breakpoint and edit it before forwarding.
 
 [Rewrite rule reference (中文)](docs/rewrite-rules.md)
 

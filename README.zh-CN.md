@@ -12,6 +12,8 @@
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
 
+<p align="center"><a href="docs/recho-user-guide.html"><b>Recho 用户手册</b></a> · 下载 HTML 文件后用浏览器打开，支持中英文切换和离线阅读。</p>
+
 <p align="center"><a href="https://github.com/jyy2luck/recho/releases/latest"><b>下载</b></a> · <a href="#mcp">MCP</a> · <a href="#抓包列表高级筛选">高级筛选</a> · <a href="#规则编辑器">规则编辑器</a> · <a href="#python-与-javascript-脚本">脚本</a> · <a href="#api-调试">API 调试</a> · <a href="#快速上手">快速上手</a></p>
 
 Recho 支持 **Windows 和 macOS**。GPUI 原生界面与 Rust 代理引擎在同一进程内运行。Windows 便携版解压后只有一个 `recho.exe`，双击即可启动。
@@ -23,7 +25,9 @@ Recho 支持 **Windows 和 macOS**。GPUI 原生界面与 Rust 代理引擎在�
 
 通过内置的模型上下文协议（MCP）服务，**Codex、Claude Code 和 Cursor** 可以直接查询 Recho 的实时抓包和历史记录，定义重写规则，编写 Python 或 JavaScript 脚本，还能发送 HTTP 请求并检查结果。
 
-在状态栏点击「MCP → 配置 MCP 客户端」，选择客户端并按提示完成连接。保持 Recho 运行，试着让助手排查测试环境里的结账问题。
+在状态栏点击「MCP → 配置 MCP 客户端」，选择客户端并按提示完成连接。保持 Recho 运行，先让助手用 `network_query` 校验 `status >= 400`，并设置 `validateOnly=true`。所有工具范围都支持这项检查，返回 `valid=true` 即表示连接成功，过程中不会读取抓包。
+
+在配置窗口打开「MCP 使用指南」，选择场景并点击「复制提示词」。也可在线浏览 [24 个场景提示词](docs/mcp-prompts.zh-CN.md)，或先试试下面的结账示例。`minimal` 允许发送请求和创建规则。只需分析测试会话时，可使用「测试会话（只读）」令牌。
 
 | 想做什么 | 可以直接这样问 |
 | --- | --- |
@@ -34,13 +38,21 @@ Recho 支持 **Windows 和 macOS**。GPUI 原生界面与 Rust 代理引擎在�
 
 MCP 工具 `rule_workspace_create` 可以一次保存规则和它引用的脚本。通过该工具创建的规则**默认停用**，审核后再启用。已连接的客户端可以读取敏感流量、发送请求，请只向可信客户端授权。
 
-用 `network_query` 把针对测试会话的问题转成可编辑的表达式，例如 `duration > 1s AND method = POST`。将 `validateOnly` 设为 `true` 可以在读取抓包前先校验表达式。「测试会话（只读）」令牌可以在指定的常规测试会话内运行查询。
+选定一个常规测试会话后，用 `network_query` 把问题转成可编辑的查询表达式，例如 `duration > 1s AND method = POST`。
 
 用 `compare_test_sessions` 对比两次测试会话，用 `compare_capture_fields` 按字段路径查看两条已定位的请求或响应。
 
 用 `inspect_ai_session` 汇总指定测试会话中的模型流耗时、工具调用关联和 Token 用量。摘要附带抓包 ID 和时间线元数据。
 
 用 `preview_rules` 在指定测试会话的原始报文上离线试算规则草稿，可查看命中、重叠、冲突和跳过的操作。
+
+### 安装可选的 Recho Skill
+
+[Recho Skill](skills/recho/SKILL.md) 帮助助手选择抓包范围、统计慢接口、对比会话并在保存规则前检查影响。它沿用已连接的 MCP 服务和令牌权限。
+
+在「MCP 使用指南」底部选择本机的 Codex、Claude Code 或 Cursor，点击「安装 Recho Skill…」并核对目标路径。确认后 Recho 从应用内安装，不下载文件、不写入令牌，也不会覆盖已有目录。
+
+手动安装时，把 [skills/recho](skills/recho) 整个目录复制到客户端的技能目录下，保留 `references` 和 `agents`。例如 [Codex](https://developers.openai.com/codex/skills/) 使用 `~/.agents/skills/recho/`，[Claude Code](https://code.claude.com/docs/en/skills) 使用 `~/.claude/skills/recho/`，[Cursor](https://cursor.com/docs/context/skills) 可使用 `~/.cursor/skills/recho/`。已有同名技能时请先检查差异。新开对话后，试着问「用 Recho 只观察我下一次提交订单的操作，先告诉我准备好了，别重放请求」。
 
 ## 抓包列表高级筛选
 
@@ -58,11 +70,11 @@ MCP 工具 `rule_workspace_create` 可以一次保存规则和它引用的脚本
 编辑器沿用 **Whistle** 的规则写法。在 **Rules** 里，每行先写域名或 URL，再写匹配条件和动作。把常用的 JSON、响应正文和脚本存到 **Values**，在动作后输入 `{` 即可补全引用。也可以通过快捷按钮插入片段，按 Tab 跳到下一个参数。
 
 ```text
-api.shop.test/v1/checkout includeFilter://m:POST statusCode://503
+$api.shop.test/v1/checkout includeFilter://m:POST statusCode://503
 api.shop.test/v1/stock resDelay://800
 ```
 
-第一行让结账接口的 POST 请求直接返回 `503`，第二行让库存接口延迟 800 毫秒返回。还可以把接口转发到本地服务，用 `file://{stock.json}` 返回预先保存的响应，或设断点在转发前手动修改请求。
+第一行用 `$` 精确匹配结账路径，只让该路径的 POST 请求直接返回 `503`，第二行让库存接口延迟 800 毫秒返回。还可以把接口转发到本地服务，用 `file://{stock.json}` 返回预先保存的响应，或设断点在转发前手动修改请求。
 
 [重写规则速查](docs/rewrite-rules.md)
 
