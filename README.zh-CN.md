@@ -23,7 +23,9 @@ Recho 支持 **Windows 和 macOS**。GPUI 原生界面与 Rust 代理引擎在�
 
 通过内置的模型上下文协议（MCP）服务，**Codex、Claude Code 和 Cursor** 可以直接查询 Recho 的实时抓包和历史记录，定义重写规则，编写 Python 或 JavaScript 脚本，还能发送 HTTP 请求并检查结果。
 
-在状态栏点击「MCP → 配置 MCP 客户端」，选择客户端并按提示完成连接。保持 Recho 运行，试着让助手排查测试环境里的结账问题。
+在状态栏点击「MCP → 配置 MCP 客户端」，选择客户端并按提示完成连接。保持 Recho 运行，先让助手用 `network_query` 校验 `status >= 400`，并设置 `validateOnly=true`。所有工具范围都支持这项检查，返回 `valid=true` 即表示连接成功，过程中不会读取抓包。
+
+按任务和所需工具范围浏览 [24 个场景提示词](docs/mcp-prompts.zh-CN.md)，或先试试下面的结账示例。`minimal` 允许发送请求和创建规则。只需分析测试会话时，可使用「测试会话（只读）」令牌。
 
 | 想做什么 | 可以直接这样问 |
 | --- | --- |
@@ -34,7 +36,7 @@ Recho 支持 **Windows 和 macOS**。GPUI 原生界面与 Rust 代理引擎在�
 
 MCP 工具 `rule_workspace_create` 可以一次保存规则和它引用的脚本。通过该工具创建的规则**默认停用**，审核后再启用。已连接的客户端可以读取敏感流量、发送请求，请只向可信客户端授权。
 
-用 `network_query` 把针对测试会话的问题转成可编辑的表达式，例如 `duration > 1s AND method = POST`。将 `validateOnly` 设为 `true` 可以在读取抓包前先校验表达式。「测试会话（只读）」令牌可以在指定的常规测试会话内运行查询。
+选定一个常规测试会话后，用 `network_query` 把问题转成可编辑的查询表达式，例如 `duration > 1s AND method = POST`。
 
 用 `compare_test_sessions` 对比两次测试会话，用 `compare_capture_fields` 按字段路径查看两条已定位的请求或响应。
 
@@ -58,11 +60,11 @@ MCP 工具 `rule_workspace_create` 可以一次保存规则和它引用的脚本
 编辑器沿用 **Whistle** 的规则写法。在 **Rules** 里，每行先写域名或 URL，再写匹配条件和动作。把常用的 JSON、响应正文和脚本存到 **Values**，在动作后输入 `{` 即可补全引用。也可以通过快捷按钮插入片段，按 Tab 跳到下一个参数。
 
 ```text
-api.shop.test/v1/checkout includeFilter://m:POST statusCode://503
+$api.shop.test/v1/checkout includeFilter://m:POST statusCode://503
 api.shop.test/v1/stock resDelay://800
 ```
 
-第一行让结账接口的 POST 请求直接返回 `503`，第二行让库存接口延迟 800 毫秒返回。还可以把接口转发到本地服务，用 `file://{stock.json}` 返回预先保存的响应，或设断点在转发前手动修改请求。
+第一行用 `$` 精确匹配结账路径，只让该路径的 POST 请求直接返回 `503`，第二行让库存接口延迟 800 毫秒返回。还可以把接口转发到本地服务，用 `file://{stock.json}` 返回预先保存的响应，或设断点在转发前手动修改请求。
 
 [重写规则速查](docs/rewrite-rules.md)
 

@@ -23,7 +23,9 @@ Recho runs on **Windows and macOS**. The native GPUI interface and Rust proxy en
 
 Connect **Codex, Claude Code, or Cursor** to Recho’s built-in Model Context Protocol (MCP) server. Your assistant can inspect live traffic, search history, define rewrite rules, write Python or JavaScript hooks, and send HTTP requests to check the results.
 
-Click **MCP → Configure MCP client** in the status bar, choose your client, and follow the setup instructions. Keep Recho running. Try these prompts on a test checkout flow.
+Click **MCP → Configure MCP client** in the status bar, choose your client, and follow the setup instructions. Keep Recho running. To check the connection in any scope, ask your assistant to validate `status >= 400` with `network_query` and `validateOnly=true`. A successful check returns `valid=true` without reading captures.
+
+Browse [24 example prompts](docs/mcp-prompts.md) by task and required scope, or try the checkout examples below. The `minimal` scope allows sending requests and creating rules. For read-only access to test sessions, use a **Test sessions (read-only)** token.
 
 | Goal | Ask your assistant |
 | --- | --- |
@@ -34,7 +36,7 @@ Click **MCP → Configure MCP client** in the status bar, choose your client, an
 
 The MCP tool `rule_workspace_create` saves a rule and its referenced scripts together. Rules created this way default to **off**, so you can review them before enabling them. Connected clients can read sensitive traffic and send requests. Grant access only to clients you trust.
 
-Use `network_query` to turn a question about a test session into an editable expression such as `duration > 1s AND method = POST`. Set `validateOnly` to `true` to check the expression without reading captures. A **Test sessions (read-only)** access token can run these queries within an explicitly selected non-incognito session.
+Use `network_query` to turn a question about a selected non-incognito test session into an editable expression such as `duration > 1s AND method = POST`.
 
 Use `compare_test_sessions` to compare two test sessions and `compare_capture_fields` to inspect a scoped request or response pair by field path.
 
@@ -58,11 +60,11 @@ Turn on **Incognito** to keep new captures in memory. Turn it off to save subseq
 If you use **Whistle**, the workflow will feel familiar. Write a URL pattern followed by actions in **Rules**. Store reusable JSON, response bodies, and scripts in **Values**. Type `{` after an action to see available entries, or insert a snippet and press Tab to step through its fields.
 
 ```text
-api.shop.test/v1/checkout includeFilter://m:POST statusCode://503
+$api.shop.test/v1/checkout includeFilter://m:POST statusCode://503
 api.shop.test/v1/stock resDelay://800
 ```
 
-The first rule returns `503` for checkout POSTs. The second delays stock responses by 800 ms. You can also redirect an endpoint to a local server, serve a saved response with `file://{stock.json}`, or pause a request at a breakpoint and edit it before forwarding.
+The leading `$` restricts the first rule to the exact checkout path. Only POST requests to that path receive `503`. The second delays stock responses by 800 ms. You can also redirect an endpoint to a local server, serve a saved response with `file://{stock.json}`, or pause a request at a breakpoint and edit it before forwarding.
 
 [Rewrite rule reference (中文)](docs/rewrite-rules.md)
 
