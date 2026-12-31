@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 458" width="760" height="458" role="img">
+<title>Three hours of desktop HTTP capture</title>
+<desc>Recho has a smaller mean and peak memory footprint and lower CPU usage. Whistle has shorter p95 round trips at every large request size.</desc>
+<rect width="760" height="458" fill="white"/>
+<g font-family="Arial,Helvetica,sans-serif" font-size="16" fill="#39495d">
+<rect x="452" y="16" width="28" height="12" fill="#0966b3"/>
+<text x="490" y="28" font-weight="700">Recho</text>
+<rect x="592" y="16" width="28" height="12" fill="#bf4c0c"/>
+<text x="630" y="28" font-weight="700">Whistle</text>
+<text x="20" y="30" font-weight="700">Physical footprint</text>
+<text x="20" y="67" font-weight="400">Mean</text>
+<rect x="156" y="46" width="110.37" height="12" rx="2" fill="#0966b3"/>
+<text x="274.36969716349546" y="58" font-weight="400">297.5 MiB</text>
+<rect x="156" y="63" width="225.37" height="12" rx="2" fill="#bf4c0c"/>
+<text x="389.3732394095829" y="75" font-weight="400">607.5 MiB</text>
+<text x="20" y="114" font-weight="400">Peak</text>
+<rect x="156" y="93" width="319.85" height="12" rx="2" fill="#0966b3"/>
+<text x="483.8468656115652" y="105" font-weight="400">862.1 MiB</text>
+<rect x="156" y="110" width="459.00" height="12" rx="2" fill="#bf4c0c"/>
+<text x="623.0" y="122" font-weight="400">1,237.2 MiB</text>
+<text x="20" y="164" font-weight="700">CPU use (% of one core)</text>
+<text x="20" y="201" font-weight="400">Mean</text>
+<rect x="156" y="180" width="102.81" height="12" rx="2" fill="#0966b3"/>
+<text x="266.80591194572514" y="192" font-weight="400">2.05%</text>
+<rect x="156" y="197" width="272.27" height="12" rx="2" fill="#bf4c0c"/>
+<text x="436.2742512019099" y="209" font-weight="400">5.42%</text>
+<text x="20" y="248" font-weight="400">Peak (5 s)</text>
+<rect x="156" y="227" width="184.31" height="12" rx="2" fill="#0966b3"/>
+<text x="348.30775464610736" y="239" font-weight="400">3.67%</text>
+<rect x="156" y="244" width="459.00" height="12" rx="2" fill="#bf4c0c"/>
+<text x="623.0" y="256" font-weight="400">9.13%</text>
+<text x="20" y="298" font-weight="700">Large requests · p95 round trip</text>
+<text x="20" y="335" font-weight="400">1 MiB</text>
+<rect x="156" y="314" width="116.82" height="12" rx="2" fill="#0966b3"/>
+<text x="280.81756756756755" y="326" font-weight="400">20.34 ms</text>
+<rect x="156" y="331" width="48.36" height="12" rx="2" fill="#bf4c0c"/>
+<text x="212.3581081081081" y="343" font-weight="400">8.42 ms</text>
+<text x="20" y="382" font-weight="400">5 MiB</text>
+<rect x="156" y="361" width="279.35" height="12" rx="2" fill="#0966b3"/>
+<text x="443.35135135135135" y="373" font-weight="400">48.64 ms</text>
+<rect x="156" y="378" width="97.23" height="12" rx="2" fill="#bf4c0c"/>
+<text x="261.2331081081081" y="390" font-weight="400">16.93 ms</text>
+<text x="20" y="429" font-weight="400">10 MiB</text>
+<rect x="156" y="408" width="459.00" height="12" rx="2" fill="#0966b3"/>
+<text x="623.0" y="420" font-weight="400">79.92 ms</text>
+<rect x="156" y="425" width="149.84" height="12" rx="2" fill="#bf4c0c"/>
+<text x="313.8412162162162" y="437" font-weight="400">26.09 ms</text>
+</g></svg>

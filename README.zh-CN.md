@@ -19,7 +19,7 @@
 Recho 支持 **Windows 和 macOS**。GPUI 原生界面与 Rust 代理引擎在同一进程内运行。Windows 便携版解压后只有一个 `recho.exe`，双击即可启动。
 
 <p align="center"><b>压缩包 10.82 MiB</b> · <b>单文件 23.71 MiB</b> · <b>约 2,066 次请求/秒</b><br>
-<a href="#性能实测">查看 Windows x64 构建与本机 HTTP 回环测试结果</a></p>
+<a href="#性能实测">查看 macOS 三小时抓包对比与 Windows 吞吐量实测</a></p>
 
 ## MCP
 
@@ -170,7 +170,27 @@ macOS 下直接调用应用包中的可执行文件。
 
 ## 性能实测
 
-[查看 Recho 与 Whistle 各 3 小时的 macOS 抓包测试进度](docs/benchmarks/macos/)
+### macOS 上连续抓包 3 小时
+
+在同一台 M1 Max（32 GiB）上，Recho 和 Whistle 分别通过本地 HTTP 代理转发了 **64,800 次请求**，每个响应都与请求正文逐字节一致。负载包括 8 KiB 常规请求、20 路并发，以及 1、5、10 MiB 的大包。
+
+本次测试中，Recho 平均内存占用低约 **51%**，累计 CPU 时间少约 **62%**。Whistle 的往返延迟更低，10 MiB 大包的 p95 为 **26.09 ms**，Recho 为 **79.92 ms**。
+
+| 三小时负载 | Recho 0.2.1 | Whistle 客户端 1.6.17 |
+| --- | ---: | ---: |
+| 平均物理内存占用 | 297.5 MiB | 607.5 MiB |
+| 内存采样峰值 | 862.1 MiB | 1,237.2 MiB |
+| 平均 CPU（100% 为一个核心） | 2.05% | 5.42% |
+| 累计 CPU 时间 | 220.9 秒 | 585.0 秒 |
+| 全部请求 p50 / p95 往返延迟 | 14.38 / 32.47 ms | 6.18 / 12.52 ms |
+
+![两款客户端的内存和 CPU 变化曲线，浅蓝色为每小时的大包阶段，灰色为前后各 5 分钟的空闲期](docs/benchmarks/macos/usage.svg)
+
+每 5 秒采集一次客户端及其子进程的资源占用，表格仅统计有负载的 3 小时。Recho 使用隔离模式，抓包历史保存在内存中。Whistle 使用全新配置。两者保留的正文和磁盘缓存量不同。每款客户端各测一轮，结果仅适用于本机 HTTP 回环场景。
+
+[分阶段结果、直连基线与复测方法](docs/benchmarks/macos/) · [原始 CSV](docs/benchmarks/macos/data/)
+
+### Windows x64 吞吐量
 
 在本机 HTTP 回环测试中，Windows x64 正式构建 [`069452f`](https://github.com/jyy2luck/recho/commit/069452f9aa495a981b112e464c5b54c48695298b) 三轮吞吐量的中位数约为 **2,066 次请求/秒**。每次响应都与发送的数据逐字节一致。
 

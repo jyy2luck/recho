@@ -19,7 +19,7 @@ Capture traffic, write rules, and test APIs alongside your coding assistant.</p>
 Recho runs on **Windows and macOS**. The native GPUI interface and Rust proxy engine share one process. On Windows, unzip the portable build and run a single `recho.exe`.
 
 <p align="center"><b>10.82 MiB ZIP</b> · <b>23.71 MiB executable</b> · <b>~2,066 requests/s</b><br>
-<a href="#performance">Windows x64 build and local HTTP test results</a></p>
+<a href="#performance">Three-hour macOS capture comparison and Windows throughput</a></p>
 
 ## MCP
 
@@ -170,7 +170,27 @@ If the desktop app cannot open the history database, it uses a separate temporar
 
 ## Performance
 
-[Follow the three-hour macOS capture runs for Recho and Whistle](docs/benchmarks/macos/) · In progress
+### Three hours of capture on macOS
+
+On the same M1 Max with 32 GiB of memory, Recho and Whistle each proxied **64,800 local HTTP requests**. Every response matched the request body byte for byte. The workload combined 8 KiB requests, bursts of 20 concurrent requests and 1, 5 and 10 MiB payloads.
+
+In this run, Recho used **51% less memory on average** and **62% less CPU time**. Whistle had shorter round trips. For 10 MiB payloads in the large-request phase, p95 was **26.09 ms** for Whistle and **79.92 ms** for Recho.
+
+| Three hours under load | Recho 0.2.1 | Whistle Client 1.6.17 |
+| --- | ---: | ---: |
+| Mean physical footprint | 297.5 MiB | 607.5 MiB |
+| Peak sampled footprint | 862.1 MiB | 1,237.2 MiB |
+| Mean CPU (100% = one core) | 2.05% | 5.42% |
+| CPU time | 220.9 s | 585.0 s |
+| Overall p50 / p95 round trip | 14.38 / 32.47 ms | 6.18 / 12.52 ms |
+
+![Memory and CPU over time. Blue bands mark large requests and gray bands mark five minutes of idle time at each end.](docs/benchmarks/macos/usage.svg)
+
+The sampler measured each desktop app and its descendants every five seconds. The table excludes idle time. Recho ran in isolated mode with in-memory capture. Whistle used a fresh profile. Body retention and disk caching differ between clients. Each ran once on HTTP loopback.
+
+[Phase results, direct baseline and reproduction steps](docs/benchmarks/macos/) · [Raw CSV files](docs/benchmarks/macos/data/)
+
+### Windows x64 throughput
 
 The Windows x64 release build at [`069452f`](https://github.com/jyy2luck/recho/commit/069452f9aa495a981b112e464c5b54c48695298b) handled **about 2,066 requests/s** in a local HTTP echo test, measured as the median of three runs. Every response matched the payload sent.
 
