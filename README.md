@@ -12,6 +12,8 @@ Capture traffic, write rules, and test APIs alongside your coding assistant.</p>
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
+<p align="center"><a href="docs/recho-user-guide.html"><b>Recho User Guide</b></a> · Download the HTML file, open it in a browser and select English.</p>
+
 <p align="center"><a href="https://github.com/jyy2luck/recho/releases/latest"><b>Download</b></a> · <a href="#mcp">MCP</a> · <a href="#advanced-filters">Filters</a> · <a href="#rule-editor">Rules</a> · <a href="#python-and-javascript">Scripts</a> · <a href="#api-testing">API testing</a> · <a href="#quick-start">Quick start</a></p>
 
 Recho runs on **Windows and macOS**. The native GPUI interface and Rust proxy engine share one process. On Windows, unzip the portable build and run a single `recho.exe`.

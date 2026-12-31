@@ -12,6 +12,8 @@
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
 
+<p align="center"><a href="docs/recho-user-guide.html"><b>Recho 用户手册</b></a> · 下载 HTML 文件后用浏览器打开，支持中英文切换和离线阅读。</p>
+
 <p align="center"><a href="https://github.com/jyy2luck/recho/releases/latest"><b>下载</b></a> · <a href="#mcp">MCP</a> · <a href="#抓包列表高级筛选">高级筛选</a> · <a href="#规则编辑器">规则编辑器</a> · <a href="#python-与-javascript-脚本">脚本</a> · <a href="#api-调试">API 调试</a> · <a href="#快速上手">快速上手</a></p>
 
 Recho 支持 **Windows 和 macOS**。GPUI 原生界面与 Rust 代理引擎在同一进程内运行。Windows 便携版解压后只有一个 `recho.exe`，双击即可启动。
