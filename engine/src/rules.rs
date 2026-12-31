@@ -1254,12 +1254,30 @@ struct Entry {
 }
 #[derive(Default)]
 struct Saved {
-    files: Workspace,
+    files: Arc<Workspace>,
     compiled: Arc<Compiled>,
     rules: Vec<Rule>,
-    values: Vec<RuleValue>,
+    values: Arc<Vec<RuleValue>>,
     modified: RuleModificationTimes,
     error: Option<String>,
+}
+
+// The directory and lazily opened documents must refer to the same saved version.
+pub struct RuleDirectory {
+    files: Arc<Workspace>,
+    values: Arc<Vec<RuleValue>>,
+    file_entries: Vec<std::sync::OnceLock<Value>>,
+    value_entries: Vec<std::sync::OnceLock<Value>>,
+}
+
+impl RuleDirectory {
+    pub fn entry(&self, part: &str, index: usize) -> &Value {
+        match part {
+            "files" => self.file_entries[index].get_or_init(|| json!(self.files.files[index])),
+            "values" => self.value_entries[index].get_or_init(|| json!(self.values[index])),
+            _ => &Value::Null,
+        }
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -1386,7 +1404,7 @@ impl Saved {
 
     fn values_reply(&self) -> Value {
         self.compiled.add_source_details(
-            json!({"values": self.values, "error": self.error, "modified": self.modified.values}),
+            json!({"values": *self.values, "error": self.error, "modified": self.modified.values}),
         )
     }
 }
@@ -1475,10 +1493,10 @@ impl Rules {
             };
             let compiled = compile_files(&mut files, &values)?;
             Ok(Saved {
-                files,
+                files: files.into(),
                 compiled,
                 rules,
-                values,
+                values: values.into(),
                 modified: data
                     .get("modified")
                     .cloned()
@@ -1525,6 +1543,44 @@ impl Rules {
 
     pub fn get_workspace(&self) -> Result<Value> {
         Ok(self.saved.lock().unwrap().workspace_reply())
+    }
+
+    pub(crate) fn directory(&self) -> std::result::Result<(RuleDirectory, Value), String> {
+        let settings = self.settings.lock().unwrap();
+        let features = json!({"rewrite":settings.rewrite_enabled,"script":settings.script_enabled,"breakpoint":settings.breakpoint_enabled});
+        drop(settings);
+        let saved = self.saved.lock().unwrap();
+        if let Some(error) = &saved.error {
+            return Err(error.clone());
+        }
+        let files = saved.files.clone();
+        let values = saved.values.clone();
+        let modified = &saved.modified;
+        let mut data = json!({
+            "files": {"enabled":files.enabled,"features":features,"modified":modified.files,"diagnostics":saved.compiled.diagnostics},
+            "values": {"modified":modified.values}
+        });
+        drop(saved);
+        data["files"]["files"] = Value::Array(
+            files
+                .files
+                .iter()
+                .map(|f| json!({"name":f.name,"group":f.group,"enabled":f.enabled}))
+                .collect(),
+        );
+        data["values"]["values"] = Value::Array(
+            values
+                .iter()
+                .map(|v| json!({"id":v.id,"name":v.name,"group":v.group,"kind":v.kind}))
+                .collect(),
+        );
+        let directory = RuleDirectory {
+            file_entries: (0..files.files.len()).map(|_| Default::default()).collect(),
+            value_entries: (0..values.len()).map(|_| Default::default()).collect(),
+            files,
+            values,
+        };
+        Ok((directory, data))
     }
 
     pub(crate) fn workspace_snapshot(&self) -> (Value, Value) {
@@ -1610,7 +1666,7 @@ impl Rules {
         if let Some(error) = &saved.error {
             return Err(Error::new(409, error));
         }
-        let mut files = saved.files.clone();
+        let mut files = (*saved.files).clone();
         if expected != (files.enabled && !files.disabled_kinds.contains(&kind)) {
             return Err(Error::new(409, "启用状态已变更，请刷新后重试"));
         }
@@ -1628,7 +1684,7 @@ impl Rules {
     fn save_files(&self, saved: &mut Saved, mut files: Workspace) -> Result<Value> {
         let compiled = compile_files(&mut files, &saved.values)?;
         saved.modified = self.store(saved, &saved.rules, &saved.values, &files)?;
-        saved.files = files;
+        saved.files = files.into();
         saved.compiled = compiled;
         Ok(saved.files_reply())
     }
@@ -1698,7 +1754,7 @@ impl Rules {
         if let Some(error) = &saved.error {
             return Err(Error::new(409, error));
         }
-        if &serde_json::to_value(&saved.values)? != expected {
+        if &serde_json::to_value(&*saved.values)? != expected {
             return Err(Error::new(
                 409,
                 "Values changed since they were loaded; reload before saving",
@@ -1710,7 +1766,7 @@ impl Rules {
         for rule in &mut rules {
             rule.resolve_saved(&sources)?;
         }
-        let mut files = saved.files.clone();
+        let mut files = (*saved.files).clone();
         let compiled = compile_files(&mut files, &values)?;
         let previous: BTreeMap<_, _> = saved
             .values
@@ -1725,9 +1781,9 @@ impl Rules {
         compiled.reject_new_diagnostics(&saved.compiled, only_removed_or_moved, |_, _| true)?;
         saved.modified = self.store(&saved, &rules, &values, &files)?;
         saved.compiled = compiled;
-        saved.files = files;
+        saved.files = files.into();
         saved.rules = rules;
-        saved.values = values;
+        saved.values = values.into();
         Ok(saved.values_reply())
     }
     #[cfg(test)]
@@ -1767,6 +1823,7 @@ impl Rules {
             settings.breakpoint_enabled,
         ) {
             self.temporary.lock().unwrap().invalidate_previews();
+            self.changes.send_replace(());
         }
         *current = settings.clone();
     }

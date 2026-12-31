@@ -708,9 +708,12 @@ pub struct Capture {
     group: String,
     visible_columns: Vec<String>,
     columns: Value,
-    dates: Vec<Value>,
+    dates: Vec<recho_core::native::HistoryDay>,
+    dates_request: u64,
+    dates_error: Option<String>,
+    history_task: Option<Task<()>>,
     date: Option<String>,
-    pub(super) history_id: u64,
+    history_id: u64,
     history_loading: bool,
     rail_date: Option<String>,
 
@@ -821,6 +824,9 @@ impl Capture {
             visible_columns: COLS[..9].iter().map(|x| x.0.into()).collect(),
             columns: json!({"headers":[],"widths":{}}),
             dates: vec![],
+            dates_request: 0,
+            dates_error: None,
+            history_task: None,
             date: None,
             history_id: 0,
             history_loading: false,
@@ -1071,27 +1077,66 @@ impl Capture {
             self.selected_dates = date.iter().cloned().collect();
             self.date_anchor = date
                 .as_ref()
-                .and_then(|d| self.dates.iter().position(|v| v["date"] == *d));
+                .and_then(|d| self.dates.iter().position(|v| v.date == *d));
             self.rail_date = date;
         }
     }
 
-    pub fn set_dates(&mut self, days: Vec<Value>) {
-        self.dates = days;
-        self.selected_dates
-            .retain(|date| self.dates.iter().any(|day| day["date"] == *date));
+    pub fn load_dates(&mut self, cx: &mut Context<Self>) {
+        let request = self.client.id();
+        self.dates_request = request;
+        self.dates_error = None;
+        let client = self.client.clone();
+        cx.spawn(async move |view, cx| {
+            let result = client.history_dates().await;
+            let _ = view.update(cx, |v, cx| {
+                if v.dates_request != request {
+                    return;
+                }
+                v.dates_request = 0;
+                match result {
+                    Ok(days) => {
+                        v.dates = days;
+                        v.selected_dates
+                            .retain(|date| v.dates.iter().any(|day| day.date == *date));
+                        v.date_anchor = v
+                            .rail_date
+                            .as_ref()
+                            .and_then(|d| v.dates.iter().position(|day| day.date == *d));
+                    }
+                    Err(e) => v.dates_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
-    pub fn apply_history(&mut self, rows: Vec<Row>, error: Option<String>, cx: &mut Context<Self>) {
+    pub fn cancel_history(&mut self) {
+        self.history_task = None;
         self.history_id = 0;
         self.history_loading = false;
-        self.message = error.unwrap_or_default();
-        self.rows.merge(true, &BTreeSet::new(), rows, None);
-        self.grid.update(cx, |g, cx| g.scroll_to_row(0, cx));
-        self.filter(cx);
+    }
+
+    fn apply_history(&mut self, rows: Vec<Row>, first: bool, cx: &mut Context<Self>) {
+        let from = if first { 0 } else { self.rows.entries.len() };
+        self.rows.merge(first, &BTreeSet::new(), rows, None);
+        if first {
+            self.grid.update(cx, |g, cx| g.scroll_to_row(0, cx));
+            self.filter(cx);
+        } else if !self.history_sort {
+            let items = &self.rows.entries;
+            self.rows
+                .visible
+                .extend((from..items.len()).filter(|&i| self.filters.accepts(&items[i], "", true)));
+            cx.notify();
+        }
     }
 
     pub fn history(&mut self, cx: &mut Context<Self>) {
+        self.cancel_history();
+        self.message.clear();
         self.history_id = self.client.id();
         let request = self.history_id;
         cx.spawn(async move |view, cx| {
@@ -1106,9 +1151,66 @@ impl Capture {
             });
         })
         .detach();
-        let q = &self.filters.quick;
-        self.client.send(json!({"type":"history","request":self.history_id,"date":self.date,"query":self.filters.query,"conditions":self.filters.active_conditions(),
-            "quick":{"protocol":q.protocol,"status":q.status,"version":q.version,"content_type":q.content_type}}));
+        let result = self.client.history(
+            self.date.clone(),
+            self.filters.query.clone(),
+            self.filters.active_conditions(),
+            self.filters.quick.clone(),
+        );
+        // A partial replacement would discard selections outside the first batch.
+        let preserve_selection = !self.rows.selected.is_empty();
+        self.history_task = Some(cx.spawn(async move |view, cx| {
+            let mut first = true;
+            let mut pending = Vec::new();
+            let mut error = None;
+            match result {
+                Ok(mut batches) => {
+                    while let Some(batch) = batches.recv().await {
+                        let rows = match batch {
+                            Ok(rows) => rows,
+                            Err(e) => {
+                                error = Some(e);
+                                break;
+                            }
+                        };
+                        if preserve_selection {
+                            pending.extend(rows);
+                            continue;
+                        }
+                        if view
+                            .update(cx, |v, cx| {
+                                if v.history_id != request {
+                                    return false;
+                                }
+                                v.apply_history(rows, first, cx);
+                                true
+                            })
+                            .ok()
+                            != Some(true)
+                        {
+                            return;
+                        }
+                        first = false;
+                    }
+                }
+                Err(e) => error = Some(e),
+            }
+            let _ = view.update(cx, |v, cx| {
+                if v.history_id != request {
+                    return;
+                }
+                v.history_id = 0;
+                v.history_loading = false;
+                if let Some(error) = error {
+                    v.message = error;
+                } else if first {
+                    v.apply_history(pending, true, cx);
+                } else if v.history_sort {
+                    v.filter(cx);
+                }
+                cx.notify();
+            });
+        }));
         cx.notify()
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -1495,7 +1597,7 @@ impl Capture {
             "history_delete_plan" if !live && self.date.is_none() => {
                 self.confirm_deletion(msg, w, cx)
             }
-            "history_deleted" if !live => self.history(cx),
+            "history_deleted" if self.date.is_some() => self.history(cx),
             "protocol_messages" if req == Some(self.detail_id) && self.detail_id != 0 => {
                 self.data = None;
                 self.detail.update(cx, |d, cx| {
@@ -1563,6 +1665,9 @@ impl Capture {
                     .cleanable(true),
             ),
         );
+        if self.history_loading && !self.rows.entries.is_empty() {
+            bar = bar.child(sidebar_spinner(c));
+        }
         if !self.history_mode {
             bar = bar
                 .when(self.repeating, |e| {
@@ -1846,7 +1951,7 @@ impl Capture {
         {
             area = area.track_scroll(&self.grid_bounds);
         }
-        if self.history_loading {
+        if self.history_loading && self.rows.entries.is_empty() {
             area = area.child(
                 div()
                     .absolute()

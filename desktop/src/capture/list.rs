@@ -649,7 +649,7 @@ impl Capture {
                 }
             }
             data.colors = c;
-            data.rows = if self.history_loading { 0 } else { rows };
+            data.rows = rows;
             if data.columns.len() != self.visible_columns.len()
                 || data
                     .columns
@@ -1319,7 +1319,7 @@ impl Capture {
                 self.selected_dates.extend(
                     self.dates[from.min(i)..=from.max(i)]
                         .iter()
-                        .filter_map(|day| day["date"].as_str().map(String::from)),
+                        .map(|day| day.date.clone()),
                 );
             } else {
                 self.date_anchor = Some(i);
@@ -1364,6 +1364,7 @@ impl Capture {
             side = side.child(
                 strip(c).h(px(37.)).gap(px(4.)).border_b_0()
                     .child(div().flex_1().min_w_0().truncate().text_size(crate::ui_font() + px(1.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .when(self.dates_request != 0 && !self.dates.is_empty(), |s| s.child(sidebar_spinner(c)))
                     .when(batch, |s| s
                         .child(row_button("delete-dates", "\u{e872}", tr("删除所选").into())
                             .on_click(cx.listener(|v, _, _, _| {
@@ -1384,11 +1385,7 @@ impl Capture {
                 .on_key_down(cx.listener(|v, e: &KeyDownEvent, _, cx| {
                     let k = &e.keystroke;
                     if (k.modifiers.control || k.modifiers.platform) && k.key == "a" {
-                        v.selected_dates = v
-                            .dates
-                            .iter()
-                            .filter_map(|d| d["date"].as_str().map(String::from))
-                            .collect();
+                        v.selected_dates = v.dates.iter().map(|d| d.date.clone()).collect();
                         cx.stop_propagation();
                         cx.notify()
                     }
@@ -1402,13 +1399,23 @@ impl Capture {
                 )
                 .child(div().my(px(4.)).h(px(1.)).bg(c.line));
             let today = chrono::Local::now().date_naive();
+            if self.dates_request != 0 && self.dates.is_empty() {
+                days = days.child(sidebar_loading(c));
+            } else if let Some(error) = &self.dates_error {
+                days = days.child(sidebar_error(c, error, cx, |v, cx| v.load_dates(cx)));
+            } else if self.dates.is_empty() {
+                days = days.child(
+                    div()
+                        .p(px(8.))
+                        .text_color(c.muted)
+                        .child(tr("暂无历史记录")),
+                );
+            }
             for (i, d) in self.dates.iter().enumerate() {
-                let Some(date) = d["date"].as_str() else {
-                    continue;
-                };
+                let date = d.date.as_str();
                 let selected = self.selected_dates.contains(date);
                 let label = day_label(date, today);
-                let total = grouped_count(d["total"].as_u64().unwrap_or_default());
+                let total = grouped_count(d.total as u64);
                 let day = date.to_owned();
                 let date = day.clone();
                 let client = self.client.clone();

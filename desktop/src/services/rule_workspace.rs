@@ -18,6 +18,11 @@ pub(super) enum Part {
     Values,
 }
 
+pub fn rule_tree_revision(entries: &[Value]) -> String {
+    let bytes = serde_json::to_vec(entries).expect("serializing Value cannot fail");
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 impl Part {
     fn endpoint(self) -> (&'static str, &'static str) {
         match self {
@@ -27,10 +32,8 @@ impl Part {
     }
 
     fn add_tree_revision(self, data: &mut Value) {
-        {
-            let entries = serde_json::to_vec(&data[self.endpoint().1])
-                .expect("serializing Value cannot fail");
-            data["treeRevision"] = json!(format!("{:x}", Sha256::digest(entries)));
+        if let Some(entries) = data[self.endpoint().1].as_array() {
+            data["treeRevision"] = json!(rule_tree_revision(entries));
         }
     }
 
@@ -895,6 +898,33 @@ mod tests {
         assert_eq!(synced["files"]["files"][0]["enabled"], false);
         assert_eq!(synced["files"]["valueCompletions"][0]["name"], "Resource");
         assert_eq!(synced["values"]["values"][0]["text"], "updated value");
+        let (directory, data) = engine.rule_directory().await.unwrap();
+        assert_eq!(data["files"]["files"][0]["name"], "Rule");
+        assert_eq!(data["values"]["values"][0]["kind"], "text");
+        assert!(data["files"]["files"][0].get("text").is_none());
+        assert!(data["values"]["values"][0].get("text").is_none());
+        engine
+            .request(
+                "PUT",
+                VALUES,
+                json!({
+                    "values": [], "expected": synced["values"]["values"]
+                }),
+            )
+            .await
+            .unwrap();
+        for part in ["files", "values"] {
+            let entry = directory.entry(part, 0);
+            assert_eq!(entry, &synced[part][part][0]);
+            assert_eq!(
+                rule_tree_revision(std::slice::from_ref(entry)),
+                synced[part]["treeRevision"]
+            );
+        }
+        assert_eq!(
+            engine.rule_directory().await.unwrap().1["values"]["values"],
+            json!([])
+        );
     }
 
     #[tokio::test]

@@ -46,6 +46,7 @@ pub(super) fn builtins() -> &'static [Value] {
     &EN
 }
 pub(super) struct Tree {
+    visible: Option<std::rc::Rc<Vec<Node>>>,
     query: HashMap<&'static str, Entity<InputState>>,
     enabled_folds: Option<BTreeSet<String>>,
     folded: BTreeSet<String>,
@@ -88,6 +89,9 @@ impl Tree {
         }
     }
 
+    pub(super) fn invalidate(&mut self) {
+        self.visible = None;
+    }
     pub fn reset(&mut self) {
         self.selected.clear();
         self.prompt = None;
@@ -99,12 +103,18 @@ impl Tree {
             .into_iter()
             .map(|(part, label)| {
                 let field = cx.new(|cx| InputState::new(w, cx).placeholder(tr(label)));
-                cx.subscribe(&field, |_, _, _: &InputEvent, cx| cx.notify())
-                    .detach();
+                cx.subscribe(&field, |r, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        r.tree.invalidate();
+                    }
+                    cx.notify();
+                })
+                .detach();
                 (part, field)
             })
             .collect();
         Self {
+            visible: None,
             query,
             enabled_folds: None,
             folded: BTreeSet::new(),
@@ -124,6 +134,7 @@ impl Tree {
         if part == "files" {
             self.enabled_folds = None;
         }
+        self.invalidate();
         self.query[part].update(cx, |s, cx| s.set_value("", w, cx));
         self.folded.retain(|p| !under(group, p));
         self.selected.clear();
@@ -158,6 +169,7 @@ pub(super) struct Node {
     folder: bool,
     enabled: bool,
     dirty: bool,
+    script: bool,
     date: String,
 }
 fn filter_nodes(nodes: &mut Vec<Node>, query: &str, enabled: bool, folded: &BTreeSet<String>) {
@@ -367,12 +379,20 @@ impl Rules {
         let mut nodes = Vec::new();
         let mut keys = BTreeSet::new();
         let mut folders = BTreeSet::new();
+        let mut dates = BTreeMap::<String, &str>::new();
         let mut add = |id: String, item: &Value, dirty, enabled| {
             if !keys.insert(id.clone()) {
                 return;
             }
             let group = text(&item["group"]).to_owned();
             folders.insert(group.clone());
+            let date = text(&self.data[part]["modified"][identity(part, item)]);
+            let mut parent = group.as_str();
+            while !parent.is_empty() && !date.is_empty() {
+                let latest = dates.entry(parent.to_owned()).or_default();
+                *latest = (*latest).max(date);
+                parent = parent.rsplit_once('/').map_or("", |(p, _)| p);
+            }
             nodes.push(Node {
                 key: id,
                 group,
@@ -380,7 +400,8 @@ impl Rules {
                 folder: false,
                 enabled,
                 dirty,
-                date: text(&self.data[part]["modified"][identity(part, item)]).into(),
+                script: matches!(text(&item["kind"]), "python" | "javascript"),
+                date: date.into(),
             });
         };
         for entry in self.stored(part) {
@@ -415,21 +436,15 @@ impl Rules {
             let mut p = folder.as_str();
             while !p.is_empty() && seen.insert(p) {
                 let (group, name) = p.rsplit_once('/').unwrap_or(("", p));
-                let date = nodes
-                    .iter()
-                    .filter(|n| under(&n.group, p))
-                    .map(|n| &n.date)
-                    .max()
-                    .cloned()
-                    .unwrap_or_default();
                 nodes.push(Node {
                     key: json!(["folder", p]).to_string(),
                     group: group.into(),
                     name: name.into(),
                     folder: true,
                     dirty: false,
+                    script: false,
                     enabled: false,
-                    date,
+                    date: dates.remove(p).unwrap_or_default().into(),
                 });
                 p = group;
             }
@@ -451,6 +466,7 @@ impl Rules {
         &self.tree.folded
     }
     fn folds_mut(&mut self) -> &mut BTreeSet<String> {
+        self.tree.invalidate();
         if self.part() == "files"
             && let Some(folds) = &mut self.tree.enabled_folds
         {
@@ -470,6 +486,7 @@ impl Rules {
         nodes
     }
     fn set_order(&mut self, part: &'static str, order: Vec<String>) {
+        self.tree.invalidate();
         self.workspace["tree_order"][part] = json!(order);
         self.client
             .send(json!({"type":"rule_tree_order","part":part,"order":order}));
@@ -519,6 +536,7 @@ impl Rules {
             .unwrap_or_default()
     }
     fn folders(&mut self, part: &str, folders: Vec<String>) {
+        self.tree.invalidate();
         self.workspace["folders"][part] = json!(folders);
         self.client
             .send(json!({"type":"rule_folders","part":part,"folders":folders}));
@@ -804,7 +822,11 @@ impl Rules {
             );
             json!({"type":"save_script_templates","library":library})
         } else {
-            json!({"type":"delete_tree","part":part,"expected":self.data[part]["treeRevision"],"positions":positions})
+            let revision = self.data[part]["treeRevision"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| recho_desktop::rule_tree_revision(&self.full_entries(part)));
+            json!({"type":"delete_tree","part":part,"expected":revision,"positions":positions})
         };
         let finish = move |r: &mut Rules| {
             if part == "templates" {
@@ -963,7 +985,8 @@ impl Rules {
         let order: Vec<_> = nodes.into_iter().map(|n| n.key).collect();
         let mut saved = Vec::new();
         let mut moving = Vec::new();
-        for entry in self.stored(part) {
+        let previous = self.full_entries(part);
+        for entry in &previous {
             let mut entry = entry.clone();
             let id = key(part, &entry);
             if let Some((group, name)) = changed.get(&id) {
@@ -995,7 +1018,7 @@ impl Rules {
         let action = if part == "templates" {
             json!({"type":"save_script_templates","library":{"entries":saved,"groups":destinations}})
         } else {
-            json!({"type":"save_tree","part":part,"expected":self.stored(part),"entries":saved})
+            json!({"type":"save_tree","part":part,"expected":previous,"entries":saved})
         };
         self.request(action, move |r, data, w, cx| {
             if part == "templates" {
@@ -1055,7 +1078,8 @@ impl Rules {
         let Some(drafts) = self.workspace["drafts"].as_object() else {
             return;
         };
-        let mut entries = self.stored(part).to_vec();
+        let previous = self.full_entries(part);
+        let mut entries = previous.clone();
         let mut done = Vec::new();
         for (id, draft) in drafts {
             let entry = &draft["entry"];
@@ -1080,7 +1104,7 @@ impl Rules {
             return;
         }
         self.request(
-            json!({"type":"save_tree","part":part,"expected":self.stored(part),"entries":entries}),
+            json!({"type":"save_tree","part":part,"expected":previous,"entries":entries}),
             move |r, data, w, cx| {
                 r.data[part] = data.clone();
                 for (id, next, draft) in done {
@@ -1382,6 +1406,8 @@ impl Rules {
         let mut sidebar = column().bg(c.side).px(px(8.)).py(px(8.));
         let compact = part == "files" && width < 220.;
         let enabled_only = part == "files" && self.tree.enabled_folds.is_some();
+        let loading = part != "templates" && self.directory_loading;
+        let first = part != "templates" && self.data[part].is_null();
         let caption = div()
             .flex()
             .items_center()
@@ -1393,6 +1419,7 @@ impl Rules {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr(title)),
             )
+            .when(loading && !first, |e| e.child(sidebar_spinner(c)))
             .when(part == "files", |e| {
                 let count = self
                     .stored("files")
@@ -1407,41 +1434,44 @@ impl Rules {
                     "只看已启用规则"
                 });
                 let view = cx.weak_entity();
-                e.child(
-                    Button::new("enabled-only")
-                        .small()
-                        .ghost()
-                        .h(px(22.))
-                        .px(px(4.))
-                        .min_w_0()
-                        .selected(enabled_only)
-                        .when(enabled_only, |b| {
-                            b.bg(c.selected).border_1().border_color(c.focus)
-                        })
-                        .when(!enabled_only && count > 0 && !paused, |b| {
-                            b.bg(c.ok.opacity(0.1))
-                        })
-                        .when(!enabled_only && (count == 0 || paused), |b| {
-                            b.bg(c.hover).text_color(c.muted)
-                        })
-                        .when(count > 0 && !paused, |b| {
-                            b.child(div().size(px(6.)).rounded_full().bg(c.ok))
-                        })
-                        .child(if compact && !paused {
-                            count.to_string()
-                        } else if compact {
-                            status.to_owned()
-                        } else {
-                            format!("{status} {count}")
-                        })
-                        .tooltip(format!("{status} {count} · {tip}"))
-                        .accessibility_label(format!("{status} {count} · {tip}"))
-                        .on_click(cx.listener(move |r, _, _, cx| {
-                            r.tree.enabled_folds = (!enabled_only).then(BTreeSet::new);
-                            r.tree.reset();
-                            cx.notify();
-                        })),
-                )
+                e.when(!first, |e| {
+                    e.child(
+                        Button::new("enabled-only")
+                            .small()
+                            .ghost()
+                            .h(px(22.))
+                            .px(px(4.))
+                            .min_w_0()
+                            .selected(enabled_only)
+                            .when(enabled_only, |b| {
+                                b.bg(c.selected).border_1().border_color(c.focus)
+                            })
+                            .when(!enabled_only && count > 0 && !paused, |b| {
+                                b.bg(c.ok.opacity(0.1))
+                            })
+                            .when(!enabled_only && (count == 0 || paused), |b| {
+                                b.bg(c.hover).text_color(c.muted)
+                            })
+                            .when(count > 0 && !paused, |b| {
+                                b.child(div().size(px(6.)).rounded_full().bg(c.ok))
+                            })
+                            .child(if compact && !paused {
+                                count.to_string()
+                            } else if compact {
+                                status.to_owned()
+                            } else {
+                                format!("{status} {count}")
+                            })
+                            .tooltip(format!("{status} {count} · {tip}"))
+                            .accessibility_label(format!("{status} {count} · {tip}"))
+                            .on_click(cx.listener(move |r, _, _, cx| {
+                                r.tree.enabled_folds = (!enabled_only).then(BTreeSet::new);
+                                r.tree.invalidate();
+                                r.tree.reset();
+                                cx.notify();
+                            })),
+                    )
+                })
                 .child(div().flex_1())
                 .child(
                     row_button("refresh-rules", "\u{e5d5}", tr("刷新").into())
@@ -1602,6 +1632,14 @@ impl Rules {
                     _ => row.child(sort).child(create),
                 }),
         );
+        if part != "templates"
+            && let Some(error) = &self.directory_error
+        {
+            sidebar = sidebar.child(sidebar_error(c, error, cx, |r, _| r.sync()));
+        }
+        if first && loading {
+            return sidebar.child(sidebar_loading(c));
+        }
         if !self.error.is_empty() {
             sidebar = sidebar.child(
                 div()
@@ -1749,7 +1787,15 @@ impl Rules {
                 );
             }
         }
-        let nodes = self.visible(cx);
+        let rebuild = self.tree.visible.is_none();
+        let nodes = match &self.tree.visible {
+            Some(nodes) => nodes.clone(),
+            None => {
+                let nodes = std::rc::Rc::new(self.visible(cx));
+                self.tree.visible = Some(nodes.clone());
+                nodes
+            }
+        };
         if enabled_only && !self.tree.selected.is_empty() {
             let visible: BTreeSet<_> = nodes.iter().map(|n| n.key.as_str()).collect();
             self.tree
@@ -1855,6 +1901,7 @@ impl Rules {
             }
         }
         if part != "templates"
+            && !first
             && nodes.is_empty()
             && !has_legacy
             && matches!(self.tree.prompt, None | Some(("sort", _)))
@@ -1872,29 +1919,33 @@ impl Rules {
             )));
         }
         rows = rows.child(prefix.vertical_scrollbar(&self.tree.extras));
-        let mut selected = vec![];
-        let entries = nodes
+        let selected = nodes
             .iter()
             .enumerate()
-            .map(|(i, n)| {
-                if self.tree.selected.contains(&n.key)
-                    || self.tree.selected.is_empty() && n.key == self.active
-                {
-                    selected.push(i);
-                }
-                let depth = n.group.split('/').filter(|s| !s.is_empty()).count();
-                (
-                    depth,
-                    TreeItem::new(n.key.clone(), n.name.clone())
-                        .folder(n.folder)
-                        .expanded(
-                            n.folder
-                                && (!query.is_empty()
-                                    || !self.folds().contains(&path(&n.group, &n.name))),
-                        ),
-                )
+            .filter_map(|(i, n)| {
+                (self.tree.selected.contains(&n.key)
+                    || self.tree.selected.is_empty() && n.key == self.active)
+                    .then_some(i)
             })
             .collect();
+        let entries = rebuild.then(|| {
+            nodes
+                .iter()
+                .map(|n| {
+                    let depth = n.group.split('/').filter(|s| !s.is_empty()).count();
+                    (
+                        depth,
+                        TreeItem::new(n.key.clone(), n.name.clone())
+                            .folder(n.folder)
+                            .expanded(
+                                n.folder
+                                    && (!query.is_empty()
+                                        || !self.folds().contains(&path(&n.group, &n.name))),
+                            ),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
         let view = cx.weak_entity();
         let tree = directory(
             &self.tree.state,
@@ -1979,19 +2030,7 @@ impl Rules {
                     .text_color(c.muted),
             );
         } else if part == "values" {
-            let draft = &self.workspace["drafts"][&n.key]["entry"];
-            let item = if draft.is_null() {
-                self.stored_entry(part, &n.key)
-            } else {
-                draft
-            };
-            row = row.child(glyph(
-                if matches!(text(&item["kind"]), "python" | "javascript") {
-                    "\u{e86f}"
-                } else {
-                    "\u{e873}"
-                },
-            ));
+            row = row.child(glyph(if n.script { "\u{e86f}" } else { "\u{e873}" }));
         }
         if part != "templates"
             && selected
@@ -2309,6 +2348,7 @@ mod tests {
             folder,
             enabled,
             dirty: false,
+            script: false,
             date: String::new(),
         };
         let all = vec![

@@ -15,6 +15,7 @@ mod update;
 mod update_install;
 mod updates;
 
+pub use rule_workspace::rule_tree_revision;
 pub use runner_io::run_collection_ci;
 pub(crate) use update::Source;
 pub use update_install::apply_pending_update;

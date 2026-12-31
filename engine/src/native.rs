@@ -12,14 +12,14 @@ pub use crate::certificates::PublicCertificate;
 pub use crate::identity::CERTIFICATE_DOWNLOAD_URL;
 pub use crate::local_network::proxy_addresses;
 pub use crate::rules::{
-    MAX_RULE_TRANSFER_BYTES, RuleChange, RulePart, ScriptTemplateContent, capture_script_template,
-    template_rule_line,
+    MAX_RULE_TRANSFER_BYTES, RuleChange, RuleDirectory, RulePart, ScriptTemplateContent,
+    capture_script_template, template_rule_line,
 };
 pub use crate::settings::ToolKind;
 pub use crate::storage::capture_query::redacted_ai_stream as ai_stream_summary;
 
 pub use crate::storage::desktop_history::{
-    CaptureBatch, HistoryDay, HistoryDeletePlan, HistoryDeletion, HistoryPage,
+    CaptureBatch, HistoryDay, HistoryDeletePlan, HistoryDeletion, HistoryPage, HistoryReader,
 };
 pub use crate::text_rules::{
     RuleFile, RuleFileDiagnostic, RuleFileLine, RuleFileStatus, SUPPORTED_OPERATIONS,
@@ -785,6 +785,13 @@ impl DesktopEngine {
 
     pub fn pending_breakpoints(&self) -> Value {
         self.running.engine.rules.pending_summary()
+    }
+
+    pub async fn rule_directory(&self) -> std::result::Result<(RuleDirectory, Value), String> {
+        let rules = self.running.engine.rules.clone();
+        tokio::task::spawn_blocking(move || rules.directory())
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     pub async fn rule_workspace_snapshot(&self) -> std::result::Result<(Value, Value), String> {

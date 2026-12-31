@@ -172,7 +172,7 @@ impl Rules {
             }
             let mut state = self.temporary.lock().unwrap();
             let base = state.effective(&saved);
-            let mut workspace = saved.files.clone();
+            let mut workspace = (*saved.files).clone();
             if let Some(active) = &state.active
                 && !Arc::ptr_eq(&active.combined, &saved.compiled)
             {

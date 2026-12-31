@@ -189,6 +189,7 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 && !matches!(
                     page,
                     "live"
+                        | "history"
                         | "rules"
                         | "mcp"
                         | "about"
@@ -451,8 +452,12 @@ pub(super) fn run(window: &Window, cx: &Context<Workbench>) {
                 .unwrap();
             }
             cx.update(|w, cx| {
-                w.refresh();
-                w.draw(cx).clear(cx);
+                if matches!(page, "history" | "rules") {
+                    snapshot(&format!("{page}_loading"), w, cx);
+                } else {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                }
             })
             .unwrap();
             cx.background_executor()

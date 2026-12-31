@@ -1057,8 +1057,16 @@ impl History {
                 .map(|body| body.to_vec())
                 .ok_or_else(|| crate::wire::Error::new(404, "Incognito body has expired"));
         }
-        if let Some((body, codec, original_len)) = self
-            .db
+        Self::stored_body_bytes(&self.db, &self.directory, id, phase)
+    }
+
+    fn stored_body_bytes(
+        db: &Connection,
+        directory: &Path,
+        id: &str,
+        phase: &str,
+    ) -> Result<Vec<u8>> {
+        if let Some((body, codec, original_len)) = db
             .query_row(
                 "SELECT body, codec, original_len FROM capture_bodies WHERE session_id = ?1 AND phase = ?2",
                 params![id, phase],
@@ -1073,7 +1081,7 @@ impl History {
                 capture_persistence::MAX_BODY_BYTES,
             )?);
         }
-        Ok(fs::read(self.body_path(id, phase))?)
+        Ok(fs::read(Self::body_file_path(directory, id, phase))?)
     }
     fn archive(&mut self, session: &Session, phase: &str, capture: &Capture) -> Result<bool> {
         // A deleted in-flight record must not resurrect a file when it completes.

@@ -107,13 +107,15 @@ const CODE: &str = "Geist Mono";
 // and drop targets keyed by id while Kit owns hierarchy and virtual scrolling.
 fn directory(
     state: &Entity<TreeState>,
-    rows: Vec<(usize, TreeItem)>,
+    rows: impl Into<Option<Vec<(usize, TreeItem)>>>,
     selected: Vec<usize>,
     cx: &mut App,
     render: impl Fn(usize, usize, &mut App) -> AnyElement + 'static,
 ) -> gpui_kit::component::tree::Tree {
     state.update(cx, |s, cx| {
-        s.set_items(directory_items(rows), cx);
+        if let Some(rows) = rows.into() {
+            s.set_items(directory_items(rows), cx);
+        }
         s.set_selected_indices(selected, cx);
     });
     gpui_kit::component::tree::tree(state, move |i, entry, _, _, cx| {
@@ -221,6 +223,45 @@ fn row_button(id: impl Into<ElementId>, icon: &'static str, label: String) -> Bu
         .child(glyph(icon))
         .tooltip(label.clone())
         .accessibility_label(label)
+}
+
+fn sidebar_spinner(c: Colors) -> impl IntoElement {
+    gpui_kit::component::spinner::Spinner::new()
+        .small()
+        .color(c.focus)
+}
+
+fn sidebar_loading(c: Colors) -> Div {
+    strip(c)
+        .h(list_height())
+        .px(px(4.))
+        .border_b_0()
+        .text_color(c.muted)
+        .child(sidebar_spinner(c))
+        .child(tr("加载中…"))
+}
+
+fn sidebar_error<T: 'static>(
+    c: Colors,
+    error: &str,
+    cx: &Context<T>,
+    retry: fn(&mut T, &mut Context<T>),
+) -> Div {
+    strip(c)
+        .px(px(4.))
+        .border_b_0()
+        .text_color(c.bad)
+        .child(div().flex_1().truncate().child(tr("加载失败")))
+        .child(
+            Button::new("retry-sidebar")
+                .small()
+                .label(tr("重试"))
+                .tooltip(tr_message(error).to_owned())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    retry(view, cx);
+                    cx.notify();
+                })),
+        )
 }
 
 fn list_item(id: impl Into<ElementId>) -> ListItem {
@@ -716,6 +757,15 @@ impl Workbench {
                                 .update(cx, |v, cx| v.receive(value, w, cx));
                         }
                         recho_desktop::UiEvent::Json(value) => this.receive(&value, w, cx),
+                        recho_desktop::UiEvent::RuleDirectory {
+                            request,
+                            directory,
+                            data,
+                        } => {
+                            this.rules.update(cx, |v, cx| {
+                                v.receive_directory(request, directory, data, w, cx)
+                            });
+                        }
                         recho_desktop::UiEvent::Detail(data) => {
                             if this.test_sessions.read(cx).expects_detail(data.request, cx) {
                                 this.test_sessions
@@ -726,22 +776,6 @@ impl Workbench {
                                 .find(|v| v.read(cx).expects_detail(data.request))
                             {
                                 target.update(cx, |v, cx| v.apply_detail(data, cx));
-                            }
-                        }
-                        recho_desktop::UiEvent::History {
-                            request,
-                            rows,
-                            days,
-                            error,
-                        } => {
-                            if let Some(target) = std::iter::once(&this.history)
-                                .chain(this.days.values())
-                                .find(|v| v.read(cx).history_id == request)
-                            {
-                                if error.is_none() {
-                                    this.history.update(cx, |v, _| v.set_dates(days));
-                                }
-                                target.update(cx, |v, cx| v.apply_history(rows, error, cx));
                             }
                         }
                         recho_desktop::UiEvent::Rows {
@@ -893,6 +927,13 @@ impl Workbench {
                 self.error = kind != "notice";
             }
             "status" => {
+                if self.active == "history"
+                    && !self.hidden
+                    && self.status["history_expiration_revision"]
+                        != msg["history_expiration_revision"]
+                {
+                    self.history.update(cx, |v, cx| v.load_dates(cx));
+                }
                 self.status = msg.clone();
                 self.test_sessions.update(cx, |v, cx| v.status(msg, cx));
             }
@@ -918,6 +959,12 @@ impl Workbench {
                 THEME.with_borrow_mut(|t| *t = msg["theme"].clone());
                 Colors::apply(w, cx);
                 cx.refresh_windows();
+            }
+            "history_deleted" => {
+                self.history.update(cx, |v, cx| v.load_dates(cx));
+                if self.tabs.find(Page::History).is_some() {
+                    self.history.update(cx, |v, cx| v.history(cx));
+                }
             }
             "pending_breakpoints" => self.pending = msg["entries"].as_array().map_or(0, Vec::len),
             "har_imported" => {
@@ -1161,7 +1208,7 @@ impl Workbench {
                 Page::Live
             }
             "history" => {
-                self.history.update(cx, |v, cx| v.history(cx));
+                self.history.update(cx, |v, cx| v.load_dates(cx));
                 Page::History
             }
             "library" => {
@@ -1747,6 +1794,8 @@ impl Workbench {
         self.tabs.remove(p);
         if let Page::Day(date) = p {
             self.days.remove(&date);
+        } else if p == Page::History {
+            self.history.update(cx, |v, _| v.cancel_history());
         }
         if self.tabs.selected == [None, None] {
             self.tabs.open(Page::Live);

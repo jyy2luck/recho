@@ -165,6 +165,9 @@ pub(crate) struct Rules {
     page: String,
     part: &'static str,
     data: Value,
+    directory: Option<recho_core::native::RuleDirectory>,
+    directory_loading: bool,
+    directory_error: Option<String>,
     workspace: Value,
     initial: Value,
     pending: Option<(u64, Reply)>,
@@ -238,6 +241,9 @@ impl Rules {
             page: "rules".into(),
             part: "files",
             data: Value::Null,
+            directory: None,
+            directory_loading: false,
+            directory_error: None,
             workspace: json!({}),
             initial: Value::Null,
             pending: None,
@@ -304,13 +310,19 @@ impl Rules {
 
     pub fn open(&mut self, page: &str, payload: Value, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(page, "rules" | "resources" | "templates") {
-            self.part = match page {
+            let part = match page {
                 "templates" => "templates",
                 "resources" => "values",
                 _ => "files",
             };
+            if self.part != part {
+                self.tree.invalidate();
+                self.part = part;
+            }
             self.tree.reset();
-            self.sync();
+            if self.directory.is_none() && !self.directory_loading {
+                self.sync();
+            }
             cx.notify();
             return;
         }
@@ -341,8 +353,7 @@ impl Rules {
         match page {
             "create_rule" => {
                 self.page = "rules".into();
-                self.request(json!({"type":"sync"}), move |r, data, w, cx| {
-                    r.snapshot(data, w, cx);
+                self.request(json!({"type":"rule_directory"}), move |r, _, w, cx| {
                     r.from_capture(&payload, w, cx);
                 });
             }
@@ -368,7 +379,11 @@ impl Rules {
         }
         self.error.clear();
         let request = self.client.id();
-        let message = if action["type"] == "save_script_templates" {
+        self.directory_loading = action["type"] == "rule_directory";
+        if self.directory_loading {
+            self.directory_error = None;
+        }
+        let message = if self.directory_loading || action["type"] == "save_script_templates" {
             let mut message = action;
             message["request"] = json!(request);
             message
@@ -384,13 +399,37 @@ impl Rules {
             self.sync_queued = true;
         } else {
             self.sync_queued = false;
-            self.request(json!({"type":"sync"}), Self::snapshot);
+            self.request(json!({"type":"rule_directory"}), |_, _, _, _| {});
         }
     }
 
-    fn snapshot(&mut self, data: &Value, w: &mut Window, cx: &mut Context<Self>) {
-        self.data = data.clone();
+    pub fn receive_directory(
+        &mut self,
+        request: u64,
+        directory: recho_core::native::RuleDirectory,
+        data: Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pending.as_ref().is_some_and(|(id, _)| *id == request) {
+            return;
+        }
+        self.directory_loading = false;
+        self.directory = Some(directory);
+        self.data = data;
+        self.tree.invalidate();
         self.refresh_docs(w, cx);
+        self.finish_request(&Value::Null, w, cx);
+        cx.notify();
+    }
+
+    fn finish_request(&mut self, data: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        let (_, reply) = self.pending.take().unwrap();
+        reply(self, data, w, cx);
+        if self.sync_queued && self.pending.is_none() {
+            self.sync();
+        }
+        self.next_breakpoint(cx);
     }
 
     pub fn receive(&mut self, msg: &Value, w: &mut Window, cx: &mut Context<Self>) {
@@ -410,6 +449,7 @@ impl Rules {
                 {
                     self.isolated = msg["loopback"] == true;
                 }
+                self.tree.invalidate();
                 self.workspace = msg["workspace"].clone();
                 self.initial = self.workspace["drafts"].clone();
             }
@@ -446,8 +486,15 @@ impl Rules {
                 {
                     return;
                 }
-                let (_, reply) = self.pending.take().unwrap();
                 if let Some(error) = msg["error"].as_str() {
+                    self.pending = None;
+                    if self.directory_loading {
+                        self.directory_loading = false;
+                        self.directory_error = Some(error.to_owned());
+                        self.sync_queued = false;
+                        cx.notify();
+                        return;
+                    }
                     if error.starts_with("409") || error.contains("已变更") {
                         self.sync_queued = true;
                     }
@@ -457,11 +504,8 @@ impl Rules {
                     }
                     self.error = error.to_owned();
                 } else {
-                    reply(self, &msg["data"], w, cx);
-                    if self.sync_queued && self.pending.is_none() {
-                        self.sync();
-                    }
-                    self.next_breakpoint(cx);
+                    self.tree.invalidate();
+                    self.finish_request(&msg["data"], w, cx);
                 }
             }
             _ => return,

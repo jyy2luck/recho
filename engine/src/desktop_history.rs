@@ -65,6 +65,124 @@ fn stored_row(summary: Option<&str>, session: Option<&Session>) -> Result<Row> {
     }
 }
 
+fn history_days(db: &Connection) -> Result<Vec<HistoryDay>> {
+    // Keep the usually empty legacy table first. SQLite otherwise scans all sessions.
+    Ok(db
+        .prepare(
+            "SELECT day, sum(total) FROM (
+            SELECT day, total FROM history_day_counts
+            UNION ALL
+            SELECT date(s.started_at, 'localtime'), 1 FROM history_legacy l
+            CROSS JOIN sessions s ON s.id=l.session_id
+        ) WHERE day IS NOT NULL GROUP BY day ORDER BY day DESC",
+        )?
+        .query_map([], |row| {
+            Ok(HistoryDay {
+                date: row.get(0)?,
+                total: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub struct HistoryReader {
+    db: Connection,
+    directory: PathBuf,
+}
+
+impl HistoryReader {
+    pub fn open(directory: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(
+            directory.join(HISTORY_DATABASE),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        db.create_scalar_function(
+            "capture_document",
+            4,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            restore_capture_document,
+        )?;
+        Ok(Self {
+            db,
+            directory: directory.into(),
+        })
+    }
+
+    pub fn days(&self) -> Result<Vec<HistoryDay>> {
+        history_days(&self.db)
+    }
+
+    pub fn stream(
+        self,
+        date: Option<&str>,
+        query: &str,
+        conditions: &ConditionSet,
+        quick: &QuickFilters,
+        sender: tokio::sync::mpsc::Sender<std::result::Result<Vec<Row>, String>>,
+    ) -> Result<()> {
+        let cancel = sender.clone();
+        self.db
+            .progress_handler(1000, Some(move || cancel.is_closed()));
+        let mut rows = Vec::with_capacity(100);
+        let search = HistorySearch {
+            date,
+            query,
+            conditions,
+            quick,
+            page: None,
+        };
+        search.visit(
+            &self.db,
+            |session, response| {
+                if session.incognito {
+                    return None;
+                }
+                let (complete, headers) = if response {
+                    (session.response_body_complete, &session.response_headers)
+                } else {
+                    (session.request_body_complete, &session.request_headers)
+                };
+                if complete != Some(true) {
+                    return None;
+                }
+                let bytes = History::stored_body_bytes(
+                    &self.db,
+                    &self.directory,
+                    &session.id,
+                    CAPTURE_BODY_PHASES[usize::from(response)],
+                )
+                .ok()?;
+                crate::wire::decoded(
+                    &bytes,
+                    &crate::wire::parse_headers(headers).ok()?,
+                    DESKTOP_BODY_LIMIT,
+                )
+                .ok()
+            },
+            |row| {
+                rows.push(row);
+                if rows.len() == rows.capacity() {
+                    let batch = std::mem::replace(&mut rows, Vec::with_capacity(1024));
+                    return sender.blocking_send(Ok(batch)).is_ok();
+                }
+                true
+            },
+        )?;
+        if !rows.is_empty() {
+            let _ = sender.blocking_send(Ok(rows));
+        }
+        Ok(())
+    }
+}
+
+struct HistorySearch<'a> {
+    date: Option<&'a str>,
+    query: &'a str,
+    conditions: &'a ConditionSet,
+    quick: &'a QuickFilters,
+    page: Option<usize>,
+}
+
 impl History {
     pub(super) fn initialize_history_ids(db: &Connection) -> Result<()> {
         db.execute_batch(
@@ -87,6 +205,26 @@ impl History {
                      WHERE day = date(NEW.started_at, 'localtime');
              END;",
         )?;
+        // Keep pre-numbering records separate so their local dates still follow the time zone.
+        let txn = db.unchecked_transaction()?;
+        if !txn.table_exists(None, "history_day_counts")? {
+            txn.execute_batch(
+                "CREATE TABLE history_day_counts(day TEXT PRIMARY KEY, total INTEGER NOT NULL);
+                 INSERT INTO history_day_counts SELECT day, count(*) FROM history_ids GROUP BY day;
+                 CREATE TABLE history_legacy(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
+                 INSERT INTO history_legacy SELECT id FROM sessions
+                    WHERE NOT EXISTS (SELECT 1 FROM history_ids WHERE session_id=sessions.id);
+                 CREATE TRIGGER history_count_insert AFTER INSERT ON history_ids BEGIN
+                    INSERT INTO history_day_counts VALUES (NEW.day, 1)
+                    ON CONFLICT(day) DO UPDATE SET total=total+1;
+                 END;
+                 CREATE TRIGGER history_count_delete AFTER DELETE ON history_ids BEGIN
+                    UPDATE history_day_counts SET total=total-1 WHERE day=OLD.day;
+                    DELETE FROM history_day_counts WHERE day=OLD.day AND total=0;
+                 END;",
+            )?;
+        }
+        txn.commit()?;
         Ok(())
     }
 
@@ -426,21 +564,49 @@ impl History {
         conditions: &ConditionSet,
         quick: &QuickFilters,
     ) -> Result<HistoryPage> {
+        let days = history_days(&self.db)?;
+        let mut rows = Vec::new();
+        let search = HistorySearch {
+            date,
+            query,
+            conditions,
+            quick,
+            page,
+        };
+        let has_more = search.visit(
+            &self.db,
+            |session, response| {
+                let (bytes, headers) = self.session_body(session, response).ok()?;
+                crate::wire::decoded(&bytes, &headers, DESKTOP_BODY_LIMIT).ok()
+            },
+            |row| {
+                rows.push(row);
+                true
+            },
+        )?;
+        Ok(HistoryPage {
+            rows,
+            days,
+            has_more,
+        })
+    }
+}
+
+impl HistorySearch<'_> {
+    fn visit(
+        self,
+        db: &Connection,
+        load_body: impl Fn(&Session, bool) -> Option<Vec<u8>>,
+        mut visit: impl FnMut(Row) -> bool,
+    ) -> Result<bool> {
+        let Self {
+            date,
+            query,
+            conditions,
+            quick,
+            page,
+        } = self;
         let offset = page.unwrap_or_default();
-        let days = self
-            .db
-            .prepare(&format!(
-                "SELECT {HISTORY_DATE} AS history_date, count(*) FROM sessions
-                 LEFT JOIN history_ids ON sessions.id = history_ids.session_id
-                 WHERE {HISTORY_DATE} IS NOT NULL GROUP BY history_date ORDER BY history_date DESC",
-            ))?
-            .query_map([], |row| {
-                Ok(HistoryDay {
-                    date: row.get(0)?,
-                    total: row.get(1)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
         let active_conditions = conditions.active();
         let active_filter = active_conditions || quick.active();
         let matches = conditions.history_matcher()?;
@@ -457,13 +623,20 @@ impl History {
         } else {
             "NULL"
         };
-        let mut statement = self.db.prepare(&format!(
+        let scope = if date.is_some() {
+            "sessions.id IN (SELECT session_id FROM history_ids WHERE day=?1
+             UNION ALL SELECT session_id FROM history_legacy CROSS JOIN sessions ON sessions.id=session_id
+                WHERE date(started_at, 'localtime')=?1)"
+        } else {
+            "?1 IS NULL"
+        };
+        let mut statement = db.prepare(&format!(
             "SELECT capture_details.summary,
                     CASE WHEN {MISSING_COLUMN_DATA} THEN sessions.document ELSE {filter_document} END,
                     {HISTORY_DATE}, history_ids.number FROM sessions
              LEFT JOIN history_ids ON sessions.id = history_ids.session_id
              {CAPTURE_DETAIL_JOIN}
-             WHERE (?1 IS NULL OR {HISTORY_DATE} = ?1)
+             WHERE {scope}
              AND (?2 = '' OR instr(lower({CAPTURE_DOCUMENT}), lower(?2)) > 0)
              ORDER BY started_at DESC, sessions.rowid DESC LIMIT ?3 OFFSET ?4",
         ))?;
@@ -473,7 +646,7 @@ impl History {
             (101, offset as i64, 0)
         };
         let mut result = statement.query(params![date, query, limit, sql_offset])?;
-        let mut rows = Vec::new();
+        let mut count = 0;
         while let Some(record) = result.next()? {
             let summary = record
                 .get_ref(0)?
@@ -486,10 +659,7 @@ impl History {
                 .map(serde_json::from_str::<Session>)
                 .transpose()?;
             if session.as_ref().is_some_and(|session| {
-                let load = |response| {
-                    let (bytes, headers) = self.session_body(session, response).ok()?;
-                    crate::wire::decoded(&bytes, &headers, DESKTOP_BODY_LIMIT).ok()
-                };
+                let load = |response| load_body(session, response);
                 !matches(session, &BodySearch::new(&load))
             }) {
                 continue;
@@ -502,24 +672,21 @@ impl History {
                 skip -= 1;
                 continue;
             }
-            if page.is_some() && rows.len() == 100 {
-                return Ok(HistoryPage {
-                    rows,
-                    days,
-                    has_more: true,
-                });
+            if page.is_some() && count == 100 {
+                return Ok(true);
             }
             row.history_date = record.get(2)?;
             row.history_id = record.get(3)?;
-            rows.push(row);
+            if !visit(row) {
+                break;
+            }
+            count += 1;
         }
-        Ok(HistoryPage {
-            rows,
-            days,
-            has_more: false,
-        })
+        Ok(false)
     }
+}
 
+impl History {
     pub(crate) fn get_by_history_id(&self, date: &str, id: u64) -> Result<Option<Session>> {
         let document: Option<String> = self
             .db
@@ -617,6 +784,13 @@ mod tests {
             if !matches!(count, 10_000 | 50_000 | 100_000) {
                 continue;
             }
+            let started = Instant::now();
+            let reader = HistoryReader::open(dir.path()).unwrap();
+            // The one-day fixture must not require a scan of the sessions table.
+            reader.db.progress_handler(5000, Some(|| true));
+            let days = reader.days().unwrap();
+            assert_eq!(days[0].total, count);
+            eprintln!("history directory ({count}): {:?}", started.elapsed());
             for offset in [0, 100, count - 100] {
                 let page = history.desktop_history_page(None, offset, "").unwrap();
                 assert_eq!(page.has_more, offset + 100 < count);
@@ -626,6 +800,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn directory_counts_legacy_rows_inserts_and_deletes_without_renumbering() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join(HISTORY_DATABASE)).unwrap();
+        let time = "2026-11-25T12:00:00.000Z";
+        db.execute_batch("CREATE TABLE sessions(id TEXT PRIMARY KEY, started_at TEXT NOT NULL, document TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);").unwrap();
+        db.execute(
+            "INSERT INTO sessions(id, started_at, document) VALUES('old',?1,?2)",
+            params![
+                time,
+                serde_json::to_string(&capture("old", "default", time)).unwrap()
+            ],
+        )
+        .unwrap();
+        drop(db);
+        let mut history = History::open(dir.path(), 200).unwrap();
+        history.insert(&capture("new", "default", time));
+        let reader = HistoryReader::open(dir.path()).unwrap();
+        let days = reader.days().unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[0].total, 2);
+        let page = history
+            .desktop_history_page(Some(&days[0].date), 0, "")
+            .unwrap();
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0].history_id, Some(1));
+        assert_eq!(page.rows[1].history_id, None);
+        history.delete("new").unwrap();
+        assert_eq!(reader.days().unwrap()[0].total, 1);
+        history.delete("old").unwrap();
+        assert!(reader.days().unwrap().is_empty());
+        history.insert(&capture("next", "default", time));
+        assert_eq!(reader.days().unwrap()[0].total, 1);
+        assert_eq!(
+            history
+                .get_by_history_id(&days[0].date, 2)
+                .unwrap()
+                .unwrap()
+                .id,
+            "next"
+        );
     }
 
     #[test]
@@ -736,6 +953,20 @@ mod tests {
             .unwrap();
         assert_eq!(all.rows.len(), 102);
         assert!(!all.has_more);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        HistoryReader::open(dir.path())
+            .unwrap()
+            .stream(Some(&all.days[0].date), "", &conditions, &quick, tx)
+            .unwrap();
+        let mut rows = rx.blocking_recv().unwrap().unwrap();
+        assert_eq!(rows.len(), 100);
+        rows.extend(rx.blocking_recv().unwrap().unwrap());
+        assert!(rx.blocking_recv().is_none());
+        assert!(
+            rows.iter()
+                .map(|r| &r.id)
+                .eq(all.rows.iter().map(|r| &r.id))
+        );
         let unfiltered = history
             .desktop_history_rows(
                 None,

@@ -279,11 +279,40 @@ impl Rules {
         }
         self.stored(part)
             .iter()
-            .find(|v| key(part, v) == id)
+            .position(|v| key(part, v) == id)
+            .map(|index| self.full_entry(part, index))
             .unwrap_or(&Value::Null)
     }
 
+    pub(super) fn full_entry(&self, part: &str, index: usize) -> &Value {
+        let item = &self.stored(part)[index];
+        if part != "templates"
+            && item.get("text").is_none()
+            && let Some(directory) = &self.directory
+        {
+            directory.entry(part, index)
+        } else {
+            item
+        }
+    }
+
+    pub(super) fn full_entries(&self, part: &str) -> Vec<Value> {
+        (0..self.stored(part).len())
+            .map(|i| self.full_entry(part, i).clone())
+            .collect()
+    }
+
     pub(super) fn cache(&mut self, id: &str, draft: Value) {
+        let prior = &self.workspace["drafts"][id];
+        if prior.is_null()
+            || draft.is_null()
+            || prior["part"] != draft["part"]
+            || ["group", "name", "kind"]
+                .iter()
+                .any(|&field| prior["entry"][field] != draft["entry"][field])
+        {
+            self.tree.invalidate();
+        }
         if draft.is_null() {
             if let Some(map) = self.workspace["drafts"].as_object_mut() {
                 map.remove(id);

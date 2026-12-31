@@ -286,7 +286,7 @@ impl Rules {
         }
         if values_only {
             return Ok(json!({
-                "format": VALUES_FORMAT, "version": VERSION, "values": saved.values,
+                "format": VALUES_FORMAT, "version": VERSION, "values": *saved.values,
             }));
         }
         let mut bundle = json!({
@@ -295,7 +295,7 @@ impl Rules {
 
             "files": saved.files.files,
             "filesEnabled": saved.files.enabled,
-            "values": saved.values,
+            "values": *saved.values,
         });
         if !saved.files.disabled_kinds.is_empty() {
             bundle["disabledKinds"] = json!(saved.files.disabled_kinds);
@@ -386,7 +386,7 @@ impl Rules {
             found: vec![],
             unresolved: false,
         };
-        let mut values = saved.values.clone();
+        let mut values = (*saved.values).clone();
         let mut mapped_ids = BTreeMap::new();
         let value_references = saved.compiled.add_source_details(json!({}));
         let mut incoming_ids = HashSet::new();
@@ -456,7 +456,7 @@ impl Rules {
             }
         }
 
-        let mut files = saved.files.clone();
+        let mut files = (*saved.files).clone();
         if files.files.is_empty() {
             if let Some(enabled) = bundle.files_enabled {
                 files.enabled = enabled;
@@ -555,8 +555,8 @@ impl Rules {
         if let Some(compiled) = compiled.filter(|_| commit) {
             saved.modified = self.store(&saved, &saved.rules, &values, &files)?;
 
-            saved.files = files;
-            saved.values = values;
+            saved.files = files.into();
+            saved.values = values.into();
             saved.compiled = compiled;
         }
         Ok(reply)

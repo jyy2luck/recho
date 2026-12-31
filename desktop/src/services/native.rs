@@ -11,11 +11,10 @@ use std::{
 pub enum UiEvent {
     Json(Value),
     Detail(Box<CaptureDetail>),
-    History {
+    RuleDirectory {
         request: u64,
-        rows: Vec<recho_core::native::Row>,
-        days: Vec<Value>,
-        error: Option<String>,
+        directory: recho_core::native::RuleDirectory,
+        data: Value,
     },
     Rows {
         group: String,
@@ -97,17 +96,14 @@ impl Client {
             engine::start_session(directory.clone(), port, loopback, inbox, move |message| {
                 let event = match message {
                     Message::Detail(data) => UiEvent::Detail(data),
-                    Message::History {
+                    Message::RuleDirectory {
                         request,
-                        rows,
-                        days,
-                        error,
-                        ..
-                    } => UiEvent::History {
+                        directory,
+                        data,
+                    } => UiEvent::RuleDirectory {
                         request,
-                        rows,
-                        days: days.into_iter().map(|day| json!(day)).collect(),
-                        error,
+                        directory,
+                        data,
                     },
                     Message::Rows {
                         group,
@@ -174,6 +170,30 @@ impl Client {
         crate::composer::draft(kind)
     }
 
+    pub async fn history_dates(&self) -> Result<Vec<recho_core::native::HistoryDay>, String> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.0.command(Command::HistoryDates { reply })?;
+        result.await.map_err(|e| e.to_string())?
+    }
+
+    pub fn history(
+        &self,
+        date: Option<String>,
+        query: String,
+        conditions: recho_core::native::ConditionSet,
+        quick: recho_core::native::QuickFilters,
+    ) -> Result<mpsc::Receiver<Result<Vec<recho_core::native::Row>, String>>, String> {
+        let (reply, batches) = mpsc::channel(2);
+        self.0.command(Command::History {
+            date,
+            query,
+            conditions,
+            quick,
+            reply,
+        })?;
+        Ok(batches)
+    }
+
     pub fn filter_captures(
         &self,
         request: u64,
@@ -233,13 +253,12 @@ impl Client {
                 "copy_access_token" => "access_token_copy",
                 "toolbox_crypto" | "toolbox_media" => kind,
                 "send_request" => "request_result",
-                "save_script_templates" => "rule_workspace",
+                "save_script_templates" | "rule_directory" => "rule_workspace",
                 "save_tool_settings" => "tool_settings",
                 "window_close" => "close_failed",
-                "collection" | "record_workspace" | "rule_workspace" | "library" | "history"
-                | "mcp_config" | "tool_settings" | "certificate" | "test_sessions"
-                | "network_query" | "semantic_diff" | "collection_runner" | "ai_inspector"
-                | "rule_preview" => kind,
+                "collection" | "record_workspace" | "rule_workspace" | "library" | "mcp_config"
+                | "tool_settings" | "certificate" | "test_sessions" | "network_query"
+                | "semantic_diff" | "collection_runner" | "ai_inspector" | "rule_preview" => kind,
                 _ => "error",
             };
             let _ = self

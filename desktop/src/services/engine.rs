@@ -62,14 +62,17 @@ pub(super) enum Command {
     SuggestPort {
         current: u16,
     },
+    #[serde(skip)]
+    HistoryDates {
+        reply: tokio::sync::oneshot::Sender<Result<Vec<recho_core::native::HistoryDay>, String>>,
+    },
+    #[serde(skip)]
     History {
-        request: u64,
         date: Option<String>,
         query: String,
-        #[serde(default)]
         conditions: ConditionSet,
-        #[serde(default)]
-        quick: WireQuick,
+        quick: QuickFilters,
+        reply: mpsc::Sender<Result<Vec<Row>, String>>,
     },
     TestSessions {
         request: u64,
@@ -208,6 +211,9 @@ pub(super) enum Command {
         request: u64,
         action: records::WorkspaceAction,
     },
+    RuleDirectory {
+        request: u64,
+    },
     RuleWorkspace {
         request: u64,
         action: rule_workspace::Action,
@@ -274,26 +280,6 @@ pub(super) enum Command {
     Close,
     #[serde(skip)]
     InstallUpdate(super::update_install::PreparedUpdate),
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub(super) struct WireQuick {
-    protocol: String,
-    version: String,
-    content_type: String,
-    status: u16,
-}
-
-impl From<WireQuick> for QuickFilters {
-    fn from(quick: WireQuick) -> Self {
-        Self {
-            protocol: quick.protocol,
-            version: quick.version,
-            content_type: quick.content_type,
-            status: quick.status,
-        }
-    }
 }
 
 enum FileAction {
@@ -413,12 +399,6 @@ pub(super) struct Status {
 }
 
 #[derive(Serialize)]
-pub(super) struct HistoryDay {
-    date: String,
-    total: usize,
-}
-
-#[derive(Serialize)]
 pub(super) struct CatalogItem {
     id: String,
     name: String,
@@ -454,13 +434,6 @@ pub(super) enum Message {
         rows: Vec<Row>,
         #[serde(skip_serializing_if = "BTreeSet::is_empty")]
         removed: BTreeSet<String>,
-    },
-    History {
-        request: u64,
-        rows: Vec<Row>,
-        days: Vec<HistoryDay>,
-        has_more: bool,
-        error: Option<String>,
     },
     TestSessions {
         request: u64,
@@ -544,6 +517,12 @@ pub(super) enum Message {
         request: u64,
         data: Option<Value>,
         error: Option<String>,
+    },
+    #[serde(skip)]
+    RuleDirectory {
+        request: u64,
+        directory: recho_core::native::RuleDirectory,
+        data: Value,
     },
     RuleWorkspaceChanged,
     PendingBreakpoints {
@@ -742,20 +721,31 @@ async fn run(
 
     let mut system_proxy = ProxyOwner::new(&directory);
     let started = if loopback {
-        DesktopEngine::start_loopback(directory).await
+        DesktopEngine::start_loopback(directory.clone()).await
     } else {
-        DesktopEngine::start(directory, port).await
+        DesktopEngine::start(directory.clone(), port).await
     };
     let engine = match started {
         Ok(engine) => engine,
         Err(message) => {
             publish(Message::Error {
-                message,
+                message: message.clone(),
                 request: None,
             });
             while let Some(command) = commands.recv().await {
                 match command {
                     Command::Close => break,
+                    Command::HistoryDates { reply } => {
+                        let _ = reply.send(Err(message.clone()));
+                    }
+                    Command::History { reply, .. } => {
+                        let _ = reply.try_send(Err(message.clone()));
+                    }
+                    Command::RuleDirectory { request } => publish(Message::RuleWorkspace {
+                        request,
+                        data: None,
+                        error: Some(message.clone()),
+                    }),
                     Command::InstallUpdate(_) => {
                         publish(Message::CloseFailed {
                             message: "The engine must be running to install an update.".into(),
@@ -1061,11 +1051,24 @@ async fn run(
                         engine.discard_captures(&target, Some(&ids)).map(|_| ())
                     }
                 }
-                Some(Command::History { request, date, query, conditions, quick }) => {
-                    let page = engine.search_desktop_history(
-                        date.as_deref(), &query, &conditions, &quick.into(),
-                    );
-                    publish(history_page(request, page));
+                Some(Command::HistoryDates { reply }) => {
+                    let path = directory.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let days = recho_core::native::HistoryReader::open(&path).and_then(|db| db.days());
+                        let _ = reply.send(days.map_err(|e| e.to_string()));
+                    });
+                    continue;
+                }
+                Some(Command::History { date, query, conditions, quick, reply }) => {
+                    let path = directory.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if reply.is_closed() { return; }
+                        let result = recho_core::native::HistoryReader::open(&path)
+                            .and_then(|db| db.stream(date.as_deref(), &query, &conditions, &quick, reply.clone()));
+                        if let Err(e) = result {
+                            let _ = reply.blocking_send(Err(e.to_string()));
+                        }
+                    });
                     continue;
                 }
                 Some(Command::TestSessions { request, action, input }) => {
@@ -1458,6 +1461,16 @@ async fn run(
                     publish(Message::RecordWorkspace { request, data, error });
                     Ok(())
                 }
+                Some(Command::RuleDirectory { request }) => {
+                    let engine = &engine;
+                    reports.push(Box::pin(async move {
+                        match engine.rule_directory().await {
+                            Ok((directory, data)) => Message::RuleDirectory { request, directory, data },
+                            Err(error) => Message::RuleWorkspace { request, data: None, error: Some(error) },
+                        }
+                    }));
+                    continue;
+                }
                 Some(Command::RuleWorkspace { request, action: action @ (rule_workspace::Action::ScriptLogs { .. } | rule_workspace::Action::Sync | rule_workspace::Action::CompareText { .. }) }) => {
                     let result = rule_workspace::run(&engine, &mut rule_workspace::Transfer::default(), action).await;
                     let (data, error) = match result {
@@ -1788,32 +1801,6 @@ async fn set_port(
         restored?;
     }
     result.map(|()| status.port)
-}
-
-fn history_page(request: u64, page: Result<recho_core::native::HistoryPage, String>) -> Message {
-    match page {
-        Ok(page) => Message::History {
-            request,
-            rows: page.rows,
-            days: page
-                .days
-                .into_iter()
-                .map(|day| HistoryDay {
-                    date: day.date,
-                    total: day.total,
-                })
-                .collect(),
-            has_more: page.has_more,
-            error: None,
-        },
-        Err(error) => Message::History {
-            request,
-            rows: Vec::new(),
-            days: Vec::new(),
-            has_more: false,
-            error: Some(error),
-        },
-    }
 }
 
 fn test_sessions_message(request: u64, action: String, result: Result<Value, String>) -> Message {

@@ -21,6 +21,27 @@ fn fixture(breakpoint: u64) -> (tempfile::TempDir, Arc<Rules>) {
 }
 
 #[test]
+fn rule_directory_shares_large_bodies_until_an_entry_is_opened() {
+    let (_dir, rules) = fixture(100);
+    let values = Arc::new(vec![RuleValue {
+        id: "large".into(),
+        group: "folder".into(),
+        name: "payload".into(),
+        kind: ValueKind::Text,
+        text: "x".repeat(16 * 1024 * 1024),
+    }]);
+    rules.saved.lock().unwrap().values = values.clone();
+    let start = Instant::now();
+    let (directory, data) = rules.directory().unwrap();
+    eprintln!("directory with a 16 MiB resource: {:?}", start.elapsed());
+    assert!(Arc::ptr_eq(&values, &directory.values));
+    assert!(directory.value_entries[0].get().is_none());
+    assert!(data.to_string().len() < 1024);
+    assert_eq!(data["values"]["values"][0]["name"], "payload");
+    assert_eq!(directory.entry("values", 0)["text"], values[0].text);
+}
+
+#[test]
 fn rule_modification_times_preserve_legacy_entries_and_persist_edits() {
     let directory = tempfile::tempdir().unwrap();
     let old = "2000-01-01T00:00:00.000Z";
