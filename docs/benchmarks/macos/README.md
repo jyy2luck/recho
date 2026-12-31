@@ -26,6 +26,7 @@ Each row covers one completed interval. Memory uses the mean and highest sampled
 | Whistle | Recovery | – | 450.1 | 455.0 | 1.26% | – | – | – |
 | Recho | Idle | – | 55.0 | 55.4 | 0.18% | – | – | – |
 | Recho | Hour 1 | 21,600 / 21,600 | 293.6 | 862.1 | 1.95% | 14.61 | 33.41 | 51.43 |
+| Recho | Hour 2 | 21,600 / 21,600 | 284.8 | 382.3 | 2.09% | 14.47 | 31.64 | 54.91 |
 
 [Raw CSV data](data/) · [Test driver](run.py)
 
