@@ -6,7 +6,7 @@ on:
       version:
         description: Expected version on the public release
         required: true
-        default: "0.2.0"
+        default: "0.2.1"
       source:
         description: Preferred download source to test
         type: choice
