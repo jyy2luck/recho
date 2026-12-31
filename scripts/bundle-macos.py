@@ -16,6 +16,7 @@ version = subprocess.check_output(
 build = root / "app/build" / args.profile
 bundle = build / "recho.app/Contents"
 (bundle / "MacOS").mkdir(parents=True, exist_ok=True)
+(bundle / "Resources").mkdir(parents=True, exist_ok=True)
 shutil.rmtree(bundle / "Resources/licenses", ignore_errors=True)
 shutil.copy2(root / "desktop/assets/icons/recho.icns", bundle / "Resources/recho.icns")
 shutil.copy2(build / "recho", bundle / "MacOS/recho")
