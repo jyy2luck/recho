@@ -44,6 +44,12 @@ MCP 工具 `rule_workspace_create` 可以一次保存规则和它引用的脚本
 
 用 `preview_rules` 在指定测试会话的原始报文上离线试算规则草稿，可查看命中、重叠、冲突和跳过的操作。
 
+### 安装可选的 Recho Skill
+
+[Recho Skill](skills/recho/SKILL.md) 帮助助手选择抓包范围、统计慢接口、对比会话并在保存规则前检查影响。它沿用已连接的 MCP 服务和令牌权限。
+
+手动安装时，把 [skills/recho](skills/recho) 整个目录复制到客户端的技能目录下，保留 `references` 和 `agents`。例如 [Codex](https://developers.openai.com/codex/skills/) 使用 `~/.agents/skills/recho/`，[Claude Code](https://code.claude.com/docs/en/skills) 使用 `~/.claude/skills/recho/`，[Cursor](https://cursor.com/docs/context/skills) 可使用 `~/.cursor/skills/recho/`。已有同名技能时请先检查差异。新开对话后，试着问「用 Recho 只观察我下一次提交订单的操作，先告诉我准备好了，别重放请求」。
+
 ## 抓包列表高级筛选
 
 同一个结账接口，有时返回 `409`，有时 HTTP 状态码是 `200`，错误却写在响应体里。打开「条件筛选」，用两层条件把两种失败都找出来。

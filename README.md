@@ -44,6 +44,12 @@ Use `inspect_ai_session` to summarize observed model stream timings, tool links,
 
 Use `preview_rules` to test a rule draft offline against original evidence in one test session. It reports hits, overlaps, conflicts, and operations skipped during simulation.
 
+### Install the optional Recho Skill
+
+The [Recho Skill](skills/recho/SKILL.md) guides your assistant through capture selection, latency analysis, session comparisons and rule previews. It uses your existing MCP connection and permissions.
+
+For manual installation, copy the entire [skills/recho](skills/recho) directory, including `references` and `agents`, into the client's skills directory. The resulting path is `~/.agents/skills/recho/` for [Codex](https://developers.openai.com/codex/skills/), `~/.claude/skills/recho/` for [Claude Code](https://code.claude.com/docs/en/skills) or `~/.cursor/skills/recho/` for [Cursor](https://cursor.com/docs/context/skills). Check for existing customizations before replacing a skill. Start a new conversation and try “Use Recho to watch my next checkout only. Tell me when you're ready. Don't replay requests.”
+
 ## Advanced filters
 
 A checkout fails intermittently. Open **Filters** and combine conditions to catch both HTTP errors and failures reported inside a successful response.
