@@ -1382,7 +1382,7 @@ impl Engine {
             None => since.filter(|value| *value <= history.revision),
         };
         let settings = self.settings.snapshot();
-        let mut state = json!({"running": proxy.running, "proxyHost": proxy_host, "proxyHosts": proxy_hosts, "proxyPort": proxy.port, "interceptTLS": settings.ssl_enabled(), "caPath": self.authority.ca_path, "sessionsRevision": history.revision, "sessionCursor": history.cursor(), "captureListFilters": history.capture_list_filters.items, "limits": {"maxSessions": self.config.sessions, "maxPreviewBytes": self.config.preview, "maxRequestBytes": self.config.request, "maxConcurrentRequests": 100, "idleTimeoutMs": self.config.timeout.as_millis()}, "historyPersistent": !settings.incognito, "historyError": history.error, "settings": self.settings.get()});
+        let mut state = json!({"running": proxy.running, "proxyHost": proxy_host, "proxyHosts": proxy_hosts, "proxyPort": proxy.port, "interceptTLS": settings.ssl_enabled(), "caPath": self.authority.ca_path, "sessionsRevision": history.revision, "sessionCursor": history.cursor(), "captureListFilters": history.capture_list_filters.items, "limits": {"maxSessions": self.config.sessions, "maxPreviewBytes": self.config.preview, "maxRequestBytes": self.config.request, "maxConcurrentRequests": 100, "idleTimeoutMs": self.config.timeout.as_millis()}, "historyPersistent": !settings.incognito && history.temporary.is_none(), "historyError": history.error, "settings": self.settings.get()});
         let mut hash = DefaultHasher::new();
         serde_json::to_vec(&state).unwrap().hash(&mut hash);
         let tag = format!("W/\"{:x}\"", hash.finish());
@@ -4428,7 +4428,10 @@ async fn start(config: Config) -> Result<Running> {
     let settings = SettingsStore::open(&config.directory);
     let fresh_desktop = config.desktop_captures
         && settings.is_new()?
-        && !config.directory.join(HISTORY_DATABASE).try_exists()?;
+        && matches!(
+            config.directory.join(HISTORY_DATABASE).try_exists(),
+            Ok(false)
+        );
     let desktop_default_port = 9090;
     let configured_port = config.port.or(settings.snapshot().proxy_port);
     let port = configured_port.unwrap_or(if fresh_desktop {
@@ -4457,21 +4460,34 @@ async fn start(config: Config) -> Result<Running> {
         })?;
     }
     let authority = Authority::open(&config.directory).await?;
-    let history = Arc::new(Mutex::new(History::open(
-        &config.directory,
-        config.sessions,
-    )?));
+    let open_history = |path: &std::path::Path| -> Result<History> {
+        let mut history = History::open(path, config.sessions)?;
+        history.configure(&settings.snapshot(), config.request)?;
+        if config.desktop_captures {
+            history.enable_desktop_captures()?;
+        }
+        Ok(history)
+    };
+    let history = match open_history(&config.directory) {
+        Ok(history) => history,
+        Err(error) if config.desktop_captures => {
+            let temp = tempfile::Builder::new()
+                .prefix("recho-history-")
+                .tempdir()?;
+            let mut history = open_history(temp.path())?;
+            history.capture_list_filters =
+                crate::capture_filters::Filters::load(&config.directory)?;
+            history.temporary = Some(temp);
+            history.error = Some(format!("历史库不可用，本次抓包和会话仅临时保存。{error}"));
+            history
+        }
+        Err(error) => return Err(error),
+    };
+    let history = Arc::new(Mutex::new(history));
     let rules = Rules::open(&config.directory, config.breakpoint_ms, config.script_ms);
     let client_roots = client_roots(config.extra_ca.as_deref())?;
     let client_tls = upstream_client_config(&client_roots, None, None)?;
     rules.configure(&settings.snapshot());
-    history
-        .lock()
-        .unwrap()
-        .configure(&settings.snapshot(), config.request)?;
-    if config.desktop_captures {
-        history.lock().unwrap().enable_desktop_captures()?;
-    }
     let engine = Arc::new(Engine {
         mcp_enabled: AtomicBool::new(true),
         mcp_tokens: Mutex::new(crate::mcp::AccessTokens::load(&config.directory)?),

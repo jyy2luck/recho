@@ -410,6 +410,7 @@ pub struct Snapshot {
     pub intercept_tls: bool,
     pub intercept_tls_configured: bool,
     pub history_error: Option<String>,
+    pub temporary_history: bool,
     pub capture_evictions: usize,
     pub history_expiration_revision: u64,
     pub retention_days: u32,
@@ -690,6 +691,16 @@ impl DesktopEngine {
             .map_err(|error| error.to_string())
     }
 
+    pub fn history_directory(&self) -> PathBuf {
+        self.running
+            .engine
+            .history
+            .lock()
+            .unwrap()
+            .directory
+            .clone()
+    }
+
     pub fn ca_path(&self) -> PathBuf {
         self.running.engine.authority.ca_path.clone()
     }
@@ -864,6 +875,19 @@ impl DesktopEngine {
                 "evidence",
                 json!({"id":input["sessionId"],"recordId":input["recordId"]}),
             ),
+            "count_assertion" => {
+                let history = self.running.engine.history.clone();
+                tokio::task::spawn_blocking(move || {
+                    history
+                        .lock()
+                        .unwrap()
+                        .test_sessions("count_assertion", &input)
+                        .map(|_| Value::Null)
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())?
+            }
             "compare" | "detail" => {
                 let detail = action == "detail";
                 let history = self.running.engine.history.clone();
@@ -989,6 +1013,7 @@ impl DesktopEngine {
             intercept_tls: settings.ssl_enabled(),
             intercept_tls_configured: settings.intercept_tls_configured,
             history_error: history.error.clone(),
+            temporary_history: history.temporary.is_some(),
             capture_evictions: history
                 .capture_evictions
                 .get(&settings.capture_group)
@@ -1510,6 +1535,52 @@ impl DesktopEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn broken_history_keeps_live_capture_and_original_database() {
+        let profile = tempfile::tempdir().unwrap();
+        let db = profile.path().join(crate::storage::HISTORY_DATABASE);
+        std::fs::write(&db, b"invalid sqlite database").unwrap();
+        let engine = DesktopEngine::start_loopback(profile.path().into())
+            .await
+            .unwrap();
+        let status = engine.status().await;
+        assert!(status.running && status.temporary_history && status.history_error.is_some());
+        let scratch = engine.history_directory();
+        assert_ne!(scratch, profile.path());
+        assert!(
+            HistoryReader::open(&scratch)
+                .unwrap()
+                .days()
+                .unwrap()
+                .is_empty()
+        );
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/probe", origin.local_addr().unwrap());
+        let fixture = tokio::spawn(async move {
+            let (mut stream, _) = origin.accept().await.unwrap();
+            stream.read(&mut [0; 4096]).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .await
+                .unwrap();
+        });
+        let response = engine
+            .request("POST", "/request", json!({"method":"GET","url":url}))
+            .await
+            .unwrap();
+        fixture.await.unwrap();
+        assert_eq!(
+            engine
+                .capture_row_by_id(response["id"].as_str().unwrap())
+                .unwrap()
+                .status,
+            200
+        );
+        engine.stop().await;
+        assert_eq!(std::fs::read(db).unwrap(), b"invalid sqlite database");
+        assert!(!scratch.exists());
+    }
 
     #[test]
     fn rule_preview_draft_persists_only_source_and_name() {

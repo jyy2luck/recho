@@ -12,6 +12,7 @@ use gpui_kit::{
         input::{Editor, EditorState, Input, InputState, Textarea, TextareaState},
         list::ListItem,
         scroll::Scrollbar,
+        tree::{TreeEvent, TreeItem, TreeState, tree},
     },
     prelude::FluentBuilder,
     *,
@@ -19,7 +20,7 @@ use gpui_kit::{
 use recho_core::native::{Phase, Row};
 use recho_desktop::{CaptureDetail, Client};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const FIELDS: [(&str, &str); 5] = [
     ("project", "测试项目"),
@@ -48,6 +49,42 @@ fn local_time(value: &str) -> String {
     )
 }
 
+fn session_tree(sessions: &[Value], collapsed: &HashSet<String>) -> Vec<TreeItem> {
+    fn branch(rows: &[&Value], depth: usize, collapsed: &HashSet<String>) -> Vec<TreeItem> {
+        let keys = ["project", "version", "testCase"];
+        if depth == keys.len() {
+            return rows
+                .iter()
+                .map(|row| {
+                    let label = format!(
+                        "{}  {}",
+                        local_time(text(row, "startedAt")),
+                        text(row, "device")
+                    );
+                    TreeItem::new(text(row, "id").to_owned(), label)
+                })
+                .collect();
+        }
+        let key = keys[depth];
+        rows.chunk_by(|a, b| text(a, key) == text(b, key))
+            .map(|group| {
+                let path = keys[..=depth]
+                    .iter()
+                    .map(|key| text(group[0], key))
+                    .collect::<Vec<_>>();
+                let id = json!(path).to_string();
+                let expanded = !collapsed.contains(&id);
+                TreeItem::new(id, text(group[0], key).to_owned())
+                    .expanded(expanded)
+                    .children(branch(group, depth + 1, collapsed))
+            })
+            .collect()
+    }
+    let mut rows = sessions.iter().collect::<Vec<_>>();
+    rows.sort_by_key(|row| ["project", "version", "testCase"].map(|key| text(row, key)));
+    branch(&rows, 0, collapsed)
+}
+
 pub struct TestSessions {
     client: Client,
     fields: [Entity<InputState>; 5],
@@ -57,7 +94,8 @@ pub struct TestSessions {
     sessions: Vec<Value>,
     records: Vec<Value>,
     selected: Option<String>,
-    sessions_list: ListState,
+    tree: Entity<TreeState>,
+    collapsed: HashSet<String>,
     records_list: ListState,
     missing: u64,
     pending: Option<(u64, &'static str)>,
@@ -72,6 +110,16 @@ impl EventEmitter<Navigate> for TestSessions {}
 
 impl TestSessions {
     pub fn new(client: Client, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tree = cx.new(|cx| TreeState::new(cx));
+        cx.subscribe(&tree, |s: &mut Self, _, event: &TreeEvent, _| match event {
+            TreeEvent::Expanded(id) => {
+                s.collapsed.remove(id.as_ref());
+            }
+            TreeEvent::Collapsed(id) => {
+                s.collapsed.insert(id.to_string());
+            }
+        })
+        .detach();
         Self {
             client,
             fields: std::array::from_fn(|_| cx.new(|cx| InputState::new(w, cx))),
@@ -81,7 +129,8 @@ impl TestSessions {
             sessions: Vec::new(),
             records: Vec::new(),
             selected: None,
-            sessions_list: ListState::new(0, ListAlignment::Top, px(180.)),
+            tree,
+            collapsed: HashSet::new(),
             records_list: ListState::new(0, ListAlignment::Top, px(180.)),
             missing: 0,
             pending: None,
@@ -139,6 +188,10 @@ impl TestSessions {
                 }
             }
             self.selected = selected;
+            if self.selected.is_none() {
+                self.tree
+                    .update(cx, |tree, cx| tree.set_selected_index(None, cx));
+            }
             self.records.clear();
             self.records_list.reset(0);
             self.missing = 0;
@@ -163,7 +216,6 @@ impl TestSessions {
             *existing = session.clone();
         } else {
             self.sessions.insert(0, session.clone());
-            self.sessions_list.reset(self.sessions.len());
         }
     }
 
@@ -186,11 +238,7 @@ impl TestSessions {
         }
         match action {
             "list" => {
-                let old_count = self.sessions.len();
                 self.sessions = items(result).to_vec();
-                if old_count != self.sessions.len() {
-                    self.sessions_list.reset(self.sessions.len());
-                }
                 if self.selected.is_some() && self.current().is_none() {
                     self.select(None, w, cx);
                 } else {
@@ -229,6 +277,22 @@ impl TestSessions {
             },
             "export" | "save_attachment" => self.saved = result["saved"] == true,
             _ => {}
+        }
+        if matches!(action, "list" | "start") {
+            let nodes = session_tree(&self.sessions, &self.collapsed);
+            self.tree.update(cx, |tree, cx| {
+                tree.set_items(nodes, cx);
+                let index = self
+                    .selected
+                    .as_ref()
+                    .and_then(|id| tree.index_of(&id.clone().into()));
+                tree.set_selected_index(index, cx);
+                if action == "start"
+                    && let Some(id) = &self.selected
+                {
+                    tree.set_selected_item(Some(&TreeItem::new(id.clone(), "")), cx);
+                }
+            });
         }
         cx.notify();
     }
@@ -343,51 +407,77 @@ impl TestSessions {
             }))
     }
 
-    fn session_row(&self, index: usize, c: Colors, cx: &Context<Self>) -> ListItem {
-        let session = &self.sessions[index];
-        let id = text(session, "id").to_owned();
-        let key_id = id.clone();
-        let active = session["stoppedAt"].is_null();
-        let label = ["project", "version", "testCase"]
-            .into_iter()
-            .map(|key| text(session, key))
-            .filter(|value| !value.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let label = if label.is_empty() {
-            local_time(text(session, "startedAt"))
-        } else {
-            label
-        };
-        list_item(("session", index))
-            .px(px(12.))
-            .selected(self.selected.as_deref() == Some(id.as_str()))
-            .disabled(self.pending.is_some())
-            .tab_index(0)
-            .accessibility_label(label.clone())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().flex_1().min_w_0().truncate().child(label))
-                    .child(
-                        div()
-                            .text_color(if active { c.focus } else { c.muted })
-                            .child(if active {
-                                tr("记录中").to_owned()
-                            } else {
-                                session["recordCount"].to_string()
-                            }),
-                    ),
-            )
-            .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
-                if s.pending.is_none() && matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                    s.select(Some(key_id.clone()), w, cx);
+    fn session_directory(&self, c: Colors, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        let busy = self.pending.is_some();
+        tree(&self.tree, move |index, entry, _, _, cx| {
+            let id = entry.item().id.clone();
+            let item = crate::list_row(index)
+                .pl(px(6. + entry.depth() as f32 * 14.))
+                .pr(px(8.))
+                .py_0()
+                .cursor_pointer();
+            let mut label = entry.item().label.to_string();
+            if entry.is_folder() {
+                if label.is_empty() {
+                    label = tr(["未指定项目", "未指定版本", "未指定用例"][entry.depth()]).into();
                 }
-            }))
-            .on_click(cx.listener(move |s, _, w, cx| s.select(Some(id.clone()), w, cx)))
+                return item.accessibility_label(label.clone()).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(crate::folder_icon(entry.is_expanded()))
+                        .child(crate::SidebarLabel(label)),
+                );
+            }
+            let owner = view.upgrade().unwrap();
+            let session = owner
+                .read(cx)
+                .sessions
+                .iter()
+                .find(|s| s["id"] == id.as_ref());
+            let active = session.is_some_and(|s| s["stoppedAt"].is_null());
+            let count = session
+                .and_then(|s| s["recordCount"].as_u64())
+                .unwrap_or_default();
+            let activate = move |w: &mut Window, cx: &mut App| {
+                owner.update(cx, |s, cx| {
+                    if s.pending.is_none() {
+                        s.select(Some(id.to_string()), w, cx);
+                    }
+                });
+            };
+            let key = activate.clone();
+            item.tab_index(0)
+                .disabled(busy)
+                .accessibility_label(label.clone())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(crate::SidebarLabel(label)))
+                        .child(
+                            div()
+                                .text_color(if active { c.focus } else { c.muted })
+                                .child(if active {
+                                    tr("记录中").to_owned()
+                                } else {
+                                    count.to_string()
+                                }),
+                        ),
+                )
+                .on_key_down(move |e, w, cx| {
+                    if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        key(w, cx);
+                    }
+                })
+                .on_click(move |_, w, cx| activate(w, cx))
+        })
+        .flex_1()
+        .min_h_0()
     }
 
     fn record_row(&self, index: usize, c: Colors, cx: &Context<Self>) -> ListItem {
@@ -632,16 +722,7 @@ impl Render for TestSessions {
                 })))
             })
             .when(!self.sessions.is_empty(), |el| {
-                el.child(virtual_rows(
-                    &self.sessions_list,
-                    list(
-                        self.sessions_list.clone(),
-                        cx.processor(move |s, index, _, cx| {
-                            s.session_row(index, c, cx).into_any_element()
-                        }),
-                    )
-                    .size_full(),
-                ))
+                el.child(self.session_directory(c, cx))
             });
         column()
             .bg(c.surface)
@@ -838,5 +919,25 @@ impl Render for Evidence {
                     ),
             )
             .child(div().flex_1().min_h_0().child(self.inspector.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HashSet, json, session_tree};
+
+    #[test]
+    fn session_tree_keeps_runs_distinct_and_groups_by_full_path() {
+        let rows = [
+            json!({"id":"new","project":"A/B","version":"C","testCase":"Home"}),
+            json!({"id":"other","project":"A","version":"B/C","testCase":"Home"}),
+            json!({"id":"old","project":"A/B","version":"C","testCase":"Home"}),
+        ];
+        let roots = session_tree(&rows, &HashSet::new());
+        assert_eq!(roots.len(), 2);
+        assert_ne!(roots[0].children[0].id, roots[1].children[0].id);
+        let runs = &roots[1].children[0].children[0].children;
+        assert_eq!(runs[0].id.as_ref(), "new");
+        assert_eq!(runs[1].id.as_ref(), "old");
     }
 }

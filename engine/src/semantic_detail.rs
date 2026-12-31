@@ -13,6 +13,42 @@ const VALUE_LIMIT: usize = 4 * 1024;
 const REPORT_LIMIT: usize = 512 * 1024;
 const MAX_CHANGES: usize = 512;
 
+pub(crate) fn rule_diff(left: &Value, right: &Value) -> Value {
+    if left.is_null() || right.is_null() {
+        return Value::Null;
+    }
+    let mut report = Report::default();
+    let config = Compare {
+        ignore: &BTreeSet::from(["/workspace/modified"]),
+        arrays: &BTreeMap::from([("/workspace/files", "name"), ("/legacy/rules", "id")]),
+    };
+    // File order can change precedence even when the individual rules are identical.
+    for (&path, &key) in config.arrays {
+        let order = |snapshot: &Value| {
+            let rows = snapshot.pointer(path)?.as_array()?;
+            Some(Value::Array(
+                rows.iter().map(|row| row[key].clone()).collect(),
+            ))
+        };
+        if let (Some(a), Some(b)) = (order(left), order(right))
+            && a != b
+        {
+            let item = change(&format!("{path}/@order"), Some(&a), Some(&b));
+            if report.fits(&item, report.changes.len()) {
+                report.changes.push(item);
+            }
+        }
+    }
+    compare(
+        &config,
+        &mut report,
+        "",
+        Some(Node::root(left)),
+        Some(Node::root(right)),
+    );
+    json!({"changes":report.changes,"partial":report.partial,"notes":report.notes})
+}
+
 pub(crate) fn detail(history: &Mutex<History>, input: &Value) -> Result<Value> {
     let phase = match input["phase"].as_str() {
         Some(phase @ ("request" | "response")) => phase,
@@ -762,6 +798,21 @@ mod tests {
     use super::*;
     use crate::storage::Recording;
     use std::sync::Arc;
+
+    #[test]
+    fn semantic_snapshot_tracks_order_and_edits_without_timestamp_noise() {
+        let a = json!({"workspace":{"files":[{"name":"one","text":"a"},{"name":"two","text":"b"}],"modified":1}});
+        let mut b = a.clone();
+        b["workspace"]["modified"] = json!(2);
+        assert_eq!(rule_diff(&a, &b)["changes"], json!([]));
+        b["workspace"]["files"].as_array_mut().unwrap().reverse();
+        b["workspace"]["files"][1]["text"] = json!("new");
+        let diff = rule_diff(&a, &b);
+        assert_eq!(diff["changes"].as_array().unwrap().len(), 2);
+        assert_eq!(diff["changes"][1]["left"], "a");
+        assert_eq!(diff["changes"][1]["right"], "new");
+        assert!(rule_diff(&Value::Null, &b).is_null());
+    }
 
     #[test]
     fn semantic_json_distinguishes_presence_and_types_with_keyed_arrays() {

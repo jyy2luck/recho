@@ -1,7 +1,7 @@
 use crate::{
     Colors, Navigate, column, list_item,
     network_query::session_label,
-    settings::{btn, choice},
+    settings::{btn, choice, confirm},
     strip, tab, tab_bar,
     test_sessions::{open_json, virtual_rows},
     tr, tr_message,
@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 enum View {
     #[default]
     Groups,
+    Rules,
     Pairs,
     Body,
     Headers,
@@ -61,6 +62,27 @@ fn items(value: &Value) -> &[Value] {
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
+}
+
+fn response_assertion(detail: &Value, change: &Value) -> Option<Value> {
+    if detail["format"] != "json"
+        || detail["phase"] != "response"
+        || detail["rightBodyComplete"] != true
+        || change["rightValueTruncated"] == true
+    {
+        return None;
+    }
+    let path = change["rightPath"]
+        .as_str()
+        .or_else(|| change["path"].as_str())?;
+    let field = format!("/json{path}");
+    if change["rightPresent"] == true {
+        Some(json!({"field":field,"op":"equals","expected":change.get("right")?}))
+    } else if change["leftPath"].is_null() && change["rightPresent"] == false {
+        Some(json!({"field":field,"op":"exists","expected":false}))
+    } else {
+        None
+    }
 }
 
 fn group_name(group: &Value) -> String {
@@ -202,6 +224,11 @@ impl SemanticDiff {
 
     pub fn open(&mut self, session: Option<&str>, cx: &mut Context<Self>) {
         if let Some(session) = session {
+            if session != self.selected_sessions[0] {
+                self.compare = Value::Null;
+                self.detail = Value::Null;
+                self.view = View::Groups;
+            }
             self.selected_sessions[0] = session.to_owned();
             if self.selected_sessions[1] == session {
                 self.selected_sessions[1].clear();
@@ -274,6 +301,16 @@ impl SemanticDiff {
             json!({"sessionId":self.scope(side),"recordId":self.selected_records[side]}),
             cx,
         );
+    }
+
+    fn propose(&self, assertion: Value, cx: &mut Context<Self>) {
+        cx.emit(Navigate(
+            "collection_runner",
+            json!({
+                "sessionId":self.scope(1), "recordId":self.selected_records[1],
+                "canCopy":self.compare["right"]["incognito"] == false, "assertion":assertion,
+            }),
+        ));
     }
 
     fn pool_button(&self, cx: &Context<Self>) -> Option<gpui_kit::component::button::Button> {
@@ -369,6 +406,7 @@ impl SemanticDiff {
                     }
                 }
             }
+            "count_assertion" => self.run(cx),
             "compare" => {
                 self.compare = result;
                 self.detail = Value::Null;
@@ -421,6 +459,7 @@ impl SemanticDiff {
         self.list.reset(
             items(match view {
                 View::Groups => return,
+                View::Rules => &self.compare["ruleDiff"]["changes"],
                 View::Pairs => &self.current_group()["pairs"],
                 View::Body => &self.detail["changes"],
                 View::Headers => &self.detail["headerChanges"],
@@ -469,6 +508,11 @@ impl SemanticDiff {
                                         busy,
                                         cx,
                                         move |s, id, _, cx| {
+                                            if s.selected_sessions[side] != id {
+                                                s.compare = Value::Null;
+                                                s.detail = Value::Null;
+                                                s.view = View::Groups;
+                                            }
                                             s.selected_sessions[side] = id.into();
                                             cx.notify();
                                         },
@@ -582,7 +626,51 @@ impl SemanticDiff {
             .child(
                 strip(c)
                     .h(px(32.))
-                    .child(format!("{} ({})", tr("接口"), groups.len())),
+                    .child(format!("{} ({})", tr("接口"), groups.len()))
+                    .when(
+                        groups.iter().any(|g| g["expectedCount"].is_number()),
+                        |el| {
+                            let failed =
+                                groups.iter().filter(|g| g["countPassed"] == false).count();
+                            let passed = groups.iter().filter(|g| g["countPassed"] == true).count();
+                            let pending = groups
+                                .iter()
+                                .filter(|g| {
+                                    g["expectedCount"].is_number() && g["countPassed"].is_null()
+                                })
+                                .count();
+                            el.child(
+                                div()
+                                    .text_color(if failed > 0 { c.bad } else { c.muted })
+                                    .child(format!(
+                                        "{}  {} {passed}  ·  {} {failed}  ·  {} {pending}",
+                                        tr("次数断言"),
+                                        tr("通过"),
+                                        tr("失败"),
+                                        tr("待确认")
+                                    )),
+                            )
+                        },
+                    )
+                    .child(div().flex_1())
+                    .when_else(
+                        self.compare["ruleDiff"].is_object(),
+                        |el| {
+                            el.child(
+                                btn("规则快照差异")
+                                    .label(format!(
+                                        "{} ({})",
+                                        tr("规则快照差异"),
+                                        items(&self.compare["ruleDiff"]["changes"]).len()
+                                    ))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.select_view(View::Rules);
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                        |el| el.child(div().text_color(c.muted).child(tr("缺少规则快照"))),
+                    ),
             )
             .when(groups.is_empty(), |el| {
                 el.child(
@@ -633,14 +721,67 @@ impl SemanticDiff {
                 )
                 .when(!observations.is_empty(), |el| {
                     el.child(div().flex_none().text_color(c.focus).child(observations))
+                })
+                .when_some(group["expectedCount"].as_u64(), |el, expected| {
+                    let (label, color) = match group["countPassed"].as_bool() {
+                        Some(true) => ("通过", c.ok),
+                        Some(false) => ("失败", c.bad),
+                        None => ("待确认", c.muted),
+                    };
+                    el.child(div().flex_none().text_color(color).child(format!(
+                        "{} {expected} · {}",
+                        tr("次数断言"),
+                        tr(label)
+                    )))
                 }),
         )
+    }
+
+    fn count_assertion(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let group = self.current_group();
+        let remove = group["expectedCount"].is_number();
+        let input = json!({"id":self.scope(0),"host":group["baselineHost"],"method":group["method"],
+            "path":group["path"],"count":group["leftCount"],"remove":remove});
+        let label = if remove {
+            "移除次数断言"
+        } else {
+            "保存 A 的次数断言"
+        };
+        let description = if remove {
+            "移除后，再用 A 对比时将不再检查此接口的次数。"
+        } else {
+            "下次选此会话为 A 时，自动检查 B 的请求次数是否相同。"
+        };
+        let message = format!(
+            "{}  ·  {} {}\n{}",
+            group_name(group),
+            group["expectedCount"]
+                .as_u64()
+                .or(group["leftCount"].as_u64())
+                .unwrap_or_default(),
+            tr("次请求"),
+            tr(description)
+        );
+        let view = cx.weak_entity();
+        confirm(label, message, label, remove, w, cx, move |_, cx| {
+            let _ = view.update(cx, |s, cx| s.send("count_assertion", input.clone(), cx));
+        });
     }
 
     fn pairs(&self, c: Colors, cx: &Context<Self>) -> Div {
         let group = self.current_group();
         let busy = self.pending.is_some();
         let count = items(&group["pairs"]).len();
+        let saved = group["expectedCount"].is_number();
+        let private_path = group["leftCount"] == 0
+            && self.compare["right"]["incognito"] == true
+            && self.compare["left"]["incognito"] != true;
+        let can_save = self.compare["left"]["stoppedAt"].is_string()
+            && self.compare["leftMissingCount"] == 0
+            && !private_path;
+        let selected_b = items(&group["rightRecords"])
+            .iter()
+            .find(|r| r["id"] == self.selected_records[1] && r["pending"] != true);
         let skipped = group["pairingSkipped"].as_u64().unwrap_or_default();
         column()
             .child(
@@ -663,7 +804,10 @@ impl SemanticDiff {
                     .py(px(6.))
                     .text_color(c.muted)
                     .child(side_summary(group, 0))
-                    .child(side_summary(group, 1)),
+                    .child(side_summary(group, 1))
+                    .child(btn(if saved { "移除次数断言" } else { "保存 A 的次数断言" })
+                        .disabled(busy || (!saved && !can_save))
+                        .on_click(cx.listener(|s,_,w,cx|s.count_assertion(w,cx)))) ,
             )
             .when(group["ambiguous"] == true, |el| {
                 el.child(div().px(px(12.)).py(px(6.)).text_color(c.bad).child(tr(
@@ -717,6 +861,17 @@ impl SemanticDiff {
                             .gap(px(8.))
                             .children(self.raw_buttons(cx))
                             .children(self.pool_button(cx))
+                            .when_some(selected_b, |el, row| {
+                                el.when_some(row["status"].as_u64().filter(|s| *s > 0), |el,status| {
+                                    el.child(btn("断言 B 状态码").disabled(busy).on_click(cx.listener(move |s,_,_,cx| {
+                                        s.propose(json!({"field":"status","op":"equals","expected":status}),cx)
+                                    })))
+                                }).when_some(row["durationMs"].as_u64(), |el,ms| {
+                                    el.child(btn("以 B 耗时为上限").disabled(busy).on_click(cx.listener(move |s,_,_,cx| {
+                                        s.propose(json!({"field":"durationMs","op":"lessOrEqual","expected":ms}),cx)
+                                    })))
+                                })
+                            })
                             .child(
                                 btn("查看两条记录的差异")
                                     .primary()
@@ -1017,7 +1172,11 @@ impl SemanticDiff {
         } else {
             "changes"
         };
-        let change = &self.detail[section][index];
+        let change = if self.view == View::Rules {
+            &self.compare["ruleDiff"][section][index]
+        } else {
+            &self.detail[section][index]
+        };
         let path = if self.view == View::Headers {
             text(change, "name")
         } else {
@@ -1036,7 +1195,14 @@ impl SemanticDiff {
             format!("{path}, A {left}, B {right}"),
             false,
             cx,
-            move |s, w, cx| open_json("查看字段差异", &s.detail[section][index], w, cx),
+            move |s, w, cx| {
+                let source = if s.view == View::Rules {
+                    &s.compare["ruleDiff"]
+                } else {
+                    &s.detail
+                };
+                open_json("查看字段差异", &source[section][index], w, cx);
+            },
         )
         .child(
             div()
@@ -1060,7 +1226,22 @@ impl SemanticDiff {
                         .text_color(c.muted)
                         .child(format!("B  {right}")),
                 )
-                .child(div().flex_none().text_color(color).child(tr(kind))),
+                .child(div().flex_none().text_color(color).child(tr(kind)))
+                .when(self.view == View::Body, |el| {
+                    el.when_some(response_assertion(&self.detail, change), |el, assertion| {
+                        el.child(
+                            gpui_kit::component::button::Button::new(("diff-assert", index))
+                                .label(tr("用 B 生成断言"))
+                                .accessibility_label(tr("用 B 生成断言"))
+                                .h(px(26.))
+                                .disabled(self.pending.is_some())
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.propose(assertion.clone(), cx);
+                                })),
+                        )
+                    })
+                }),
         )
     }
 }
@@ -1133,6 +1314,35 @@ impl Render for SemanticDiff {
                             "选择 A 和 B 两次会话以运行对比。"
                         })),
                     View::Groups => self.overview(c, cx),
+                    View::Rules => column()
+                        .child(
+                            strip(c)
+                                .h(px(34.))
+                                .child(btn("返回接口列表").on_click(cx.listener(|s, _, _, cx| {
+                                    s.select_view(View::Groups);
+                                    cx.notify();
+                                })))
+                                .child(tr("规则快照差异"))
+                                .when(self.compare["ruleDiff"]["partial"] == true, |el| {
+                                    el.child(div().text_color(c.bad).child(tr("仅显示部分差异")))
+                                }),
+                        )
+                        .when_else(
+                            items(&self.compare["ruleDiff"]["changes"]).is_empty(),
+                            |el| el.child(div().p(px(12.)).child(tr("没有差异"))),
+                            |el| {
+                                el.child(virtual_rows(
+                                    &self.list,
+                                    list(
+                                        self.list.clone(),
+                                        cx.processor(move |s, i, _, cx| {
+                                            s.change_row(i, c, cx).into_any_element()
+                                        }),
+                                    )
+                                    .size_full(),
+                                ))
+                            },
+                        ),
                     View::Pairs => self.pairs(c, cx),
                     View::Body | View::Headers => self.details(c, cx),
                 }),
@@ -1142,7 +1352,36 @@ impl Render for SemanticDiff {
 
 #[cfg(test)]
 mod tests {
-    use super::value_preview;
+    use super::{response_assertion, value_preview};
+
+    #[test]
+    fn semantic_diff_generates_typed_response_assertions_only_for_complete_values() {
+        let mut detail = json!({"format":"json","phase":"response","rightBodyComplete":true});
+        let mut change =
+            json!({"path":"/items/no","rightPath":"/items/1/id","right":null,"rightPresent":true});
+        let value = response_assertion(&detail, &change).unwrap();
+        assert_eq!(
+            value,
+            json!({"field":"/json/items/1/id","op":"equals","expected":null})
+        );
+        change["rightValueTruncated"] = json!(true);
+        assert!(response_assertion(&detail, &change).is_none());
+        change = json!({"path":"/code","rightPresent":false});
+        assert_eq!(
+            response_assertion(&detail, &change).unwrap(),
+            json!({"field":"/json/code","op":"exists","expected":false})
+        );
+        change["leftPath"] = json!("/items/1");
+        assert!(response_assertion(&detail, &change).is_none());
+        detail["phase"] = json!("request");
+        assert!(
+            response_assertion(
+                &detail,
+                &json!({"path":"/id","rightPresent":true,"right":0})
+            )
+            .is_none()
+        );
+    }
     use serde_json::json;
 
     #[test]

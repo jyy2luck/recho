@@ -1236,7 +1236,7 @@ impl Workbench {
             }
             "collection_runner" => {
                 self.collection_runner
-                    .update(cx, |v, cx| v.open(payload.as_str(), cx));
+                    .update(cx, |v, cx| v.open(payload, cx));
                 Page::CollectionRunner
             }
             "ai_inspector" => {
@@ -1710,7 +1710,7 @@ impl Workbench {
                     Page::SemanticDiff => "\u{e3b9}",
                     Page::CollectionRunner => "\u{e037}",
                     Page::AiInspector => "\u{e8b6}",
-                    Page::RulePreview => "\u{e85d}",
+                    Page::RulePreview => "\u{ea4b}",
                     _ => "\u{e24d}",
                 });
             let label = format!(
@@ -2002,7 +2002,7 @@ impl Workbench {
                     .when(p == Page::SemanticDiff, |e| e.child(glyph("\u{e3b9}")))
                     .when(p == Page::CollectionRunner, |e| e.child(glyph("\u{e037}")))
                     .when(p == Page::AiInspector, |e| e.child(glyph("\u{e8b6}")))
-                    .when(p == Page::RulePreview, |e| e.child(glyph("\u{e85d}")))
+                    .when(p == Page::RulePreview, |e| e.child(glyph("\u{ea4b}")))
                     .when_some(NAV.iter().find(|n| n.0 == doc.kind), |e, n| {
                         e.child(glyph(n.2))
                     })
@@ -2414,6 +2414,13 @@ impl Render for Workbench {
             )
             .when(self.settings.read(cx).update["state"] == "ready", |el| {
                 el.child(action("settings", "更新已就绪"))
+            })
+            .when(self.status["temporary_history"] == true, |e| {
+                e.child(
+                    div()
+                        .text_color(c.bad)
+                        .child(tr("临时历史库，退出前请导出")),
+                )
             })
             .when(self.status["port_conflict"] == true, |e| {
                 e.child(tr("代理端口被占用"))

@@ -126,6 +126,36 @@ On macOS, invoke the executable inside the app bundle.
 
 Exit code `0` means the run passed, `1` means a step failed, and `2` means the runner could not read, validate, or write its inputs or report. For tracking checks, set `tracking.source` to `request` when the event batch is in the outgoing body.
 
+### Turn session differences into checks
+
+In **Debug → Test Sessions**, find runs by project, version and test case. Compare baseline A with candidate B and inspect the rule snapshot diff. Open an endpoint to save A’s request count, including zero. The check runs whenever you use that session as A. A running or incomplete B yields a pending result.
+
+Select a B record to send a status, duration limit or JSON response field change to **Collection Runner**. Pick a step or confirm creating one from a regular HTTP capture. Click a step to edit assertions, extractions and dependencies. Export the plan for reuse. Plans can contain credentials. Review them before sharing, as only reports are redacted.
+
+### Check multiple event batches
+
+Add the following block to the final HTTP step. The runner waits one second before sending that request, then checks the response arrays from an earlier step named `firstBatch` and the current step in the same dataset row. Each page must have one show followed by one exit within five seconds.
+
+```json
+{
+  "tracking": {
+    "includeSteps": ["firstBatch"],
+    "waitMs": 1000,
+    "eventsPointer": "/events",
+    "eventNamePointer": "/name",
+    "timestampPointer": "/timeMs",
+    "rules": [
+      {"event": "page_show", "groupBy": "/pageId", "count": 1},
+      {"event": "page_exit", "groupBy": "/pageId", "count": 1, "after": "page_show", "windowMs": 5000}
+    ]
+  }
+}
+```
+
+List earlier HTTP steps once in execution order in `includeSteps`. Only those batches and the current batch are checked, up to 4,096 events in total. Each event retains its one-based `stepIndex` and zero-based `eventIndex`. Order follows steps and batch positions. `waitMs` delays the current request by up to 60,000 ms. `windowMs` uses nonnegative integer event timestamps in milliseconds, measured from the latest preceding event in the same group, inclusive of the upper limit.
+
+If the desktop app cannot open the history database, it uses a separate temporary database and shows a status warning. Export any evidence you need before quitting. The original database is never automatically replaced.
+
 ## Performance
 
 The Windows x64 release build at [`069452f`](https://github.com/jyy2luck/recho/commit/069452f9aa495a981b112e464c5b54c48695298b) handled **about 2,066 requests/s** in a local HTTP echo test, measured as the median of three runs. Every response matched the payload sent.

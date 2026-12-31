@@ -1,3 +1,5 @@
+mod step_editor;
+
 use crate::{
     Colors, Navigate, column, list_item,
     network_query::session_label,
@@ -57,6 +59,7 @@ pub struct CollectionRunner {
     editor: Entity<EditorState>,
     baseline: String,
     plan: Value,
+    proposal: Value,
     report: Value,
     report_environment: Option<String>,
     view: View,
@@ -132,6 +135,7 @@ impl CollectionRunner {
             editor,
             baseline: String::new(),
             plan: Value::Null,
+            proposal: Value::Null,
             report: Value::Null,
             report_environment: None,
             view: View::Steps,
@@ -145,8 +149,26 @@ impl CollectionRunner {
         }
     }
 
-    pub fn open(&mut self, collection: Option<&str>, cx: &mut Context<Self>) {
-        if let Some(collection) = collection {
+    pub fn open(&mut self, payload: Value, cx: &mut Context<Self>) {
+        if payload["assertion"].is_object() {
+            if self.pending.is_some() {
+                self.error = "请在当前操作完成后重新添加断言。".into();
+                cx.notify();
+                return;
+            }
+            self.proposal = payload;
+            if !self.editor.read(cx).value().trim().is_empty() {
+                let Some(plan) = self.read_plan(cx) else {
+                    self.view = View::Editor;
+                    return;
+                };
+                self.plan = plan;
+            } else {
+                self.plan = Value::Null;
+            }
+            self.view = View::Steps;
+            self.sync_list();
+        } else if let Some(collection) = payload.as_str() {
             self.collection = collection.to_owned();
         }
         self.send("catalog", json!({}), cx);
@@ -328,6 +350,28 @@ impl CollectionRunner {
                 self.plan = result;
                 self.change_view(View::Steps, cx);
             }
+            "from_capture" => {
+                let mut plan = if self.editor.read(cx).value().trim().is_empty() {
+                    json!({"version":1,"name":tr("会话回归"),"steps":[],"dataset":[{}]})
+                } else {
+                    let Some(plan) = self.read_plan(cx) else {
+                        return;
+                    };
+                    plan
+                };
+                let Some(steps) = plan["steps"].as_array_mut() else {
+                    self.error = "请先在计划 JSON 中检查步骤。".into();
+                    cx.notify();
+                    return;
+                };
+                steps.push(json!({"id":uuid::Uuid::new_v4().to_string(),
+                    "name":format!("{} {}",text(&result,"method"),text(&result,"name")),
+                    "draft":result,"assertions":[self.proposal["assertion"]]}));
+                match recho_desktop::validate_collection_plan(&plan) {
+                    Ok(()) => self.apply_plan(plan, w, cx),
+                    Err(error) => self.error = error,
+                }
+            }
             "validate" => self.feedback = "运行计划有效",
             "run" => {
                 self.report = result;
@@ -363,11 +407,15 @@ impl CollectionRunner {
     }
 
     fn change_view(&mut self, view: View, cx: &mut Context<Self>) {
-        if view == View::Steps && self.view == View::Editor {
-            let Some(plan) = self.read_plan(cx) else {
-                return;
-            };
-            self.plan = plan;
+        if view == View::Steps && self.view != View::Steps {
+            if self.editor.read(cx).value().trim().is_empty() {
+                self.plan = Value::Null;
+            } else {
+                let Some(plan) = self.read_plan(cx) else {
+                    return;
+                };
+                self.plan = plan;
+            }
         }
         self.view = view;
         self.sync_list();
@@ -491,6 +539,29 @@ impl CollectionRunner {
             )
     }
 
+    fn proposal_bar(&self, c: Colors, cx: &Context<Self>) -> Div {
+        let assertion = &self.proposal["assertion"];
+        let busy = self.pending.is_some();
+        div().flex().flex_wrap().items_center().gap(px(8.)).p(px(8.))
+            .child(div().text_color(c.focus).max_w(relative(0.48)).truncate()
+                .child(format!("{}  {}  {}  {}",tr("待添加断言"),text(assertion,"field"),
+                    text(assertion,"op"),value_preview(&assertion["expected"],true))))
+            .child(btn("查看断言").on_click(cx.listener(|s,_,w,cx|open_json("查看断言",&s.proposal["assertion"],w,cx))))
+            .child(tr("选择下方步骤添加断言，或载入集合。"))
+            .when(self.proposal["canCopy"] == true, |el| el.child(
+                btn("从 B 新建步骤").disabled(busy).on_click(cx.listener(|s,_,w,cx| {
+                    let view=cx.weak_entity();
+                    let input=json!({"id":s.proposal["sessionId"],"recordId":s.proposal["recordId"]});
+                    confirm("从 B 新建步骤",tr("请求的地址、请求头和正文可能包含凭证，将与断言一起写入计划。请在导出和运行前检查。").into(),
+                        "添加到计划",false,w,cx,move |_,cx| {
+                            let _=view.update(cx,|s,cx|s.send("from_capture",input.clone(),cx));
+                        });
+                }))))
+            .child(btn("取消").disabled(busy).on_click(cx.listener(|s,_,_,cx|{
+                s.proposal=Value::Null;cx.notify();
+            })))
+    }
+
     fn plan_steps(&self, c: Colors, cx: &Context<Self>) -> Div {
         let steps = items(&self.plan["steps"]).len();
         let rows = self.plan["dataset"].as_array().map_or(1, Vec::len);
@@ -517,6 +588,9 @@ impl CollectionRunner {
                             .on_click(cx.listener(|s, _, _, cx| s.change_view(View::Editor, cx))),
                     ),
             )
+            .when(self.proposal.is_object(), |el| {
+                el.child(self.proposal_bar(c, cx))
+            })
             .when(steps == 0, |el| {
                 el.child(
                     div()
@@ -559,13 +633,14 @@ impl CollectionRunner {
             ("runner-plan-step", index),
             format!("{name} {request} {rules}"),
             cx,
-            move |s, w, cx| open_json("步骤配置", &s.plan["steps"][index], w, cx),
+            move |s, w, cx| s.edit_step(index, w, cx),
         )
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
+                .w_full()
                 .child(div().min_w_0().max_w(relative(0.42)).truncate().child(name))
                 .child(
                     div()
@@ -575,7 +650,16 @@ impl CollectionRunner {
                         .text_color(c.muted)
                         .child(request),
                 )
-                .child(div().flex_none().text_color(c.muted).child(rules)),
+                .child(div().flex_none().text_color(c.muted).child(rules))
+                .child(
+                    div()
+                        .text_color(c.focus)
+                        .child(tr(if self.proposal.is_object() {
+                            "添加断言"
+                        } else {
+                            "编辑"
+                        })),
+                ),
         )
     }
 
@@ -803,6 +887,43 @@ impl CollectionRunner {
                         )
                     }),
             )
+            .when(self.detail == Detail::Events, |el| {
+                let mut earlier = std::collections::BTreeSet::new();
+                for event in items(&step["events"]) {
+                    earlier.extend(event["stepIndex"].as_u64());
+                    earlier.extend(
+                        items(&event["stepIndices"])
+                            .iter()
+                            .filter_map(Value::as_u64),
+                    );
+                }
+                earlier.remove(&(self.step.unwrap() as u64 + 1));
+                el.when(!earlier.is_empty(), |el| {
+                    el.child(div().flex().flex_wrap().gap(px(8.)).px(px(12.)).children(
+                        earlier.into_iter().filter_map(|n| {
+                            let id = self.row_steps().get(n.checked_sub(1)? as usize)?["recordId"]
+                                .as_str()?
+                                .to_owned();
+                            let label = format!("{} {n} · {}", tr("步骤"), tr("原始报文"));
+                            Some(
+                                gpui_kit::component::button::Button::new((
+                                    "event-source",
+                                    n as usize,
+                                ))
+                                .label(label.clone())
+                                .accessibility_label(label)
+                                .h(px(26.))
+                                .disabled(self.pending.is_some())
+                                .on_click(cx.listener(
+                                    move |s, _, _, cx| {
+                                        s.send("evidence", json!({"recordId":id}), cx)
+                                    },
+                                )),
+                            )
+                        }),
+                    ))
+                })
+            })
             .when(step["error"].is_string(), |el| {
                 el.child(
                     div()
@@ -860,7 +981,14 @@ impl CollectionRunner {
                 value["passed"].as_bool(),
             ),
             Detail::Events => (
-                format!("{}  {}", text(value, "event"), text(value, "pointer")),
+                format!(
+                    "{}  {}  {}",
+                    text(value, "event"),
+                    text(value, "pointer"),
+                    value["stepIndex"]
+                        .as_u64()
+                        .map_or(String::new(), |n| format!("{} {n}", tr("步骤")))
+                ),
                 format!(
                     "{} {}  ·  {} {}",
                     tr("期望"),

@@ -41,6 +41,16 @@ struct TestSession {
     rules: Value,
     evidence: Vec<Attachment>,
     assertion_results: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    count_assertions: Vec<CountAssertion>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CountAssertion {
+    host: String,
+    method: String,
+    path: String,
+    count: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -142,7 +152,7 @@ impl History {
         match action {
             "list" => return self.list_test_sessions(public_only),
             "start" => return self.start_test_session(input),
-            "stop" | "records" | "update" | "attach" | "attachment" => {}
+            "stop" | "records" | "update" | "attach" | "attachment" | "count_assertion" => {}
             _ => return Err(Error::bad("Unknown test session action")),
         }
         let id = id(input, "id")?;
@@ -155,6 +165,43 @@ impl History {
                     session.notes = notes;
                 }
                 return self.stop_test_session(session);
+            }
+            "count_assertion" => {
+                if public_only || session.stopped_at.is_none() {
+                    return Err(Error::bad("请先停止基准会话。"));
+                }
+                let required = |key, limit| {
+                    text(input, key, limit)?
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| Error::bad(format!("Invalid {key}")))
+                };
+                let host = required("host", 512)?;
+                let method = required("method", 64)?;
+                let path = required("path", 8192)?;
+                session
+                    .count_assertions
+                    .retain(|item| item.host != host || item.method != method || item.path != path);
+                if input["remove"] != true {
+                    let snapshot = self.test_session_records(session.clone(), &Value::Null)?;
+                    let count = snapshot["records"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r["host"] == host && r["method"] == method && r["path"] == path)
+                        .count();
+                    if snapshot["missingCount"] != 0 || input["count"] != count {
+                        return Err(Error::bad("基准会话记录不完整或已变化，请重新对比。"));
+                    }
+                    if session.count_assertions.len() >= 256 {
+                        return Err(Error::bad("每个会话最多保存 256 条次数断言。"));
+                    }
+                    session.count_assertions.push(CountAssertion {
+                        host,
+                        method,
+                        path,
+                        count,
+                    });
+                }
             }
             "records" => return self.test_session_records(session, input),
             "attachment" => return self.test_session_attachment(&session, input),
@@ -181,7 +228,7 @@ impl History {
 
     fn list_test_sessions(&self, public_only: bool) -> Result<Value> {
         let mut query = self.db.prepare(
-            "SELECT json_remove(metadata, '$.notes', '$.rules', '$.evidence', '$.assertionResults') FROM test_sessions",
+            "SELECT json_remove(metadata, '$.notes', '$.rules', '$.evidence', '$.assertionResults', '$.countAssertions') FROM test_sessions",
         )?;
         let mut stored = query.query([])?;
         let mut sessions: Vec<Value> = Vec::new();
@@ -197,6 +244,7 @@ impl History {
                 values.remove("rules");
                 values.remove("evidence");
                 values.remove("assertionResults");
+                values.remove("countAssertions");
                 values.remove("notes");
                 sessions.push(metadata);
             }
@@ -264,6 +312,7 @@ impl History {
             rules: document(input, "rules", 2 * 1024 * 1024)?.unwrap_or_default(),
             evidence: Vec::new(),
             assertion_results: Value::Null,
+            count_assertions: Vec::new(),
         };
         let reply = serde_json::to_value(&session)?;
         self.test_sessions.windows.insert(

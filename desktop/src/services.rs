@@ -15,6 +15,7 @@ mod update;
 mod update_install;
 mod updates;
 
+pub use collection_runner::validate as validate_collection_plan;
 pub use rule_workspace::rule_tree_revision;
 pub use runner_io::run_collection_ci;
 pub(crate) use update::Source;

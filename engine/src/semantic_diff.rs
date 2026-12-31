@@ -43,6 +43,21 @@ pub(crate) fn compare(history: &Mutex<History>, input: &Value) -> Result<Value> 
             .push(record);
     }
 
+    if !public_only {
+        for check in left["session"]["countAssertions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let host = text(check, "host");
+            let right = hosts.from_left.get(host).map_or(host, String::as_str);
+            endpoints
+                .entry(Endpoint::new(host, right, check))
+                .or_default()
+                .expected = check["count"].as_u64();
+        }
+    }
+    let complete = right["session"]["stoppedAt"].is_string() && right["missingCount"] == 0;
     let mut budget = BodyBudget {
         reads: MAX_BODY_READS,
         bytes: MAX_BODY_BUDGET,
@@ -50,15 +65,28 @@ pub(crate) fn compare(history: &Mutex<History>, input: &Value) -> Result<Value> 
     let groups = endpoints
         .into_iter()
         .map(|(endpoint, candidates)| {
-            compare_endpoint(history, endpoint, candidates, pairing.as_ref(), &mut budget)
+            let expected = candidates.expected;
+            let mut group =
+                compare_endpoint(history, endpoint, candidates, pairing.as_ref(), &mut budget);
+            if let Some(expected) = expected {
+                group["expectedCount"] = json!(expected);
+                group["countPassed"] = json!(complete.then(|| group["rightCount"] == expected));
+            }
+            group
         })
         .collect::<Vec<_>>();
+    let rule_diff = (!public_only).then(|| {
+        crate::semantic_detail::rule_diff(&left["session"]["rules"], &right["session"]["rules"])
+    });
     let mut report = json!({
         "left": session_summary(&mut left["session"]),
         "right": session_summary(&mut right["session"]),
         "leftMissingCount": left["missingCount"],
         "rightMissingCount": right["missingCount"],
     });
+    if let Some(diff) = rule_diff {
+        report["ruleDiff"] = diff;
+    }
     report["groups"] = Value::Array(groups);
     Ok(report)
 }
@@ -80,7 +108,13 @@ fn scope(history: &mut History, input: &Value, key: &str, public_only: bool) -> 
 
 fn session_summary(session: &mut Value) -> Value {
     if let Some(session) = session.as_object_mut() {
-        for key in ["notes", "rules", "evidence", "assertionResults"] {
+        for key in [
+            "notes",
+            "rules",
+            "evidence",
+            "assertionResults",
+            "countAssertions",
+        ] {
             session.remove(key);
         }
     }
@@ -146,6 +180,7 @@ impl Endpoint {
 
 #[derive(Default)]
 struct Candidates {
+    expected: Option<u64>,
     left: Vec<Value>,
     right: Vec<Value>,
 }
@@ -211,9 +246,9 @@ fn compare_endpoint(
         .zip(right.average)
         .map(|(left, right)| right - left);
     let mut kinds = Vec::new();
-    if left_count == 0 {
+    if left_count == 0 && right_count > 0 {
         kinds.push("added");
-    } else if right_count == 0 {
+    } else if right_count == 0 && left_count > 0 {
         kinds.push("missing");
     } else if left_count != right_count {
         kinds.push("count");
@@ -235,7 +270,7 @@ fn compare_endpoint(
 
     let left_host = candidates.left.first().map(|record| text(record, "host"));
     let right_host = candidates.right.first().map(|record| text(record, "host"));
-    let host = left_host.or(right_host).unwrap_or_default();
+    let host = left_host.or(right_host).unwrap_or(&endpoint.left_host);
     let id = json!([
         endpoint.left_host,
         endpoint.right_host,
@@ -246,6 +281,7 @@ fn compare_endpoint(
     let mut group = json!({
         "id": id,
         "host": host,
+        "baselineHost":endpoint.left_host,
         "leftHost": left_host,
         "rightHost": right_host,
         "method": endpoint.method,
@@ -525,6 +561,46 @@ mod tests {
             .iter()
             .find(|group| group["path"] == path)
             .unwrap()
+    }
+
+    #[test]
+    fn semantic_diff_rechecks_persisted_count_even_when_both_sessions_lack_the_endpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut history = History::open(directory.path(), 100).unwrap();
+        let a = start(&mut history, "a");
+        stop(&mut history, &a);
+        let input = json!({"id":a,"host":"app.test","method":"GET","path":"/removed","count":0});
+        history.test_sessions("count_assertion", &input).unwrap();
+        drop(history);
+        let mut history = History::open(directory.path(), 100).unwrap();
+        let b = start(&mut history, "b");
+        let params = json!({"leftSessionId":a,"rightSessionId":b});
+        let h = Mutex::new(history);
+        assert!(group(&compare(&h, &params).unwrap(), "/removed")["countPassed"].is_null());
+        stop(&mut h.lock().unwrap(), &b);
+        assert_eq!(
+            group(&compare(&h, &params).unwrap(), "/removed")["countPassed"],
+            true
+        );
+        let c = start(&mut h.lock().unwrap(), "c");
+        capture(
+            &mut h.lock().unwrap(),
+            "https://app.test/removed",
+            "GET",
+            200,
+            1,
+            None,
+        );
+        stop(&mut h.lock().unwrap(), &c);
+        let report = compare(&h, &json!({"leftSessionId":a,"rightSessionId":c})).unwrap();
+        assert_eq!(group(&report, "/removed")["countPassed"], false);
+        let mut remove = input;
+        remove["remove"] = json!(true);
+        h.lock()
+            .unwrap()
+            .test_sessions("count_assertion", &remove)
+            .unwrap();
+        assert_eq!(compare(&h, &params).unwrap()["groups"], json!([]));
     }
 
     #[test]

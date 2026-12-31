@@ -384,7 +384,7 @@ pub struct History {
     pub capture_list_filters: crate::capture_filters::Filters,
     limit: usize,
     pub error: Option<String>,
-    directory: PathBuf,
+    pub(crate) directory: PathBuf,
     incognito: bool,
     auto_save_captures: bool,
     live_capture_limit: usize,
@@ -404,6 +404,8 @@ pub struct History {
     pub(crate) report_ready: Arc<tokio::sync::Notify>,
     report_cancel: tokio_util::sync::CancellationToken,
     pub(crate) live_details: crate::native::LiveDetails,
+    // Drop the temporary directory after both SQLite connections have closed.
+    pub(crate) temporary: Option<tempfile::TempDir>,
 }
 impl History {
     pub fn open(directory: &Path, limit: usize) -> Result<Self> {
@@ -486,6 +488,7 @@ impl History {
             report_ready: Arc::new(tokio::sync::Notify::new()),
             report_cancel: tokio_util::sync::CancellationToken::new(),
             live_details: Default::default(),
+            temporary: None,
         };
         private_dir(&directory.join(HISTORY_BODIES))?;
         // The live buffer belongs to this engine run. Saved records remain

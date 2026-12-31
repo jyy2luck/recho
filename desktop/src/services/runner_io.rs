@@ -14,6 +14,10 @@ pub(super) async fn action(
 ) -> Result<Value, String> {
     match action {
         "catalog" => Ok(catalog(&records::composer_archive(engine).await?)),
+        "from_capture" => {
+            let row = engine.test_sessions("evidence", input)?;
+            records::captured_workspace_arguments(engine, "rest_http_create_from_capture", &row)
+        }
         "prepare" => {
             let archive = records::composer_archive(engine).await?;
             prepare(
@@ -191,7 +195,8 @@ fn redacted_report(report: &Value) -> Value {
                 let indices = rows(event, "eventIndices").iter().filter_map(Value::as_u64).collect::<Vec<_>>();
                 json!({
                     "index":index+1,"state":report_state(event),"eventIndices":indices,
-                    "eventIndex":event["eventIndex"].as_u64(),
+                    "eventIndex":event["eventIndex"].as_u64(),"stepIndex":event["stepIndex"].as_u64(),
+                    "stepIndices":rows(event, "stepIndices").iter().filter_map(Value::as_u64).collect::<Vec<_>>(),
                     "ruleIndex":event["ruleIndex"].as_u64(),"fieldIndex":event["fieldIndex"].as_u64(),
                 })
             }).collect::<Vec<_>>();
@@ -297,6 +302,48 @@ pub(super) async fn load_plan(path: &Path) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn collection_runner_from_capture_requires_session_membership_and_builds_an_http_step() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let profile = tempfile::tempdir().unwrap();
+        let engine = DesktopEngine::start_loopback(profile.path().into())
+            .await
+            .unwrap();
+        let session = engine.test_sessions("start", json!({})).unwrap();
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/order", origin.local_addr().unwrap());
+        let fixture = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            socket.read(&mut [0; 4096]).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+        });
+        let record = engine
+            .request("POST", "/request", json!({"method":"GET","url":url}))
+            .await
+            .unwrap();
+        fixture.await.unwrap();
+        engine
+            .test_sessions("stop", json!({"id":session["id"]}))
+            .unwrap();
+        let other = engine.test_sessions("start", json!({})).unwrap();
+        let args = |scope: &Value| json!({"id":scope["id"],"recordId":record["id"]});
+        assert!(action(&engine, "from_capture", args(&other)).await.is_err());
+        let draft = action(&engine, "from_capture", args(&session))
+            .await
+            .unwrap();
+        assert_eq!(draft["url"], url);
+        assert_eq!(draft["scriptEnabled"], false);
+        collection_runner::validate(&json!({"name":"Regression","version":1,"steps":[{
+            "id":"read","name":"Read order","draft":draft,
+            "assertions":[{"field":"status","op":"equals","expected":200}]
+        }]}))
+        .unwrap();
+        engine.stop().await;
+    }
 
     #[test]
     fn collection_runner_report_excludes_user_values() {

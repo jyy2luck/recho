@@ -355,7 +355,7 @@ pub(super) async fn poll_workspace_operations(
     }
 }
 
-fn captured_workspace_arguments(
+pub(super) fn captured_workspace_arguments(
     engine: &DesktopEngine,
     name: &str,
     args: &Value,

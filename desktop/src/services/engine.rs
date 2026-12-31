@@ -391,6 +391,7 @@ pub(super) struct Status {
     capture_evictions: usize,
     retention_days: u32,
     history_expiration_revision: u64,
+    temporary_history: bool,
     enabled_list_filters: Vec<String>,
     live_capture_limit: usize,
     archive_interval: u64,
@@ -1052,7 +1053,7 @@ async fn run(
                     }
                 }
                 Some(Command::HistoryDates { reply }) => {
-                    let path = directory.clone();
+                    let path = engine.history_directory();
                     tokio::task::spawn_blocking(move || {
                         let days = recho_core::native::HistoryReader::open(&path).and_then(|db| db.days());
                         let _ = reply.send(days.map_err(|e| e.to_string()));
@@ -1060,7 +1061,7 @@ async fn run(
                     continue;
                 }
                 Some(Command::History { date, query, conditions, quick, reply }) => {
-                    let path = directory.clone();
+                    let path = engine.history_directory();
                     tokio::task::spawn_blocking(move || {
                         if reply.is_closed() { return; }
                         let result = recho_core::native::HistoryReader::open(&path)
@@ -1701,6 +1702,7 @@ async fn run(
             capture_evictions: status.capture_evictions,
             retention_days: status.retention_days,
             history_expiration_revision: status.history_expiration_revision,
+            temporary_history: status.temporary_history,
             enabled_list_filters: status.enabled_list_filters,
             live_capture_limit: status.live_capture_limit,
             archive_interval: status.capture_archive_interval_secs,

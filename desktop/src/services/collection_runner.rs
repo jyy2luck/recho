@@ -80,9 +80,11 @@ struct Links {
     needs_body: bool,
     needs_request: bool,
     is_source: bool,
+    batches: Vec<usize>,
+    wait_ms: u64,
 }
 
-pub(super) fn validate(plan: &Value) -> Result<(), String> {
+pub fn validate(plan: &Value) -> Result<(), String> {
     compile(plan).map(|_| ())
 }
 
@@ -117,6 +119,11 @@ fn compile(value: &Value) -> Result<(Plan, Vec<Links>), String> {
     let mut ids = BTreeMap::<String, usize>::new();
     let mut owners = BTreeMap::<String, usize>::new();
     let mut links = Vec::with_capacity(plan.steps.len());
+    let sends = plan
+        .steps
+        .iter()
+        .map(|s| s.draft.is_some())
+        .collect::<Vec<_>>();
     for (index, step) in plan.steps.iter_mut().enumerate() {
         let error = |message: &str| format!("Step {}: {message}", index + 1);
         if !valid_label(&step.id) || !valid_label(&step.name) || ids.contains_key(&step.id) {
@@ -186,16 +193,51 @@ fn compile(value: &Value) -> Result<(Plan, Vec<Links>), String> {
             }
         }
         if let Some(tracking) = &step.tracking {
-            super::runner_tracking::validate(tracking).map_err(|message| error(&message))?;
+            let (batches, wait) =
+                super::runner_tracking::validate(tracking).map_err(|message| error(&message))?;
+            if step.draft.is_none() && (wait != 0 || !batches.is_empty()) {
+                return Err(error(
+                    "Tracking waitMs and includeSteps require a new request",
+                ));
+            }
+            dependencies.wait_ms = wait;
+            for batch in batches {
+                let position = earlier(&batch)?;
+                if !sends[position]
+                    || dependencies
+                        .batches
+                        .last()
+                        .is_some_and(|&last| last >= position)
+                {
+                    return Err(error(
+                        "includeSteps must list earlier HTTP requests once in execution order",
+                    ));
+                }
+                dependencies.batches.push(position);
+            }
         }
         ids.insert(step.id.clone(), index);
         links.push(dependencies);
     }
     for index in (0..links.len()).rev() {
-        if let Some(source) = links[index].source {
-            links[source].is_source = true;
-            links[source].needs_body |= links[index].needs_body;
-            links[source].needs_request |= links[index].needs_request;
+        let (earlier, rest) = links.split_at_mut(index);
+        let link = &rest[0];
+        for &batch in &link.batches {
+            earlier[batch].is_source = true;
+            if plan.steps[index]
+                .tracking
+                .as_ref()
+                .is_some_and(|t| t["source"] == "request")
+            {
+                earlier[batch].needs_request = true;
+            } else {
+                earlier[batch].needs_body = true;
+            }
+        }
+        if let Some(source) = link.source {
+            earlier[source].is_source = true;
+            earlier[source].needs_body |= link.needs_body;
+            earlier[source].needs_request |= link.needs_request;
         }
     }
     Ok((plan, links))
@@ -335,8 +377,40 @@ pub(super) async fn run(
             } else if dependencies.source.is_some() && source.is_none() {
                 StepResult::skipped("Source step has no HTTP response".into())
             } else {
+                if dependencies.wait_ms != 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(dependencies.wait_ms))
+                        .await;
+                }
                 run_step(engine, step, dependencies, source, &mut variables, &cookies).await
             };
+            if let Some(tracking) = &step.tracking
+                && result.has_http_response
+            {
+                let mut batches = Vec::new();
+                for position in dependencies.batches.iter().copied().chain([results.len()]) {
+                    let step_result = results.get(position).unwrap_or(&result);
+                    let body = step_result.evidence.as_deref().and_then(|evidence| {
+                        if tracking["source"] == "request" {
+                            evidence.request.as_ref().ok()
+                        } else {
+                            evidence.body.as_ref().ok()
+                        }
+                    });
+                    batches.push((position + 1, body));
+                }
+                match super::runner_tracking::check_batches(&batches, tracking) {
+                    Ok(events) => {
+                        if events.iter().any(|event| event["status"] != "passed") {
+                            result.state = State::Failed;
+                        }
+                        result.report["events"] = Value::Array(events);
+                    }
+                    Err(error) => {
+                        result.state = State::Failed;
+                        result.report["error"] = json!(error_text(&error));
+                    }
+                }
+            }
             if let Some(evidence) = &result.evidence {
                 result.report["recordId"] = json!(evidence.record_id);
                 result.report["recordUnavailable"] =
@@ -674,25 +748,6 @@ fn evaluate(
         }
         assertions.push(report);
     }
-    if let Some(tracking) = &step.tracking {
-        let body = if tracking["source"] == "request" {
-            &evidence.request
-        } else {
-            &evidence.body
-        };
-        match super::runner_tracking::check(body.as_ref().ok(), tracking) {
-            Ok(events) => {
-                if events.iter().any(|event| event["status"] != "passed") {
-                    result.state = State::Failed;
-                }
-                result.report["events"] = Value::Array(events);
-            }
-            Err(error) => {
-                result.state = State::Failed;
-                result.report["error"] = json!(error_text(&error));
-            }
-        }
-    }
 }
 
 impl Assertion {
@@ -817,6 +872,26 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn collection_runner_tracking_only_uses_earlier_requests_in_order() {
+        let step = |id| json!({"id":id,"name":id,"draft":{"kind":"http","method":"GET","url":"http://127.0.0.1/" }});
+        let mut plan = json!({"version":1,"name":"Events","steps":[step("a"),step("b"),step("c")]});
+        plan["steps"][2]["tracking"] = json!({"source":"request","includeSteps":["a","b"],"waitMs":5,
+            "eventsPointer":"/events","eventNamePointer":"/name","rules":[{"event":"show","count":1}]});
+        let (_, links) = compile(&plan).unwrap();
+        assert!(links[0].is_source && links[0].needs_request && links[1].needs_request);
+        assert_eq!(links[2].wait_ms, 5);
+        for invalid in [
+            json!(["a", "a"]),
+            json!(["b", "a"]),
+            json!(["c"]),
+            json!(["missing"]),
+        ] {
+            plan["steps"][2]["tracking"]["includeSteps"] = invalid;
+            assert!(validate(&plan).is_err());
+        }
+    }
 
     #[test]
     fn collection_runner_validates_all_steps_and_accepts_expected_null() {
